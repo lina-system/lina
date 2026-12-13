@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, expect, onTestFinished } from "bun:test
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { readLines } from "@oh-my-pi/pi-utils/stream";
+import { readLines } from "@lina-engine/utils/stream";
 import { type ChatBody, outboundAtRecorder, type Recorder, startRecorder } from "./recorder";
 
 const CLI = path.join(import.meta.dir, "..", "bin.ts");
@@ -11,7 +11,7 @@ export type Frame = { type: string } & Record<string, unknown>;
 export interface Layout { root: string; home: string; engineHome: string; project: string; tmp: string }
 
 export const HOST_SEARCH = {
-	name: "search", description: "Searches the notes.",
+	name: "search", load_mode: "essential", description: "Searches the notes.",
 	parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
 };
 export const say = (text: string, when: "now" | "after" = "now", extra: Record<string, unknown> = {}): Frame => ({ type: "say", text, when, ...extra });

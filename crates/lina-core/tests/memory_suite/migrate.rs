@@ -6,10 +6,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
+use lina_core::goals::{self, NewTodo, OpenedBy};
+use lina_core::store::{AgentId, Store};
+use serde_json::Value;
 use tokio_postgres::Client;
+use uuid::Uuid;
 
-use crate::{cli_ok, connect_pg, lina_cli, read_json, support};
+use crate::{cli_ok, connect_pg, db_init, lina_cli, read_json, shared, store, support};
 
 /// The last migration of v0.0.1-alpha.1.
 const ALPHA_1: &str = "0203";
@@ -112,6 +117,17 @@ fn migrations() -> Vec<(String, String)> {
             (name, sql)
         })
         .collect()
+}
+
+/// The number of the one migration whose name ends with `suffix`, so that a test names a migration by what it does.
+fn number_of(suffix: &str) -> String {
+    let named: Vec<String> = migrations()
+        .into_iter()
+        .filter(|(name, _)| name.ends_with(suffix))
+        .map(|(name, _)| name[..4].to_owned())
+        .collect();
+    assert_eq!(named.len(), 1, "one migration ends with {suffix}");
+    named[0].clone()
 }
 
 pub(crate) fn after_alpha_1() -> usize {
@@ -258,6 +274,56 @@ async fn the_migration_marks_the_to_dos_an_agent_or_the_core_opened() {
     let (_store, c) = migrated_from_below("0122", &rows, false).await;
     let marks: Vec<(String, String)> = rows! { c, "SELECT what, opened_by FROM goals.todos ORDER BY what" => |r| (r.get(0), r.get(1)) };
     eq! { marks, [("agents", "agent"), ("cores", "agent"), ("persons", "person")].map(|(w, m)| (w.to_owned(), m.to_owned())) };
+}
+
+const OPEN_TODO: Uuid = Uuid::from_u128(0x7f0c4a2e_1b6d_4c8a_9a35_2d1f6e8b9c01);
+
+async fn item_read(s: &Store, todo: Uuid) -> Value {
+    let item = shared(s, async |tx| goals::item(tx, todo, Duration::ZERO).await).await;
+    let mut read = serde_json::to_value(item.expect("the to-do reads")).unwrap();
+    for own in ["id", "since"] {
+        read.as_object_mut().unwrap().remove(own);
+    }
+    read
+}
+
+#[tokio::test]
+async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as_a_new_one_does() {
+    let (old, c) = store_below(&number_of("_todo_assigned_prepared.sql")).await;
+    batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
+        VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'It waits on it.', 'agent', now())") };
+    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' FROM goals.todos w";
+    let before: Value = q1! { c, row };
+    old.migrate("lina");
+    let after: Value = q1! { c, row };
+    eq! { after, before, "the row is as it was" };
+    let bare: bool =
+        q1! { c, "SELECT assigned_agent IS NULL AND prepared IS NULL FROM goals.todos" };
+    ok! { bare };
+    let migrated = Store::connect(&old.app_dsn("lina"), 1).await.unwrap();
+
+    let db = db_init("migrate_assigned_prepared_fresh", &["alpha"]);
+    let fresh = store(&db, 1).await;
+    let opened = NewTodo {
+        goal: None,
+        task: None,
+        what: "Review the draft",
+        why: "It waits on it.",
+        recommend: "",
+        material: "",
+        once_key: None,
+        options: &[],
+        due: None,
+        judgement: false,
+        held: false,
+        opened_by: OpenedBy::Agent,
+    };
+    let todo = shared(&fresh, async |tx| {
+        goals::todo_open(tx, &AgentId::new("alpha"), opened).await
+    })
+    .await;
+    eq! { item_read(&migrated, OPEN_TODO).await, item_read(&fresh, todo.unwrap().0).await };
 }
 
 #[tokio::test]
@@ -542,4 +608,27 @@ fn clusters_started_together_in_one_process_get_no_shared_folder() {
         .collect();
     let distinct: std::collections::BTreeSet<_> = names.iter().collect();
     eq! { distinct.len(), names.len(), "two clusters were given one folder" };
+}
+
+const DECISION_ROWS: &str = "
+    INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence, undo) VALUES
+        ('ada', 'kept', 'rm -r build', 'ran it after keeping a snapshot of what it may change', '{\"rules\": [\"recursive_delete\"]}', '{\"id\": \"h1\"}'),
+        ('ada', 'refused', 'rm engine.db', 'it would change the engine''s state', '{}', NULL);";
+
+#[tokio::test]
+async fn the_acts_migration_keeps_every_decision_row_and_takes_the_new_kind() {
+    let (store, c) = store_below("0234").await;
+    batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {DECISION_ROWS}") };
+    let rows =
+        "SELECT string_agg(d::text, '|' ORDER BY decision_id) FROM permissions.decisions AS d";
+    let before: String = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: String = q1! { c, rows };
+    eq! { after, before };
+    eq! { cnt! { c, "goals.acts" }, 0 };
+    let add = "INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('ada', $1, 'Mail the vendors', 'left unknown, so no run does it again')";
+    eq! { c.execute(add, &[&"act"]).await.unwrap(), 1 };
+    ok! { c.execute(add, &[&"guess"]).await.is_err(), "a kind the constraint does not name was written" };
 }

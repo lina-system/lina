@@ -13,7 +13,7 @@
  * headless paths and tests that never load a counter never open agent.db.
  */
 
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger } from "@lina-engine/utils";
 import { AgentStorage, decayFrecency, type UsageKind, type UsageStat } from "../session/agent-storage";
 
 /** Process-wide usage stats for one {@link UsageKind}, keyed by `Name`. */

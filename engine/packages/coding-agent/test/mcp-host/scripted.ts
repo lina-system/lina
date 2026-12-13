@@ -3,7 +3,7 @@
  * peers the test drives (pid, results, notifications, exit) and a session-side
  * link that speaks raw tunnel JSON-RPC.
  */
-import { createMCPJsonRpcError, MCPTransportError } from "@oh-my-pi/pi-coding-agent/mcp/errors";
+import { createMCPJsonRpcError, MCPTransportError } from "@lina-engine/coding-agent/mcp/errors";
 import {
 	encodeJsonLine,
 	JsonLineDecoder,
@@ -14,8 +14,8 @@ import {
 	type McpTunnel,
 	type McpUpstreamExit,
 	type ModuleTunnel,
-} from "@oh-my-pi/pi-coding-agent/mcp/host/contract";
-import { McpEndpoint } from "@oh-my-pi/pi-coding-agent/mcp/host/endpoint";
+} from "@lina-engine/coding-agent/mcp/host/contract";
+import { McpEndpoint } from "@lina-engine/coding-agent/mcp/host/endpoint";
 import type {
 	McpPeer,
 	McpPeerDeps,
@@ -23,9 +23,9 @@ import type {
 	McpPeerSubscription,
 	McpProbeResult,
 	McpUpstreams,
-} from "@oh-my-pi/pi-coding-agent/mcp/host/peer";
-import type { McpStore } from "@oh-my-pi/pi-coding-agent/mcp/host/store";
-import { MCP_PROTOCOL_VERSION, type MCPSubscriptionFilter, requestMeta } from "@oh-my-pi/pi-coding-agent/mcp/protocol";
+} from "@lina-engine/coding-agent/mcp/host/peer";
+import type { McpStore } from "@lina-engine/coding-agent/mcp/host/store";
+import { MCP_PROTOCOL_VERSION, type MCPSubscriptionFilter, requestMeta } from "@lina-engine/coding-agent/mcp/protocol";
 
 export type Message = Record<string, unknown>;
 export type Handler = (

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { fetchContent, PreviewStatus, type Content } from "./desk-media";
+import { fetchContent, PreviewStatus, readFailure, type Content, type PreviewState } from "./desk-media";
 
 export type Office = "document" | "sheet" | "slides";
 const PAGE = "section.docx { padding: 16px !important; margin-bottom: 12px; background: #fff; box-shadow: none; border: var(--line) solid var(--separator); }";
@@ -41,13 +41,13 @@ const RENDER: Readonly<Record<Office, (bytes: ArrayBuffer, holder: HTMLElement) 
 };
 
 export function OfficePreview({ kind, content }: { kind: Office; content: Content }) {
-  const holder = useRef<HTMLDivElement>(null), [state, setState] = useState<"loading" | "drawn" | "failed">("loading");
+  const holder = useRef<HTMLDivElement>(null), [state, setState] = useState<PreviewState>("loading");
   useEffect(() => {
     const into = holder.current!;
     let live = true, undo: (() => void) | void;
     setState("loading");
     void fetchContent(content).then((r) => r.arrayBuffer()).then((b) => (live ? RENDER[kind](b, into) : undefined))
-      .then((done) => { undo = done; if (live) setState("drawn"); }, () => live && setState("failed"));
+      .then((done) => { undo = done; if (live) setState("drawn"); }, (error: unknown) => live && setState(readFailure(error)));
     return () => { live = false; undo?.(); into.replaceChildren(); };
   }, [kind, content]);
   return <><div class={`desk-office desk-${kind}`} ref={holder} /><PreviewStatus state={state} /></>;

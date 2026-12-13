@@ -1,5 +1,5 @@
 import * as path from "node:path";
-import { getTinyModelsCacheDir, type RuntimeInstallPhase } from "@oh-my-pi/pi-utils";
+import { getTinyModelsCacheDir, type RuntimeInstallPhase } from "@lina-engine/utils";
 
 /** Pinned mlx-lm release; its venv directory is versioned for clean upgrades. */
 export const MLX_LM_VERSION = "0.31.3";

@@ -11,9 +11,9 @@ const COPILOT_PREMIUM_MULTIPLIERS: Record<string, number> = {
 
 import * as path from "node:path";
 import { parseArgs } from "node:util";
-import { AuthStorage } from "@oh-my-pi/pi-ai";
-import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
-import { $env, getAgentDbPath } from "@oh-my-pi/pi-utils";
+import { AuthStorage } from "@lina-engine/ai";
+import { getProviderDefinition } from "@lina-engine/ai/registry";
+import { $env, getAgentDbPath } from "@lina-engine/utils";
 import { buildModel } from "../src/build";
 import { isExcludedModel, isRetiredProvider } from "../src/compat/behavior";
 import { collapseVariants } from "../src/compat/collapse";

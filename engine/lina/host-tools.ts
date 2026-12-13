@@ -2,9 +2,9 @@
 import type { Dirent } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { TSchema } from "@oh-my-pi/pi-ai";
-import { normalizeSchemaForMCP } from "@oh-my-pi/pi-ai/utils/schema";
-import { isEnoent, prompt } from "@oh-my-pi/pi-utils";
+import type { TSchema } from "@lina-engine/ai";
+import { normalizeSchemaForMCP } from "@lina-engine/ai/utils/schema";
+import { isEnoent, prompt } from "@lina-engine/utils";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import type { ExtensionFactory } from "../packages/coding-agent/src/extensibility/extensions/types";
 import type { BashToolResultEvent } from "../packages/coding-agent/src/extensibility/shared-events";
@@ -18,6 +18,7 @@ import { readDetailsLinkPath } from "../packages/coding-agent/src/tools/read";
 import { earlierCalls, OBSERVED_BY } from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
+import { isToolSearch } from "./tool-search";
 import { type EngineFrame, type HostToolSpec, type MaskedFrame, type MaskQuote, sendFrame, type ToolResultFrame, type VerdictFrame } from "./frames";
 import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
 import type { SubagentGate } from "./subagents";
@@ -50,7 +51,7 @@ export function createHostTools(specs: readonly HostToolSpec[], results: Replies
 	return specs.map(spec => ({
 		name: spec.name, label: spec.name, description: spec.description,
 		parameters: normalizeSchemaForMCP(spec.parameters) as TSchema,
-		approval: "read", strict: false, refuseUnknownArgs: true, loadMode: "essential",
+		approval: "read", strict: false, refuseUnknownArgs: true, loadMode: spec.load_mode,
 		async execute(toolCallId, params, _onUpdate, ctx, signal) {
 			await earlierCalls(ctx, signal, OBSERVED_BY.read);
 			const result = await results.request(id => ({
@@ -113,7 +114,7 @@ export function createAskExtension(hostToolNames: ReadonlySet<string>, verdicts:
 			const server = (tool as { mcpServerName?: unknown }).mcpServerName;
 			const answer = await verdicts.request(id => ({
 				type: "ask", id, call: event.toolCallId, tool: event.toolName, arguments: input, tier: resolveToolTier(tool, input),
-				...(targets.length > 0 && { targets }), ...(typeof server === "string" && { server }), ...(subagent && { subagent }),
+				...((targets.length > 0 || isToolSearch(tool)) && { targets }), ...(typeof server === "string" && { server }), ...(subagent && { subagent }),
 			}));
 			if (answer.verdict === "allow" && answer.note !== undefined) notes.set(key(ctx.agent.id, event.toolCallId), answer.note);
 			return answer.verdict === "allow" ? undefined : { block: true, reason: answer.reason ?? "The core did not allow this tool call." };

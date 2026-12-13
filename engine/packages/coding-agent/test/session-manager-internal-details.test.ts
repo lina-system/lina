@@ -1,7 +1,7 @@
 // Explicit-allowlist guard: only INTERNAL_DETAILS_FIELDS are stripped from persisted custom message details.
 import { describe, expect, it } from "bun:test";
-import { stripInternalDetailsFields } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { stripInternalDetailsFields } from "@lina-engine/coding-agent/session/messages";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 
 const skillDetails = { name: "foo", path: "/s.md", args: "bar", lineCount: 10 };
 

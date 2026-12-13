@@ -24,6 +24,10 @@ const NEWEST: &str =
 const ROWS: &str = "SELECT a.run_id, a.name, a.repo, a.commit, a.sha256, a.bytes, a.large, \
     r.state IN ('rejected', 'cancelled') FROM goals.artifacts a JOIN goals.runs r USING (run_id) ORDER BY a.run_id, a.name";
 
+/// Each commit the core found at the tip of its branch when it checked a run, with its repository.
+const PUSHED: &str = "SELECT DISTINCT p.repo, c.head FROM goals.pull_request_checks c \
+    JOIN goals.pull_requests p USING (pull_request_id) WHERE c.name = 'pushed' AND c.passed ORDER BY 1, 2";
+
 /// Row-level security hides every agent's messages from this role, so `talk.stored_files()` reads only the pointers.
 const STORED: &str = "SELECT sha256, size FROM talk.stored_files() ORDER BY sha256, size";
 
@@ -238,8 +242,8 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     })?;
     let forge = forge.ok_or(Error::Usage)?;
     let dsn = required("LINA_STORE_DSN")?;
-    let store = large_files(lf_addr, None, region)?;
     let home = home()?;
+    let store = large_files(lf_addr, None, region, &home)?;
 
     // Read DB before forge before large-file store so writes arrive in reverse check order.
     let cfg: Config = dsn.parse().map_err(|_| Error::Connect)?;
@@ -261,6 +265,13 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         })
         .collect();
 
+    let pushed: Vec<(String, String)> = client
+        .query(PUSHED, &[])
+        .await?
+        .into_iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+
     let messages: Vec<(String, u64)> = client
         .query(STORED, &[])
         .await?
@@ -269,17 +280,16 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
         .collect();
 
     let repos = clone_forge(forge, &areas, &current, &home).await?;
-    let held: [Vec<Object>; 2] = match &store {
-        Some(s) => [
-            s.list(Bucket::Files)
-                .await
-                .map_err(|e| Error::Storage(format!("the files bucket: {e}")))?,
-            s.list(Bucket::Brain)
-                .await
-                .map_err(|e| Error::Storage(format!("the brain bucket: {e}")))?,
-        ],
-        None => [Vec::new(), Vec::new()],
-    };
+    let held: [Vec<Object>; 2] = [
+        store
+            .list(Bucket::Files)
+            .await
+            .map_err(|e| Error::Storage(format!("the files bucket: {e}")))?,
+        store
+            .list(Bucket::Brain)
+            .await
+            .map_err(|e| Error::Storage(format!("the brain bucket: {e}")))?,
+    ];
 
     let files_keys = keys(&held[0]);
     let mut lost_rows = Vec::new();
@@ -299,6 +309,18 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
             lost_rows.push(format!("{}\t{}\t{repo}\t{commit}", r.run, r.name));
         }
     }
+
+    // Looked for in every ref's history, so a branch that was merged and deleted does not list its commits. Listed
+    // only: a branch deleted before it was merged reads the same from a clone, so this is not counted as a loss.
+    let unheld: Vec<String> = pushed
+        .iter()
+        .filter(|(repo, head)| {
+            !repos
+                .iter()
+                .any(|h| h.name == *repo && h.commits.contains(head))
+        })
+        .map(|(repo, head)| format!("{repo}\t{head}"))
+        .collect();
 
     let mut lost_pointers = Vec::new();
     for repo in &repos {
@@ -370,6 +392,7 @@ pub async fn run(flags: &[&str]) -> Result<(), Error> {
     for (heading, lines) in [
         ("rows whose commit the forge lacks", &lost_rows),
         ("pointers whose object the store lacks", &lost_pointers),
+        ("pull request commits the forge's history lacks", &unheld),
         ("objects no pointer names", &unnamed),
     ] {
         println!("{heading}");

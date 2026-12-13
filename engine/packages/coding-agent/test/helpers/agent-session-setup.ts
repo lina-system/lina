@@ -1,9 +1,9 @@
 import { Database } from "bun:sqlite";
-import type { AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { TodoTool } from "@oh-my-pi/pi-coding-agent/tools";
+import type { AgentTool } from "@lina-engine/agent-core";
+import type { AssistantMessage } from "@lina-engine/ai";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/coding-agent/session/auth-storage";
+import { TodoTool } from "@lina-engine/coding-agent/tools";
 
 /**
  * Shared factory for building a minimal mock `AssistantMessage`

@@ -1,5 +1,5 @@
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { isUnexpectedSocketCloseMessage } from "@oh-my-pi/pi-utils/fetch-retry";
+import { THINKING_EFFORTS } from "@lina-engine/catalog/effort";
+import { isUnexpectedSocketCloseMessage } from "@lina-engine/utils/fetch-retry";
 import type { Api, AssistantMessage, Usage } from "../types";
 import { AwsCredentialsError } from "./aws";
 import {

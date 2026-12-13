@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
 use lina_core::goals::node_tools::{Brief, Mode, Tool};
+use lina_core::goals::recovery::{Cause as Failure, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
@@ -26,7 +27,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::PAUSE;
-use crate::folder::{Checkout, Folder, LOG, SECRETS, SetUp, note};
+use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
 };
@@ -135,9 +137,6 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
     Ok(cmd)
 }
 
-static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b429\b|usage[ _-]limit|rate[ _-]limit|too many requests|exceeded your current quota|quota exceeded").unwrap()
-});
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)reset\w*[^0-9\n]{0,40}(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?").unwrap()
 });
@@ -158,12 +157,20 @@ fn parse_reset_at(found: &Captures) -> Option<i64> {
     Some(date.and_time(time).and_utc().timestamp() - off * 60)
 }
 
-fn reset_limit(text: &str, now: SystemTime) -> Option<i64> {
-    if !LIMIT.is_match(text) {
-        return None;
+fn failure(text: &str, now: SystemTime) -> (Cause, Option<i64>) {
+    match classify(None, text) {
+        Failure::Authentication => (Cause::Authentication, None),
+        Failure::Permission => (Cause::Permission, None),
+        Failure::MissingBinary => (Cause::MissingBinary, None),
+        Failure::Stalled => (Cause::Timeout, None),
+        Failure::Limit => (Cause::Exit, Some(reset_limit(text, now))),
+        Failure::Lost | Failure::Other => (Cause::Exit, None),
     }
+}
+
+fn reset_limit(text: &str, now: SystemTime) -> i64 {
     if let Some(at) = AT.captures(text).and_then(|c| parse_reset_at(&c)) {
-        return Some(at);
+        return at;
     }
     let now_s = now
         .duration_since(UNIX_EPOCH)
@@ -176,7 +183,7 @@ fn reset_limit(text: &str, now: SystemTime) -> Option<i64> {
         };
         c[1].parse::<i64>().ok()?.checked_mul(unit)
     });
-    Some(now_s.saturating_add(wait.unwrap_or(LIMIT_WAIT_SECS)))
+    now_s.saturating_add(wait.unwrap_or(LIMIT_WAIT_SECS))
 }
 
 fn stream_event(line: &[u8]) -> Option<Value> {
@@ -260,26 +267,16 @@ struct Process {
     child: Child,
     group: Option<Pid>,
     log_from: u64,
-    secrets: Option<PathBuf>,
     copy: Option<JoinHandle<()>>,
     events: bool,
 }
 
-fn remove_secrets(dir: &Path, log: &File) {
-    if let Err(e) = secrets::remove(dir) {
-        note(log, format_args!("could not remove the run's secrets: {e}"));
-    }
-}
-
 impl Process {
-    async fn stop(&mut self, log: &File) {
+    async fn stop(&mut self) {
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
         kill_group(self.group, Signal::KILL);
         let _ = self.child.wait().await;
-        if let Some(dir) = self.secrets.take() {
-            remove_secrets(&dir, log);
-        }
         if let Some(copy) = self.copy.take() {
             // A descendant that left the process group may keep the pipe open forever.
             let _ = time::timeout(GRACE, copy).await;
@@ -457,7 +454,12 @@ fn last_line(text: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io::Result<String> {
+fn appended(
+    folder: &Folder,
+    from: u64,
+    events: bool,
+    secrets: &[Handed],
+) -> io::Result<(String, Option<String>)> {
     let mut log = File::open(folder.root.join(LOG))?;
     let tail_start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
     // JSON escaping in secrets::mask expands up to 6x (`\u00xx`); overlap covers boundary splits.
@@ -484,16 +486,34 @@ fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io:
         out
     };
     let text = String::from_utf8_lossy(&masked);
-    if events {
-        Ok(text
-            .lines()
-            .skip(usize::from(tail_start > from))
-            .filter(|l| stream_event(l.as_bytes()).is_none())
-            .collect::<Vec<_>>()
-            .join("\n"))
-    } else {
-        Ok(text.into_owned())
+    if !events {
+        let line = last_line(&text);
+        return Ok((text.into_owned(), line));
     }
+    let mut visible = Vec::new();
+    let mut diagnostic = String::new();
+    for line in text.lines().skip(usize::from(tail_start > from)) {
+        let Some(event) = stream_event(line.as_bytes()) else {
+            visible.push(line);
+            continue;
+        };
+        if event["type"] != "error" && event["is_error"] != true && event["error"].is_null() {
+            continue;
+        }
+        for value in ["error", "errors", "message", "result"]
+            .into_iter()
+            .filter_map(|field| event.get(field))
+        {
+            match value {
+                Value::String(message) => diagnostic.push_str(message),
+                other => diagnostic.push_str(&other.to_string()),
+            }
+            diagnostic.push('\n');
+        }
+    }
+    let text = visible.join("\n");
+    diagnostic.push_str(&text);
+    Ok((diagnostic, last_line(&text)))
 }
 
 fn failed(cause: Cause) -> Report {
@@ -510,12 +530,11 @@ fn failed(cause: Cause) -> Report {
 
 fn spawn_piped(
     mut command: Command,
-    secrets_dir: &Path,
     secrets: &[Handed],
     log: &File,
     result: Option<oneshot::Sender<()>>,
 ) -> io::Result<(Child, JoinHandle<()>)> {
-    secrets::hand(secrets_dir, secrets, &mut command)?;
+    secrets::hand(secrets, &mut command);
     let ((output, input), log) = (io::pipe()?, log.try_clone()?);
     command.stdout(input.try_clone()?).stderr(input);
     let child = command.spawn()?;
@@ -533,8 +552,8 @@ async fn start(
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
-    led: &OnceLock<Pid>,
-    noted: mpsc::UnboundedReceiver<String>,
+    ties: Ties<'_>,
+    port: Option<&preview::Port>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
@@ -559,9 +578,10 @@ async fn start(
             .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
             .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
     }
+    command.envs(preview::variables(port, given.run));
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
-    let (mut child, secrets, copy) = if given.secrets.is_empty() && !events {
+    let (mut child, copy) = if given.secrets.is_empty() && !events {
         let out = folder.log.try_clone()?;
         (
             command
@@ -569,29 +589,21 @@ async fn start(
                 .stderr(folder.log.try_clone()?)
                 .spawn()?,
             None,
-            None,
         )
     } else {
-        let dir = folder.root.join(SECRETS);
-        match spawn_piped(
+        let (child, copy) = spawn_piped(
             command,
-            &dir,
             &given.secrets,
             &folder.log,
             events.then_some(result),
-        ) {
-            Ok((child, copy)) => (child, Some(dir), Some(copy)),
-            Err(e) => {
-                remove_secrets(&dir, &folder.log);
-                return Err(e.into());
-            }
-        }
+        )?;
+        (child, Some(copy))
     };
     if let Some(input) = child.stdin.take() {
         tokio::spawn(hand_notes(
             input,
             prepared.brief,
-            noted,
+            ties.notes,
             resulted,
             writer_log,
         ));
@@ -599,29 +611,18 @@ async fn start(
     let group = child_group(&child);
     // No await since spawn, so a stop cannot interrupt between spawn and recording the group.
     if let Some(g) = group {
-        let _ = led.set(g);
+        let _ = ties.led.set(g);
     }
     Ok((
         Process {
             child,
             group,
             log_from,
-            secrets,
             copy,
             events,
         },
         prepared.checkout,
     ))
-}
-
-async fn read_tail_and_last(
-    folder: &Folder,
-    tool: &Process,
-    secrets: &[Handed],
-) -> (Option<String>, Option<String>) {
-    let added = appended(folder, tool.log_from, tool.events, secrets).ok();
-    let line = added.as_deref().and_then(last_line);
-    (added, line)
 }
 
 async fn ended(
@@ -630,26 +631,26 @@ async fn ended(
     ending: Ending,
     secrets: &[Handed],
 ) -> Option<Report> {
-    tool.stop(&folder.log).await;
+    tool.stop().await;
     let mut report = failed(Cause::Exit);
+    let output = || appended(folder, tool.log_from, tool.events, secrets).unwrap_or_default();
     match ending {
         Ending::Stop => return None,
         Ending::Leak(leak) => report.leak = Some(leak),
         Ending::Exit(code) => {
-            let (added, line) = read_tail_and_last(folder, &tool, secrets).await;
-            report.limit_until = (code != Some(0))
-                .then(|| {
-                    added
-                        .as_deref()
-                        .and_then(|t| reset_limit(t, SystemTime::now()))
-                })
-                .flatten();
+            let (text, line) = output();
             report.line = line;
+            if code != Some(0) {
+                (report.cause, report.limit_until) = failure(&text, SystemTime::now());
+                if report.cause != Cause::Exit {
+                    report.line = None;
+                }
+            }
             report.exit_code = code;
         }
         Ending::Wall => {
             // Read before the note below so `line` belongs to the tool rather than the node.
-            (_, report.line) = read_tail_and_last(folder, &tool, secrets).await;
+            (_, report.line) = output();
             note(&folder.log, "the tool reached the wall time; stopping it");
             report.cause = Cause::Timeout;
         }
@@ -705,7 +706,7 @@ pub struct Ties<'a> {
 pub async fn drive(
     core: &Core,
     folder: &Path,
-    given: Given,
+    mut given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
     ties: Ties<'_>,
@@ -723,6 +724,21 @@ pub async fn drive(
             return Some(failed(Cause::Exit));
         }
     };
+    // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
+    if let Some(asked) = given.secrets.iter().find(|h| h.file) {
+        let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
+        note(&folder.log, &line);
+        return Some(Report {
+            line: Some(line),
+            ..failed(Cause::Exit)
+        });
+    }
+    // The port is given back when this drive returns, after the tool's group is gone and the report is made.
+    let port = preview::grant(given.preview, &mut given.brief, || {
+        preview::Port::reserve()
+            .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+    });
+    let led = ties.led;
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -732,7 +748,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(&folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
+        res = start(&folder, &given, tool, limits.disk, ties, port.as_ref()) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
@@ -740,23 +756,33 @@ pub async fn drive(
             }
         },
     };
-    let mut report = watch(
-        &folder,
-        started.0,
-        started.1,
-        &given.secrets,
-        limits,
-        wall,
-        stop,
-    )
-    .await?;
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
+    // The preview is carried only while the tool is watched: it ends with the tool's group.
+    let mut report = {
+        let watching = watch(
+            &folder,
+            started.0,
+            started.1,
+            &given.secrets,
+            limits,
+            wall,
+            stop,
+        );
+        tokio::pin!(watching);
+        match &port {
+            Some(port) => tokio::select! {
+                report = &mut watching => report,
+                () = preview::carry(core, held, port.number(), led, &given.secrets) => watching.await,
+            },
+            None => watching.await,
+        }
+    }?;
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
-        let held = Held {
-            run: given.run,
-            claim: given.claim,
-        };
         let leak = tokio::select! {
             leak = upload_artifacts(core, held, &folder, text, &given.secrets) => leak,
             _ = &mut *stop => return None,
@@ -811,12 +837,45 @@ mod tests {
         base.extend_from_slice(secret);
         base.extend_from_slice(&vec![b'y'; LOG_TAIL as usize - (secret.len() - 5)]);
         fs::write(folder.root.join(LOG), &base).unwrap();
-        let line = last_line(&appended(&folder, 0, false, &secrets).unwrap()).map(|l| secrets::masked(&secrets, &l)).unwrap();
+        let line = appended(&folder, 0, false, &secrets).unwrap().1.map(|l| secrets::masked(&secrets, &l)).unwrap();
         assert!(!line.contains("secret-straddle-value") && line.contains("[secret API_KEY]"));
         base.extend_from_slice(b"\n{\"type\":\"assistant\",\"text\":\"ok\"}\nfinal line\n");
         fs::write(folder.root.join(LOG), base).unwrap();
-        let added = appended(&folder, 0, true, &secrets).unwrap();
+        let (added, line) = appended(&folder, 0, true, &secrets).unwrap();
         assert!(!added.contains("secret-straddle-value") && added == "final line");
+        assert_eq!(line.as_deref(), Some("final line"));
+    }
+
+    #[tokio::test]
+    async fn event_errors_take_precedence_over_quota_without_becoming_display_lines() {
+        let temp = TempDir::new("event_errors");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let refusal = r#"{"type":"result","is_error":true,"result":"authentication failed"}"#;
+        let nested = r#"{"type":"error","error":{"message":"authentication failed"}}"#;
+        let assistant = r#"{"type":"assistant","text":"authentication failed 429"}"#;
+        let unknown = r#"{"type":"error","error":"unclassified"}"#;
+        for (event, plain, cause, line) in [
+            (refusal, "", Cause::Authentication, None),
+            (refusal, "429 Too Many Requests", Cause::Authentication, None),
+            (nested, "429 Too Many Requests", Cause::Authentication, None),
+            (assistant, "last visible line", Cause::Exit, Some("last visible line")),
+            (unknown, "last visible line", Cause::Exit, Some("last visible line")),
+        ] {
+            fs::write(folder.root.join(LOG), format!("{plain}\n{event}\n")).unwrap();
+            let tool = Process {
+                child: Command::new("false").spawn().unwrap(),
+                group: None,
+                log_from: 0,
+                copy: None,
+                events: true,
+            };
+            let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
+            assert_eq!(
+                (report.cause, report.limit_until, report.line.as_deref()),
+                (cause, None, line),
+                "{event} {plain}"
+            );
+        }
     }
 
     #[test]
@@ -835,7 +894,7 @@ mod tests {
             ("commit a429b1c", None),
             ("retry in 5 minutes", None),
         ] {
-            assert_eq!(reset_limit(text, now), expected, "{text}");
+            assert_eq!(failure(text, now).1, expected, "{text}");
         }
     }
 }

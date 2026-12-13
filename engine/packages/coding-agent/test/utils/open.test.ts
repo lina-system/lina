@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { openPath } from "@oh-my-pi/pi-coding-agent/utils/open";
-import * as piUtils from "@oh-my-pi/pi-utils";
+import { openPath } from "@lina-engine/coding-agent/utils/open";
+import * as piUtils from "@lina-engine/utils";
 import type { Subprocess } from "bun";
 import { spySpawn, usePlatformEnv } from "../helpers/ucodingagen14";
 

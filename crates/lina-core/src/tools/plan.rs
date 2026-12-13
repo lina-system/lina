@@ -6,17 +6,29 @@ use uuid::Uuid;
 
 use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
-    refuse,
+    refuse, refuse_unserved,
 };
+use crate::events;
 use crate::goals::run_skills;
 use crate::goals::session;
-use crate::goals::{self, Content, NewTask, Origin, TaskKind};
+use crate::goals::{self, Content, Decision, NewTask, Origin, TaskKind};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
+use crate::talk::attempts;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
+const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]) AS title
+    GROUP BY 1 HAVING count(*) > 1
+    UNION ALL
+    SELECT lower(btrim(title)) FROM goals.tasks
+    WHERE goal_id = $2 AND state = 'planned' AND task_id <> ALL($3::uuid[])
+      AND lower(btrim(title)) IN (SELECT lower(btrim(name)) FROM unnest($4::text[]) AS name)
+      AND (added_turn = $5 OR $6 OR NOT EXISTS (
+          SELECT FROM talk.messages WHERE role = 'user' AND speaker = 'owner'
+              AND (turn_id = $5 OR native ->> 'told' = $5::text)))
+    LIMIT 1";
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
@@ -29,6 +41,12 @@ const CITED: &str = "SELECT message_id FROM talk.messages
       AND CASE WHEN $2::bigint IS NULL THEN turn_id = $3
           ELSE message_id = $2 AND (conversation_id = $4 OR native #>> '{ref,id}' = $5 OR native -> 'opened' ? $5) END
     ORDER BY message_id DESC LIMIT 1";
+/// A task an earlier attempt at this turn's instruction saved under the same title, whatever became of it since: a
+/// retry keeps the one it has (lina#827). `$4` holds the numbers already matched in this call.
+const KEPT: &str = "SELECT n, title, state FROM goals.tasks
+    WHERE goal_id = $1 AND added_turn = ANY($2) AND lower(btrim(title)) = lower(btrim($3)) AND n <> ALL($4)
+    ORDER BY n LIMIT 1";
+const KEPT_DECISION: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1 AND turn_id = ANY($2) AND sentence = $3)";
 const UNCITED: &str = "a decided entry by the person needs the message they said it in: give its id from the digest, or leave message out when it is their message of this turn; a choice they did not say is yours";
 
 #[derive(Deserialize)]
@@ -129,7 +147,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "gpu_memory": {"type": "integer", "description": "The least memory of the one GPU the run holds, in MiB"},
                             "permissions": {"type": "array", "items": {"type": "string", "enum": ["screen_recording", "accessibility"]}},
                             "steady": {"type": "boolean", "description": "true for a run of hours: a machine that does not go away or restart without warning"},
-                            "fast_link": {"type": "boolean", "description": "true for work that moves large files"}
+                            "fast_link": {"type": "boolean", "description": "true for work that moves large files"},
+                            "preview": {"type": "boolean", "description": "Set to true only if the person asked to preview this task's web result during the run. Otherwise omit it."}
                         },
                         "additionalProperties": false
                     },
@@ -140,7 +159,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "item": {"type": "string", "description": "The item's title in the vault"},
                             "field": {"type": "string", "description": "The field's label in the item, e.g. 'password'"},
                             "env": {"type": "string", "description": "The variable the tool reads the value from, in capital letters, digits and _, e.g. 'SERVICE_TOKEN'"},
-                            "file": {"type": "boolean", "description": "true when the program wants a key file: the variable then holds the path of a file that holds the value"}
+                            "file": {"type": "boolean", "description": "Not supported: a run is given values only in variables, so a part that asks for a file does not start"}
                         }, "item", "field", "env")
                     }
                 }, "title", "purpose", "done_when", "kind", "brief")
@@ -233,7 +252,47 @@ async fn change(
             ));
         }
     }
+    // A turn that retries an instruction an earlier turn already read keeps what that turn saved (lina#827).
+    let tried = attempts::earlier(tx, &goal.agent, ctx.turn, ctx.conv).await?;
+    let mut kept = Vec::new();
+    let mut fresh = Vec::with_capacity(add.len());
+    for task in add {
+        let matched: Vec<i32> = kept
+            .iter()
+            .map(|k: &Value| k["n"].as_i64().unwrap_or_default() as i32)
+            .collect();
+        let row = if tried.is_empty() {
+            None
+        } else {
+            tx.query_opt(KEPT, &[&goal.id.0, &tried, &task.title, &matched])
+                .await?
+        };
+        match row {
+            Some(r) => kept.push(json!({"n": r.get::<_, i32>(0), "title": r.get::<_, &str>(1), "state": r.get::<_, &str>(2)})),
+            None => fresh.push(task.clone()),
+        }
+    }
+    let add = fresh.as_slice();
     let takers = takers(tx, &goal.agent, add).await?;
+    if !args.add.is_empty() {
+        tx.execute(events::LOCK, &[]).await?;
+        let requested: Vec<_> = args.add.iter().map(|t| t.title.as_str()).collect();
+        let removed: Vec<_> = dropped.iter().map(|(id, _)| id.0).collect();
+        let titles: Vec<_> = add.iter().map(|t| t.title.as_str()).collect();
+        let retry = !tried.is_empty();
+        if let Some(row) = tx
+            .query_opt(
+                DUPLICATE_TITLE,
+                &[&requested, &goal.id.0, &removed, &titles, &ctx.turn, &retry],
+            )
+            .await?
+        {
+            let title: &str = row.get(0);
+            return refuse(format!(
+                "duplicate open task title '{title}': keep only one task with this title in the goal"
+            ));
+        }
+    }
     let (conv_s, goal_s) = (ctx.conv.to_string(), goal.id.0.to_string());
     let mut cited = Vec::new();
     for d in &args.decided {
@@ -247,7 +306,7 @@ async fn change(
             .await?;
         cited.push(Some(row.ok_or_else(|| err(UNCITED))?.get::<_, i64>(0)));
     }
-    let added = goals::plan_change(tx, goal.id, add, &dropped).await?;
+    let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
         if let Some((agent, row, chat)) = taker {
             store::scope(tx, agent).await?;
@@ -265,7 +324,17 @@ async fn change(
             point::card(tx, *chat, linked.0).await?;
         }
     }
+    let mut kept_decided = Vec::new();
     for (d, msg) in args.decided.iter().zip(cited) {
+        let held = !tried.is_empty()
+            && tx
+                .query_one(KEPT_DECISION, &[&goal.id.0, &tried, &d.said])
+                .await?
+                .get::<_, bool>(0);
+        if held {
+            kept_decided.push(d.said.as_str());
+            continue;
+        }
         let origin = if msg.is_some() {
             Origin::Person
         } else {
@@ -278,7 +347,15 @@ async fn change(
             .then_some(d.why.as_deref())
             .flatten();
         let dec = decision(Content::Sentence(&d.said), origin, Some(d.tier), msg, why);
-        goals::decision_add(tx, goal.id, dec).await?;
+        goals::decision_add(
+            tx,
+            goal.id,
+            Decision {
+                turn: Some(ctx.turn),
+                ..dec
+            },
+        )
+        .await?;
     }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
@@ -293,7 +370,15 @@ async fn change(
         }
         tasks.push(t);
     }
-    Ok(json!({"tasks": tasks}))
+    let mut out = json!({"tasks": tasks});
+    if !kept.is_empty() || !kept_decided.is_empty() {
+        out["kept"] = json!({
+            "why": "an earlier attempt at this instruction saved these; they were not added again",
+            "tasks": kept,
+            "decided": kept_decided,
+        });
+    }
+    Ok(out)
 }
 
 async fn takers(
@@ -315,16 +400,7 @@ async fn takers(
         let row = talk::agent(tx, agent).await?;
         store::scope(tx, own).await?;
         let Some(row) = row else {
-            let all = goals::agents(tx).await?;
-            let list = all
-                .into_iter()
-                .filter_map(|a| a.model.map(|_| a.id))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return refuse(format!(
-                "the core serves no agent '{}'; it serves: {list}",
-                agent.as_str()
-            ));
+            return refuse_unserved(tx, agent).await;
         };
         takers.push(Some((agent.clone(), row, goal_chat(tx, own).await?)));
     }

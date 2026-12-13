@@ -1,5 +1,5 @@
-import { judgeQuestions } from "@oh-my-pi/pi-ai";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { judgeQuestions } from "@lina-engine/ai";
+import { isRecord } from "@lina-engine/utils";
 import { combine, register } from "../config/registry";
 import { cfgBashEnabled } from "../exec/settings";
 import { cfgEditMode } from "../edit/settings";
