@@ -539,10 +539,15 @@ function sentLines(turn: Sent): ThreadLine[] {
   return turn.state === "sending" ? [mine] : [mine, ...turn.bubbles.map((b, i) => bubbleLine(turn, b, i))];
 }
 
+// The person's message to a goal (lina#793) is stored by its time, so it can fall between a chat message and that
+// message's reply. It is no turn of the chat: it never ends a reply or stands for a chat message.
+const toGoal = (line: ThreadLine) => line.mine && line.ref?.kind === "item";
+
 function assistantRun(kept: readonly ThreadLine[], from: number, used: ReadonlySet<number>, opened: ReadonlySet<string>): number[] {
   const indexes: number[] = [];
   for (let i = from; i < kept.length; i += 1) {
     const line = kept[i];
+    if (toGoal(line)) continue;
     if (line.mine || used.has(i)) break;
     if (!line.ref || (line.id !== undefined && opened.has(line.id))) indexes.push(i);
   }
@@ -558,19 +563,19 @@ function holdOf(kept: readonly ThreadLine[], read: number, turn: Sent, used: Rea
   if (turn.from === null || read < turn.from) return null;
   for (let own = kept.length - 1; own >= (turn.base ?? 0); own -= 1) {
     const line = kept[own], answer = kept[own + 1];
-    if (!used.has(own) && line.mine && line.text === turn.message && !(answer && !answer.mine && used.has(own + 1))) return [own, ...assistantRun(kept, own + 1, used, openedIds(turn))];
+    if (!used.has(own) && line.mine && !toGoal(line) && line.text === turn.message && !(answer && !answer.mine && used.has(own + 1))) return [own, ...assistantRun(kept, own + 1, used, openedIds(turn))];
   }
   return null;
 }
 
-const unsure = (kept: readonly ThreadLine[], read: number, turn: Sent) => turn.base === null && turn.from !== null && read < turn.from && kept.some((l) => l.mine && l.text === turn.message);
+const unsure = (kept: readonly ThreadLine[], read: number, turn: Sent) => turn.base === null && turn.from !== null && read < turn.from && kept.some((l) => l.mine && !toGoal(l) && l.text === turn.message);
 function placeOf(kept: readonly ThreadLine[], turn: Sent, held: readonly number[] | undefined): number | null {
   if (held) return turn.id !== null ? held[0] : null;
   if ((turn.state !== "failed" && turn.state !== "unsent") || turn.base === null) return null;
   const anchor = turn.after === null ? (turn.base === 0 ? 0 : null) : kept.findIndex((l) => l.id === turn.after) + 1 || null, prior = turn.prior === null ? -1 : kept.findIndex((l) => l.id === turn.prior);
   if (prior < 0) return anchor;
   let end = prior + 1;
-  while (end < kept.length && !kept[end].mine) end += 1;
+  while (end < kept.length && (!kept[end].mine || toGoal(kept[end]))) end += 1;
   return Math.max(anchor ?? 0, end);
 }
 

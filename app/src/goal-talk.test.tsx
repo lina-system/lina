@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
+import { type Sent, type ThreadLine, withTurns } from "./screens/talk";
 import { navigate } from "./router";
 import type { AgentTalkResult } from "./data/source";
 import { openApp, openGate, typeText } from "./test/helpers";
@@ -270,5 +271,19 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     for (const each of quotes) expect(each.closest("[data-item]")?.getAttribute("data-item")).toMatch(/^G/);
     expect(talk.queryByRole("button", { name: quoteOf("온보딩 문서 갱신") })).toBeNull();
     expect(talk.queryByTestId("talk-dock")?.querySelector("[data-testid=goal-quote]") ?? null).toBeNull();
+  });
+});
+
+describe("an ordinary chat turn around a message to a goal", () => {
+  const line = (key: string, mine: boolean, text: string, id: string, goal?: string): ThreadLine => ({ key, mine, text, at: null, state: "kept", id, ...(goal ? { ref: { kind: "item" as const, id: goal } } : {}) });
+
+  test("a goal message stored between a chat message and its reply leaves that reply to the chat's turn, drawn once", () => {
+    const answer = "금요일 오후예요.";
+    const turn: Sent = { key: "t1", message: "배포는 언제예요?", bubbles: [{ id: null, text: answer, open: false }], state: "done", id: "m_u1", after: null, prior: null, base: 0, from: 0, at: 100, replyAt: 101, told: false };
+    const kept = [line("a", true, "배포는 언제예요?", "m_u1"), line("g", true, "깨지는 변경은 맨 위에 올려 주세요", "m_g1", "G1"), line("b", false, answer, "m_a1")];
+    const merged = withTurns(kept, 1, [turn]);
+    expect(merged.confirmed).toEqual([turn]);
+    expect(merged.lines.map((each: ThreadLine) => each.key)).toEqual(["a", "g", "b"]);
+    expect(merged.lines.filter((each: ThreadLine) => each.text === answer)).toHaveLength(1);
   });
 });
