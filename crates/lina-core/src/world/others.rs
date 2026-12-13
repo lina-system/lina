@@ -1,6 +1,5 @@
 //! The other agents the core serves, as a stored system prompt names them (docs/core/pages.md).
 
-use crate::goals::session::one_line;
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The view, not `world.agents`: that table's row-level security shows an agent-scoped read only its own row.
@@ -23,4 +22,8 @@ pub async fn others(tx: &Transaction<'_>, agent: &AgentId) -> Result<Vec<Other>,
             domain: one_line(r.get(2)),
         })
         .collect())
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
