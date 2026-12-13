@@ -72,6 +72,9 @@ const GOAL_WORK: &str = "This call did not run: a goal session never does the wo
 pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
 const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
+const REPEATED_READ: &str = "UPDATE talk.messages SET native = jsonb_set(coalesce(native, '{}'),
+    '{repeated_sources}', coalesce(native -> 'repeated_sources', '[]') || jsonb_build_array($2::bigint))
+    WHERE message_id = $1";
 const SAID: &str = "SELECT uid, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
@@ -1330,7 +1333,11 @@ impl<'a> Conversing<'a, '_> {
                             tx.execute(OUTSIDE, &[&turn.id, tool, &call_id]).await?;
                         }
                         let row = tx.query_one(READ_ROW, &[&turn.id, &call_id]).await?;
-                        sources::keep(tx, turn, row.get(0), &orig).await
+                        let message = row.get(0);
+                        if let Some(source) = sources::keep(tx, turn, message, &orig).await? {
+                            tx.execute(REPEATED_READ, &[&message, &source]).await?;
+                        }
+                        Ok(())
                     })
                     .await;
                 if let Err(error) = res {

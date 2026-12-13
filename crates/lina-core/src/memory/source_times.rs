@@ -14,7 +14,7 @@ pub struct Source {
 
 pub(crate) enum Origin {
     Span(i64),
-    Message(i64),
+    Message { id: i64, repeated: Vec<i64> },
 }
 
 pub(crate) async fn for_input(
@@ -22,9 +22,9 @@ pub(crate) async fn for_input(
     turn: Uuid,
     origin: Origin,
 ) -> Result<Vec<Source>, StoreError> {
-    let (message, span) = match origin {
-        Origin::Span(id) => (None, Some(id)),
-        Origin::Message(id) => (Some(id), None),
+    let (message, span, repeated) = match origin {
+        Origin::Span(id) => (None, Some(id), Vec::new()),
+        Origin::Message { id, repeated } => (Some(id), None, repeated),
     };
     let rows = tx.query(
         "SELECT s.source_id, p.span_id, to_char(s.published_on, 'YYYY-MM-DD'),
@@ -32,10 +32,10 @@ pub(crate) async fn for_input(
                 to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
          FROM memory.sources AS s LEFT JOIN memory.spans AS p ON p.source_id = s.source_id AND p.span_id = $3
          WHERE s.turn_id = $1 AND s.agent_id = public.lina_current_agent()
-           AND (s.message_id = $2 OR (p.span_id = $3 AND EXISTS
+           AND (s.message_id = $2 OR s.source_id = ANY($4::bigint[]) OR (p.span_id = $3 AND EXISTS
                 (SELECT FROM memory.read_span(p.span_id) WHERE state = 'ok')))
          ORDER BY s.source_id LIMIT 65",
-        &[&turn, &message, &span],
+        &[&turn, &message, &span, &repeated],
     ).await?;
     Ok(rows
         .into_iter()

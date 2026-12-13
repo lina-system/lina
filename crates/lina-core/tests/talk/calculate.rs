@@ -93,6 +93,61 @@ async fn refuses_missing_unknown_and_mismatched_links_without_a_row() {
 }
 
 #[tokio::test]
+async fn a_repeated_read_keeps_the_original_source_until_it_is_deleted() {
+    let text = "24 USD\nFiling date: 2024-02-29\nPeriod: 2021-01-01 to 2021-12-31\n";
+    let r = rs! {
+        rcall!("call_both", read {"path":"other.md;report.md"}),
+        rcall!("call_again", read {"path":"report.md"}),
+        rcall!("call_list", work_list {}),
+        rcall!("call_sum", calculate {"operation":"sum", "inputs":[
+            {"value":"24", "unit":"USD", "period":"2021", "link":"tool:call_again"},
+            {"value":"0", "unit":"USD", "period":"unknown", "link":"tool:call_list"}
+        ]}), says("24 USD [calc:1]")
+    };
+    let (db, _, _m, _core, frames) = ask_wd(
+        "calculate_repeat",
+        &[("other.md", text), ("report.md", text)],
+        r,
+        "Read both files, reread the report and add any outstanding work costs.",
+    )
+    .await;
+    done(&frames);
+    let row: Value = db_one(
+        &db,
+        "SELECT jsonb_build_array(s.source_id, to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'))
+         FROM memory.sources s JOIN talk.messages m USING (message_id)
+         WHERE s.origin LIKE '%report.md' AND m.tool_call_id = 'call_both'",
+    )
+    .await;
+    let store = store(&db).await;
+    let agent = AgentId::new("alpha");
+    let turn: Uuid = db_one(&db, "SELECT turn_id FROM talk.calculations").await;
+    let calc = rerun(&store, &agent, turn, "calc:1")
+        .await
+        .unwrap()
+        .unwrap();
+    let [source] = calc.inputs[0].sources.as_slice() else {
+        panic!("the second read must keep just the report")
+    };
+    assert_eq!(json!([source.source_id, source.read_at]), row);
+    assert_eq!(source.published_on.as_deref(), Some("2024-02-29"));
+    assert_eq!(source.period_start.as_deref(), Some("2021-01-01"));
+    assert_eq!(source.period_end.as_deref(), Some("2021-12-31"));
+    assert!(calc.inputs[1].sources.is_empty());
+    db_batch(
+        &db,
+        "DELETE FROM memory.sources WHERE origin LIKE '%report.md'",
+    )
+    .await;
+    assert!(
+        rerun(&store, &agent, turn, "calc:1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_chained_calculation_keeps_each_source_and_loses_an_invalid_span() {
     let db = alpha_db("calculate_span");
     let dir = workdir(&db, "calculate_span");

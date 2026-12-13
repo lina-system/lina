@@ -76,9 +76,9 @@ pub async fn keep(
     turn: &Turn,
     message_id: i64,
     original: &Original,
-) -> Result<(), StoreError> {
+) -> Result<Option<i64>, StoreError> {
     let (agent, kind) = (turn.agent.as_str(), original.kind.as_str());
-    match &original.held {
+    let inserted = match &original.held {
         Held::Whole(text) => {
             let dates = dates::extract(text);
             let (start, end) = dates.period.unzip();
@@ -97,7 +97,7 @@ pub async fn keep(
                         &end.map(|d| d.to_string()),
                     ],
                 )
-                .await?;
+                .await?
         }
         Held::Reference { sha256, bytes } => {
             let bytes = *bytes as i64;
@@ -114,10 +114,22 @@ pub async fn keep(
                         &bytes,
                     ],
                 )
-                .await?;
+                .await?
         }
+    };
+    if inserted != 0 {
+        return Ok(None);
     }
-    Ok(())
+    let digest = match &original.held {
+        Held::Whole(text) => format!("{:x}", Sha256::digest(text.as_bytes())),
+        Held::Reference { sha256, .. } => sha256.clone(),
+    };
+    let row = transaction.query_one(
+        "SELECT source_id FROM memory.sources
+         WHERE turn_id = $1 AND kind = $2 AND sha256 = $3 AND md5(origin) = md5($4) AND origin = $4",
+        &[&turn.id, &kind, &digest, &original.origin],
+    ).await?;
+    Ok(Some(row.get(0)))
 }
 
 #[cfg(test)]

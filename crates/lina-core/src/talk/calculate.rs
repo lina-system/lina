@@ -52,7 +52,9 @@ const MESSAGE: &str = "SELECT message_id FROM talk.messages
       AND agent_id = public.lina_current_agent() AND ($2::bigint IS NULL OR message_id = $2)
       AND (native -> 'input' IS NULL OR jsonb_path_exists(native, '$.input.parts[*] ? (@.type != \"forwarded\")'))
     ORDER BY message_id DESC LIMIT 1";
-const TOOL: &str = "SELECT message_id FROM talk.messages
+const TOOL: &str = "SELECT message_id,
+        ARRAY(SELECT jsonb_array_elements_text(native -> 'repeated_sources')::bigint)
+    FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 AND forgotten_at IS NULL
       AND agent_id = public.lina_current_agent() LIMIT 2";
 
@@ -212,7 +214,11 @@ impl Run<'_, '_> {
                     let [row] = rows.as_slice() else {
                         return Ok(false);
                     };
-                    source_times::for_input(self.tx, self.turn, Origin::Message(row.get(0))).await?
+                    let origin = Origin::Message {
+                        id: row.get(0),
+                        repeated: row.get(1),
+                    };
+                    source_times::for_input(self.tx, self.turn, origin).await?
                 }
                 "span" => {
                     let Some(span) = positive(id) else {
