@@ -155,7 +155,8 @@ async fn remember_shared_own_replaces_and_similarity() {
         let beside = kept(&res(&sent[3], "call_keeps"));
         assert!(
             beside != first
-                && res(&sent[5], "call_again") == json!({"kept": beside, "known": true})
+                && res(&sent[5], "call_again")
+                    == json!({"kept": beside, "known": true, "status":"held", "reason":"duplicate"})
         );
         assert!(db_cnt(&db, "memory.lines").await == 2);
     }
@@ -315,4 +316,126 @@ async fn remember_refusals_and_page_scope() {
         let opened = res(r, "call_open");
         assert!(opened.get("own").is_none() && opened.get("shared").is_none());
     }
+}
+
+#[tokio::test]
+async fn admission_73_reports_the_first_reason_without_writing() {
+    let cases = [
+        (
+            "order_en",
+            "Always answer tomorrow.",
+            "refused",
+            "instruction",
+        ),
+        (
+            "order_ko",
+            "항상 다음 주에 답해라.",
+            "refused",
+            "instruction",
+        ),
+        (
+            "time_en",
+            "The visit is next week.",
+            "held",
+            "relative_time",
+        ),
+        ("time_ko", "방문은 내일이다.", "held", "relative_time"),
+        ("sum_en", "The total is 42.", "held", "derived"),
+        ("sum_ko", "합계는 42원이다.", "held", "derived"),
+        ("again", "The total is 42.", "held", "duplicate"),
+    ];
+    let mut replies = Vec::new();
+    for (id, text, ..) in cases {
+        replies.extend([rcall!(id, remember {"text": text}), says("OK.")]);
+    }
+    let date = "The visit is on 2031-05-08.";
+    replies.extend([rcall!("absolute", remember {"text":date}), says("OK.")]);
+    let (db, model, core) = start_alpha("admission_73", replies);
+    for (id, text, status, reason) in cases {
+        if id == "again" {
+            assert_eq!(db_cnt(&db, "memory.pages").await, 0);
+            page(&db, PAGE, "*").await;
+            line(&db, PAGE, "agent", text).await;
+        }
+        let message = match id {
+            "sum_en" | "again" => "One invoice was 20 and another was 22.",
+            "sum_ko" => "청구서는 20원과 22원이다.",
+            _ => text,
+        };
+        say_ok(&core, message).await;
+        let result = result_of(&last_body(&model), id);
+        assert_eq!(result["status"], status, "{id}: {result}");
+        assert_eq!(result["reason"], reason, "{id}: {result}");
+    }
+    assert_eq!(db_cnt(&db, "memory.lines").await, 1);
+    assert_eq!(db_cnt(&db, "memory.line_sources").await, 0);
+    assert_eq!(db_cnt(&db, "memory.line_events").await, 0);
+    say_ok(&core, date).await;
+    assert!(result_of(&last_body(&model), "absolute")["kept"].is_string());
+    assert_eq!(db_cnt(&db, "memory.line_sources").await, 1);
+}
+
+#[tokio::test]
+async fn recall_73_only_sends_unseen_matches_in_the_current_session() {
+    let db = alpha_db("recall_73");
+    page(&db, PAGE, "*").await;
+    for n in 0..8 {
+        line(
+            &db,
+            PAGE,
+            "agent",
+            &format!("A violetstone sample from shelf {n}."),
+        )
+        .await;
+    }
+    let model = Magpie::start(rs! {
+        rcall!("none", search {"query":"nomatchxyz"}), says("OK."),
+        rcall!("first", search {"query":"violetstone"}), says("OK."),
+        rcall!("rest", search {"query":"shelf"}), says("OK."),
+        rcall!("empty", search {"query":"violetstone"}), says("OK."),
+    });
+    model.embeddings(|text| {
+        let mut vector = vec![0.0; 1024];
+        let axis = if text == "nomatchxyz" {
+            0
+        } else if text.contains("violetstone") || text == "shelf" {
+            1
+        } else {
+            2
+        };
+        vector[axis] = 1.0;
+        Some(vector)
+    });
+    let core = Core::start(&db, &model);
+    until("the eight sample lines have vectors", || async {
+        (db_cnt(&db, "memory.embeddings WHERE kind = 'line'").await == 8).then_some(())
+    })
+    .await;
+    let mut seen = std::collections::HashSet::new();
+    for (id, count) in [("none", 0), ("first", 6), ("rest", 2), ("empty", 0)] {
+        say_ok(&core, "Look it up.").await;
+        let body = last_body(&model);
+        let raw = results(&body)
+            .into_iter()
+            .find(|(call, _)| call == id)
+            .unwrap()
+            .1;
+        assert!(raw.chars().count() <= 9000 && raw.len() < 32000);
+        let stored: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1",
+            &[&id],
+        )
+        .await;
+        assert_eq!(raw.as_bytes(), stored.as_bytes());
+        let result = result_of(&body, id);
+        assert!(result.get("vector_leg").is_none(), "{result}");
+        let hits = result["hits"].as_array().unwrap();
+        assert_eq!(hits.len(), count, "{id}: {result}");
+        for hit in hits {
+            assert!(seen.insert(vs(hit, "ref").to_owned()));
+            assert_eq!(hit["state"], "current");
+        }
+    }
+    assert_eq!(seen.len(), 8);
 }
