@@ -3,7 +3,10 @@
 
 use std::time::Duration;
 
-use lina_core::goals::{self, Check, Claimed, End, GoalId, OpenedBy, RunId, TaskId, Verdict};
+use chrono::NaiveDate;
+use lina_core::goals::{
+    self, Check, Claimed, End, GoalId, NewTodo, OpenedBy, RunId, TaskId, Verdict,
+};
 use lina_core::nodes::{self, MachineId, Os};
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
@@ -128,7 +131,7 @@ async fn a_goal_is_marked_only_while_something_is_wrong_and_never_for_time_witho
 
     // A limit outranks the rest, and a done goal carries no mark and no line.
     let key = format!("limit:{}", goal.0);
-    let limit = goals::NewTodo {
+    let limit = NewTodo {
         once_key: Some(&key),
         opened_by: OpenedBy::Agent,
         ..new_todo(Some(goal), None, "stopped")
@@ -150,7 +153,8 @@ async fn call(o: &Client, agent: Option<&str>, run: RunId, purpose: &str, model:
     .unwrap();
 }
 
-async fn workers(core: &Core, goal: GoalId) -> Value {
+/// The goal object as the owner's routes give it, the same in the list and in the item.
+async fn served(core: &Core, goal: GoalId) -> Value {
     let one = api_req(
         Method::GET,
         core,
@@ -177,7 +181,11 @@ async fn workers(core: &Core, goal: GoalId) -> Value {
         .find(|i| i["id"] == one["id"])
         .cloned();
     eq! { listed.as_ref(), Some(&one), "the list and the item read alike" };
-    one["goal"]["workers"].clone()
+    one["goal"].clone()
+}
+
+async fn workers(core: &Core, goal: GoalId) -> Value {
+    served(core, goal).await["workers"].clone()
 }
 
 #[tokio::test]
@@ -229,4 +237,59 @@ async fn a_worker_s_model_is_the_one_model_its_goal_s_agent_s_calls_name() {
         Ok(tx.query_one("SELECT public.lina_current_agent()", &[]).await?.get(0))
     } };
     eq! { scope.as_deref(), Some("beta") };
+}
+
+#[tokio::test]
+async fn a_due_day_passes_on_the_person_s_own_calendar_not_the_store_s() {
+    let db = db_init("goal_progress_due", &["alpha"]);
+    let s = store(&db, 2).await;
+    let o = owner(&db).await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+    let day_in = async |zone: &str| -> NaiveDate {
+        let sql = "SELECT to_char(now() AT TIME ZONE $1::text, 'YYYY-MM-DD')";
+        let day: String = o.query_one(sql, &[&zone]).await.unwrap().get(0);
+        day.parse().unwrap()
+    };
+    let set_due = async |goal: GoalId, due: NaiveDate| {
+        let sql = "UPDATE goals.goals SET due = $2::text::date WHERE goal_id = $1";
+        o.execute(sql, &[&goal.0, &due.to_string()]).await.unwrap();
+    };
+    // Each case is a goal due the day before the person's date, one due on it, and one whose open to-do was due the
+    // day before; only the first and the last are overdue.
+    let case = async |name: &str, today: NaiveDate| -> Vec<Value> {
+        let yesterday = today.pred_opt().unwrap();
+        let (late, due_today, todo_late) = (
+            open_goal(&s, "alpha", &format!("{name} late"), None).await,
+            open_goal(&s, "alpha", &format!("{name} today"), None).await,
+            open_goal(&s, "alpha", &format!("{name} to-do"), None).await,
+        );
+        set_due(late, yesterday).await;
+        set_due(due_today, today).await;
+        let form = NewTodo {
+            due: Some(yesterday),
+            ..new_todo(Some(todo_late), None, "Sign the form")
+        };
+        open_todo(&s, "alpha", form).await.unwrap();
+        let mut flags = Vec::new();
+        for goal in [late, due_today, todo_late] {
+            flags.push(served(&core, goal).await["flag"].clone());
+        }
+        flags
+    };
+    let expected = vec![json!("overdue"), Value::Null, json!("overdue")];
+
+    // No LINA agent is set: the person's date is the UTC date.
+    let utc = day_in("UTC").await;
+    eq! { case("utc", utc).await, expected };
+
+    // A zone whose date is not the UTC date now: a day ahead from 10:00 UTC, a day behind before 12:00 UTC, so one of
+    // the two holds at any hour. Its date is the one a due day is read against, whatever date the store's session has.
+    let ahead = ("Pacific/Kiritimati", day_in("Pacific/Kiritimati").await);
+    let behind = ("Etc/GMT+12", day_in("Etc/GMT+12").await);
+    let (zone, local) = if ahead.1 != utc { ahead } else { behind };
+    ne! { local, utc, "{zone} has the UTC date" };
+    db.lina_core(&["agent", "set", "alpha", "--timezone", zone]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    eq! { case(zone, local).await, expected, "{zone}: {local}, UTC: {utc}" };
 }

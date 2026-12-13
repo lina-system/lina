@@ -27,7 +27,7 @@ use super::{
 use crate::{
     goals::{
         self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
-        Reopened, RunId, TodoId,
+        Reopened, RunId, TodoId, drive,
     },
     permissions::ask::{
         grant,
@@ -42,6 +42,8 @@ use crate::{
 
 const FINISHED: i64 = 50;
 const NEWEST_NOTICES: i64 = 100;
+/// The person's date now, in their time zone.
+const LOCAL_DAY: &str = "SELECT to_char(now() AT TIME ZONE $1::text, 'YYYY-MM-DD')";
 
 macro_rules! report_summary {
     () => {
@@ -158,10 +160,14 @@ async fn load_items(
     Ok(items)
 }
 
-/// Gives each goal's workers their models from the usage ledger (lina#59). A run's calls are rows of its goal's agent,
-/// so each agent's runs are read in that agent's own scope, as the usage read does (`/usage/agents`): no transaction
-/// reads one agent's rows in another's scope, and a goal item's model never comes from another agent's calls.
-async fn with_models(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
+/// Completes goal items with what only the person's side knows (lina#59): each worker's model from the usage ledger,
+/// and whether a due day passed on the person's calendar.
+///
+/// A run's calls are rows of its goal's agent, so each agent's runs are read in that agent's own scope, as the usage
+/// read does (`/usage/agents`): no transaction reads one agent's rows in another's scope, and a goal item's model never
+/// comes from another agent's calls. The person's date is read in their time zone ([`drive::person_zone`], UTC when
+/// none is set), as the to-do hold rule and the usage read do, never as the database session's date.
+async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
     let mut by_agent: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
     for item in items.iter() {
         if let Some(agent) = item.agent().filter(|_| !item.worker_runs().is_empty()) {
@@ -179,8 +185,25 @@ async fn with_models(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
                 .await?,
         );
     }
+    let today = if items.iter().any(Item::has_due) {
+        let zone = drive::person_zone(&app.services.store)
+            .await
+            .map_err(Refusal::store)?;
+        let day: String = app
+            .shared(async |tx| Ok(tx.query_one(LOCAL_DAY, &[&zone]).await?.get(0)))
+            .await?;
+        Some(
+            day.parse::<NaiveDate>()
+                .expect("to_char gives the date as YYYY-MM-DD"),
+        )
+    } else {
+        None
+    };
     for item in items {
         item.set_models(&models);
+        if let Some(today) = today {
+            item.set_today(today);
+        }
     }
     Ok(())
 }
@@ -216,7 +239,7 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
     let mut items = app
         .shared(async |tx| goals::items(tx, &filter).await)
         .await?;
-    with_models(&app, &mut items).await?;
+    for_the_person(&app, &mut items).await?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
@@ -226,7 +249,7 @@ async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -
         .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?
         .ok_or_else(unknown_item)?;
-    with_models(&app, std::slice::from_mut(&mut item)).await?;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(tagged(&headers, &json!(item)))
 }
 
@@ -401,7 +424,7 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
             })
         })
         .await??;
-    with_models(&app, std::slice::from_mut(&mut item)).await?;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -419,7 +442,7 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
             })
         })
         .await??;
-    with_models(&app, std::slice::from_mut(&mut item)).await?;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -444,7 +467,7 @@ async fn title(
             )
         })
         .await??;
-    with_models(&app, std::slice::from_mut(&mut item)).await?;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -482,7 +505,7 @@ async fn area(
             )
         })
         .await??;
-    with_models(&app, std::slice::from_mut(&mut item)).await?;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 

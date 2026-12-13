@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
+use chrono::NaiveDate;
+
 use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
@@ -123,8 +125,10 @@ macro_rules! item_filter {
 
 /// What the history behind a goal's card reads (lina#59): when the goal was made, the workers of its runs, the line
 /// its agent wrote while the goal is under way, and a mark only when something is wrong. Time without news never
-/// sets the mark. A worker's `run` and `node_id` are read here only to name it ([`Item::read`]); the kit is not in the
-/// record yet, so it reads null, and the model is the caller's to fill ([`Item::set_models`]).
+/// sets the mark. Whether a due day passed is for the person's own calendar to say, which the transaction does not
+/// know: the read keeps the earliest due day of the goal and its open to-dos for [`Item::set_today`]. A worker's
+/// `run` and `node_id` are read here only to name it ([`Item::read`]); the kit is not in the record yet, so it reads
+/// null, and the model is the caller's to fill ([`Item::set_models`]).
 fn goal_progress() -> String {
     // A task's latest run that the drive takes up again by itself is not stopped: the drive's own query says which.
     let retried = super::drive::FOLLOW_UPS
@@ -160,15 +164,15 @@ fn goal_progress() -> String {
                                   AND NOT goals.went_ahead(w.todo_id))
                   AND t.task_id NOT IN (SELECT f.task_id FROM ({retried}) f)) THEN 'stopped'
             WHEN i.state = 'stuck' THEN 'stuck'
-            WHEN g.due < current_date OR EXISTS (
-                SELECT FROM goals.todos w WHERE w.goal_id = g.goal_id AND w.state = 'open' AND w.due < current_date
-                                                AND NOT goals.went_ahead(w.todo_id)) THEN 'overdue'
             WHEN EXISTS (
                 SELECT FROM goals.tasks t
                 JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id
                               ORDER BY r.attempt DESC LIMIT 1) last ON true
                 WHERE t.goal_id = g.goal_id AND t.state = 'planned' AND last.state = 'unverified') THEN 'check_left'
-        END"
+        END,
+        'due_by', CASE WHEN g.state <> 'done' THEN least(g.due, (
+            SELECT min(w.due) FROM goals.todos w WHERE w.goal_id = g.goal_id AND w.state = 'open'
+                                                 AND NOT goals.went_ahead(w.todo_id))) END"
     )
 }
 
@@ -211,6 +215,9 @@ pub struct Item {
     /// The run of each of `goal.workers`, in its order; the run id is not shown.
     #[serde(skip)]
     worker_runs: Vec<Uuid>,
+    /// The earliest due day of an open goal and of its open to-dos; it is not shown.
+    #[serde(skip)]
+    due_by: Option<NaiveDate>,
 }
 
 impl Item {
@@ -250,7 +257,28 @@ impl Item {
         }
     }
 
+    /// Marks the goal `overdue` when its earliest due day is before `today`, the person's local date. A mark that
+    /// outranks it (a limit, a stop, no change after wakes) stays; one it outranks (a check left) gives way.
+    pub fn set_today(&mut self, today: NaiveDate) {
+        if self.due_by.is_some_and(|due| due < today)
+            && let Some(flag) = self.row.pointer_mut("/goal/flag")
+            && (flag.is_null() || *flag == "check_left")
+        {
+            *flag = "overdue".into();
+        }
+    }
+
+    /// Whether [`Item::set_today`] needs the person's date for this item.
+    pub fn has_due(&self) -> bool {
+        self.due_by.is_some()
+    }
+
     fn read(mut row: Value, names: &HashMap<Uuid, String>) -> Self {
+        let due_by = row
+            .get_mut("goal")
+            .and_then(Value::as_object_mut)
+            .and_then(|goal| goal.remove("due_by"))
+            .and_then(|d| d.as_str().and_then(|d| d.parse().ok()));
         let mut worker_runs = Vec::new();
         for worker in row
             .pointer_mut("/goal/workers")
@@ -293,7 +321,11 @@ impl Item {
         {
             approval["words"] = serde_json::json!(words);
         }
-        Self { row, worker_runs }
+        Self {
+            row,
+            worker_runs,
+            due_by,
+        }
     }
 
     fn node_ids(row: &Value) -> impl Iterator<Item = Uuid> + '_ {
