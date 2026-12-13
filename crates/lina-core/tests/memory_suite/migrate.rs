@@ -119,6 +119,17 @@ fn migrations() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The number of the one migration whose name ends with `suffix`, so that a test names a migration by what it does.
+fn number_of(suffix: &str) -> String {
+    let named: Vec<String> = migrations()
+        .into_iter()
+        .filter(|(name, _)| name.ends_with(suffix))
+        .map(|(name, _)| name[..4].to_owned())
+        .collect();
+    assert_eq!(named.len(), 1, "one migration ends with {suffix}");
+    named[0].clone()
+}
+
 pub(crate) fn after_alpha_1() -> usize {
     migrations()
         .iter()
@@ -277,8 +288,8 @@ async fn item_read(s: &Store, todo: Uuid) -> Value {
 }
 
 #[tokio::test]
-async fn migration_0255_keeps_an_open_to_do_and_reads_it_as_a_new_one_does() {
-    let (old, c) = store_below("0255").await;
+async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as_a_new_one_does() {
+    let (old, c) = store_below(&number_of("_todo_assigned_prepared.sql")).await;
     batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
         INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
         VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'It waits on it.', 'agent', now())") };
@@ -292,7 +303,7 @@ async fn migration_0255_keeps_an_open_to_do_and_reads_it_as_a_new_one_does() {
     ok! { bare };
     let migrated = Store::connect(&old.app_dsn("lina"), 1).await.unwrap();
 
-    let db = db_init("migrate_0255_fresh", &["alpha"]);
+    let db = db_init("migrate_assigned_prepared_fresh", &["alpha"]);
     let fresh = store(&db, 1).await;
     let opened = NewTodo {
         goal: None,

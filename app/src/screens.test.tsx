@@ -46,7 +46,7 @@ function screenText(root: Element): string {
   return [...texts, ...labels].join("\n");
 }
 
-const STATE_LINE = new RegExp(`^(?:(?:${["결정 필요", "승인 필요", "다른 일 대기", "대기열", "머신 없음", "검증 중"].join("|")}|(?:${["예정", "진행 중", "대기", "중단됨", "완료"].join("|")})(?: · (?:${["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락", "결정 필요", "승인 필요", "다른 일 대기"].join("|")}))?)(?: · [가-힣 ]+)*(?: · 지남)?|지남)$`);
+const STATE_LINE = new RegExp(`^(?:(?:${["결정 필요", "승인 필요", "다른 일 대기", "대기열", "머신 없음", "검증 중", "검증 안 됨"].join("|")}|(?:${["예정", "진행 중", "대기", "중단됨", "완료"].join("|")})(?: · (?:${["결정 필요", "피드백", "검증 중", "보류", "진행 대기", "응답 없음", "실패", "결과 누락", "결정 필요", "승인 필요", "다른 일 대기"].join("|")}))?)(?: · [가-힣 ]+)*(?: · 지남)?|지남)$`);
 const LATIN_WORDS = ["LINA", "CPU", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
 const ALLOWED_LATIN = ["LINA", "CPU", "CLI", "Claude", "ChatGPT", "Gemini", "Grok", "Cursor"];
 const DENIED = [/\d+\s*(?:분|시간|일)째/, /끝남|끝난 것|작업 마침|소식이 끊김|오래됨|검토 반려/, /설정 r\d+/, /\bOCX\b/, /\b(?:omo|claude|codex|dsh|quick|docs)\b/, /\b(?:machine|files|laptop|phone)-[a-z]\b/, /\b(?:owner|local)\b/, /(?:^|\n)카드(?: · |\n|$)/, /(?:^|\n| )나 확인 필요/];

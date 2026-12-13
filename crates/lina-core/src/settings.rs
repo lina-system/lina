@@ -5,6 +5,7 @@ mod check;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -78,9 +79,17 @@ impl SettingsRevision {
     }
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelChoice {
+    pub(crate) model: String,
+    pub(crate) reasoning_effort: String,
+}
+
 #[derive(Clone, Copy)]
 pub enum SettingsEdit<'a> {
     Patch(&'a Value),
+    GoalModel(Option<&'a ModelChoice>),
     Rollback,
 }
 
@@ -120,6 +129,12 @@ async fn newest(tx: &Transaction<'_>) -> Result<SettingsRevision, StoreError> {
         .map_or_else(SettingsRevision::start, SettingsRevision::from_row))
 }
 
+pub(crate) async fn goal_model(tx: &Transaction<'_>) -> Result<Option<ModelChoice>, StoreError> {
+    let current = newest(tx).await?;
+    let goal = &current.settings["model_uses"]["goal"];
+    Ok(serde_json::from_value(goal.clone()).ok())
+}
+
 pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Value>, StoreError> {
     Ok(tx
         .query(HISTORY, &[&limit])
@@ -149,8 +164,29 @@ pub async fn settings_write(
     let mut by = by.clone();
     let (settings, rollback_of, kind) = match edit {
         SettingsEdit::Patch(patch) => {
+            if patch.get("model_uses").is_some() {
+                return Ok(SettingsWrite::Invalid(vec![(
+                    "model_uses".into(),
+                    "use PATCH /settings/models/uses to change model choices".into(),
+                )]));
+            }
             let mut settings = newest.settings.clone();
             merge(&mut settings, patch);
+            (settings, None, "revised")
+        }
+        SettingsEdit::GoalModel(choice) => {
+            let mut settings = newest.settings.clone();
+            if let Some(choice) = choice {
+                settings["model_uses"]["goal"] = json!(choice);
+            } else if let Some(uses) = settings
+                .get_mut("model_uses")
+                .and_then(Value::as_object_mut)
+            {
+                uses.shift_remove("goal");
+                if uses.is_empty() {
+                    settings.as_object_mut().unwrap().shift_remove("model_uses");
+                }
+            }
             (settings, None, "revised")
         }
         SettingsEdit::Rollback if newest.rev == 0 => {

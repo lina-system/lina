@@ -7,10 +7,10 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,11 +18,12 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::large_files::{
-    Ask, FileBody, check_or_upload, large_answer, large_artifact, pointer_as_file, store, store_for,
+    Ask, FileBody, check_or_upload, large_answer, large_artifact, pointer_as_file, store_for,
 };
 use super::node::TICK;
 use super::{App, AppState, JsonRes, Refusal, Res, query};
 use crate::artifacts::{self, Unread};
+use crate::forge::sync::OutsideSync;
 use crate::forge::{self, Author, Forge as _, ForgeError, Git, Listed, ListedKind};
 use crate::goals::{self, GoalFolder, RunId};
 use crate::large_files::{Bucket, For, Pointer};
@@ -65,14 +66,11 @@ const MEDIA_TYPES: &[(&str, &str)] = &[
     ),
 ];
 
-pub(super) fn routes(file_limit: usize) -> Router<Arc<App>> {
+pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/desk/accept", post(accept))
         .route("/desk/diff", get(diff))
-        .route(
-            "/desk/file",
-            get(file).merge(put(save).layer(DefaultBodyLimit::max(file_limit))),
-        )
+        .route("/desk/file", get(file).put(save))
         .route("/desk/history", get(history))
         .route("/desk/large-file", post(save_large))
         .route("/desk/lookup", get(lookup))
@@ -146,7 +144,7 @@ pub(super) async fn areas(app: &App) -> Result<Vec<String>, Refusal> {
     app.shared(async |tx| goals::area_repos(tx).await).await
 }
 
-async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
+pub(super) async fn desk_repo(app: &App, repo: Option<String>) -> Result<String, Refusal> {
     let repo = repo.ok_or_else(unknown_repo)?;
     if repo == forge::INBOX || (goals::valid_area(&repo) && areas(app).await?.contains(&repo)) {
         return Ok(repo);
@@ -375,7 +373,7 @@ async fn file(State(app): AppState, uri: Uri) -> Res {
         .await
         .map_err(refused)?;
     let mut answer: Response = match Pointer::parse(&bytes) {
-        Some(pointer) => large_answer(&app, bucket(&repo), &pointer.sha256, pointer.size)?,
+        Some(pointer) => large_answer(&app, bucket(&repo), &path, &pointer.sha256, pointer.size)?,
         None => ([(header::CONTENT_TYPE, media_type(&path))], bytes).into_response(),
     };
     answer.headers_mut().insert(header::ETAG, etag(&version));
@@ -407,7 +405,6 @@ async fn save_large(
     headers: HeaderMap,
     Json(ask): Json<Ask>,
 ) -> Res {
-    store(&app)?;
     let path = file_path(query(&uri, "path"))?;
     let was = precondition(&headers)?;
     let large_files = store_for(&app, ask.size)?;
@@ -590,7 +587,7 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
         .await?
         .ok_or_else(unknown_artifact)?;
     if artifact.large {
-        return large_artifact(&app, &artifact.sha256, artifact.bytes);
+        return large_artifact(&app, &name, &artifact.sha256, artifact.bytes);
     }
     let bytes = artifacts::read_settled(
         &app.services.store,
@@ -613,7 +610,7 @@ async fn artifact(State(app): AppState, Path((run, name)): Path<(Uuid, String)>)
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
-pub(super) async fn committing(app: Arc<App>) {
+pub(super) async fn committing(app: Arc<App>, mut sync: Option<OutsideSync>) {
     let forge = app
         .services
         .forge
@@ -623,9 +620,14 @@ pub(super) async fn committing(app: Arc<App>) {
         eprintln!("lina-core: checking out the inbox: {error}");
     }
     let mut interval = tokio::time::interval(TICK);
+    let mut pulls_failed = HashMap::new();
     loop {
         interval.tick().await;
         forge::drive(&app.services.store, &app.services.home, forge).await;
+        forge::pulls::drive(&app.services.store, forge, &mut pulls_failed).await;
+        if let Some(sync) = &mut sync {
+            sync.drive(forge).await;
+        }
     }
 }
 

@@ -1,9 +1,9 @@
 import {
   agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
-  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, reopenPath, reportImagePath,
+  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
   type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
-  type Items, type NewItem, type NewTitle, type NodeInvite, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest,
+  type Items, type NewItem, type NewTitle, type NodeInvite, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
@@ -11,7 +11,8 @@ import { pointerSize } from "../model/desk";
 import type { DeskViewConflictBody, DeskViewSavedBody } from "../api/client";
 import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen, ViewRead, ViewRecord, ViewSummary } from "../views/view-model";
-import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
+import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
+import { versionSource, type Lookup } from "./desk-versions";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
 
@@ -40,6 +41,7 @@ export function eventsUrl(href: string, ticket: string, since: string | null): s
 const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
 
 export class HttpSource implements Source {
+  readonly deskVersions;
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;
   private readonly token: () => string | null;
@@ -50,6 +52,7 @@ export class HttpSource implements Source {
   constructor(private readonly client: ClientName, options: HttpOptions = {}) {
     this.fetchImpl = options.fetch ?? ((input, init) => fetch(input, init));
     this.token = options.token ?? (() => readToken());
+    this.deskVersions = versionSource((url) => this.get(url, undefined, false), (url, body, opt) => this.post(url, body, opt), this.fetchImpl, (headers) => this.withToken(headers));
     const Socket = options.webSocket;
     this.webSocket = Socket ? (url) => new Socket(url) : (url) => new WebSocket(url);
     this.href = () => (options.location ?? window.location).href;
@@ -94,6 +97,8 @@ export class HttpSource implements Source {
   reportImage = (id: string, position: number, signal?: AbortSignal) => this.loadImage(reportImagePath(id, position), signal);
   talkImage = (agent: string, message: string, position: number, signal?: AbortSignal) => this.loadImage(talkImagePath(agent, message, position), signal);
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
+  deskLookup = (repo: string, path: string, signal?: AbortSignal) => this.get<Lookup>(`${BOARD_BASE}/desk/lookup?${new URLSearchParams({ repo, path })}`, signal, false);
+  deskSearch = (q: string, signal?: AbortSignal) => this.get<DeskSearch>(`${BOARD_BASE}/desk/search?${new URLSearchParams({ q })}`, signal, false);
   deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
 
@@ -139,12 +144,16 @@ export class HttpSource implements Source {
     try {
       const response = await this.fetchImpl(address, { headers, credentials: "same-origin" });
       if (!response.ok) return { ok: false, status: response.status };
+      const etag = response.headers.get("ETag") ?? undefined;
       if ((response.headers.get("Content-Type") ?? "").startsWith("application/vnd.lina.large-file+json")) {
-        const { size, url } = (await response.json()) as { size: number; url: string };
-        return { ok: true, kind: "large", size, url };
+        const { size, url, expires_at } = await response.json();
+        const served = Date.parse(response.headers.get("Date") ?? "");
+        if (typeof expires_at === "number" && expires_at * 1000 <= served) return { ok: false, status: 410 };
+        if (typeof size !== "number") return { ok: false, status: 0 };
+        return { ok: true, kind: "large", size, etag, url: typeof url === "string" && url.trim() ? url : null };
       }
       const blob = await response.blob(), size = pointerSize(new Uint8Array(await blob.slice(0, 129).arrayBuffer()));
-      return size === null ? { ok: true, kind: "bytes", size: blob.size, blob } : { ok: true, kind: "large", size, url: null };
+      return size === null ? { ok: true, kind: "bytes", size: blob.size, blob, etag } : { ok: true, kind: "large", size, url: null, etag };
     } catch { return { ok: false, status: 0 }; }
   }
 
@@ -174,6 +183,7 @@ export class HttpSource implements Source {
   rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body, { client: true });
   markNoticeRead = (id: string) => this.post<Notice>(noticeReadPath(id), undefined);
   markNoticesRead = (through: string) => this.post<NoticeUnread>(NOTICES_READ_PATH, { through });
+  openPreview = (run: string) => this.post<PreviewAddress>(previewPath(run), {});
   talk = (id: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(talkPath(id), body, signal);
   agentTalk = (agent: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
   itemTalkHistory = (id: string) => this.freshGet<AgentTalkHistory>(talkPath(id));
@@ -225,7 +235,7 @@ export class HttpSource implements Source {
   }
 }
 
-async function readJsonError(response: Response): Promise<{ json: unknown; code: string | null; detail: string | null }> {
+export async function readJsonError(response: Response): Promise<{ json: unknown; code: string | null; detail: string | null }> {
   let json: unknown = null;
   try { json = await response.json(); } catch { json = null; }
   const error = typeof json === "object" && json !== null ? (json as { error?: { message?: unknown; code?: unknown } }).error : undefined;

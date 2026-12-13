@@ -202,6 +202,7 @@ pub(super) fn decision<'a>(
         todo: None,
         message,
         why,
+        turn: None,
     }
 }
 

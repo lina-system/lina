@@ -1,0 +1,6 @@
+.file-context:not(:empty) { margin-bottom: 18px; padding-block: 4px; border-block: var(--line) solid var(--separator); }
+.file-link { display: grid; grid-template-columns: 5em minmax(0, 1fr); gap: 8px; align-items: baseline; }
+.file-link > span { color: var(--label-2); font-size: var(--text-small); }
+.file-link > a { padding-block: 8px; overflow-wrap: anywhere; color: var(--accent); }
+.file-link > a:hover { text-decoration: underline; }
+.stack .file-link > a { min-height: var(--hit); }

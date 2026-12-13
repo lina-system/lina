@@ -73,7 +73,7 @@ export function makeGoal(fields: Partial<Omit<GoalItem, "goal">> & { goal?: Part
     id, kind: "goal", title: "목표", state: "running", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
     goal_id: null, task_id: null, conversation_id: `conv-${id}`, due: null,
     ...rest,
-    goal: { area: null, purpose: null, direction: "", decided: [], decisions: [], tasks_verified: null, tasks_planned: null, waits: [], ...goal },
+    goal: { area: null, purpose: null, direction: "", decided: [], decisions: [], tasks_verified: null, tasks_planned: null, waits: [], since: 0, nowLine: null, workers: [], flag: null, ...goal },
   };
 }
 
@@ -97,6 +97,6 @@ export function makeTodo(fields: Partial<Omit<TodoItem, "todo">> & { todo?: Part
     id: "t1", kind: "todo", title: "확인 필요", state: "waiting", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: true,
     goal_id: null, task_id: null, conversation_id: null, due: null,
     ...rest,
-    todo: { answer: null, answered_by: null, answer_source: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", went_ahead: false, endable: false, assignedAgent: null, prepared: null, ...todo },
+    todo: { answer: null, answered_by: null, answer_source: null, judgement: false, material: "", note: null, opened_by: "agent", options: [], reason: "", shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, ...todo },
   };
 }

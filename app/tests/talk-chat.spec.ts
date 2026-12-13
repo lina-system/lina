@@ -243,7 +243,7 @@ test.describe("turn controls, approvals and secret writes", () => {
     test("the approvals' to-do cards read what is being approved, in words", async ({ page }, info) => {
       const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
       const base = { kind: "todo" as const, state: "not_started" as const, detail: [] as string[], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null };
-      const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
+      const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
       const make = (id: string, title: string, approval: NonNullable<TodoItem["todo"]["approval"]>): TodoItem => ({ ...base, id, title, todo: { ...asked, approval } });
       const TODOS = [
         make("ap-del", "secret_delete", approvalOf("secret-delete")),
@@ -288,4 +288,28 @@ test.describe("turn controls, approvals and secret writes", () => {
       await page.screenshot({ path: `captures/secret-write-${info.project.name}.png`, animations: "disabled" });
     });
   });
+});
+
+// Quoting a goal's card in the chat points the chat's one write field at that goal for one message, and the chat keeps
+// the person's line with the goal's name, which opens the goal (lina#800).
+test("a message to one goal: its card quoted, sent once, kept as a line that opens the goal", async ({ page }, info) => {
+  // The to-do list scene puts the agent's open goals in its chat as cards.
+  await gotoSynthetic(page, "#/talk/ag-1", "&todos=list");
+  await page.getByRole("button", { name: "릴리스 노트 정리 인용" }).click();
+  await expect(page.getByRole("button", { name: "릴리스 노트 정리 인용" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리");
+  await expect(page.getByTestId("doing-line")).toHaveCount(0);
+  const field = page.getByRole("textbox", { name: "메시지" });
+  await expect(field).toBeInViewport();
+  await field.fill("깨지는 변경은 맨 위에 올려 주세요");
+  await page.screenshot({ path: info.outputPath("goal-target.png") });
+  await page.getByRole("button", { name: "보내기" }).click();
+  const line = page.getByTestId("talk-mine").filter({ hasText: "깨지는 변경은 맨 위에 올려 주세요" });
+  await expect(line).toHaveCount(1);
+  await expect(page.getByTestId("talk-target")).toHaveCount(0);
+  await expect(page.getByTestId("doing-line")).toContainText("릴리스 노트 정리");
+  await expect(page.locator(".talk-form")).not.toContainText("보낼 곳");
+  await page.screenshot({ path: info.outputPath("goal-sent.png") });
+  await line.getByTestId("talk-to-goal").click();
+  await expect(page).toHaveURL(/#\/talk\/ag-1\/items\/G1$/);
 });
