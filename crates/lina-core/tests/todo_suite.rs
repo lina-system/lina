@@ -3146,6 +3146,7 @@ async fn count(s: &Store, sql: &str) -> i64 {
     scalar(s, sql).await
 }
 const CARDS: &str = "SELECT count(*) FROM goals.todos";
+const USED: &str = "SELECT count(*) FROM permissions.secret_uses WHERE action = 'use'";
 /// When the vault was last read for an item, which every claim that reads it moves.
 async fn read_at(s: &Store) -> Option<String> {
     scalar(s, "SELECT max(read_at)::text FROM permissions.connections").await
@@ -3220,12 +3221,13 @@ async fn archiving_the_item_after_the_words_withdraws_them_until_the_person_name
     );
     let other = queued_now(s, plain).await.unwrap();
     let held = json!({"task": 1, "item": "mail", "verdict": "held", "why": secrets::WITHDRAWN, "words": words});
-    assert_eq!(grounds(s, goal).await, [held.clone()]);
+    assert_eq!(grounds(s, goal).await, std::slice::from_ref(&held));
     assert_eq!(env.poll().await["run"], json!(other.0));
     assert_eq!(env.poll().await, Value::Null);
+    // The archive row is the only use row: no claim read the item.
     assert_eq!(
         (
-            env.uses().await.len(),
+            count(s, USED).await,
             read_at(s).await,
             count(s, CARDS).await
         ),
