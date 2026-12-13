@@ -644,12 +644,14 @@ pub fn bash(id: &str, cmd: &str) -> Reply {
 pub fn too_long_reply() -> Reply {
     Reply::Status(400, r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#.into())
 }
+/// Answers the extract refiner's request for a read source with no facts, so it takes no reply of a turn.
+pub fn source_facts(req: &Request) -> Option<Reply> {
+    let session = req.headers.get("session-id")?;
+    session.strip_prefix("source:")?.parse::<i64>().ok()?;
+    Some(says(r#"{"facts":[]}"#))
+}
 pub fn scripted_turns(replies: Vec<Reply>) -> Magpie {
-    Magpie::start_with_background(replies, |req| {
-        let session = req.headers.get("session-id")?;
-        session.strip_prefix("source:")?.parse::<i64>().ok()?;
-        Some(says(r#"{"facts":[]}"#))
-    })
+    Magpie::start_with_background(replies, source_facts)
 }
 
 pub fn run(db: &Database, replies: Vec<Reply>) -> (Magpie, Core) {
