@@ -833,6 +833,33 @@ mod tests {
         assert!(!added.contains("secret-straddle-value") && added == "final line");
     }
 
+    #[tokio::test]
+    async fn event_errors_take_precedence_over_quota_without_becoming_display_lines() {
+        let temp = TempDir::new("event_errors");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let refusal = r#"{"type":"result","is_error":true,"result":"authentication failed"}"#;
+        let nested = r#"{"type":"error","error":{"message":"authentication failed"}}"#;
+        let assistant = r#"{"type":"assistant","text":"authentication failed 429"}"#;
+        for (event, plain, cause, line) in [
+            (refusal, "", Cause::Authentication, None),
+            (refusal, "429 Too Many Requests", Cause::Authentication, None),
+            (nested, "429 Too Many Requests", Cause::Authentication, None),
+            (assistant, "last visible line", Cause::Exit, Some("last visible line")),
+            (r#"{"type":"error","error":"unclassified"}"#, "last visible line", Cause::Exit, Some("last visible line")),
+        ] {
+            fs::write(folder.root.join(LOG), format!("{plain}\n{event}\n")).unwrap();
+            let tool = Process {
+                child: Command::new("false").spawn().unwrap(),
+                group: None,
+                log_from: 0,
+                copy: None,
+                events: true,
+            };
+            let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
+            assert_eq!((report.cause, report.limit_until, report.line.as_deref()), (cause, None, line), "{event} {plain}");
+        }
+    }
+
     #[test]
     fn reset_limit_parses_timestamps_waits_and_fallbacks() {
         let now = UNIX_EPOCH + Duration::from_secs(1_796_256_000);
