@@ -346,6 +346,7 @@ async fn the_engine_opens_at_the_turns_effort() {
 
 fn arguments(tool: &str) -> Value {
     match tool {
+        "calculate" => super::calculation_args(),
         "clarify" => {
             json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"})
         }

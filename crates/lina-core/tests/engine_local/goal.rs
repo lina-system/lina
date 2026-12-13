@@ -16,7 +16,8 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 13] = [
+const GOAL_TOOLS: [&str; 14] = [
+    "calculate",
     "goal_set",
     "notice",
     "open",
@@ -122,6 +123,7 @@ fn answered(id: &str, ts: u64, text: &str) -> Value {
 
 fn arguments(tool: &str) -> Value {
     match tool {
+        "calculate" => super::calculation_args(),
         "goal_set" => json!({"title": "Find office chair vendors"}),
         "notice" => json!({"line": "The goal is planned."}),
         "open" => json!({"ref": "no-such-ref"}),

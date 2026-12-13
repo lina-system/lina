@@ -171,6 +171,13 @@ async fn wait_until<T>(msg: &str, mut probe: impl AsyncFnMut() -> Option<T>) -> 
     }
 }
 
+fn calculation_args() -> Value {
+    json!({"operation": "sum", "inputs": [
+        {"value": "2", "unit": "USD", "period": "2024", "link": "message:current"},
+        {"value": "3", "unit": "USD", "period": "2024", "link": "message:current"}
+    ]})
+}
+
 #[allow(dead_code)]
 fn assistant_line(id: &str, ts: Option<u64>, text: &str) -> String {
     let mut msg = json!({"role": "assistant", "content": [{"type": "text", "text": text}]});
