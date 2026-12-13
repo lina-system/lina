@@ -94,7 +94,7 @@ async fn plan_sets_the_expected_line_then_replaces_it_and_the_earlier_line_stays
     assert_eq!(stored(&s, id).await, (Some(EXPECTED.into()), Vec::new()));
 
     wake_again(&s, &core, &m, id, "city", 4).await;
-    let second = digest(&m, 1);
+    let second = digest(&m, 2);
     let lines: Vec<&str> = second.lines().collect();
     let at = lines
         .iter()
@@ -110,7 +110,7 @@ async fn plan_sets_the_expected_line_then_replaces_it_and_the_earlier_line_stays
     );
 
     wake_again(&s, &core, &m, id, "street", 5).await;
-    let third = digest(&m, 2);
+    let third = digest(&m, 4);
     assert!(third.contains(&format!("Expected: {CORRECTED}")), "{third}");
     assert!(!third.contains(EXPECTED), "{third}");
 }
