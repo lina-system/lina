@@ -1,4 +1,4 @@
-import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
@@ -59,6 +59,8 @@ export interface Source {
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
   signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>>;
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
+  updateNode(name: string, change: NodeUpdate): Promise<WriteResult<NodeDetails>>;
+  removeNode(name: string, renew: boolean): Promise<WriteResult<NodeChange>>;
   reportImage(id: string, position: number, shownVersion: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;

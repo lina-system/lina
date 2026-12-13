@@ -6,7 +6,9 @@
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use super::verify::code;
+use super::check::record::{self, Evidence};
+use super::check::{Condition, Observation, Outcome, evaluate, parse_condition};
+use super::verify::{Found, code, with_branch_check};
 use super::{Check, RunId, TaskId, branch, lock, query_map, run_check};
 use crate::store::{StoreError, Transaction};
 
@@ -15,11 +17,14 @@ const CODE_CHECKING: &str =
     "SELECT r.run_id, t.task_id, t.repo, t.base, r.head, r.cause, r.exit_code, r.result, r.branch_n
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'checking' AND t.kind = 'code' AND r.head ~ $1
+    AND NOT EXISTS (SELECT FROM goals.run_checks c WHERE c.run_id = r.run_id
+        AND c.observation IS NULL AND c.deadline > statement_timestamp())
     ORDER BY r.state_at";
 /// The run must still be waiting for this verdict on this head: a verdict worked out before the run was stopped, taken
 /// over or ended again never lands.
 const STILL_CHECKING: &str = "SELECT task_id,
-        floor(extract(epoch FROM statement_timestamp() - state_at))::bigint AS waited FROM goals.runs
+        (SELECT done_when FROM goals.tasks t WHERE t.task_id = r.task_id) AS done_when,
+        floor(extract(epoch FROM statement_timestamp() - state_at))::bigint AS waited FROM goals.runs r
     WHERE run_id = $1 AND state = 'checking' AND head = $2 FOR UPDATE";
 const OPEN: &str = "INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head)
     VALUES ($1, $2, $3, $4, $5, $6)
@@ -35,6 +40,9 @@ const ONE: &str = "SELECT repo, branch, base, head, floor(extract(epoch FROM ope
 const CHECKS: &str =
     "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint
     FROM goals.pull_request_checks WHERE pull_request_id = $1 ORDER BY at, name";
+const RUN_CHECKS: &str =
+    "SELECT run_id, name, head, passed, detail, floor(extract(epoch FROM at))::bigint
+    FROM goals.pull_request_checks WHERE run_id = $1 AND pull_request_id = $2 AND head = $3";
 const RUNS: &str = "SELECT run_id, head FROM goals.runs WHERE pull_request = $1 ORDER BY state_at";
 /// A review is the verdict of a run that was checked on this pull request, so it stays with the pull request it was
 /// given on whatever branch the task pushes to later.
@@ -110,6 +118,11 @@ pub async fn pull_request_record(
         run_check(tx, run, timeout.as_check()).await?;
         return Ok(false);
     }
+    let spec: &str = row.get("done_when");
+    let evidence = record::read(tx, run, spec).await?;
+    if matches!(evidence, Evidence::Pending) {
+        return Ok(false);
+    }
     let task: Uuid = row.get(0);
     let opened = tx
         .query_one(
@@ -134,6 +147,25 @@ pub async fn pull_request_record(
     }
     tx.execute(LINKED, &[&run.0, &pull_request_link(id)])
         .await?;
+    if let Check::Unverified(cause) = check
+        && checks.iter().all(|c| c.passed)
+    {
+        if let Ok(Some(condition @ Condition::ForgeChecks(_))) = parse_condition(spec) {
+            let recorded = query_map(tx, RUN_CHECKS, &[&run.0, &id, &head], check_of).await?;
+            let observed = Observation::Forge {
+                run,
+                head,
+                checks: &recorded,
+            };
+            if let Outcome::Unavailable(why) = evaluate(&condition, &observed) {
+                let reason = format!("{cause}. {why}");
+                return run_check(tx, run, Check::Unverified(&reason)).await;
+            }
+        } else {
+            let found = with_branch_check(Found::Unverified(cause.into()), spec, &evidence);
+            return run_check(tx, run, found.as_check()).await;
+        }
+    }
     run_check(tx, run, check).await
 }
 
