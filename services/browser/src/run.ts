@@ -17,6 +17,8 @@ export interface Tab {
   /** `run`: opened by the model. `popup`: opened by a page. `borrowed`: the person's own tab, never closed by the host. */
   origin: "run" | "popup" | "borrowed";
   keep: boolean;
+  /** The profile (browser context) the tab lives in. */
+  profile: string;
 }
 
 interface Resolved {
@@ -26,6 +28,16 @@ interface Resolved {
 }
 
 const LOCATE_TIMEOUT_MS = 10_000;
+const SIGN_IN_MS = 8_000;
+const DEFAULT_PROFILE = "default";
+const MASK = "[secret]";
+
+/** A vault item as the run's LINA services serve it. */
+interface VaultItem {
+  username: string;
+  password: string;
+  totp?: string;
+}
 
 export class Run {
   readonly id: string;
@@ -33,7 +45,11 @@ export class Run {
   steps = 0;
   readonly observations: Observation[] = [];
   readonly #browser: Browser;
-  readonly #context: BrowserContext;
+  /** The run's profiles by name. Each is its own browser context, so no cookie crosses between them. */
+  readonly #profiles = new Map<string, BrowserContext>();
+  #profile = DEFAULT_PROFILE;
+  /** Values the model must never read. Every result text, value and error has them replaced with `[secret]`. */
+  readonly #secrets = new Set<string>();
   readonly #tabs = new Map<string, Tab>();
   readonly #refs = new Map<string, TabRefs>();
   readonly #snapshots = new Map<string, string[]>();
@@ -48,15 +64,20 @@ export class Run {
     this.id = id;
     this.start = start;
     this.#browser = browser;
-    this.#context = context;
+    this.#profiles.set(DEFAULT_PROFILE, context);
+  }
+
+  static #newContext(browser: Browser): Promise<BrowserContext> {
+    return browser.newContext({ acceptDownloads: true }).then((context) => {
+      context.setDefaultTimeout(LOCATE_TIMEOUT_MS);
+      return context;
+    });
   }
 
   static async create(id: string, start: Start, browser: Browser): Promise<Run> {
     await fs.mkdir(downloadsDir(start.runDir), { recursive: true });
     await fs.mkdir(uploadsDir(start.runDir), { recursive: true });
-    const context = await browser.newContext({ acceptDownloads: true });
-    context.setDefaultTimeout(LOCATE_TIMEOUT_MS);
-    return new Run(id, start, browser, context);
+    return new Run(id, start, browser, await Run.#newContext(browser));
   }
 
   /** Runs one call: counts it as a step and records what the model reads of it, error or not. */
@@ -72,14 +93,32 @@ export class Run {
       const result = await this.#dispatch(parseCall(raw));
       const dialogs = this.#dialogs.splice(0);
       if (dialogs.length) result.text += `\n${dialogs.join("\n")}`;
-      this.observations.push({ kind: result.kind, text: result.text });
-      return result;
+      const masked = this.#mask(result);
+      this.observations.push({ kind: masked.kind, text: masked.text });
+      return masked;
     } catch (error) {
       const dialogs = this.#dialogs.splice(0);
-      const text = [firstLineOf(error instanceof Error ? error.message : String(error)), ...dialogs].join("\n");
+      const text = this.#maskText([firstLineOf(error instanceof Error ? error.message : String(error)), ...dialogs].join("\n"));
       this.observations.push({ kind: "result", text: `error: ${text}` });
       throw new ToolError(text);
     }
+  }
+
+  #maskText(text: string): string {
+    for (const secret of this.#secrets) text = text.split(secret).join(MASK);
+    return text;
+  }
+
+  #maskDeep(value: unknown): unknown {
+    if (typeof value === "string") return this.#maskText(value);
+    if (Array.isArray(value)) return value.map((v) => this.#maskDeep(v));
+    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this.#maskDeep(v)]));
+    return value;
+  }
+
+  #mask(result: Result): Result {
+    if (this.#secrets.size === 0) return result;
+    return { ...result, text: this.#maskText(result.text), ...("value" in result ? { value: this.#maskDeep(result.value) } : {}) };
   }
 
   /** The run ended: closes every tab that is neither kept nor borrowed. */
@@ -90,7 +129,7 @@ export class Run {
 
   /** Drops everything the run left, kept tabs included. */
   async release(): Promise<void> {
-    await this.#context.close();
+    await Promise.all([...this.#profiles.values()].map((context) => context.close()));
   }
 
   #tab(id?: string): Tab {
@@ -100,8 +139,8 @@ export class Run {
     return tab;
   }
 
-  #adopt(page: Page, origin: Tab["origin"]): Tab {
-    const tab: Tab = { id: `t${this.#nextTab++}`, page, origin, keep: false };
+  #adopt(page: Page, origin: Tab["origin"], profile: string): Tab {
+    const tab: Tab = { id: `t${this.#nextTab++}`, page, origin, keep: false, profile };
     const refs = new TabRefs();
     this.#tabs.set(tab.id, tab);
     this.#refs.set(tab.id, refs);
@@ -118,7 +157,7 @@ export class Run {
       if (frame === page.mainFrame()) refs.generation++;
     });
     page.on("framedetached", () => refs.generation++);
-    page.on("popup", (popup) => this.#adopt(popup, "popup"));
+    page.on("popup", (popup) => this.#adopt(popup, "popup", profile));
     page.on("close", () => {
       this.#tabs.delete(tab.id);
       this.#refs.delete(tab.id);
@@ -165,7 +204,7 @@ export class Run {
   async #dispatch(call: Call): Promise<Result> {
     switch (call.action) {
       case "open": {
-        const tab = this.#adopt(await this.#context.newPage(), "run");
+        const tab = this.#adopt(await this.#profiles.get(this.#profile)!.newPage(), "run", this.#profile);
         await tab.page.goto(call.url);
         await settle(tab.page);
         if (!call.background || this.#active === null) this.#active = tab.id;
@@ -183,7 +222,7 @@ export class Run {
             id: t.id,
             url: t.page.url(),
             title: await t.page.title(),
-            profile: "default",
+            profile: t.profile,
             active: t.id === this.#active,
             keep: t.keep,
             origin: t.origin,
@@ -206,6 +245,13 @@ export class Run {
       case "keep":
         this.#tab(call.tab).keep = true;
         return { kind: "result", text: `${call.tab} stays open after the run` };
+      case "profile": {
+        if (!this.#profiles.has(call.name)) this.#profiles.set(call.name, await Run.#newContext(this.#browser));
+        this.#profile = call.name;
+        return { kind: "result", text: `profile ${call.name}` };
+      }
+      case "sign_in":
+        return this.#signIn(call.item);
       case "snapshot":
         return this.#snapshot(call);
       case "read_text": {
@@ -248,10 +294,31 @@ export class Run {
         return { kind: "result", text: JSON.stringify(files), value: files };
       }
       case "request": {
-        const response = await request(this.#context.request, call);
+        const response = await request(this.#profiles.get(this.#profile)!.request, call);
         return { kind: "result", text: JSON.stringify(response), value: response };
       }
     }
+  }
+
+  /** Fills the sign-in form of the active tab from a vault item of the run's LINA services. The password is
+   * registered as a secret before it is typed, so no later text shows it. */
+  async #signIn(name: string): Promise<Result> {
+    const response = await fetch(`${this.start.control}/vault/${encodeURIComponent(name)}`);
+    const item = (await response.json()) as VaultItem & { error?: string };
+    if (!response.ok) throw new ToolError(item.error ?? `vault item ${name} answered ${response.status}`);
+    if (item.totp) throw new ToolError(`vault item ${name} needs a one-time code, which the host does not serve yet (#169)`);
+    if (item.password !== "") this.#secrets.add(item.password);
+    const page = this.#tab().page;
+    await page.getByLabel(/user|e-?mail/i).fill(item.username);
+    const password = page.getByLabel("Password");
+    await password.fill(item.password);
+    await password.press("Enter");
+    // The form going away is the sign-in finishing; a wrong password leaves it and fails here, not later.
+    await password.waitFor({ state: "hidden", timeout: SIGN_IN_MS }).catch(() => {
+      throw new ToolError("the sign-in form is still shown: the credentials were not accepted");
+    });
+    await settle(page);
+    return { kind: "result", text: `signed in as ${item.username}, now at ${page.url()}` };
   }
 
   async #snapshot(call: Extract<Call, { action: "snapshot" }>): Promise<Result> {

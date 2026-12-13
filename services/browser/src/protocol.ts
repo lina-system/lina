@@ -30,6 +30,9 @@ export type Call =
   | { action: "use"; tab: string }
   | { action: "close"; tab: string }
   | { action: "keep"; tab: string }
+  // Profiles and sign-in
+  | { action: "profile"; name: string }
+  | { action: "sign_in"; item: string }
   // Reading
   | { action: "snapshot"; tab?: string; scope?: string; interactive?: boolean; diff?: boolean }
   | { action: "read_text"; ref: string }
@@ -81,7 +84,7 @@ export interface TaskRun {
 export class ToolError extends Error {}
 
 export const ACTIONS = [
-  "open", "goto", "tabs", "use", "close", "keep", "snapshot", "read_text", "wait_for_text", "click", "fill",
+  "open", "goto", "tabs", "use", "close", "keep", "profile", "sign_in", "snapshot", "read_text", "wait_for_text", "click", "fill",
   "select", "press", "upload", "screenshot", "click_at", "downloads", "request",
 ] as const satisfies readonly Action[];
 
@@ -127,6 +130,8 @@ export function parseCall(raw: unknown): Call {
     case "use":
     case "close":
     case "keep": return { action: o.action, tab: str(o, "tab") };
+    case "profile": return { action: "profile", name: str(o, "name") };
+    case "sign_in": return { action: "sign_in", item: str(o, "item") };
     case "snapshot":
       return { action: "snapshot", tab: optStr(o, "tab"), scope: optStr(o, "scope"), interactive: optBool(o, "interactive"), diff: optBool(o, "diff") };
     case "read_text": return { action: "read_text", ref: str(o, "ref") };
