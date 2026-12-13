@@ -695,6 +695,20 @@ export interface components {
                 /** @description The line the goal's agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own. */
                 nowLine: string | null;
                 purpose: string | null;
+                /** @description Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure. */
+                receipt?: {
+                    /** @description The reported cost is a lower bound because a price or session is missing. */
+                    at_least: boolean;
+                    cost: number | null;
+                    /** Format: int64 */
+                    failed_calls: number;
+                    missing_price: string[];
+                    missing_sessions: string[];
+                    /** @description Runs or turns with incomplete token counts on a successful request. */
+                    missing_tokens: string[];
+                    /** Format: int64 */
+                    tokens: number | null;
+                };
                 /** @description When the goal was made, in seconds since the epoch. */
                 since: number;
                 tasks_planned: number | null;

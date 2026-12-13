@@ -83,9 +83,9 @@ macro_rules! item_select {
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'pull_request', r.pull_request,
-                                'artifacts', ARRAY(SELECT a.name FROM goals.artifacts a
-                                                   WHERE a.run_id = r.run_id ORDER BY a.name))
-                            ORDER BY r.attempt)
+                                'artifacts', ",
+            super::artifact::output_names!(),
+            ") ORDER BY r.attempt)
                         FROM goals.runs r LEFT JOIN public.nodes m USING (node_id)
                         WHERE r.task_id = t.task_id), '[]'))
                     FROM goals.tasks t WHERE t.task_id = i.item_id)
@@ -228,6 +228,19 @@ pub struct Item {
 }
 
 impl Item {
+    pub(crate) fn goal_mut(&mut self) -> Option<(String, Uuid, &mut Value)> {
+        if self.row["kind"] != "goal" {
+            return None;
+        }
+        let agent = self.row["agent"].as_str().expect("goal agent").to_owned();
+        let id = self.row["id"]
+            .as_str()
+            .expect("goal id")
+            .parse()
+            .expect("goal UUID");
+        Some((agent, id, &mut self.row["goal"]))
+    }
+
     fn endable(&self) -> bool {
         self.row
             .pointer("/todo/endable")
