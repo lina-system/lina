@@ -1,9 +1,9 @@
 // Core session management
 
-export * as zod from "@oh-my-pi/omptype/zod";
-export { z } from "@oh-my-pi/omptype/zod";
+export * as zod from "@lina-engine/schema/zod";
+export { z } from "@lina-engine/schema/zod";
 // Logging
-export { getAgentDir, logger, VERSION } from "@oh-my-pi/pi-utils";
+export { getAgentDir, logger, VERSION } from "@lina-engine/utils";
 export type { ContextUsage } from "./extensibility/extensions/types";
 export type { ResolvedRoleModel } from "./session/agent-session-types";
 export * from "./config/model-registry";

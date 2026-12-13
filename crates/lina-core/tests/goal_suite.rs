@@ -7,6 +7,8 @@ mod opening;
 mod server;
 mod support;
 
+#[path = "goal_suite/acts.rs"]
+mod acts;
 #[path = "goal_suite/answer_retry.rs"]
 mod answer_retry;
 #[path = "goal_suite/common.rs"]
@@ -21,6 +23,8 @@ mod goal_ask;
 mod goal_card;
 #[path = "goal_suite/goal_decision.rs"]
 mod goal_decision;
+#[path = "goal_suite/goal_end.rs"]
+mod goal_end;
 #[path = "goal_suite/goal_files.rs"]
 mod goal_files;
 #[path = "goal_suite/goal_ground.rs"]
@@ -45,6 +49,10 @@ mod goal_todos;
 mod goal_watch;
 #[path = "goal_suite/handoff.rs"]
 mod handoff;
+#[path = "goal_suite/handoff_contract.rs"]
+mod handoff_contract;
+#[path = "goal_suite/outward.rs"]
+mod outward;
 #[path = "goal_suite/run_brief.rs"]
 mod run_brief;
 #[path = "goal_suite/tick.rs"]

@@ -299,14 +299,14 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read the goal override and the current embedding model. The ETag identifies the settings revision for writes. */
+        /** @description Read goal and subagent choices and the current embedding model. The ETag identifies the settings revision for writes. */
         get: operations["getModelUses"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** @description An owner device can replace the goal model and reasoning effort together. Send a null goal to follow the agent. The whole change fails if any entry is invalid. */
+        /** @description An owner device can edit goal and subagent choices together. Send null for a choice to restore inheritance. An invalid entry rejects the whole edit. */
         patch: operations["patchModelUses"];
         trace?: never;
     };
@@ -550,12 +550,6 @@ export interface components {
             };
         };
         Errors: components["schemas"]["SourceError"][];
-        /** @description A null value follows both agent defaults. The core saves the choice on each new goal turn before opening the engine. */
-        GoalModelOverride: {
-            model: string;
-            /** @enum {string} */
-            reasoning_effort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-        } | null;
         HistoryView: {
             at: number;
             revisions: components["schemas"]["AuditLine"][];
@@ -578,6 +572,12 @@ export interface components {
             usable: boolean;
             warning: string | null;
         };
+        /** @description A null goal follows the agent defaults. A null subagent size follows the active session. */
+        ModelChoice: {
+            model: string;
+            /** @enum {string} */
+            reasoning_effort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+        } | null;
         /** @enum {string} */
         ModelState: "ok" | "off" | "out_of_quota" | "no_account" | "unknown";
         ModelsView: {
@@ -595,7 +595,12 @@ export interface components {
             warnings: string[];
         };
         ModelUsesPatch: {
-            goal: components["schemas"]["GoalModelOverride"];
+            goal?: components["schemas"]["ModelChoice"];
+            subagent?: {
+                L?: components["schemas"]["ModelChoice"];
+                M?: components["schemas"]["ModelChoice"];
+                S?: components["schemas"]["ModelChoice"];
+            };
         };
         ModelUsesView: {
             at: number;
@@ -603,7 +608,8 @@ export interface components {
                 readonly embedding: {
                     model: string;
                 };
-                goal: components["schemas"]["GoalModelOverride"];
+                goal: components["schemas"]["ModelChoice"];
+                subagent: components["schemas"]["SubagentModels"];
             };
             version: number;
             writable: boolean;
@@ -625,7 +631,7 @@ export interface components {
         };
         PurposeUsage: components["schemas"]["UsageSums"] & {
             /** @enum {string} */
-            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe";
+            purpose: "turn" | "goal_turn" | "summary" | "extraction" | "promotion" | "consolidation" | "person" | "sentence" | "subagent" | "comparison" | "index" | "search" | "probe" | "worker" | "judge";
         };
         PushKey: {
             enabled: boolean;
@@ -767,7 +773,8 @@ export interface components {
             };
             /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
             model_uses?: {
-                goal?: components["schemas"]["GoalModelOverride"];
+                goal?: components["schemas"]["ModelChoice"];
+                subagent?: components["schemas"]["SubagentModels"];
             };
             todos?: {
                 ceiling?: number;
@@ -861,6 +868,11 @@ export interface components {
             core_version: string;
             /** @enum {integer} */
             version: 1;
+        };
+        SubagentModels: {
+            L?: components["schemas"]["ModelChoice"];
+            M?: components["schemas"]["ModelChoice"];
+            S?: components["schemas"]["ModelChoice"];
         };
         SubscriptionRequest: {
             endpoint: string;

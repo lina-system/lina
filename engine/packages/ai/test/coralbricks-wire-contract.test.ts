@@ -1,9 +1,9 @@
 // The Coral Chat Completions contract uses reasoning_effort, reasoning_content and free cache reads.
 import { expect, it } from "bun:test";
-import type { Model } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModels } from "@oh-my-pi/pi-catalog/models";
-import { coralbricksModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import type { Model } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModels } from "@lina-engine/catalog/models";
+import { coralbricksModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { scriptedChat } from "./helpers/uai7";
 
 const baseUrl = "https://inference.coralbricks.ai/v1";

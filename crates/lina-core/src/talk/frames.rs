@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::talk::failure::Failure;
 use crate::talk::point::Pointer;
+use crate::wire::frame::ReportCard;
 
 macro_rules! steps {
     ($($(#[$meta:meta])* $variant:ident => $name:literal),* $(,)?) => {
@@ -103,6 +104,7 @@ pub enum Frame {
     RunCancelled {
         message_id: String,
     },
+    ReportCard(ReportCard),
     ToolStarted(ToolCall),
     ToolEnded {
         call: ToolCall,
@@ -173,6 +175,10 @@ impl Frame {
             Self::RunCancelled { message_id } => {
                 ("run.cancelled", json!({"message_id": message_id}))
             }
+            Self::ReportCard(card) => (
+                "report.card",
+                json!({"call_id": card.call, "title": card.title, "line": card.line}),
+            ),
             Self::ToolStarted(call) => ("tool.started", tool_json(call)),
             Self::ToolEnded {
                 call,

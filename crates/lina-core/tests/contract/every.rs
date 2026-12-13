@@ -10,7 +10,7 @@ use std::{
 };
 
 use lina_core::{
-    goals::{self, EndedBy, NewRun, StartedBy},
+    goals::{self, EndedBy, NewRun, NewTask, StartedBy, TaskKind},
     nodes, permissions,
     scheduler::{RoutineChange, cron},
     store::{AgentId, Store},
@@ -30,6 +30,7 @@ use super::{
 };
 
 const NOT_YET: &[(&str, &str, u32)] = &[];
+const LENS: &str = "synthetic-token-lens";
 const PUSH_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 
 fn operations() -> BTreeSet<(String, String)> {
@@ -165,20 +166,32 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let (packed, _) = goal(&store, "alpha", "Pack the bags").await;
     let (goal, conv) = goal(&store, "alpha", "Plan the trip").await;
-    let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
+    // A code task the person takes over and hands back (lina#600).
+    let fix = NewTask {
+        kind: TaskKind::Code {
+            repo: "/srv/git/site.git".into(),
+            base: None,
+        },
+        ..task("Fix the site", None)
+    };
+    let planned = plan(&store, goal, &[task("Book the train", None), fix]).await;
+    let (book, fix) = (planned[0], planned[1]);
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
     let reopen = todo(&store, "alpha", None, "Buy stamps").await;
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
     let water = plan(&store, garden, &[task("Water them", None)]).await[0];
+    let (site, _) = seed::goal(&store, "alpha", "Show the site").await;
+    let serves = plan(&store, site, &[task("Serve it", None)]).await[0];
     seq! {
         todo(&store, "alpha", Some(packed), "Which bag?").await;
         report(&store, "alpha", "rep_000000000001", Some(goal.0), false, &[("Trip", "The plan.", "Take the train.")]).await;
+        super::store::picture(&store, "rep_000000000001", 1, b"map").await;
         revisions(&database, &[json!({"worker": {"default_runner": "claude"}})]).await;
     }
     let sha256 = lina_core::artifacts::sha256(b"the notes");
-    let (notice, pairing, silent) = sh! { store, |tx|
+    let (notice, pairing, silent, serving) = sh! { store, |tx|
         let alpha = AgentId::new("alpha");
         assert!(goals::todo_close(tx, reopen, Some(""), EndedBy::Person, None).await?);
         let notice = talk::notice_add(tx, &alpha, talk::Notice::Word("The train leaves at nine."), Some(goal.0)).await?;
@@ -187,11 +200,29 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         let silent = goals::run_queue(tx, water, NewRun { brief: "water", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
         let shed = nodes::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?.unwrap();
         goals::run_claim(tx, shed, &["codex".to_owned()], &[], Duration::ZERO).await?;
-        Ok((notice, pairing, silent))
+        // A running run whose task asked for a preview, claimed by a node of its own, so a preview can be offered.
+        tx.execute("UPDATE goals.tasks SET needs = coalesce(needs, '{}') || jsonb_build_object('own', coalesce(needs->'own', '{}') || '{\"preview\": true}') WHERE task_id = $1", &[&serves.0]).await?;
+        goals::run_queue(tx, serves, NewRun { brief: "serve", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
+        nodes::machine_invite(tx, "lens", &alpha, "lens-code", Duration::from_secs(60)).await?;
+        let lens = nodes::machine_join(tx, "lens-code", LENS).await?.unwrap();
+        let serving = goals::run_claim(tx, lens, &["claude".to_owned()], &[], Duration::from_secs(600)).await?.unwrap();
+        Ok((notice, pairing, silent, serving))
     };
     let run = queue_run(&store, book, None).await;
     sh! { store, |tx|
         tx.execute("INSERT INTO goals.artifacts (run_id, name, sha256, bytes) VALUES ($1, 'notes.md', $2, 9)", &[&run.0, &sha256.as_slice()]).await?;
+        Ok(())
+    };
+    let earlier = plan(&store, garden, &[task("Water them again", None)]).await[0];
+    let (pull, judged) = (Uuid::new_v4(), Uuid::new_v4());
+    let tip = "0123456789abcdef0123456789abcdef01234567";
+    sh! { store, |tx|
+        let (branch, link) = (format!("lina/{}", earlier.0), format!("/forge/pulls/{pull}"));
+        tx.execute("INSERT INTO goals.pull_requests (pull_request_id, task_id, repo, branch, base, head) VALUES ($1, $2, 'album', $3, 'main', $4)", &[&pull, &earlier.0, &branch, &tip]).await?;
+        tx.execute("INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, cause, verified_by, head, pull_request) VALUES ($1, $2, 1, 'water', 'plan', 'rejected', 'required check red: merges', 'core', $3, $4)", &[&judged, &earlier.0, &tip, &link]).await?;
+        for (name, passed, detail) in [("pushed", true, None), ("changes", true, None), ("merges", false, Some("conflicts with main"))] {
+            tx.execute("INSERT INTO goals.pull_request_checks (run_id, name, pull_request_id, head, passed, detail) VALUES ($1, $2, $3, $4, $5, $6)", &[&judged, &name, &pull, &tip, &passed, &detail]).await?;
+        }
         Ok(())
     };
     let (c, p) = (Some("0 0 1 1 *"), Some("Write down what changed."));
@@ -214,8 +245,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         put_file(home.join("agents/alpha/assets/avatar.png"), b"\x89PNG\r\n\x1a\n a picture"); put_file(home.join("person/avatar.png"), b"\x89PNG\r\n\x1a\n a picture");
         put_file(lina_core::artifacts::blob(&home, run, &sha256), b"the notes"); put_file(home.join("status/backup.json"), st_v.to_string().as_bytes());
     }
+    let work = std::env::temp_dir().join(format!("lina-contract-undo-{}", Uuid::new_v4()));
     let undone = {
-        let work = out.join("undo");
         put_file(work.join("notes.txt"), b"the notes");
         let kept = home.join(permissions::keep::FOLDER);
         let place = permissions::keep::Place {
@@ -227,6 +258,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         let handle = permissions::keep::command("rm notes.txt", &place)
             .unwrap()
             .unwrap();
+        assert!(!handle.roots[0].git);
         fs::remove_file(work.join("notes.txt")).unwrap();
         let after = permissions::keep::prints(&kept, &handle);
         store
@@ -281,12 +313,44 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     }
     let core = Core::listening(cmd.spawn().unwrap(), &first_line(&stdout));
     let push_key = get(&core, "GET /push/key", "/push/key").await.json();
+    // The node lens waits for its run's preview requests for as long as the rows run, which is what offers it.
+    let offering = {
+        let (next, claim) = (
+            url(&core, &format!("/node/runs/{}/preview/next", serving.run.0)),
+            serving.claim.0.to_string(),
+        );
+        tokio::spawn(async move {
+            loop {
+                let _ = client()
+                    .post(&next)
+                    .bearer_auth(LENS)
+                    .header("x-lina-claim", &claim)
+                    .send()
+                    .await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    };
+    let listed = serving.run.0.to_string();
+    let deadline = Instant::now() + WAIT;
+    while !send(
+        to("/previews")
+            .req(&core, "GET")
+            .header("x-lina-token", TOKEN),
+    )
+    .await
+    .text()
+    .contains(&listed)
+    {
+        seq! { assert!(Instant::now() < deadline, "the node's preview was never offered"); tokio::time::sleep(Duration::from_millis(50)).await; }
+    }
     let ep = "https://fcm.googleapis.com/fcm/send/synthetic";
     let sub = |u: &str| json!({"endpoint": u, "keys": {"p256dh": push_key["publicKey"], "auth": "AAAAAAAAAAAAAAAAAAAAAA"}});
     let runner = json!({"worker": {"runners": {"codex": {"type": "command", "argv": ["codex"]}}}});
     let sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
     let (g, p, t, ro, s) = (goal.0, packed.0, open_todo.0, reopen.0, silent.0);
     let (r, n, y, z) = (run.0, notice.0, yearly.0, NO_ITEM);
+    let (code, plain, pushed) = (fix.0, book.0, "0123456789abcdef0123456789abcdef01234567");
     let (dp, f1, f2, bus) = (desk::PLAN, &forge.first, &forge.second, b"Take the bus.\n");
     // An allowance names the file the owner's screen showed, so the row sends what the read answered.
     let shown = get(
@@ -304,6 +368,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
 
     let rows = ops! {
         "world" "GET /agents" => to("/agents");
+        "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
         "platform" "GET /usage/agents" => to("/usage/agents");
         "platform" "GET /nodes" => to("/nodes");
@@ -320,12 +385,18 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "goals" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
+        "goals" "GET /goals/items/{id}/sources" => to(format!("/goals/items/{g}/sources")), to(format!("/goals/items/{z}/sources"));
         "goals" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
         "goals" "POST /goals/items" => with("/goals/items", json!({"agent": "alpha", "text": "Buy milk", "due": "2026-12-24"})), with("/goals/items", json!({"agent": "nobody", "text": "Buy milk"}));
+        "goals" "POST /goals/items/{id}/budget" => with(format!("/goals/items/{g}/budget"), json!({"kind": "goal", "estimate": 1000000})), with(format!("/goals/items/{g}/budget"), json!({"kind": "goal"}));
         "goals" "POST /goals/items/{id}/answer" => with(format!("/goals/items/{t}/answer"), tue.clone()), with(format!("/goals/items/{z}/answer"), tue);
         "goals" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
         "goals" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
         "goals" "POST /goals/items/{id}/reopen" => to(format!("/goals/items/{ro}/reopen")), to(format!("/goals/items/{z}/reopen"));
+        "goals" "POST /goals/items/{id}/take-over" => to(format!("/goals/items/{code}/take-over")), to(format!("/goals/items/{plain}/take-over"));
+        "goals" "POST /goals/items/{id}/hand-back" => with(format!("/goals/items/{code}/hand-back"), json!({"head": pushed})), with(format!("/goals/items/{code}/hand-back"), json!({"head": "main"}));
+        "goals" "GET /previews" => to("/previews");
+        "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
         "permissions" "POST /decisions/{id}/undo" => to(format!("/decisions/{undone}/undo")), to(format!("/decisions/{undone}/undo"));
         "talk" "GET /notices" => to("/notices"), to(format!("/notices?before={z}"));
@@ -333,6 +404,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "POST /notices/read" => with("/notices/read", json!({"through": n})), with("/notices/read", json!({"through": z}));
         "goals" "GET /reports" => to(format!("/reports?item={g}"));
         "goals" "GET /reports/{id}" => to("/reports/rep_000000000001"), to("/reports/rep_0000000000ff");
+        "goals" "GET /reports/{id}/images/{position}" => to("/reports/rep_000000000001/images/0"), to("/reports/rep_000000000001/images/1");
         "goals" "GET /runs/{run}/artifacts/{name}" => to(format!("/runs/{r}/artifacts/notes.md")), to(format!("/runs/{r}/artifacts/none.md"));
         "platform" "GET /settings" => to("/settings");
         "platform" "GET /settings/history" => to("/settings/history?limit=5"), to("/settings/history?limit=0");
@@ -367,6 +439,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "PUT /desk/file" => bytes(format!("/desk/file?repo=inbox&path={dp}"), bus).read_first(format!("/desk/file?repo=inbox&path={dp}")), bytes(format!("/desk/file?repo=inbox&path={dp}"), bus);
         "goals" "POST /desk/large-file" => with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9_000_000})).making(), with("/desk/large-file?repo=inbox&path=talk.mp4", json!({"sha256": sha, "size": 9})).making();
         "goals" "POST /desk/restore" => with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})).read_first(format!("/desk/file?repo=inbox&path={dp}")), with("/desk/restore", json!({"repo": "inbox", "path": dp, "commit": f1})).making();
+        "goals" "GET /forge/pulls/{id}" => to(format!("/forge/pulls/{pull}")), to(format!("/forge/pulls/{z}"));
+        "goals" "GET /forge/repos/{repo}/branches" => to("/forge/repos/inbox/branches"), to("/forge/repos/nowhere/branches");
         "goals" "GET /desk/views" => to("/desk/views");
         "goals" "GET /desk/view" => to(format!("/desk/view?id={vid}")), to("/desk/view?id=view_000000000000");
         "goals" "POST /desk/view/edit" => with("/desk/view/edit", vedit("contract-1")), with("/desk/view/edit", vedit("contract-2"));
@@ -393,7 +467,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         eq! { unique.len() => named.len(); unique => operations(); }
         for row in &rows { run_row(&core, row, &mut answers).await; }
         assert!(magpie.requests().iter().any(|r| r.headers["authorization"] == format!("Bearer {KEY}")));
+        offering.abort();
         drop(core);
+        fs::remove_dir_all(work).unwrap();
     }
     let events: Vec<String> = sh! { store, |tx| Ok(mapv(&tx.query("SELECT row_to_json(e)::text FROM public.events e", &[]).await?, |r| r.get(0))) };
     let logs = [

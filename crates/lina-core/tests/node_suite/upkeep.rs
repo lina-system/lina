@@ -3,14 +3,20 @@
 use std::fs;
 use std::path::PathBuf;
 
-use lina_core::goals::RunId;
+use lina_core::goals::{
+    self, EndedBy, GoalId, Needs, NewTask, NewTodo, OpenedBy, RunId, TaskId, TaskKind, TaskNeeds,
+};
 use lina_core::nodes::{self, MachineId};
+use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::lina_node::{self, Runner};
 use super::server::TOKEN;
-use super::{Harness, LEASE, TaskOpts, eventually, queue_one, run_state, shared};
+use super::{
+    Harness, LEASE, TaskOpts, eventually, open_goal, queue_one, queue_run, run_state, shared,
+};
 
 const UPKEEP: &str = "#!/bin/sh
 here=$(dirname \"$0\")
@@ -38,7 +44,10 @@ const NO_SANDBOX: &str = "#!/bin/sh
 echo \"args: $*\"
 case \" $* \" in *' --sandbox enabled '*) echo 'Error: Sandbox mode is enabled but not available on this system.' >&2; exit 1;; esac
 brief=$2
-exec /bin/sh -ec \"${brief%%Rules of this run:*}\"
+nl='
+'
+script=${brief#*\"$nl$nl\"}
+exec /bin/sh -ec \"${script%%Rules of this run:*}\"
 ";
 const WEB_GATED: &str = "#!/bin/sh
 [ \"$1\" = --version ] && { echo 1; exit 0; }
@@ -534,6 +543,145 @@ async fn a_run_without_its_tools_sandbox_changes_only_its_own_folders() {
     assert_eq!(
         fs::read_to_string(home.join(".cursor/state.txt")).unwrap(),
         "state"
+    );
+}
+
+/// The card the goal session opens for a write on `machine` and the person's approve on it (lina#403).
+async fn allowed_write(store: &Store, machine: MachineId, task: TaskId, target: &str) {
+    shared(store, async |tx| {
+        let (agent, options) = (
+            AgentId::new("alpha"),
+            ["approve".to_owned(), "reject".to_owned()],
+        );
+        let goal: Uuid = tx
+            .query_one(
+                "SELECT goal_id FROM goals.tasks WHERE task_id = $1",
+                &[&task.0],
+            )
+            .await?
+            .get(0);
+        let new = NewTodo {
+            goal: Some(GoalId(goal)),
+            task: Some(task),
+            what: "Write the page",
+            why: "the site serves it",
+            recommend: "",
+            material: "",
+            once_key: None,
+            options: &options,
+            due: None,
+            judgement: true,
+            held: false,
+            opened_by: OpenedBy::Agent,
+        };
+        let todo = goals::todo_open(tx, &agent, new).await?.unwrap();
+        let write = Write {
+            node: machine.0,
+            target: target.to_owned(),
+        };
+        write_grant::ask(tx, &agent, todo.0, task.0, &write).await?;
+        goals::todo_close(tx, todo, Some("approve"), EndedBy::Person, None).await?;
+        Ok(())
+    })
+    .await;
+}
+
+/// Waits until a node took the run and it ended: a run just queued is `queued` until the node's next poll.
+async fn settled(store: &Store, run: RunId) {
+    let state = eventually("run never settled", async || {
+        let s = run_state(store, run).await;
+        (!["queued", "running", "checking"].contains(&s.as_str())).then_some(s)
+    })
+    .await;
+    assert_ne!(state, "proven", "a run with no result is not proven");
+    shared(store, async |tx| {
+        let sql = "UPDATE goals.runs SET state = 'rejected', verified_by = 'core', cause = 'test' WHERE run_id = $1 AND state = 'unverified'";
+        tx.execute(sql, &[&run.0]).await?;
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_held_run_writes_the_one_path_the_person_allowed_and_the_next_run_of_its_task_does_not() {
+    let (h, machine, _, _runner) = setup_upkeep(
+        "tool_allowed",
+        "allowed",
+        &[("cursor-agent", NO_SANDBOX)],
+        &[],
+        true,
+    )
+    .await;
+    let home = fs::canonicalize(lina_node::home(&h.dir("machine"))).unwrap();
+    let (target, beside) = (home.join("site.txt"), home.join("beside.txt"));
+    fs::write(&target, "before").unwrap();
+    let goal = open_goal(&h.store, "publish").await;
+    let task = shared(&h.store, async |tx| {
+        let nt = NewTask {
+            title: "publish".into(),
+            purpose: "publish".into(),
+            done_when: "the page is up".into(),
+            kind: TaskKind::Other { doer: None },
+            brief: "publish".into(),
+            skills: Vec::new(),
+            tool: Some("cursor".into()),
+            after: Vec::new(),
+            needs: TaskNeeds::own(Needs::default()),
+            secrets: Vec::new(),
+            proof: Vec::new(),
+            outward: Vec::new(),
+        };
+        Ok(goals::plan_change(tx, goal, &[nt], &[]).await?[0])
+    })
+    .await;
+    allowed_write(&h.store, machine, task, target.to_str().unwrap()).await;
+
+    let brief = |words: &str| {
+        format!(
+            "printf {words} > '{}' || echo refused-allowed; printf {words} > '{}' || echo refused-beside",
+            target.display(),
+            beside.display()
+        )
+    };
+    // The node's task folders go with the test, so each failure carries their logs.
+    let logs = || -> String {
+        fs::read_dir(h.dir("machine").join("tasks"))
+            .unwrap()
+            .map(|t| fs::read_to_string(t.unwrap().path().join("log.txt")).unwrap_or_default())
+            .collect()
+    };
+    let first = queue_run(&h.store, task, &brief("first"), Some("cursor")).await;
+    settled(&h.store, first).await;
+    let taken_by: Option<Uuid> = shared(&h.store, async |tx| {
+        let sql = "SELECT run_id FROM permissions.write_grants WHERE task_id = $1";
+        Ok(tx.query_one(sql, &[&task.0]).await?.get(0))
+    })
+    .await;
+    assert_eq!(
+        taken_by,
+        Some(first.0),
+        "the first run took the write\n{}",
+        logs()
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "first", "{}", logs());
+    assert!(
+        !beside.exists(),
+        "only the path the card named is written\n{}",
+        logs()
+    );
+
+    let second = queue_run(&h.store, task, &brief("second"), Some("cursor")).await;
+    settled(&h.store, second).await;
+    assert_eq!(
+        fs::read_to_string(&target).unwrap(),
+        "first",
+        "the next run is held again\n{}",
+        logs()
+    );
+    let logs = logs();
+    assert!(
+        logs.contains("refused-allowed") && logs.contains("refused-beside"),
+        "{logs}"
     );
 }
 

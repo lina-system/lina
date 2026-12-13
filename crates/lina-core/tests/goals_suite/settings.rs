@@ -212,6 +212,7 @@ async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edi
     eq! { first.status, 200 };
     eq! { first.body["writable"], true };
     eq! { first.body["uses"]["goal"], Value::Null };
+    eq! { first.body["uses"]["subagent"], json!({}) };
     ok! { first.body["uses"]["embedding"]["model"].is_string() };
     let choice = json!({"goal": {"model": "model-b", "reasoning_effort": "high"}});
     let old = first.etag.as_deref();
@@ -245,6 +246,12 @@ async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edi
         }),
         json!({"goal": null, "embedding": null}),
         json!({"goal": null, "unknown": {}}),
+        json!({}),
+        json!({"subagent": {}}),
+        json!({"subagent": {"s": null}}),
+        json!({"subagent": {"XL": null}, "goal": null}),
+        json!({"subagent": {"M": {"model": "model-b"}}}),
+        json!({"subagent": {"L": ["model-b", "high"]}}),
         json!({"goal": {"model": "model-a"}}),
         json!({"goal": ["model-a", "low"]}),
         json!({"goal": {"model": "model-a", "reasoning_effort": "low", "extra": true}}),
@@ -257,7 +264,13 @@ async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edi
         ("model-a", "unknown"),
     ] {
         let bad = json!({"goal": {"model": model, "reasoning_effort": effort}});
-        refused(&patch(tag, app.from, bad).await, 422, "invalid_settings");
+        refused(
+            &patch(tag, app.from, bad.clone()).await,
+            422,
+            "invalid_settings",
+        );
+        let mixed = json!({"goal": null, "subagent": {"S": choice["goal"], "M": bad["goal"]}});
+        refused(&patch(tag, app.from, mixed).await, 422, "invalid_settings");
     }
     let bypass = json!({"model_uses": null, "todos": {"ceiling": 9}});
     refused(&app.patch(tag, &bypass).await, 422, "invalid_settings");
@@ -274,6 +287,20 @@ async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edi
     let newest = app.read().await;
     eq! { app.rb(newest.etag.as_deref()).await.status, 200 };
     eq! { read().await.body["uses"], saved.body["uses"] };
+    let restored = read().await;
+    let sizes = json!({"S": choice["goal"], "L": {"model": "model-a", "reasoning_effort": "low"}});
+    let both = json!({"subagent": sizes});
+    let added = patch(restored.etag.as_deref(), app.from, both).await;
+    eq! { added.status, 200 };
+    eq! { read().await.body["uses"]["subagent"], sizes };
+    let remove = json!({"subagent": {"S": null}});
+    let removed = patch(added.etag.as_deref(), app.from, remove).await;
+    eq! { removed.status, 200 };
+    eq! { read().await.body["uses"]["subagent"], json!({"L": sizes["L"]}) };
+    let clear = json!({"subagent": {"L": null}});
+    eq! { patch(removed.etag.as_deref(), app.from, clear).await.status, 200 };
+    eq! { read().await.body["uses"], saved.body["uses"] };
+    eq! { app.read().await.body["settings"]["model_uses"], choice };
 }
 
 #[tokio::test]

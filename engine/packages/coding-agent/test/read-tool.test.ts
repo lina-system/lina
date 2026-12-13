@@ -1,9 +1,9 @@
 import { expect, it } from "bun:test";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import type { ImageContent } from "@lina-engine/ai";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { ReadTool } from "@lina-engine/coding-agent/tools/read";
+import { TempDir } from "@lina-engine/utils";
 
 const TINY_PNG_BASE64 =
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";

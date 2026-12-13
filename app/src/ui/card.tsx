@@ -37,7 +37,13 @@ export function CardMark({ card }: { card: Card }) {
   return <span class={`item-card-mark is-${mark.kind === "task" ? `task is-${mark.step}` : mark.kind}`} aria-hidden="true" />;
 }
 
-export function ItemCard({ id, docked = false, selected = false }: { id: string; docked?: boolean; selected?: boolean }) {
+/**
+ * A goal's card in its agent's chat offers to be quoted (lina#800): pressed, the chat's next message goes to that goal,
+ * pressed again, it no longer does. Only the chat passes `quote`, so no other card, list or detail ever sets the target.
+ */
+export interface CardQuote { readonly quoted: boolean; readonly toggle: () => void }
+
+export function ItemCard({ id, docked = false, selected = false, quote }: { id: string; docked?: boolean; selected?: boolean; quote?: CardQuote }) {
   const [opened, setOpened] = useState<string | null>(null);
   const { model, store } = useApp(), actions = useActions(), openItem = useOpen();
   const rows = store.listed(), listed = rows.find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
@@ -67,6 +73,9 @@ export function ItemCard({ id, docked = false, selected = false }: { id: string;
             <span class="item-card-status"><AgentMark id={card.agent} /><span class={card.approval?.wraps ? undefined : "one-line"}>{card.status}</span></span>
           )}
         </span>
+        {quote && !docked && item.kind === "goal" && item.state !== "done" && item.state !== "dropped" ? (
+          <button type="button" class="item-card-quote" aria-pressed={quote.quoted} aria-label={W.quoteGoal(card.title)} data-testid="goal-quote" onClick={quote.toggle}>{W.quote}</button>
+        ) : null}
       </div>
       {card.options.length ? (
         <div class={`item-card-tiles${card.pictures ? " is-pictures" : ""}`} role="group" aria-label={card.title}>
@@ -80,6 +89,12 @@ export function ItemCard({ id, docked = false, selected = false }: { id: string;
         </div>
       ) : null}
       {card.rest ? <button type="button" class="item-card-rest" disabled={busy} onClick={() => void actions.choose(id, { rest: "as_recommended" })}>{W.restAsRecommended}</button> : null}
+      {card.spend ? (
+        <div class="item-card-spend" data-testid="item-card-spend">
+          {W.spend(card.spend)}
+          {card.spend.results.map((result, at) => <span key={at}>{SEP}<a href={result.href} target="_blank" rel="noopener noreferrer">{result.label}</a></span>)}
+        </div>
+      ) : null}
       {file ? <button type="button" class="item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}>{file.name}</button> : null}
       <ErrorLine line={actions.cardError(id)} />
     </div>

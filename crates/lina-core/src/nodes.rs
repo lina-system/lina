@@ -68,6 +68,8 @@ const FAILING: &str = "WITH next AS (
 const REMOVE: &str = "UPDATE public.nodes
     SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
     WHERE node_id = $1 AND removed_at IS NULL";
+const JOINED: &str = "SELECT node_id FROM public.nodes
+    WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
 const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM public.nodes
     WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
 const BY_TOKEN: &str = "SELECT node_id FROM public.nodes
@@ -262,6 +264,12 @@ pub async fn machine_join(
     let id = row.get(0);
     event(tx, id).await?;
     Ok(Some(MachineId(id)))
+}
+
+/// The node of this name, when it has joined and was not removed.
+pub async fn joined(tx: &Transaction<'_>, name: &str) -> Result<Option<MachineId>, StoreError> {
+    let row = tx.query_opt(JOINED, &[&name.trim()]).await?;
+    Ok(row.map(|r| MachineId(r.get(0))))
 }
 
 /// The names an `ssh` target may give one of the person's own machines (lina#614): each joined node's name and the
@@ -491,6 +499,21 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
             FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
+
+const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
+
+/// The names of nodes, a removed one's too, so that a run's record still says where it went.
+pub async fn names(
+    tx: &Transaction<'_>,
+    nodes: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, String>, StoreError> {
+    Ok(tx
+        .query(NAMES, &[&nodes])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
 
 pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
     let (nodes, gpus): (Vec<Uuid>, Vec<Option<i64>>) =

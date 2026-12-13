@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { vllmModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { vllmModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { discoverById, listFetch } from "./helpers/ucatalog2";
 
 test("lights up the reasoning dial for Qwen 3.8+ despite silent /v1/models metadata", async () => {

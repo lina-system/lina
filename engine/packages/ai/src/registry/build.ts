@@ -1,10 +1,10 @@
 /**
  * Projects one compiled auth policy (`rules/auth/<id>.kdl`) plus the
  * provider's optional TypeScript transport hooks into the
- * {@link ProviderDefinition} the rest of `@oh-my-pi/pi-ai` consumes.
+ * {@link ProviderDefinition} the rest of `@lina-engine/ai` consumes.
  */
-import type { CompiledAuthProvider } from "@oh-my-pi/pi-catalog/compat/types";
-import { $pickenv } from "@oh-my-pi/pi-utils";
+import type { CompiledAuthProvider } from "@lina-engine/catalog/compat/types";
+import { $pickenv } from "@lina-engine/utils";
 import * as AIError from "../error";
 import { loadSignOutHook } from "./engine/common";
 import { HOOKS } from "./hooks";

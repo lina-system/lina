@@ -135,7 +135,7 @@ async fn activity_follows_the_claim_and_cursor() {
             run,
             super::goals::Claim(claim.parse().unwrap()),
             std::time::SystemTime::now(),
-            "retry"
+            super::goals::Wait::Unstarted("retry")
         )
         .await)
             .await
@@ -264,4 +264,176 @@ async fn runs_keep_separate_cursors_and_proof() {
             .unwrap();
         assert_eq!(rows, expected);
     }
+}
+
+#[tokio::test]
+async fn the_checked_pull_is_visible_before_review_and_survives_a_new_head() {
+    use super::{AgentId, TaskKind, TaskOpts, goals};
+    use goals::{Check, Checked, Claim, End, Opened, Verdict};
+    let h = Harness::new("activity_pull").await;
+    let node = h.scripted(&h.join("builder").await.1);
+    let repo = "example/project";
+    let (_, task, first) = h
+        .queue_one(
+            "Check code",
+            TaskOpts {
+                kind: TaskKind::Code {
+                    repo: repo.into(),
+                    base: None,
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+    let branch = format!("lina/{}", task.0);
+    let mut history = Vec::new();
+    for (head, verdict, state) in [
+        ("a".repeat(40), Verdict::Rejected, "rejected"),
+        ("b".repeat(64), Verdict::Accepted, "accepted"),
+    ] {
+        let run = if history.is_empty() {
+            first
+        } else {
+            h.queue_run(task, "Retry", None).await
+        };
+        let given = node.poll(1, &[]).await;
+        let claim = given["run"]["claim"].as_str().unwrap();
+        let mut end = json!([{"seq":1,"at":1800000000,"kind":"end","data":{
+            "pull_request":format!("/forge/pulls/{}", Uuid::new_v4()), "branch":branch,
+            "files":[],"pictures":[],"numbers":[]
+        }}]);
+        for _ in 0..2 {
+            assert_eq!(
+                append(&node, run.0, claim, &end).await.status(),
+                StatusCode::NO_CONTENT
+            );
+        }
+        let url = format!(
+            "{}/api/lina/runs/{}/activity",
+            lina_node::base(&h.core),
+            run.0
+        );
+        let read = async |after: i64| {
+            node.client
+                .get(format!("{url}?after={after}"))
+                .header("x-lina-token", server::TOKEN)
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        };
+        end[0]["data"]["pull_request"] = Value::Null;
+        assert_eq!(read(0).await, end);
+        let link: String = h
+            .shared(async |tx| {
+                let report = End {
+                    cause: "exit",
+                    exit_code: Some(0),
+                    result: None,
+                    head: Some(&head),
+                };
+                assert!(goals::run_end(tx, run, Claim(claim.parse().unwrap()), report).await?);
+                let opened = Opened {
+                    repo,
+                    branch: &branch,
+                    base: "main",
+                };
+                let checks = [Checked {
+                    name: "pushed".into(),
+                    passed: true,
+                    detail: None,
+                }];
+                let pending = Check::Unverified("Awaiting review");
+                assert!(
+                    !goals::pull_request_record(tx, run, &"f".repeat(40), opened, &checks, pending)
+                        .await?
+                );
+                assert!(
+                    goals::pull_request_record(tx, run, &head, opened, &checks, pending).await?
+                );
+                assert!(
+                    !goals::pull_request_record(tx, run, &head, opened, &checks, Check::Proven)
+                        .await?
+                );
+                Ok(tx
+                    .query_one(
+                        "SELECT pull_request FROM goals.runs WHERE run_id = $1",
+                        &[&run.0],
+                    )
+                    .await?
+                    .get(0))
+            })
+            .await;
+        assert!(link.starts_with("/forge/pulls/"));
+        end[0]["data"]["pull_request"] = json!(link);
+        assert_eq!(h.run_state(run).await, "unverified");
+        assert_eq!(read(0).await, end);
+        assert_eq!(read(1).await, json!([]));
+        assert!(
+            h.shared(async |tx| goals::run_verdict(
+                tx,
+                run,
+                &AgentId::new("alpha"),
+                verdict,
+                "Review complete"
+            )
+            .await)
+                .await
+        );
+        assert_eq!(h.run_state(run).await, state);
+        assert_eq!(read(0).await, end);
+        history.push((url, end));
+    }
+    assert_eq!(history[0].1, history[1].1);
+    let previous = node
+        .client
+        .get(&history[0].0)
+        .header("x-lina-token", server::TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(previous, history[0].1);
+}
+
+#[tokio::test]
+async fn an_expired_claim_cannot_add_activity_before_reassignment() {
+    let h = Harness::new("activity_expired").await;
+    let (_, _, run) = h.queue_one("Review", Default::default()).await;
+    let node = h.scripted(&h.join("reader").await.1);
+    let given = node.poll(1, &[]).await;
+    let claim = given["run"]["claim"].as_str().unwrap();
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET lease_until = now() - interval '1 second' WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let lines = json!([{"seq":1,"at":1800000000,"kind":"test","data":{"passed":1,"failed":0}}]);
+    assert_eq!(
+        append(&node, run.0, claim, &lines).await.status(),
+        StatusCode::CONFLICT
+    );
+    let rows = node
+        .client
+        .get(format!(
+            "{}/api/lina/runs/{}/activity",
+            lina_node::base(&h.core),
+            run.0
+        ))
+        .header("x-lina-token", server::TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(rows, json!([]));
 }

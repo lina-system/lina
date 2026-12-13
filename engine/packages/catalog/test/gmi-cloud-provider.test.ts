@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { providerEntry, seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
-import { getBundledModelReferenceIndex } from "@oh-my-pi/pi-catalog/identity/bundled";
-import { resolveModelReference } from "@oh-my-pi/pi-catalog/identity/reference";
-import { gmiCloudModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { providerEntry, seedModels } from "@lina-engine/catalog/compat/providers";
+import { getBundledModelReferenceIndex } from "@lina-engine/catalog/identity/bundled";
+import { resolveModelReference } from "@lina-engine/catalog/identity/reference";
+import { gmiCloudModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 import { discoverById, listFetch } from "./helpers/ucatalog2";
 
 const SEED_IDS = seedModels<"openai-completions">("gmi-cloud").map(model => model.id);

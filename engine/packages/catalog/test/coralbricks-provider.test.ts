@@ -1,15 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { fixtureModel, withTempDir } from "./helpers/ucatalog1";
 import * as path from "node:path";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
 import {
 	CORALBRICKS_BASE_URL,
 	coralbricksModelManagerOptions,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-references";
-import type { FetchImpl } from "@oh-my-pi/pi-catalog/types";
+} from "@lina-engine/catalog/provider-models/openai-compat";
+import { toModelSpec } from "@lina-engine/catalog/provider-models/bundled-references";
+import type { FetchImpl } from "@lina-engine/catalog/types";
 import { applyGeneratedModelPolicies } from "../scripts/generated-policies";
 
 const DISCOVERY_URL = `${CORALBRICKS_BASE_URL}/models`;

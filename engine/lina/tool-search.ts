@@ -1,6 +1,6 @@
-import { type } from "@oh-my-pi/omptype";
-import type { Tool } from "@oh-my-pi/pi-ai";
-import { prompt } from "@oh-my-pi/pi-utils";
+import { type } from "@lina-engine/schema";
+import type { Tool } from "@lina-engine/ai";
+import { prompt } from "@lina-engine/utils";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import { TOOL_SEARCH } from "./frames";
 import description from "./tool-search.md" with { type: "text" };

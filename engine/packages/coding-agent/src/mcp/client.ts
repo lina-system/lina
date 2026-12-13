@@ -9,8 +9,8 @@
  */
 import * as path from "node:path";
 import * as url from "node:url";
-import { type } from "@oh-my-pi/omptype";
-import { getProjectDir, isRecord, logger, untilAborted, withTimeout } from "@oh-my-pi/pi-utils";
+import { type } from "@lina-engine/schema";
+import { getProjectDir, isRecord, logger, untilAborted, withTimeout } from "@lina-engine/utils";
 import { workerEnvFromParent } from "../subprocess/worker-client";
 import { MCPTransportError } from "./errors";
 import {

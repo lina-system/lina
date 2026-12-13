@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { validateToolArguments } from "@oh-my-pi/pi-ai/utils/validation";
+import { type } from "@lina-engine/schema";
+import { validateToolArguments } from "@lina-engine/ai/utils/validation";
 
 it("trims a trailing newline on the ArkType-emitted eval language enum", () => {
 	const parameters = type({

@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { buildResponsesInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai/types";
+import { buildResponsesInput } from "@lina-engine/ai/providers/openai-shared";
+import type { ImageContent, TextContent } from "@lina-engine/ai/types";
 import { assistantMessage, responsesModel, toolResult } from "./helpers/tai4";
 
 const model = responsesModel({ id: "test-vision", reasoning: false, input: ["text", "image"] });

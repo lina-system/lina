@@ -317,6 +317,8 @@ pub fn new_task(title: &str, kind: TaskKind) -> NewTask {
         after: Vec::new(),
         needs: Default::default(),
         secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
     }
 }
 pub fn new_todo<'a>(goal: Option<GoalId>, what: &'a str) -> NewTodo<'a> {
@@ -390,7 +392,7 @@ pub async fn reviewed_goal(s: &Store, title: &str) -> (GoalId, Uuid) {
     .await;
     let report = "result: done\nstands: Work complete.\nnext: Review the work.";
     assert!(end_run(s, cl.run, cl.claim, Some(report)).await);
-    goals::verify::one(s, cl.run).await.unwrap();
+    goals::verify::one(s, cl.run, None).await.unwrap();
     assert!(
         shared(s, async |tx| {
             goals::run_verdict(
@@ -558,7 +560,13 @@ pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Val
     talk_parts(core, agent, json!([{"type": "text", "text": msg}])).await
 }
 pub async fn talk_parts(core: &Core, agent: &str, parts: Value) -> Vec<(String, Value)> {
-    let url = format!("{}/{agent}/talk", core.agents);
+    talk_to(format!("{}/{agent}/talk", core.agents), parts).await
+}
+pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)> {
+    let url = format!("{}/goals/items/{id}/talk", api(core));
+    talk_to(url, json!([{"type": "text", "text": msg}])).await
+}
+async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();

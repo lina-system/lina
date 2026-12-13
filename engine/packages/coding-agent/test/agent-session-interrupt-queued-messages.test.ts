@@ -4,11 +4,11 @@
  * a turn and go to the model with the next turn; hidden queued context is discarded.
  */
 import { afterEach, describe, expect, it } from "bun:test";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { MockModel, MockResponse, MockResponseSource } from "@oh-my-pi/pi-ai/providers/mock";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { convertToLlm, USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
-import type { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { AgentMessage } from "@lina-engine/agent-core";
+import type { MockModel, MockResponse, MockResponseSource } from "@lina-engine/ai/providers/mock";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { convertToLlm, USER_INTERRUPT_LABEL } from "@lina-engine/coding-agent/session/messages";
+import type { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { createTestSession, disposeTestSessions, holdApiKey } from "./helpers/t-agent-session-7";
 
 const IMAGE = {

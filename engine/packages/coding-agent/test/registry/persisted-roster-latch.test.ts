@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { ensurePersistedRoster } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
-import { CURRENT_SESSION_VERSION } from "@oh-my-pi/pi-coding-agent/session/session-entries";
+import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
+import { ensurePersistedRoster } from "@lina-engine/coding-agent/registry/persisted-agents";
+import { CURRENT_SESSION_VERSION } from "@lina-engine/coding-agent/session/session-entries";
 import type { BunFile } from "bun";
 import { cleanupTempDirs, tempDir } from "../helpers/tcodingagen38";
 

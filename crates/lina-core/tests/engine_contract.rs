@@ -76,6 +76,7 @@ fn open(magpie: &Magpie) -> Open {
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
         ended_lines: 0,
+        round_limit: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
     }
@@ -816,9 +817,9 @@ async fn woken_goal_plans_and_refuses_unknown_needs() {
         s
     }
     let a1 = json!({"add": [{"title": "Collect vendors", "purpose": "Vendors to choose from",
-        "done_when": "RESULT.md names vendors.md, which lists five vendors", "kind": "other", "brief": "Collect vendors."}]});
+        "done_when": "RESULT.md names vendors.md, which lists five vendors", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect vendors."}]});
     let a2 = json!({"add": [{"title": "Render the clip", "purpose": "A clip to show",
-        "done_when": "RESULT.md names clip.md", "kind": "other", "brief": "Render one.", "tool": "claude", "needs": {"cpus": 8}}]});
+        "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Render one.", "tool": "claude", "needs": {"cpus": 8}}]});
     let p1 = ("Find vendors", "Five vendors.");
     let s1 = goal_run("contract_goal_plan", p1, a1, "Planned.").await;
     let q = "SELECT count(*) FROM goals.tasks WHERE title = 'Collect vendors'";

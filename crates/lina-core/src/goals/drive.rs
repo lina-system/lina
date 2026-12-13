@@ -2,6 +2,7 @@
 //! and admits session turns and post-commit sentence requests (`phrase`, `tell`).
 
 use std::fmt::Write;
+use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -11,9 +12,13 @@ use uuid::Uuid;
 
 use crate::events;
 use crate::goals::end;
+use crate::goals::run::{Admission, queue_attempt};
 use crate::goals::session::{self, Goal};
 use crate::goals::verify;
-use crate::goals::{self, GoalId, NewRun, NewTodo, OpenedBy, Reading, StartedBy, TaskId, TodoId};
+use crate::goals::{
+    self, GoalId, NewRun, NewTodo, OpenedBy, Reading, Seen, StartedBy, TaskId, TodoId, Unknown,
+    acts,
+};
 use crate::memory::briefing::Briefing;
 use crate::model;
 use crate::permissions::ask::todo::Key;
@@ -23,13 +28,16 @@ use crate::talk::point;
 use crate::talk::{self, Opener, Said, Turn};
 
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
-const GOAL_STATE: &str = "SELECT state, wakes, title FROM goals.goals WHERE goal_id = $1";
-pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running'))";
+const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals WHERE goal_id = $1";
+const FINAL: &str = "UPDATE goals.goals SET limit_reason = $2, final_turn = $3 WHERE goal_id = $1";
+/// Whether the session has a turn on its way, and when its last turn began.
+pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running')),
+    (SELECT max(created_at) FROM talk.turns WHERE conversation_id = $1)";
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
-const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief
+pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief
     FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
     WHERE t.goal_id = $1 AND t.state = 'planned' AND r.state = 'rejected' AND r.verified_by = 'core' AND r.cause <> 'lost'
       AND (SELECT count(*) FROM goals.runs f WHERE f.task_id = t.task_id AND f.state = 'rejected' AND f.verified_by = 'core' AND f.cause <> 'lost'
@@ -64,11 +72,19 @@ const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || coalesce(answer, recomme
     AND (state = 'done' AND answer IS NOT NULL
         OR state = 'open' AND goals.went_ahead(w.todo_id))
     ORDER BY created_at, todo_id";
-const SKILLS: &str = "SELECT skills FROM goals.tasks WHERE task_id = $1";
+const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
+    AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
+/// A task was held for its vault items after the session's last turn began (crate::goals::grounds).
+const HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = $1
+        AND d.data #>> '{secret_grounds,verdict}' = 'held' AND d.at > coalesce($2::timestamptz, '-infinity'))";
+
 const SAID: &str = "the person said something about this goal";
+const HELD_WAKE: &str = "a task waits before it runs: no words of the person on this goal name a vault item it uses, \
+    their latest words that name it say not to use it, or the item was archived or deleted since, and its decision says which. Ask the person; once they name the item, record \
+    it with plan decided by person, and the task starts by itself";
 const ANSWER: &str = "a to-do of this goal, which is stopped, was answered";
 const ANSWERED_OPEN: &str = "a to-do of this goal was answered";
 
@@ -108,6 +124,7 @@ pub(crate) const LIMITS: Limits = Limits {
 };
 
 pub(crate) struct Rejected<'a> {
+    pub by_core: bool,
     pub cause: &'a str,
     pub result: Option<&'a str>,
 }
@@ -151,26 +168,19 @@ pub(crate) async fn scoped_ok(
     or_report(store.scoped(agent, work).await);
 }
 
-pub(crate) async fn brief(
+pub(super) async fn brief(
     tx: &Transaction<'_>,
     task: TaskId,
     base: &str,
-    rejected: Option<Rejected<'_>>,
+    skills: &[String],
 ) -> Result<String, StoreError> {
     let mut brief = base.to_owned();
     let answers = session::texts(&tx.query(ANSWERS, &[&task.0]).await?);
     if !answers.is_empty() {
         let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
     }
-    let skills: Vec<String> = tx.query_one(SKILLS, &[&task.0]).await?.get(0);
     if !skills.is_empty() {
         let _ = write!(brief, "{BRIEF_SKILLS}{}", skills.join(", "));
-    }
-    if let Some(rej) = rejected {
-        let _ = write!(brief, "{BRIEF_REJECTED}{}", rej.cause);
-        if let Some(res) = rej.result {
-            let _ = write!(brief, "\n\nIts result:\n{res}");
-        }
     }
     Ok(brief)
 }
@@ -323,9 +333,46 @@ async fn show(store: &Store, keeper: &AgentId, todo: TodoId, set: Option<(DateTi
     .await;
 }
 
-/// `desk`: the core commits the files of runs to a forge, so a goal's end waits for them (`end::admit`).
-pub async fn pass(store: &Store, desk: bool) -> (Vec<Turn>, Vec<Say>) {
-    verify::drive(store).await;
+/// Settles the outward acts whose outcome is unknown (lina#165). Each is read once with `read`, outside every
+/// transaction, and proof either way sets its row. One the reading leaves unknown stays so and no run does it again:
+/// on the approval floor it opens one to-do for the person, and off the floor the person is asked nothing.
+pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
+    for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
+        if act.unread {
+            let seen = read(&act.unknown).await;
+            match store
+                .shared(async |tx| acts::decide(tx, &act, seen).await)
+                .await
+            {
+                Ok(acts::Decided::StillUnknown) => {}
+                Ok(acts::Decided::Settled) => continue,
+                Err(error) => {
+                    store::report(&error);
+                    continue;
+                }
+            }
+        }
+        if act.floor {
+            scoped_ok(store, &act.agent, async |tx| {
+                let Some(row) = talk::agent(tx, &act.agent).await? else {
+                    return Ok(());
+                };
+                if let Some(todo) = acts::ask(tx, &act).await? {
+                    let chat = talk::app_conversation(tx, &act.agent, &row).await?;
+                    point::card(tx, chat, todo.0).await?;
+                }
+                Ok(())
+            })
+            .await;
+        }
+    }
+}
+
+pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
+    let store = &services.store;
+    verify::drive(store, services.forge.as_deref()).await;
+    // The core reads no pull request or comment yet: its forge client speaks git alone (lina#165).
+    acts_settle(store, async |_| Seen::Unavailable).await;
     let now = SystemTime::now().into();
     let went = go_ahead(store, now).await;
     show_held(store, now).await;
@@ -341,17 +388,21 @@ pub async fn pass(store: &Store, desk: bool) -> (Vec<Turn>, Vec<Say>) {
     .await;
     let (mut turns, mut says) = (went, Vec::new());
     for goal in &goals {
-        match scoped_or(store, &goal.agent, async |tx| drive(tx, goal).await).await {
+        match scoped_or(store, &goal.agent, async |tx| {
+            drive(tx, goal, &services.home).await
+        })
+        .await
+        {
             Driven::Turn(t) => turns.push(t),
             Driven::Say(s) => says.push(s),
             Driven::None => {}
         }
     }
-    turns.extend(end::admit(store, desk).await);
+    turns.extend(end::admit(store, services.forge.is_some()).await);
     (turns, says)
 }
 
-async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> {
+async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven, StoreError> {
     // Take events::LOCK before any read so concurrent core rejections/resumes cannot race this pass.
     tx.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(tx, &goal.agent).await? else {
@@ -371,10 +422,49 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
         title: goal_row.get(2),
         state,
     };
-    let pending: bool = tx.query_one(PENDING, &[&goal.conversation]).await?.get(0);
+    let turns = tx.query_one(PENDING, &[&goal.conversation]).await?;
+    let (pending, last_turn): (bool, Option<SystemTime>) = (turns.get(0), turns.get(1));
+    let mut slots = 0;
+    if goal.state == "open" {
+        let runs: i64 = tx.query_one(RUNS, &[&goal.id.0]).await?.get(0);
+        let reason = match goal_row.get::<_, Option<&str>>(3) {
+            Some(reason) => Some(reason),
+            None if runs >= LIMITS.runs => Some("runs"),
+            None if wakes >= LIMITS.wakes => Some("wakes"),
+            None => None,
+        };
+        if let Some(reason) = reason {
+            if pending {
+                return Ok(Driven::None);
+            }
+            if goal_row.get::<_, Option<Uuid>>(4).is_some() {
+                goals::goal_stop(tx, goal.id, reason).await?;
+                return Ok(Driven::None);
+            }
+            let mut why = format!(
+                "The goal reached its {reason} limit. Write the final record now. State what you finished, what remains and where to find the results. Do not start work or ask to continue."
+            );
+            let progress: &str = goal_row.get("line");
+            if !progress.is_empty() {
+                why.push_str("\nLast progress: ");
+                why.push_str(progress);
+            }
+            let turn = session::admit_wake(tx, goal, &row, &why).await?;
+            tx.execute(FINAL, &[&goal.id.0, &reason, &turn.id]).await?;
+            return Ok(Driven::Turn(turn));
+        }
+        slots = LIMITS.runs - runs;
+    }
     if !pending {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
+        } else if goal.state == "open"
+            && tx
+                .query_one(HELD, &[&goal.id.0, &last_turn])
+                .await?
+                .get::<_, bool>(0)
+        {
+            Some(HELD_WAKE)
         } else {
             answer_wake(tx, goal).await?
         };
@@ -387,10 +477,8 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
     if goal.state != "open" {
         return Ok(Driven::None);
     }
-    if let Some(driven) = limited(tx, goal, &row, wakes).await? {
-        return Ok(driven);
-    }
     let mut live = live(tx, goal.id).await?;
+    let ceiling = LIMITS.live.min(live + slots);
     for r in tx
         .query(
             FOLLOW_UPS,
@@ -398,29 +486,32 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal) -> Result<Driven, StoreError> 
         )
         .await?
     {
-        if live >= LIMITS.live {
+        if live >= ceiling {
             break;
         }
         let rej = Rejected {
+            by_core: true,
             cause: r.get(3),
             result: r.get(4),
         };
         live += i64::from(
             queue(
                 tx,
+                goal,
                 &r,
                 follow_base(r.get(1), r.get(5)),
                 StartedBy::Rule,
                 Some(rej),
+                home,
             )
             .await?,
         );
     }
     for r in tx.query(READY, &[&goal.id.0]).await? {
-        if live >= LIMITS.live {
+        if live >= ceiling {
             break;
         }
-        live += i64::from(queue(tx, &r, r.get(1), StartedBy::Plan, None).await?);
+        live += i64::from(queue(tx, goal, &r, r.get(1), StartedBy::Plan, None, home).await?);
     }
     let stand = goals::stand(tx, goal.id)
         .await?
@@ -468,30 +559,6 @@ async fn answer_wake(
     Ok(None)
 }
 
-async fn limited(
-    tx: &Transaction<'_>,
-    goal: &Goal,
-    row: &Row,
-    wakes: i32,
-) -> Result<Option<Driven>, StoreError> {
-    let runs: i64 = tx.query_one(RUNS, &[&goal.id.0]).await?.get(0);
-    let cause = if runs >= LIMITS.runs {
-        "runs"
-    } else if wakes >= LIMITS.wakes {
-        "wakes"
-    } else {
-        return Ok(None);
-    };
-    if !goals::goal_stop(tx, goal.id, cause).await? {
-        return Ok(Some(Driven::None));
-    }
-    Ok(Some(
-        ask(tx, goal, row, "stopped", cause, "continue", "limit")
-            .await?
-            .map_or(Driven::None, Driven::Say),
-    ))
-}
-
 async fn stuck(tx: &Transaction<'_>, goal: &Goal, row: &Row) -> Result<Option<Say>, StoreError> {
     let failed: Option<String> = tx
         .query_opt(FAILED, &[&goal.conversation])
@@ -500,41 +567,102 @@ async fn stuck(tx: &Transaction<'_>, goal: &Goal, row: &Row) -> Result<Option<Sa
     let cause = failed
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| "no_progress".to_owned());
-    ask(tx, goal, row, "stuck", &cause, "change", "stuck").await
+    ask(tx, goal, row, &cause).await
 }
 
 async fn queue(
     tx: &Transaction<'_>,
+    goal: &Goal,
     task: &Row,
     base: &str,
     started_by: StartedBy,
     rejected: Option<Rejected<'_>>,
+    home: &Path,
 ) -> Result<bool, StoreError> {
     let id = TaskId(task.get(0));
-    let brief = brief(tx, id, base, rejected).await?;
-    Ok(goals::run_queue(
-        tx,
-        id,
-        NewRun {
-            brief: &brief,
-            started_by,
-            tool: task.get(2),
-        },
-    )
-    .await?
-    .is_some())
+    let new = NewRun {
+        brief: base,
+        started_by,
+        tool: task.get(2),
+    };
+    Ok(matches!(
+        attempt(tx, goal, id, new, rejected, home).await?,
+        Admission::Queued(_)
+    ))
+}
+
+pub(crate) async fn attempt(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    task: TaskId,
+    new: NewRun<'_>,
+    rejected: Option<Rejected<'_>>,
+    home: &Path,
+) -> Result<Admission, StoreError> {
+    let Some(row) = tx.query_opt(SKILLS, &[&task.0]).await? else {
+        return Ok(Admission::Unavailable);
+    };
+    let skills: Vec<String> = row.get(0);
+    if !skills.is_empty() {
+        let old = row
+            .get::<_, tokio_postgres::types::Json<goals::TaskNeeds>>(1)
+            .0;
+        let role = crate::world::agent::current_role(tx).await?;
+        let current = goals::run_skills::Folder::read(&home.join("skills"))
+            .map_err(|e| e.to_string())
+            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool));
+        match current {
+            Ok(needs) if needs != old => goals::task_needs_set(tx, task, &needs).await?,
+            Err(_) if new.started_by != StartedBy::Plan => return Ok(Admission::SkillsUnavailable),
+            _ => {}
+        }
+    }
+    let mut text = brief(tx, task, new.brief, &skills).await?;
+    let mut instruction_len = text.len();
+    if let Some(rej) = rejected {
+        let _ = write!(text, "{BRIEF_REJECTED}{}", rej.cause);
+        if let Some(res) = rej.result {
+            let _ = write!(text, "\n\nIts result:\n{res}");
+        }
+        if rej.by_core {
+            instruction_len = text.len();
+        }
+    }
+    let run = NewRun {
+        brief: &text,
+        ..new
+    };
+    let admission = queue_attempt(tx, task, run, &text[..instruction_len]).await?;
+    if let Admission::Unchanged(Some(todo)) = &admission
+        && let Some(row) = talk::agent(tx, &goal.agent).await?
+    {
+        let chat = talk::app_conversation(tx, &goal.agent, &row).await?;
+        point::card(tx, chat, todo.0).await?;
+    }
+    Ok(admission)
+}
+
+/// Points the agent's chat at a to-do, when the agent has a chat.
+pub(super) async fn point_card(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    todo: TodoId,
+) -> Result<(), StoreError> {
+    if let Some(chat) = session::chat(tx, agent).await? {
+        point::card(tx, chat, todo.0).await?;
+    }
+    Ok(())
 }
 
 async fn ask(
     tx: &Transaction<'_>,
     goal: &Goal,
     row: &Row,
-    state: &'static str,
     cause: &str,
-    recommend: &'static str,
-    key_prefix: &str,
 ) -> Result<Option<Say>, StoreError> {
-    let key = format!("{key_prefix}:{}", goal.id.0);
+    let state = "stuck";
+    let recommend = "change";
+    let key = format!("stuck:{}", goal.id.0);
     let options = [recommend.to_owned(), "stop".to_owned()];
     let new = NewTodo {
         goal: Some(goal.id),

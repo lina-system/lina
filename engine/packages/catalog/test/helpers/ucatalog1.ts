@@ -1,5 +1,5 @@
-import type { Api, ModelSpec, Provider } from "@oh-my-pi/pi-catalog/types";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import type { Api, ModelSpec, Provider } from "@lina-engine/catalog/types";
+import { TempDir } from "@lina-engine/utils";
 
 export function fixtureModel<T extends Api>(
 	id: string,

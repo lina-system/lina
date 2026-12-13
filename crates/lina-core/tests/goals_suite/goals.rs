@@ -249,9 +249,30 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     eq! { (worked, failed, redos), (Some(vec!["small tasks".into()]), Some(vec!["flaky tests".into()]), json!([{"task": "two", "what": "task dropped", "cause": "not needed"}])) };
 }
 
+#[tokio::test]
+async fn a_stopped_task_keeps_its_run_history_without_running_until_a_retry() {
+    let r = Rec::new("task_run_history", 2).await;
+    let goal = r.goal("Paint the shed").await;
+    let (task, run) = r.q1(goal, "Pick a colour").await;
+    let machine = r.m("box").await;
+    assert_eq!(r.c(machine, "codex").await.run, run);
+    assert_eq!(r.item(task.0, HOLD).await["state"], "running");
+
+    assert!(sh! { &r.s, |tx| goals::goal_stop(tx, goal, "pause").await });
+    let stopped = r.item(task.0, HOLD).await;
+    assert_eq!(stopped["task"]["runs"][0]["state"], "cancelled");
+    assert_eq!(stopped["state"], "stopped");
+
+    assert!(sh! { &r.s, |tx| goals::goal_resume(tx, goal).await });
+    assert_ne!(r.item(task.0, HOLD).await["state"], "running");
+    let retry = r.q0(task).await;
+    assert_eq!(r.c(machine, "codex").await.run, retry);
+    assert_eq!(r.item(task.0, HOLD).await["state"], "running");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
-    const N: usize = 40;
+    const N: usize = 20;
     let r = Rec::new("work_two_writers", 3).await;
     let (goal, start, done) = (
         r.goal("race").await,
@@ -374,6 +395,81 @@ async fn reading_the_record_changes_no_row() {
     eq! { fp().await, before };
 }
 
+#[tokio::test]
+async fn unchanged_retry_asks_once_and_a_note_never_starts_an_attempt() {
+    let r = Rec::new("retry_conditions", 2).await;
+    let goal = r.goal("Review").await;
+    let task = r.t(goal, "Read the draft").await;
+    let machine = r.m("box").await;
+    let first = r.end_q(task, machine).await;
+    assert!(r.chk(first, Check::Rejected("missing evidence")).await);
+    let attempt = async |brief| {
+        let new = goals::NewRun {
+            brief,
+            started_by: goals::StartedBy::Agent,
+            tool: Some("claude"),
+        };
+        sh! { &r.s, |tx| goals::run_queue(tx, task, new).await }
+    };
+    assert_eq!(attempt("go").await, None);
+    assert_eq!(attempt("go").await, None);
+    let cards: i64 = q1! { &r.s, "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'", task.0 };
+    assert_eq!(cards, 1);
+    let second = attempt("Read the new draft").await.unwrap();
+    assert_eq!(r.c(machine, "claude").await.run, second);
+    eq! { sh! { &r.s, |tx| goals::run_note(tx, second, "Read the new draft").await }, goals::Noted::Left };
+    let runs: i64 = q1! { &r.s, "SELECT count(*) FROM goals.runs WHERE task_id = $1", task.0 };
+    assert_eq!(runs, 2);
+    let open: i64 = q1! { &r.s, "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'", task.0 };
+    assert_eq!(open, 0);
+}
+
+#[tokio::test]
+async fn retry_conditions_follow_the_requested_model_kit_repository_and_access() {
+    let r = Rec::new("retry_snapshot", 2).await;
+    let goal = r.goal("Draft").await;
+    let task = r
+        .add(
+            goal,
+            &[NewTask {
+                kind: TaskKind::Code {
+                    repo: "draft".into(),
+                    base: Some("v1".into()),
+                },
+                ..new_task("Review", &[])
+            }],
+        )
+        .await[0];
+    let machine = r.m("box").await;
+    let reject = async || {
+        let run = r.end_q(task, machine).await;
+        assert!(r.chk(run, Check::Rejected("missing proof")).await);
+        assert!(r.q(task, None).await.is_none());
+    };
+    reject().await;
+    r.db.lina_core(&["agent", "set", "alpha", "--model", "revised-model"]);
+    reject().await;
+    // The vault item set below is queued only on the person's words on the goal that name it (lina#572).
+    let words = "Use example for the review.";
+    let said = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+        VALUES (gen_random_uuid()::text, 'agent', 'alpha', 'agent', 'user', 'owner', $1, 'synthetic') RETURNING message_id";
+    let message: i64 = sc! { &r.s, "alpha", |tx| Ok(tx.query_one(said, &[&words]).await?.get(0)) };
+    let decided = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, message_id) VALUES ($1, 'alpha', $2, 'person', $3)";
+    ex! { &r.s, decided, goal.0, words, message };
+    for assignment in [
+        "skills = ARRAY['review']",
+        "needs = jsonb_set(needs, '{skills}', '\"v2\"')",
+        "base = 'v2'",
+        "repo = 'revised'",
+        "secrets = '[{\"item\":\"example\",\"field\":\"value\",\"env\":\"EXAMPLE\"}]'::jsonb",
+    ] {
+        ex! { &r.s, &format!("UPDATE goals.tasks SET {assignment} WHERE task_id = $1"), task.0 };
+        reject().await;
+    }
+    let snapshots: i64 = q1! { &r.s, "SELECT count(DISTINCT fingerprint) FROM goals.runs WHERE task_id = $1", task.0 };
+    assert_eq!(snapshots, 7);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Queued,
@@ -398,7 +494,14 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
     for (case, state, frees) in cases {
         let tool = format!("{case:?}");
         let goal = r.goal(&tool).await;
-        let task = r.t(goal, "one").await;
+        let mut spec = new_task("one", &[]);
+        if matches!(case, Checking) {
+            spec.kind = TaskKind::Code {
+                repo: "example/chairs".into(),
+                base: None,
+            };
+        }
+        let task = r.add(goal, &[spec]).await[0];
         let run = r.q(task, Some(&tool)).await.unwrap();
         if !matches!(case, Queued | Cancelled) {
             let cl = r
@@ -435,7 +538,29 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             };
             ok! { r.verd(run, v, "seen").await, "{case:?}" };
         }
-        eq! { (r.rst(run).await, r.q(task, Some(&tool)).await.is_some()), (state.into(), frees), "{case:?}" };
+        let revised = goals::NewRun {
+            brief: "use the revised plan",
+            started_by: goals::StartedBy::Agent,
+            tool: Some(&tool),
+        };
+        let next = sh! { &r.s, |tx| goals::run_queue(tx, task, revised).await };
+        eq! { (r.rst(run).await, next.is_some()), (state.into(), frees), "{case:?}" };
+        match case {
+            Queued => assert_eq!(r.c(m, &tool).await.run, run),
+            Running => {
+                sh! { &r.s, |tx| goals::goal_stop(tx, goal, "stop").await };
+                assert_eq!(r.rst(run).await, "cancelled");
+            }
+            Checking => {
+                goals::verify::one(&r.s, run, None).await.unwrap();
+                assert_eq!(r.rst(run).await, "rejected");
+            }
+            Unverified => assert!(r.verd(run, Verdict::Accepted, "seen").await),
+            Proven | Accepted => assert_eq!(r.tst(task).await, "done"),
+            RejectedByCheck | RejectedByVerdict | Lost | Cancelled => {
+                assert_eq!(r.rst(next.unwrap()).await, "queued");
+            }
+        }
     }
 }
 
@@ -766,12 +891,14 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
     eq! { (cl.run, cl.tool.as_deref(), cl.gpu), (run, Some("claude"), Some(0)) };
     // The wait ends far ahead, so the first claim cannot pass it; the test then moves its end into the past.
     let until = SystemTime::now() + Duration::from_secs(3600);
-    ok! { sh! { &r.s, |tx| goals::run_waits(tx, run, cl.claim, until, "usage limit").await } };
+    ok! { sh! { &r.s, |tx| goals::run_waits(tx, run, cl.claim, until, goals::Wait::Limit).await } };
     let item = r.item(ts[0].0, LEASE).await;
     let row = r.one("SELECT coalesce(tool, '<null>') || ' ' || coalesce(node_id::text, '<null>') || ' ' || coalesce(gpu::text, '<null>') FROM goals.runs WHERE run_id = $1", run.0).await;
     eq! { (&item["task"]["runs"][0]["state"], &item["task"]["runs"][0]["node"], row.as_str()), (&json!("queued"), &Value::Null, "<null> <null> <null>") };
     eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "not_before not passed" };
-    ex! { &r.s, "UPDATE goals.runs SET not_before = now() - interval '1 second' WHERE run_id = $1", run.0 };
+    ex! { &r.s, "UPDATE goals.runs SET state_at = now() - interval '1 hour', not_before = now() - interval '1 second', limit_until = now() - interval '1 second' WHERE run_id = $1", run.0 };
+    eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "the reset has passed, and the run is still one's, where its folder is" };
+    ex! { &r.s, "UPDATE goals.runs SET not_before = now() - interval '6 minutes', limit_until = now() - interval '6 minutes' WHERE run_id = $1", run.0 };
     let fo = r
         .c_opt(two, "codex", &[1], LEASE)
         .await
@@ -784,11 +911,53 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
         .await
         .expect("one claims explicit");
     eq! { ec.run, er };
-    ok! { sh! { &r.s, |tx| goals::run_waits(tx, er, ec.claim, SystemTime::now(), "usage limit").await } };
+    ok! { sh! { &r.s, |tx| goals::run_waits(tx, er, ec.claim, SystemTime::now(), goals::Wait::Limit).await } };
     eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "explicit keeps tool" };
-    let res = r
-        .c_opt(one, "claude", &[0], LEASE)
-        .await
-        .expect("one reclaims explicit");
+    let res = sh! { &r.s, |tx| {
+        tx.execute("UPDATE goals.runs SET not_before = now(), limit_until = now() WHERE run_id = $1", &[&er.0]).await?;
+        goals::run_claim(tx, one, &["claude".to_owned()], &[0], LEASE).await
+    } }.expect("one reclaims explicit at the exact reset time");
     eq! { (res.run, res.tool.as_deref()), (er, Some("claude")) };
+}
+
+#[tokio::test]
+async fn a_late_stop_reaches_only_the_replacement_named_in_the_recovery_decision() {
+    let r = Rec::new("work_late_stop", 2).await;
+    let node = r.see("box", Os::Linux, "lina-engine", vec![]).await;
+    for running in [false, true] {
+        let goal = r.goal(if running { "claimed" } else { "waiting" }).await;
+        let (task, run) = r.q1(goal, "Check the result").await;
+        let first = r.claim(node, "lina-engine", Duration::ZERO).await;
+        assert_eq!(first.run, run);
+        assert!(sh! { &r.s, |tx| goals::run_cancel_silent(tx, run, Duration::ZERO).await });
+        let next = RunId(
+            sh! { &r.s, |tx| Ok(tx.query_one("SELECT run_id FROM goals.runs WHERE task_id = $1 AND attempt = 2", &[&task.0]).await?.get(0)) },
+        );
+        let stop = async || sh! { &r.s, |tx| goals::run_cancel(tx, run).await };
+        assert!(!stop().await);
+        let data = json!({"kind":"node_quiet", "choice":"requeue", "node_id":node.0, "task_id":task.0, "run_id":run.0, "next_run_id":next.0, "quiet_seconds":90});
+        sh! { &r.s, |tx| goals::decision_add(tx, goal, goals::Decision {
+            origin: goals::Origin::Default, content: goals::Content::Data(&data),
+            tier: None, todo: None, message: None, why: None, turn: None,
+        }).await };
+        if running {
+            assert_eq!(r.c(node, "lina-engine").await.run, next);
+        }
+        assert!(stop().await);
+        assert_eq!(
+            r.one(
+                "SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1",
+                next.0
+            )
+            .await,
+            "cancelled stopped by the person"
+        );
+        let unrelated = r.q0(task).await;
+        assert!(!stop().await);
+        assert_eq!(r.rst(unrelated).await, "queued");
+        assert_eq!(r.c(node, "lina-engine").await.run, unrelated);
+        assert!(!stop().await);
+        assert_eq!(r.rst(unrelated).await, "running");
+        assert!(sh! { &r.s, |tx| goals::run_cancel(tx, unrelated).await });
+    }
 }

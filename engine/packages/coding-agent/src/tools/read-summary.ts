@@ -1,6 +1,6 @@
 import * as path from "node:path";
-import { type SummaryResult, summarizeCodeAsync } from "@oh-my-pi/pi-natives";
-import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+import { type SummaryResult, summarizeCodeAsync } from "@lina-engine/natives";
+import { LRUCache } from "@lina-engine/utils/lru";
 import { isMarkdownPath } from "../utils/lang-from-path";
 import type { ToolSession } from "../sdk";
 import { resolveFileDisplayMode } from "../utils/file-display-mode";

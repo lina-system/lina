@@ -1,11 +1,11 @@
 //! `lina-node`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
 
-pub mod activity;
 mod disk;
 mod drive;
 mod fetch;
 mod folder;
-mod protocol;
+mod preview;
+pub mod protocol;
 mod seal;
 mod secrets;
 mod skills;

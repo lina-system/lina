@@ -5,6 +5,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{GoalId, Kind, RunId, TaskId, emit, exec_hit, goal_stop, lock, run};
+use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
 use crate::nodes::{Grant, Os};
 use crate::permissions::secrets;
@@ -12,9 +13,9 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 /// `added_turn` and `dropped_turn` name the turn that saved the change, none outside a turn (lina#827).
 const ADD: &str = "INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, repo, base, brief, skills,
-                                           tool, doer, after, purpose, needs, secrets, added_turn)
+                                           tool, doer, after, purpose, needs, secrets, added_turn, proof, outward)
     SELECT $1, g.goal_id, (SELECT coalesce(max(n), 0) + 1 FROM goals.tasks WHERE goal_id = g.goal_id),
-           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+           $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
     FROM goals.goals g WHERE g.goal_id = $2 AND g.state = 'open'";
 const DROP: &str =
     "UPDATE goals.tasks SET state = 'dropped', state_why = $3, state_at = now(), dropped_turn = $4
@@ -35,6 +36,8 @@ pub struct NewTask {
     pub after: Vec<i32>,
     pub needs: TaskNeeds,
     pub secrets: Vec<secrets::Entry>,
+    pub proof: Vec<Proof>,
+    pub outward: Vec<Outward>,
 }
 
 /// Unknown fields are rejected so unrecognised needs never silently drop.
@@ -53,6 +56,9 @@ pub struct Needs {
     pub steady: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub fast_link: bool,
+    /// The person asked to look at this task's web result while its run runs (docs/core/preview.md).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub preview: bool,
 }
 
 impl Needs {
@@ -63,6 +69,7 @@ impl Needs {
         permissions: Vec::new(),
         steady: false,
         fast_link: false,
+        preview: false,
     };
 
     pub fn is_empty(&self) -> bool {
@@ -87,6 +94,8 @@ impl Needs {
             permissions,
             steady: self.steady || other.steady,
             fast_link: self.fast_link || other.fast_link,
+            // Only the task's own needs ask for a preview: a tool or a skill never turns it on.
+            preview: self.preview,
         })
     }
 
@@ -187,6 +196,8 @@ pub async fn plan_change_in(
                 &Json(&task.needs),
                 &Json(&task.secrets),
                 &turn,
+                &Json(&task.proof),
+                &Json(&task.outward),
             ],
         )
         .await?;

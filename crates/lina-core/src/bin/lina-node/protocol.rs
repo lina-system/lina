@@ -9,7 +9,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
-use lina_core::goals::activity::Line;
 use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
@@ -60,11 +59,6 @@ pub struct Noted {
 pub struct Given {
     pub run: Uuid,
     pub claim: Uuid,
-    /// The last activity sequence number the core has for the run; the next row is one more.
-    #[serde(default)]
-    pub activity_after: i64,
-    #[serde(default)]
-    pub activity_usage: BTreeMap<String, u64>,
     pub task: Uuid,
     pub tool: Option<String>,
     pub brief: String,
@@ -78,6 +72,21 @@ pub struct Given {
     pub secrets: Vec<Handed>,
     #[serde(default)]
     pub gpu: Option<u32>,
+    /// The branch the run works on, `lina/<task id>` when the core names none (lina#600).
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The branch was the person's: the run starts only from it on origin, as the person pushed it.
+    #[serde(default)]
+    pub branch_pushed: bool,
+    /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
+    #[serde(default)]
+    pub branch_at: Option<String>,
+    /// The task asked for a preview of its web result (docs/core/preview.md).
+    #[serde(default)]
+    pub preview: bool,
+    /// The one path outside its folders the person allowed this run to write (lina#403).
+    #[serde(default)]
+    pub write: Option<String>,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.
@@ -102,12 +111,7 @@ pub struct Leak {
     pub file: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Cause {
-    Exit,
-    Timeout,
-}
+pub use lina_core::goals::recovery::ReportCause as Cause;
 
 #[derive(Serialize)]
 pub struct Report {
@@ -121,6 +125,36 @@ pub struct Report {
     pub leak: Option<Leak>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+}
+
+/// One request of the owner's client for the run's preview (docs/core/preview.md).
+#[derive(Deserialize)]
+pub struct PreviewAsk {
+    pub ask: Uuid,
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    #[serde(deserialize_with = "decode_b64")]
+    pub body: Vec<u8>,
+}
+
+#[derive(Serialize)]
+pub struct PreviewAnswer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    #[serde(serialize_with = "encode_b64")]
+    pub body: Vec<u8>,
+}
+
+fn encode_b64<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&STANDARD.encode(bytes))
+}
+
+pub enum Next {
+    Ask(PreviewAsk),
+    Idle,
+    /// The claim no longer holds the run.
+    Stale,
 }
 
 #[derive(Deserialize)]
@@ -147,14 +181,6 @@ impl CallError {
             Self::Address(_) => false,
         }
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Posted {
-    /// 204: the core has the rows (a resent row it already has counts).
-    Taken,
-    /// 409 `stale_claim`: the run is no longer this node's.
-    Stale,
 }
 
 pub enum Large {
@@ -269,6 +295,29 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    pub async fn usage(
+        &self,
+        held: Held,
+        request: &lina_core::wire::worker::Request,
+    ) -> Result<(), CallError> {
+        #[derive(Serialize)]
+        struct Delivery<'a> {
+            claim: Uuid,
+            #[serde(flatten)]
+            request: &'a lina_core::wire::worker::Request,
+        }
+        let url = Url::parse(&format!("{}/runs/{}/usage", self.base, held.run))?;
+        let body = Delivery {
+            claim: held.claim,
+            request,
+        };
+        let response = check_status(self.req(Method::POST, url).json(&body), false).await?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
     /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
     pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
         #[derive(Serialize)]
@@ -286,17 +335,19 @@ impl Core {
         Ok(())
     }
 
-    /// Posts activity rows, oldest first. The same rows may be posted again until the core takes them.
-    pub async fn activity(&self, held: Held, lines: &[Line]) -> Result<Posted, CallError> {
-        let url = Url::parse(&format!("{}/runs/{}/activity", self.base, held.run))?;
+    /// Whether the run may push `pushing` to its branch now; `head` is the commit origin's branch was at last
+    /// (lina#600).
+    pub async fn may_push(
+        &self,
+        held: Held,
+        head: Option<&str>,
+        pushing: Option<&str>,
+    ) -> Result<bool, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/push", self.base, held.run))?;
         let req = self
             .req(Method::POST, url)
-            .json(&json!({"claim": held.claim, "lines": lines}));
-        match req.send().await?.status() {
-            StatusCode::NO_CONTENT => Ok(Posted::Taken),
-            StatusCode::CONFLICT => Ok(Posted::Stale),
-            status => Err(CallError::Status(status)),
-        }
+            .json(&json!({"claim": held.claim, "head": head, "pushing": pushing}));
+        Ok(check_status(req, true).await?.status().is_success())
     }
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
@@ -313,6 +364,40 @@ impl Core {
             .timeout(timeout)
             .body(bytes);
         check_status(req, false).await?;
+        Ok(())
+    }
+
+    /// Offers the run's preview and waits for the next request of the owner's client.
+    pub async fn preview_next(&self, held: Held) -> Result<Next, CallError> {
+        let url = self.run_url(held, "preview", "next")?;
+        let resp = self
+            .req(Method::POST, url)
+            .header("x-lina-claim", held.claim.to_string())
+            .send()
+            .await?;
+        match resp.status() {
+            StatusCode::OK => Ok(Next::Ask(resp.json().await?)),
+            StatusCode::NO_CONTENT => Ok(Next::Idle),
+            StatusCode::CONFLICT => Ok(Next::Stale),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
+    /// Sends what the run's server answered; a `404` means the owner's client no longer waits, which ends it too.
+    pub async fn preview_answer(
+        &self,
+        held: Held,
+        ask: Uuid,
+        answer: &PreviewAnswer,
+    ) -> Result<(), CallError> {
+        let url = self.run_url(held, "preview", &format!("answers/{ask}"))?;
+        let timeout = CALL_TIMEOUT + Duration::from_secs(answer.body.len() as u64 / SLOWEST_UPLOAD);
+        let req = self
+            .req(Method::POST, url)
+            .header("x-lina-claim", held.claim.to_string())
+            .timeout(timeout)
+            .json(answer);
+        check_status(req, true).await?;
         Ok(())
     }
 

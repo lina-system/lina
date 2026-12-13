@@ -15,5 +15,5 @@
   {"seq": 14, "kind": "usage", "data": {"model": "generic-model", "tokens": 9800}, "at": 1767225730},
   {"seq": 15, "kind": "step", "data": {"id": "step-1", "name": "Fix the parser", "phase": "end", "intent": null, "failed": false}, "at": 1767225740},
   {"seq": 16, "kind": "step", "data": {"id": "step-2", "name": "Update the notes", "phase": "end", "intent": "Describe the change", "failed": true}, "at": 1767225750},
-  {"seq": 17, "kind": "end", "data": {"pull_request": "https://example.org/pulls/1", "branch": "fix/empty-input", "files": ["src/parse.txt", "docs/notes.md"], "pictures": ["https://example.org/pictures/result.png"], "numbers": [{"value": "15", "source": "checks passed"}]}, "at": 1767225760}
+  {"seq": 17, "kind": "end", "data": {"pull_request": null, "branch": "fix/empty-input", "files": ["src/parse.txt", "docs/notes.md"], "pictures": ["https://example.org/pictures/result.png"], "numbers": [{"value": "15", "source": "checks passed"}]}, "at": 1767225760}
 ]

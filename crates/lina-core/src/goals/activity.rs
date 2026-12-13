@@ -1,31 +1,29 @@
-//! A run's live view. Only the run state machine can finish a run or verify its result.
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::{Claim, Kind, RunId, event, exec, exists, lock, query_col, query_opt_col};
-pub mod privacy;
+mod privacy;
 use crate::store::{self, Store, StoreError, Transaction};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Line {
-    pub seq: i64,
-    pub at: i64,
+pub(crate) struct Line {
+    pub(crate) seq: i64,
+    pub(crate) at: i64,
     #[serde(flatten)]
-    pub activity: Activity,
+    activity: Activity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Phase {
+enum Phase {
     Start,
     End,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SubagentState {
+enum SubagentState {
     Start,
     End,
     Failed,
@@ -33,7 +31,7 @@ pub enum SubagentState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RetryReason {
+enum RetryReason {
     Unavailable,
     CheckFailed,
     LowConfidence,
@@ -41,9 +39,9 @@ pub enum RetryReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Number {
-    pub value: String,
-    pub source: String,
+struct Number {
+    value: String,
+    source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,7 +51,7 @@ pub struct Number {
     rename_all = "lowercase",
     deny_unknown_fields
 )]
-pub enum Activity {
+enum Activity {
     Step {
         id: String,
         name: String,
@@ -149,7 +147,7 @@ pub(crate) enum Append {
 
 const INSERT: &str = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
     SELECT DISTINCT ON (kind, CASE WHEN kind = 'text' THEN data->>'message' ELSE seq::text END)
-        $1, seq, kind, data, to_timestamp(at)
+        $1, seq, kind, data - 'pull_request', to_timestamp(at)
     FROM jsonb_to_recordset($2) AS incoming(seq bigint, kind text, data jsonb, at bigint)
     ORDER BY kind, CASE WHEN kind = 'text' THEN data->>'message' ELSE seq::text END, seq DESC
     ON CONFLICT (run_id, (data->>'message')) WHERE kind = 'text'
@@ -192,7 +190,7 @@ pub(crate) async fn append(
     claim: Claim,
     lines: &[Line],
 ) -> Result<Append, StoreError> {
-    if !exists(tx, "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3 AND state = 'running' FOR UPDATE",
+    if !exists(tx, "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3 AND state = 'running' AND lease_until > now() FOR UPDATE",
         &[&run.0, &node, &claim.0]).await? {
         return Ok(Append::Stale);
     }
@@ -223,10 +221,15 @@ pub(crate) async fn after(
     query_opt_col(
         tx,
         "SELECT coalesce((SELECT jsonb_agg(jsonb_build_object(
-        'seq', seq, 'kind', kind, 'data', data, 'at', extract(epoch FROM at)::bigint) ORDER BY seq)
-        FROM goals.run_activity WHERE run_id = $1 AND seq > $2), '[]'::jsonb)
-        FROM goals.runs WHERE run_id = $1",
-        &[&run.0, &after],
+        'seq', a.seq, 'kind', a.kind, 'at', extract(epoch FROM a.at)::bigint,
+        'data', CASE WHEN a.kind = 'end' THEN a.data || jsonb_build_object('pull_request',
+            CASE WHEN r.head ~ $3 AND EXISTS (
+                SELECT FROM goals.pull_request_checks c WHERE c.run_id = r.run_id AND c.head = r.head
+                AND r.pull_request = '/forge/pulls/' || c.pull_request_id::text
+            ) THEN r.pull_request END) ELSE a.data END) ORDER BY a.seq)
+        FROM goals.run_activity a WHERE a.run_id = r.run_id AND a.seq > $2), '[]'::jsonb)
+        FROM goals.runs r WHERE r.run_id = $1",
+        &[&run.0, &after, &super::verify::code::FULL_HEAD],
     )
     .await
 }
