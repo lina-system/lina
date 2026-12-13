@@ -131,7 +131,11 @@ async fn start(name: &str, steps: Vec<Step>) -> (Harness, Scratch) {
     let magpie = model(steps);
     magpie.models([MODEL, "model-b"]);
     let gate = Scratch::new(&format!("{name}-gate"));
-    let lease = if name == "live_resume" { "6" } else { "90" };
+    let lease = if name.starts_with("live_resume") {
+        "6"
+    } else {
+        "90"
+    };
     let mut args = vec!["--lease".to_owned(), lease.to_owned()];
     args.extend(owner_args(&gate.0));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -806,4 +810,46 @@ async fn a_worker_stopped_at_its_wall_time_records_the_request_it_broke_off() {
     let rows = calls_of(&owner, run).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), (MODEL, "worker"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_worker_keeps_the_result_it_wrote_before_the_limit() {
+    let wrote = at_once(Reply::Asked(
+        vec![call("report", "bash", json!({"command": WRITE_REPORT}))],
+        usage(140, 18),
+    ));
+    let limited = at_once(Reply::Limited(2));
+    let done = at_once(Reply::Stream(
+        vec!["Report written.".into()],
+        Some(usage(170, 4)),
+    ));
+    let (h, _gate) = start("live_resume_result", vec![wrote, limited, done]).await;
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Write the report.",
+            done_when: r#"{"nonempty_files":["report.md"]}"#,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("resume").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("the resumed run never finished", async || {
+        (!matches!(h.run_state(run).await.as_str(), "queued" | "running")).then_some(())
+    })
+    .await;
+    assert_eq!(h.run_state(run).await, "proven");
+    let requests = asks(&h);
+    assert_eq!(requests.len(), 3, "the resumed engine wrote nothing again");
+    let work = h.task_dir("machine", task).join("work");
+    assert!(
+        fs::read_to_string(work.join("RESULT.md"))
+            .unwrap()
+            .starts_with("result: done")
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("report.md")).unwrap(),
+        "Lemons: 3\n"
+    );
 }

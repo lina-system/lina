@@ -501,7 +501,12 @@ impl Folder {
                 Some(checkout)
             }
         };
-        let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
+        // A resumed engine session replays the receipt of the step that wrote RESULT.md and need not write it
+        // again, so only a new run starts without one.
+        let resumed = continued && given.engine.as_ref().is_some_and(|engine| engine.resume);
+        if !resumed {
+            let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
+        }
         write_after(&self.work, &given.after, checkout.is_some(), &self.log)?;
         let mut brief = given
             .worker
