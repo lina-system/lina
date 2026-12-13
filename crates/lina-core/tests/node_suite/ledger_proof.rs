@@ -164,6 +164,7 @@ read -r closing || exit 0
         session: given.run.to_string(),
         mcp_servers: vec![],
         tool_limit: 0,
+        round_limit: None,
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
         ended_lines: 0,

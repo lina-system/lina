@@ -12,10 +12,12 @@ fn session(req: &Request) -> &'static str {
     };
     if !offered("plan") {
         "app"
-    } else if content(&req.body["messages"][0]).contains("You are alpha, a LINA agent.") {
-        "alpha"
     } else {
-        "beta"
+        let opening = content(&req.body["messages"][0]);
+        ["alpha", "gamma", "delta"]
+            .into_iter()
+            .find(|a| opening.contains(&format!("You are {a}, a LINA agent.")))
+            .unwrap_or("beta")
     }
 }
 fn asked_of(m: &Magpie, of: &str) -> Vec<Request> {
@@ -39,7 +41,14 @@ async fn start_handoff(
     name: &str,
     extra: Vec<(&'static str, Reply)>,
 ) -> (Database, Store, Magpie, Core) {
-    let (db, s) = store_agents(name, &["alpha", "beta"]).await;
+    start_chain(name, &["alpha", "beta"], extra).await
+}
+async fn start_chain(
+    name: &str,
+    agents: &[&str],
+    extra: Vec<(&'static str, Reply)>,
+) -> (Database, Store, Magpie, Core) {
+    let (db, s) = store_agents(name, agents).await;
     let open = gopen(
         "Buy chairs",
         "Chairs to sit on",
@@ -221,7 +230,7 @@ async fn a_linked_goal_that_stops_gives_the_first_goal_the_move_with_its_why() {
 #[tokio::test]
 async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
     let own = json!({"title": "Call the vendors", "purpose": "Ask the vendors for prices", "done_when": "RESULT.md has their prices", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Ask each vendor for a price."});
-    let mut both = handing("alpha");
+    let mut both = handing("gamma");
     both["add"].as_array_mut().unwrap().insert(0, own);
     let (beta_plan, gate) = held("plan", both);
     let replies = vec![
@@ -229,9 +238,10 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
         ("alpha", text("I handed the vendor look-up to beta.")),
         ("beta", beta_plan),
         ("beta", text("Both are planned.")),
-        ("alpha", Reply::GatedCalls(Vec::new(), channel().1)),
+        ("gamma", Reply::GatedCalls(Vec::new(), channel().1)),
     ];
-    let (_db, s, m, _core) = start_handoff("handoff_stopped", replies).await;
+    let (_db, s, m, _core) =
+        start_chain("handoff_stopped", &["alpha", "beta", "gamma"], replies).await;
 
     let ended = async || asked_of(&m, "alpha").len() == 2 && settled_agent(&s, "alpha").await;
     until("alpha's plan turn did not end", ended).await;
@@ -255,7 +265,67 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
     let gsql =
         "SELECT concat_ws(' | ', agent, state, state_why) FROM goals.goals ORDER BY created_at";
     let goals: Vec<String> = scol1(&s, "alpha", gsql, &[]).await;
-    let exp = ["alpha", "beta", "alpha"].map(|a| format!("{a} | stopped | {why}"));
+    let exp = ["alpha", "beta", "gamma"].map(|a| format!("{a} | stopped | {why}"));
     assert_eq!(goals, exp);
     assert_eq!(scol1::<String>(&s, "beta", rsql, &[]).await, ["cancelled"]);
+}
+
+const COUNT_GOALS: &str = "SELECT count(*) FROM goals.goals";
+const COUNT_TASKS: &str = "SELECT count(*) FROM goals.tasks";
+
+#[tokio::test]
+async fn a_part_cannot_go_back_up_the_chain_it_came_down() {
+    let replies = vec![
+        ("alpha", call("plan", handing("beta"))),
+        ("alpha", text("I handed the vendor look-up to beta.")),
+        ("beta", call("plan", handing("gamma"))),
+        ("beta", text("I handed it on to gamma.")),
+        ("gamma", call("plan", handing("beta"))),
+        ("gamma", call("plan", handing("alpha"))),
+        ("gamma", text("I will do it myself.")),
+    ];
+    let agents = ["alpha", "beta", "gamma"];
+    let (_db, s, m, _core) = start_chain("handoff_back_up", &agents, replies).await;
+
+    let ended = async || asked_of(&m, "gamma").len() == 3 && settled_agent(&s, "gamma").await;
+    until("gamma's plan turns did not end", ended).await;
+    let results = tool_results(&asked_of(&m, "gamma")[2]);
+    let back = |a: &str| {
+        format!(
+            "'{a}' handed this goal's work down to you, directly or through others, so a part cannot go back to it: plan the part with no agent, or hand it to an agent outside this chain"
+        )
+    };
+    let exp = ["beta", "alpha"].map(|a| json!({"error": back(a)}));
+    assert_eq!(results, exp);
+    assert_eq!(sq1::<i64>(&s, "alpha", COUNT_GOALS, &[]).await, 3);
+    assert_eq!(sq1::<i64>(&s, "alpha", COUNT_TASKS, &[]).await, 2);
+}
+
+#[tokio::test]
+async fn a_chain_goes_three_hand_offs_deep_and_no_further() {
+    let replies = vec![
+        ("alpha", call("plan", handing("beta"))),
+        ("alpha", text("I handed the vendor look-up to beta.")),
+        ("beta", call("plan", handing("gamma"))),
+        ("beta", text("I handed it on to gamma.")),
+        ("gamma", call("plan", handing("delta"))),
+        ("gamma", text("I handed it on to delta.")),
+        ("delta", call("plan", handing("epsilon"))),
+        ("delta", text("I will do it myself.")),
+    ];
+    let agents = ["alpha", "beta", "gamma", "delta", "epsilon"];
+    let (_db, s, m, _core) = start_chain("handoff_deep", &agents, replies).await;
+
+    let ended = async || asked_of(&m, "delta").len() == 2 && settled_agent(&s, "delta").await;
+    until("delta's plan turn did not end", ended).await;
+    let exp = json!({"error": "this goal is already 3 hand-offs down from the first goal, and a chain goes at most 3: plan the part with no agent"});
+    assert_eq!(tool_results(&asked_of(&m, "delta")[1]), [exp]);
+    for hand in ["beta", "gamma"] {
+        let results = tool_results(&asked_of(&m, hand)[1]);
+        assert_eq!(results[0]["tasks"][0]["n"], 1, "{hand}: {results:?}");
+    }
+    assert_eq!(sq1::<i64>(&s, "alpha", COUNT_GOALS, &[]).await, 4);
+    assert_eq!(sq1::<i64>(&s, "alpha", COUNT_TASKS, &[]).await, 3);
+    let e_sql = "SELECT count(*) FROM goals.goals WHERE agent = 'epsilon'";
+    assert_eq!(sq1::<i64>(&s, "alpha", e_sql, &[]).await, 0);
 }

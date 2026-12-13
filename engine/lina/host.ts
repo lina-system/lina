@@ -38,6 +38,7 @@ import { createEndedResultsExtension, endedResults } from "./ended";
 import {
 	type CoreFrame,
 	type Effort,
+	type Ending,
 	type EngineFrame,
 	FrameError,
 	type MaskedFrame,
@@ -87,7 +88,7 @@ const THINKING: Record<Effort, ThinkingLevel> = {
 type FollowingFrame = Exclude<CoreFrame, { type: "open" | "line" }>;
 type Turn =
 	| { phase: "idle" }
-	| { phase: "running"; id: number; hold?: "armed" | "reached" | "sent" }
+	| { phase: "running"; id: number; hold?: "armed" | "reached" | "sent"; capped?: true }
 	| { phase: "stopping"; id: number; held: Array<SayFrame | RetryFrame> };
 
 export class Engine {
@@ -102,6 +103,8 @@ export class Engine {
 	#turnCount = 0;
 	#agentStarted = false;
 	#says = 0;
+	#rounds = 0;
+	readonly #roundLimit: number | undefined;
 	#queuing = new Set<Promise<void>>();
 	// Subagent id to the id of the `task` call that started it: the call whose tool row a subagent's reads are kept under.
 	#subagentCalls = new Map<string, string>();
@@ -119,6 +122,7 @@ export class Engine {
 		subagents: SubagentGate,
 		send: (frame: EngineFrame) => void = sendFrame,
 		reportTool = false,
+		roundLimit?: number,
 	) {
 		this.#cards = reportTool ? new ReportCards(send) : undefined;
 		this.#session = session;
@@ -127,6 +131,7 @@ export class Engine {
 		this.#masks = masks;
 		this.#subagents = subagents;
 		this.#send = send;
+		this.#roundLimit = roundLimit;
 		this.#settle = new RpcSessionSettleWatcher(session, () => this.#agentSettled());
 		session.subscribe(event => this.#onEvent(event));
 		// Installed upfront so no timeout bypasses hold; a hold reaches the subagents through their own gate (SubagentGate).
@@ -314,7 +319,16 @@ export class Engine {
 			throw error;
 		}
 		session.agent.setSteerSkipsWaitingCalls(true);
-		const engine = new Engine(session, results, verdicts, masks, gate, sendFrame, hostToolNames.has("report"));
+		const engine = new Engine(
+			session,
+			results,
+			verdicts,
+			masks,
+			gate,
+			sendFrame,
+			hostToolNames.has("report"),
+			open.round_limit,
+		);
 		subagentEvents.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload =>
 			engine.#subagentStarted(payload as SubagentLifecyclePayload),
 		);
@@ -393,14 +407,23 @@ export class Engine {
 
 	#gate(): { stop: true } | undefined {
 		const turn = this.#turn;
-		if (turn.phase !== "running" || !turn.hold) return undefined;
-		if (turn.hold === "armed") {
-			const sid = this.#session.sessionManager.getSessionId();
-			if (listLeftoverProcesses(sid, heldShellProcesses(sid), []).length > 0) return undefined;
-			turn.hold = "reached";
-			this.#session.clearQueue();
+		if (turn.phase !== "running") return undefined;
+		if (this.#roundLimit !== undefined && this.#rounds >= this.#roundLimit) {
+			turn.capped = true;
+			return { stop: true };
 		}
-		return { stop: true };
+		if (turn.hold) {
+			if (turn.hold === "armed") {
+				const sid = this.#session.sessionManager.getSessionId();
+				if (listLeftoverProcesses(sid, heldShellProcesses(sid), []).length === 0) {
+					turn.hold = "reached";
+					this.#session.clearQueue();
+				}
+			}
+			if (turn.hold !== "armed") return { stop: true };
+		}
+		this.#rounds++;
+		return undefined;
 	}
 
 	async #held(id: number): Promise<void> {
@@ -572,11 +595,11 @@ export class Engine {
 		else this.#settled(turn.id);
 	}
 
-	#finishTurn(outcome: "completed" | "stopped" | "failed", error?: SettledError): void {
+	#finishTurn(ending: Ending): void {
 		this.#turn = { phase: "idle" };
 		const says = this.#says;
 		this.#says = 0;
-		this.#send(error ? { type: "settled", says, outcome, error } : { type: "settled", says, outcome });
+		this.#send({ type: "settled", says, ...ending });
 	}
 
 	#settled(id: number): void {
@@ -584,11 +607,12 @@ export class Engine {
 		if (turn.phase === "idle" || turn.id !== id) return;
 		const answer = this.#lastAnswer;
 		if (turn.phase === "stopping" || answer?.stopReason === "aborted") {
-			this.#finishTurn("stopped");
+			this.#finishTurn({ outcome: "stopped" });
 			if (turn.phase === "stopping") for (const held of turn.held) this.handle(held);
 			return;
 		}
-		if (answer?.stopReason !== "error") return this.#finishTurn("completed");
+		if (turn.phase === "running" && turn.capped) return this.#finishTurn({ outcome: "round_limit" });
+		if (answer?.stopReason !== "error") return this.#finishTurn({ outcome: "completed" });
 		const message = answer.errorMessage ?? "the model call failed",
 			retryAfter = extractRetryHint(undefined, message);
 		const error: SettledError = {
@@ -598,7 +622,7 @@ export class Engine {
 			...(this.#sentImages() && { images: true }),
 		};
 		this.#failure = error;
-		this.#finishTurn("failed", error);
+		this.#finishTurn({ outcome: "failed", error });
 	}
 
 	#sentImages(): boolean {
@@ -613,6 +637,6 @@ export class Engine {
 		if (this.#turn.phase !== "running" || this.#turn.id !== id) return;
 		const failed = again ?? { message: error instanceof Error ? error.message : String(error) };
 		this.#failure = again;
-		this.#finishTurn("failed", { ...failed, model_call: false });
+		this.#finishTurn({ outcome: "failed", error: { ...failed, model_call: false } });
 	}
 }

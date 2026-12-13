@@ -62,6 +62,7 @@ pub use artifact::{
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
+pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwrap();
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
@@ -82,8 +83,9 @@ pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
+pub(crate) use run::run_round_limit;
 pub use run::{
-    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel,
+    Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, Wait, WithSkills, run_cancel,
     run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
     run_not_handed, run_note, run_notes_hand, run_queue, run_refused, run_renew, run_take,
     run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet, runs_running,

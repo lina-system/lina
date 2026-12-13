@@ -619,6 +619,10 @@ async fn run_now_queues_one_turn_and_remove_keeps_the_fires() {
     let fires = line["fires"].as_array().unwrap();
     let [fire] = &fires[..] else { panic!() };
     assert!(fire["missed"] == 0 && line["next_run"] == next_run);
+    let (again, repeated) = e.opost(&format!("{p}/run")).await;
+    assert_eq!(again, 200);
+    assert_eq!(repeated["fires"][0]["turn"], fire["turn"]);
+    assert_eq!(repeated["fires"].as_array().unwrap().len(), 1);
     let turn: Uuid = fire["turn"].as_str().unwrap().parse().unwrap();
     let (events, cursor) = auto_changes(&store, cursor).await;
     assert!(events == [yearly.0]);
