@@ -123,7 +123,11 @@ BEGIN
         IF FOUND THEN
             UPDATE memory.refinement_heads h SET generation = h.generation + 1,
                 tracked = CASE WHEN TG_OP = 'DELETE' THEN array_remove(h.tracked, OLD.line_id) ELSE h.tracked END
-            WHERE h.page_id = target_page AND OLD.line_id = ANY(h.tracked);
+            WHERE h.page_id = target_page
+                AND (OLD.line_id = ANY(h.tracked)
+                    OR OLD.line_id = ANY(h.initial_lines)
+                    OR OLD.line_id = ANY(h.initial_contested_left)
+                    OR OLD.line_id = ANY(h.initial_contested_right));
             IF FOUND AND (TG_OP = 'DELETE' OR (OLD.grade = 'external' AND OLD.confirmed AND NOT NEW.confirmed)) THEN
                 PERFORM memory.stale_compiled(OLD.page_slug);
             END IF;
@@ -200,6 +204,8 @@ DECLARE
     h memory.refinement_heads;
     target memory.refinement_versions;
     prior bigint[];
+    prior_hidden bigint[];
+    baseline_lines bigint[];
     version text := encode(sha256(convert_to(body, 'UTF8')), 'hex');
     page_key text;
 BEGIN
@@ -208,30 +214,9 @@ BEGIN
     SELECT * INTO h FROM memory.refinement_heads WHERE page_id = page FOR UPDATE;
     IF NOT FOUND THEN RETURN; END IF;
     IF body IS NULL THEN
-        SELECT coalesce(array_agg(l.line_id ORDER BY l.line_id), '{}') INTO target.lines
-        FROM memory.lines l
-        WHERE l.line_id = ANY(h.initial_lines) AND l.page_slug = page_key
-            AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner'
-            AND (l.grade <> 'external' OR l.confirmed)
-            AND NOT memory.shared_line_forgotten(l.line_id)
-            AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = l.line_id)
-                OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = l.line_id));
-        SELECT coalesce(array_agg(a.line_id ORDER BY a.line_id), '{}'),
-            coalesce(array_agg(b.line_id ORDER BY a.line_id), '{}')
-        INTO target.contested_left, target.contested_right
-        FROM unnest(h.initial_contested_left, h.initial_contested_right) AS pair(left_id, right_id)
-        JOIN memory.lines a ON a.line_id = pair.left_id AND a.page_slug = page_key
-        JOIN memory.lines b ON b.line_id = pair.right_id AND b.page_slug = page_key
-        WHERE (NOT (a.in_file OR a.grade = 'owner') OR a.state IN ('current', 'contested'))
-            AND (NOT (b.in_file OR b.grade = 'owner') OR b.state IN ('current', 'contested'))
-            AND (a.grade <> 'external' OR a.confirmed)
-            AND (b.grade <> 'external' OR b.confirmed)
-            AND NOT memory.shared_line_forgotten(a.line_id)
-            AND NOT memory.shared_line_forgotten(b.line_id)
-            AND (a.in_file OR EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = a.line_id)
-                OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = a.line_id))
-            AND (b.in_file OR EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = b.line_id)
-                OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = b.line_id));
+        target.lines := '{}';
+        target.contested_left := '{}';
+        target.contested_right := '{}';
         target.hidden := '{}';
         target.compiled := false;
         target.summary_chars := 0;
@@ -244,8 +229,45 @@ BEGIN
         RETURN;
     END IF;
     IF h.digest IS NOT DISTINCT FROM version THEN RETURN; END IF;
-    SELECT lines || contested_left || contested_right INTO prior
+    SELECT lines || contested_left || contested_right, hidden INTO prior, prior_hidden
     FROM memory.refinement_versions WHERE page_id = page AND digest = h.digest;
+    prior := coalesce(prior, '{}');
+    prior_hidden := coalesce(prior_hidden, '{}');
+    SELECT coalesce(array_agg(l.line_id ORDER BY l.line_id), '{}') INTO baseline_lines
+    FROM memory.lines l
+    WHERE l.line_id = ANY(h.initial_lines)
+        AND l.line_id = ANY(prior_hidden)
+        AND NOT l.line_id = ANY(target.hidden)
+        AND NOT l.line_id = ANY(target.lines)
+        AND NOT l.line_id = ANY(target.contested_left)
+        AND NOT l.line_id = ANY(target.contested_right)
+        AND l.page_slug = page_key
+        AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner'
+        AND (l.grade <> 'external' OR l.confirmed)
+        AND NOT memory.shared_line_forgotten(l.line_id)
+        AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = l.line_id)
+            OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = l.line_id));
+    target.lines := target.lines || baseline_lines;
+    IF body IS NULL THEN
+        SELECT coalesce(array_agg(a.line_id ORDER BY a.line_id), '{}'),
+            coalesce(array_agg(b.line_id ORDER BY a.line_id), '{}')
+        INTO target.contested_left, target.contested_right
+        FROM unnest(h.initial_contested_left, h.initial_contested_right) AS pair(left_id, right_id)
+        JOIN memory.lines a ON a.line_id = pair.left_id AND a.page_slug = page_key
+        JOIN memory.lines b ON b.line_id = pair.right_id AND b.page_slug = page_key
+        WHERE (a.line_id = ANY(prior_hidden) OR b.line_id = ANY(prior_hidden)
+                OR a.line_id = ANY(prior) OR b.line_id = ANY(prior))
+            AND (NOT (a.in_file OR a.grade = 'owner') OR a.state IN ('current', 'contested'))
+            AND (NOT (b.in_file OR b.grade = 'owner') OR b.state IN ('current', 'contested'))
+            AND (a.grade <> 'external' OR a.confirmed)
+            AND (b.grade <> 'external' OR b.confirmed)
+            AND NOT memory.shared_line_forgotten(a.line_id)
+            AND NOT memory.shared_line_forgotten(b.line_id)
+            AND (a.in_file OR EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = a.line_id)
+                OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = a.line_id))
+            AND (b.in_file OR EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = b.line_id)
+                OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = b.line_id));
+    END IF;
     IF EXISTS (
         WITH RECURSIVE successor(origin, line_id, visited) AS (
             SELECT l.line_id, l.replaced_by, ARRAY[l.line_id]

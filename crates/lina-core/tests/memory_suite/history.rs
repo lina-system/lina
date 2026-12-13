@@ -1290,3 +1290,243 @@ async fn reverting_the_first_publication_after_upgrade_restores_replaced_pre_upg
     assert_eq!(found_kept, [format!("line:{kept}")]);
     assert_eq!(found_replacement, [format!("line:{replacement}")]);
 }
+
+#[tokio::test]
+async fn reverting_an_intermediate_publication_after_upgrade_restores_replaced_pre_upgrade_facts() {
+    let (db, c) = crate::migrate::store_below("0274").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now()),
+            ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Updated source', 'y', now());");
+    let pre: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text)
+            VALUES ('person:owner', current_date, 'agent', 'Apricots in April')
+            RETURNING line_id"
+    );
+    batch!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id)
+            SELECT l.line_id, m.message_id FROM memory.lines l
+            CROSS JOIN talk.messages m WHERE m.uid = 'a:source';"
+    );
+    db.migrate("lina");
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let root = tmp_dir("brain-upgrade-intermediate");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.head(BRAIN).await.unwrap(), None);
+
+    let added = refine(&s, "Chestnuts in October", "Autumn").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let replacement = replace(&s, pre, "Blueberries in June").await;
+    pages::sync(&s, &forge).await.unwrap();
+
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current' AND replaced_by IS NULL",
+                pre
+            ),
+            1
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                added
+            ),
+            1
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert'",
+                replacement
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+    let found_pre: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_added: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_replacement: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Blueberries'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert_eq!(found_pre, [format!("line:{pre}")]);
+    assert_eq!(found_added, [format!("line:{added}")]);
+    assert!(found_replacement.is_empty());
+
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let redo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert'",
+                pre
+            ),
+            1
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                added
+            ),
+            1
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                replacement
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
+    }
+    let found_pre: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_added: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_replacement: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Blueberries'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert!(found_pre.is_empty());
+    assert_eq!(found_added, [format!("line:{added}")]);
+    assert_eq!(found_replacement, [format!("line:{replacement}")]);
+}
+
+#[tokio::test]
+async fn reverting_a_removal_only_first_publication_after_upgrade_restores_fact_and_summary() {
+    let (db, c) = crate::migrate::store_below("0274").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        SELECT memory.set_compiled('person:owner', 'Before upgrade');
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now()),
+            ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Updated source', 'y', now());");
+    let pre: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text)
+            VALUES ('person:owner', current_date, 'agent', 'Apricots in April')
+            RETURNING line_id"
+    );
+    batch!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id)
+            SELECT l.line_id, m.message_id FROM memory.lines l
+            CROSS JOIN talk.messages m WHERE m.uid = 'a:source';"
+    );
+    db.migrate("lina");
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let root = tmp_dir("brain-upgrade-removal");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    assert_eq!(cnt!(c, "memory.refinement_heads"), 0);
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.head(BRAIN).await.unwrap(), None);
+
+    sc! { &s, "a", |tx| {
+        let ended: bool = tx
+            .query_one(
+                "SELECT memory.end_line($1, 'outdated', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))",
+                &[&pre],
+            )
+            .await?
+            .get(0);
+        assert!(ended);
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let published = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &published, ".md").await.unwrap();
+    assert_eq!(files.len(), 1);
+    let text = std::str::from_utf8(&files[0].1).unwrap();
+    assert!(!text.contains("Apricots in April"));
+    assert!(!text.contains("Before upgrade"));
+
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                pre
+            ),
+            1
+        );
+        let compiled: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(compiled, "Before upgrade");
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+    let found: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert_eq!(found, [format!("line:{pre}")]);
+
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let redo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert'",
+                pre
+            ),
+            1
+        );
+        let compiled: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(compiled, "");
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
+    }
+    let found: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert!(found.is_empty());
+}
