@@ -82,7 +82,7 @@ impl ModelSpec {
 pub async fn run(services: &Services, night: &Notify) {
     let mut nightly = false;
     loop {
-        // Capture clock before pass so conversations turning quiet mid-pass still schedule a wake.
+        // Capture clock before pass so deadlines arriving mid-pass still schedule a wake.
         let opened = services
             .store
             .shared(async |tx| Ok(tx.query_one("SELECT now()", &[]).await?.get(0)))
@@ -93,7 +93,13 @@ pub async fn run(services: &Services, night: &Notify) {
         } else {
             pass(services).await;
         }
-        let wait = person::quiet_wait(&services.store, opened).await;
+        let wait = [
+            person::quiet_wait(&services.store, opened).await,
+            extract::due_wait(&services.store, opened).await,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         nightly = tokio::select! {
             () = services.refine.notified() => false,
             () = night.notified() => true,
