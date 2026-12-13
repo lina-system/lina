@@ -1,8 +1,9 @@
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { Item } from "../api/client";
 import { Glass } from "../kit/glass";
 import { cardOf, type Card } from "../model/card";
-import { SEP, W } from "../words";
+import { heldQuestion } from "../model/todos";
+import { DETAIL_WORD, SEP, W } from "../words";
 import { useActions } from "./actions";
 import { AgentMark, ErrorLine, useApp } from "./parts";
 import { useOpen } from "./side-nav";
@@ -32,7 +33,8 @@ export function CardMark({ card }: { card: Card }) {
   return <span class={`item-card-mark is-${mark.kind === "task" ? `task is-${mark.step}` : mark.kind}`} aria-hidden="true" />;
 }
 
-export function ItemCard({ id, docked = false }: { id: string; docked?: boolean }) {
+export function ItemCard({ id, docked = false, selected = false }: { id: string; docked?: boolean; selected?: boolean }) {
+  const [opened, setOpened] = useState<string | null>(null);
   const { model, store } = useApp(), actions = useActions(), openItem = useOpen();
   const rows = store.listed(), listed = rows.find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
   useEffect(() => {
@@ -40,6 +42,9 @@ export function ItemCard({ id, docked = false }: { id: string; docked?: boolean 
   }, [id, read, Boolean(listed)]);
   const item = listed ?? store.get("item", id);
   if (!item) return null;
+  if (heldQuestion(item) && !selected && opened !== id) {
+    return <button type="button" class="text-button" data-item={id} data-testid="open-question" onClick={() => setOpened(id)}>{DETAIL_WORD.openQuestion}</button>;
+  }
   const card = cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(id) });
   const { file } = card;
   const busy = actions.cardBusy(id);
@@ -50,7 +55,7 @@ export function ItemCard({ id, docked = false }: { id: string; docked?: boolean 
       <div class="item-card-row">
         <CardMark card={card} />
         <span class="item-card-text">
-          <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>
+          {selected ? <span class="item-card-title">{card.title}</span> : <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>}
           {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}
           {card.folded ? (
             card.status ? <span class="item-card-answer"><span class="item-card-sep">{SEP}</span>{card.status}</span> : null
