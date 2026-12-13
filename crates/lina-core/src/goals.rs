@@ -22,6 +22,7 @@ pub(crate) mod end;
 mod goal;
 pub(crate) mod guidance;
 mod handoff;
+pub mod kit;
 pub mod node_tools;
 mod plan;
 mod pull_request;
