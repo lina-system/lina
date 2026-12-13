@@ -7,8 +7,8 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::picture::Picture;
-use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::{events, goals};
 
 const AGENT: &str = "SELECT agent_id FROM talk.conversations WHERE conversation_id = $1";
 // Source is `core` because a pointing message belongs to no turn; ON CONFLICT handles messages_one_card.
@@ -16,7 +16,6 @@ const MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session
     VALUES ($1, 'core', $2, $3, $3, 'assistant', 'agent', $4, encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5) ON CONFLICT DO NOTHING";
 const REPORT: &str = "INSERT INTO goals.reports (report_id, agent_id, title, summary, goal) VALUES ($1, $2, $3, $4, $5)";
 const VERSION: &str = "INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body, session_id) VALUES ($1, 1, $2, $3, $4, $5, $6)";
-const IMAGE: &str = "INSERT INTO goals.report_images (report_id, version, position, agent_id, media, bytes) VALUES ($1, 1, $2, $3, $4, $5)";
 const CREATED: &str =
     "INSERT INTO public.events (source, kind, id) VALUES ('reports', 'created', $1)";
 
@@ -110,8 +109,7 @@ pub async fn report_save(
     )
     .await?;
     for (position, image) in (0_i32..).zip(report.images) {
-        tx.execute(IMAGE, &[&id, &position, &a, &image.media, &image.bytes])
-            .await?;
+        goals::report_image_add(tx, &id, &agent, position, image.media, &image.bytes).await?;
     }
     tx.execute(CREATED, &[&id]).await?;
     let ptr = Pointer::to(PointerKind::Report, id.clone());
