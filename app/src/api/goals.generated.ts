@@ -331,6 +331,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/hand-back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person hands a branch they hold back at head, the commit they pushed it at (lina#600): one new run is queued, started by the person. The branch stays theirs until that run finds it on origin at exactly head; at any other commit the run ends and they hand it back again. 400 invalid_head unless head is 40 or 64 lowercase hex digits; 409 branch_not_held when the person does not hold it, a run of the task is still live, the task is no longer planned or its goal not open, or the goal's agent has no model to run with. */
+        post: operations["handBackBranch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/{id}/reopen": {
         parameters: {
             query?: never;
@@ -358,6 +375,23 @@ export interface paths {
         get: operations["getGoalSources"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/items/{id}/take-over": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person takes a code task's branch over (lina#600): its live run is cancelled, and while the person holds the branch no run is queued for the task and no run may push to it. Every take-over gives the person a new branch name, so no earlier run can write to it. 409 branch_not_held when the task has no repository, is not planned, or the person holds it already. */
+        post: operations["takeOverBranch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -454,7 +488,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["cancelSilentRun"];
+        /** @description Stop a running task on the next node poll. The stop does not start another attempt, even when the node is silent. */
+        post: operations["cancelRun"];
         delete?: never;
         options?: never;
         head?: never;
@@ -762,7 +797,7 @@ export interface components {
                 waits: {
                     doer?: string;
                     /** @enum {string} */
-                    kind: "running" | "queued" | "checks" | "to_start" | "handed" | "todo";
+                    kind: "running" | "queued" | "checks" | "to_start" | "handed" | "owner" | "todo";
                     node?: string;
                     task?: string;
                     todo?: string;
@@ -852,6 +887,12 @@ export interface components {
         NewTitle: {
             title: string;
         };
+        OwnerBranch: {
+            name: string;
+            start: string | null;
+            start_command: string | null;
+            unconfirmed: string | null;
+        } | null;
         Prepared: {
             at: number;
             by: string;
@@ -942,6 +983,7 @@ export interface components {
             artifacts: string[];
             at: number;
             attempt: number;
+            branch: components["schemas"]["RunBranch"];
             line: string | null;
             no_node: boolean;
             node: string | null;
@@ -953,6 +995,12 @@ export interface components {
             /** @enum {string} */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
         };
+        RunBranch: {
+            head: string | null;
+            name: string;
+            open_command: string | null;
+            repository: string | null;
+        } | null;
         TaskItem: {
             agent: string;
             /** Format: uuid */
@@ -977,8 +1025,11 @@ export interface components {
             state: "not_started" | "running" | "waiting" | "stopped" | "stuck" | "done" | "dropped";
             task: {
                 after: number[];
+                /** @enum {string} */
+                branch_holder: "run" | "owner";
                 done_when: string;
                 n: number;
+                owner_branch: components["schemas"]["OwnerBranch"];
                 purpose: string | null;
                 runs: components["schemas"]["Run"][];
             };
@@ -2038,6 +2089,38 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    handBackBranch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    head: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     reopenItem: {
         parameters: {
             query?: never;
@@ -2087,6 +2170,31 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    takeOverBranch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
@@ -2222,9 +2330,12 @@ export interface operations {
             503: components["responses"]["ErrorResponse"];
         };
     };
-    cancelSilentRun: {
+    cancelRun: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Recover a node silent past the hold period by queuing a replacement attempt. Refuse recovery while the node is active. */
+                retry_silent?: boolean;
+            };
             header?: never;
             path: {
                 run: string;

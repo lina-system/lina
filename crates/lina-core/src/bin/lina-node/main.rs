@@ -5,7 +5,7 @@ mod drive;
 mod fetch;
 mod folder;
 mod preview;
-mod protocol;
+pub mod protocol;
 mod seal;
 mod secrets;
 mod skills;

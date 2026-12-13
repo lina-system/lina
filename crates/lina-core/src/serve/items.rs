@@ -26,8 +26,8 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, NewTodo, OpenedBy, Renamed,
-        Reopened, RunId, TodoId, drive,
+        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, Moved, NewTodo, OpenedBy,
+        Renamed, Reopened, RunId, TaskId, TodoId, drive,
     },
     permissions::ask::{
         grant,
@@ -101,6 +101,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
         .route("/goals/items/{id}/reopen", post(reopen))
+        .route("/goals/items/{id}/take-over", post(take_over))
+        .route("/goals/items/{id}/hand-back", post(hand_back))
         .route("/runs/{run}/cancel", post(cancel))
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))
@@ -480,6 +482,57 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
     Ok(Json(item))
 }
 
+/// The person takes a code task's branch to work on it on their own Mac, or hands it back (lina#600).
+/// `handed` is the commit a hand-back says the person pushed their branch at; `None` takes the branch over.
+async fn branch_move(app: &App, id: &str, handed: Option<&str>) -> JsonRes<Item> {
+    let unknown_task = || unknown("task");
+    let id = parse_uuid(id, unknown_task)?;
+    let mut item = app
+        .shared(async |tx| {
+            let moved = match handed {
+                Some(head) => goals::branch_hand_back(tx, TaskId(id), head).await?,
+                None => goals::branch_take_over(tx, TaskId(id)).await?,
+            };
+            Ok(match moved {
+                Moved::Moved => Ok(load_item(tx, id, app.hold).await?),
+                Moved::Unknown => Err(unknown_task()),
+                Moved::Refused if handed.is_some() => Err(Refusal::conflict(
+                    "branch_not_held",
+                    "the person does not hold the branch, the task is no longer planned, its goal is not open, \
+                     a run of the task is still live, or the goal's agent has no model to run with",
+                )),
+                Moved::Refused => Err(Refusal::conflict(
+                    "branch_not_held",
+                    "the task has no repository, is no longer planned, or the person holds its branch already",
+                )),
+            })
+        })
+        .await??;
+    for_the_person(app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
+}
+
+async fn take_over(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
+    branch_move(&app, &id, None).await
+}
+
+async fn hand_back(
+    State(app): AppState,
+    _device: Device,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> JsonRes<Item> {
+    let head = json_trimmed(Ok(body), "head")
+        .filter(|h| goals::branch::commit(h))
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_head",
+                "head is the commit id the person pushed their branch at, 40 or 64 lowercase hex digits",
+            )
+        })?;
+    branch_move(&app, &id, Some(&head)).await
+}
+
 async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, unknown_item)?;
     let mut item = app
@@ -561,14 +614,30 @@ async fn area(
     Ok(Json(item))
 }
 
-async fn cancel(State(app): AppState, _device: Device, Path(run): Path<String>) -> Res<StatusCode> {
-    let not_silent = || Refusal::conflict("not_silent", "the run is not silent");
-    let run = RunId(parse_uuid(&run, not_silent)?);
-    if !app
-        .shared(async |tx| goals::run_cancel_silent(tx, run, app.hold).await)
-        .await?
-    {
-        return Err(not_silent());
+async fn cancel(
+    State(app): AppState,
+    _device: Device,
+    Path(run): Path<String>,
+    uri: Uri,
+) -> Res<StatusCode> {
+    let recover = query(&uri, "retry_silent").as_deref() == Some("true");
+    let refused: fn() -> Refusal = if recover {
+        || Refusal::conflict("not_silent", "the run is not silent")
+    } else {
+        || Refusal::conflict("not_running", "the run is not running")
+    };
+    let run = RunId(parse_uuid(&run, refused)?);
+    let cancelled = app
+        .shared(async |tx| {
+            if recover {
+                goals::run_cancel_silent(tx, run, app.hold).await
+            } else {
+                goals::run_cancel(tx, run).await
+            }
+        })
+        .await?;
+    if !cancelled {
+        return Err(refused());
     }
     Ok(StatusCode::NO_CONTENT)
 }

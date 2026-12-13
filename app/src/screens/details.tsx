@@ -21,6 +21,7 @@ import { SendButton } from "./comments";
 import { GoalPlan } from "./goal-plan";
 import { StoryBoxes } from "./item-detail";
 import { CardResults } from "./results";
+import { RunActions } from "./run-actions";
 
 export const Header = ({ title, line, children }: { title: ComponentChildren; line?: string | null; children?: ComponentChildren }) =>
   <header class="detail-head"><FrameClose /><h1 class="detail-title">{title}</h1>{line ? <p class="head-line" data-testid="head-line">{line}</p> : null}{children}</header>;
@@ -163,7 +164,7 @@ function TodoBody({ item }: { item: Item }) {
       <Header title={title}><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
       {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected />}
       {item.kind === "todo" && item.task_id && <CardResults item={item} />}
-      <StoryBoxes id={item.id} />{WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
+      <StoryBoxes id={item.id} />{item.kind === "task" ? <RunActions item={item} /> : null}{WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
     </article>
   );
 }

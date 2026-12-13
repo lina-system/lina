@@ -2,6 +2,7 @@
 import * as fs from "node:fs";
 import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
 import type { ImageContent } from "@lina-engine/ai";
+import type { TokenField } from "@lina-engine/catalog/types";
 
 export const PROTOCOL_VERSION = 1;
 export const TOOL_SEARCH = "tool_search";
@@ -70,7 +71,7 @@ export type EngineFrame =
 	| { type: "unasked"; call: string; tool: string; arguments: unknown; subagent?: true; id?: string }
 	| { type: "mask"; id: string; texts: string[]; quote?: MaskQuote; files?: string[] }
 	| { type: "piece"; answer: string; text: string }
-	| { type: "usage"; model: string; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true; reasoning_effort?: string; selection?: string }
+	| { type: "usage"; model: string; provided: TokenField[]; measured: boolean; prompt_tokens?: number; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true; reasoning_effort?: string; selection?: string }
 	| ReadFrame
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
