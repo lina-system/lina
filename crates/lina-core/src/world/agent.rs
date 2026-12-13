@@ -3,10 +3,25 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 use tokio_postgres::Client;
 
-use crate::store::{AgentId, Store, StoreError};
+use crate::store::{AgentId, Store, StoreError, Transaction};
 
 const KNOWN: &str =
     "SELECT EXISTS (SELECT FROM world.agents WHERE agent_id = $1 AND deleted_at IS NULL)";
+
+pub(crate) async fn settings_view(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Option<Value>, StoreError> {
+    let sql = "SELECT timezone, reasoning_effort FROM world.agents WHERE agent_id = $1 AND deleted_at IS NULL";
+    let row = tx.query_opt(sql, &[&agent.as_str()]).await?;
+    Ok(row.map(|row| {
+        serde_json::json!({
+            "timezone": row.get::<_, String>(0),
+            "reasoning_effort": row.get::<_, String>(1),
+            "relationship": "아직 관계 기록이 없어요."
+        })
+    }))
+}
 
 #[derive(Default)]
 pub struct Levels {
