@@ -17,7 +17,6 @@ use crate::talk::shells::Shells;
 pub const APPROVE: &str = "approve";
 pub const REJECT: &str = "reject";
 pub const KEEP: &str = "keep";
-pub const CHANGE: &str = "change";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
