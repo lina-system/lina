@@ -89,6 +89,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     "invented-token".into(),
                 )])),
                 subagents: Subagents {
+                    models: BTreeMap::new(),
                     depth: 1,
                     at_once: 4,
                     answers: 30,
