@@ -17,13 +17,25 @@ mod protocol;
 
 #[tokio::test]
 async fn verify_actual_database() {
-    let out = PathBuf::from(std::env::var_os("EVIDENCE").unwrap());
-    let expected = fs::read_to_string(out.join("source.names")).unwrap();
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../services/store/migrations");
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".sql"))
+        .collect();
+    files.sort();
+    let expected = files.join("\n") + "\n";
     let bin = fs::canonicalize(env!("CARGO_BIN_EXE_lina-core")).unwrap();
-    assert_eq!(
-        bin,
-        fs::canonicalize(std::env::var_os("CORE_BIN").unwrap()).unwrap()
-    );
+    if let Some(path) = std::env::var_os("CORE_BIN") {
+        assert_eq!(bin, fs::canonicalize(path).unwrap());
+    }
+    let out = std::env::var_os("EVIDENCE").map(PathBuf::from);
+    if let Some(out) = &out {
+        assert_eq!(
+            expected,
+            fs::read_to_string(out.join("source.names")).unwrap()
+        );
+    }
     let pg = support::unmigrated();
     let dsn = pg.owner_dsn("lina");
     let migrate = || {
@@ -34,9 +46,15 @@ async fn verify_actual_database() {
             .unwrap()
     };
     let run = migrate();
-    fs::write(out.join("migrate.stdout"), &run.stdout).unwrap();
-    fs::write(out.join("migrate.stderr"), &run.stderr).unwrap();
-    assert!(run.status.success());
+    if let Some(out) = &out {
+        fs::write(out.join("migrate.stdout"), &run.stdout).unwrap();
+        fs::write(out.join("migrate.stderr"), &run.stderr).unwrap();
+    }
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     let names = String::from_utf8(run.stdout)
         .unwrap()
         .lines()
@@ -67,7 +85,6 @@ async fn verify_actual_database() {
         applied.push_str(name);
         applied.push('\n');
     }
-    fs::write(out.join("database.names"), &applied).unwrap();
     assert_eq!(applied, expected);
     let mut checks = String::new();
     for row in db.query("SELECT conname::text, pg_get_constraintdef(oid), convalidated FROM pg_constraint WHERE conrelid='public.model_calls'::regclass ORDER BY conname", &[]).await.unwrap() {
@@ -76,7 +93,10 @@ async fn verify_actual_database() {
         assert!(row.get::<_, bool>(2));
         checks.push_str(&format!("{name}\t{def}\n"));
     }
-    fs::write(out.join("constraints.tsv"), &checks).unwrap();
+    if let Some(out) = &out {
+        fs::write(out.join("database.names"), &applied).unwrap();
+        fs::write(out.join("constraints.tsv"), &checks).unwrap();
+    }
     assert!(checks.contains("model_calls_run_request_key\tUNIQUE (run_id, request_id)\n"));
     assert!(checks.contains("model_calls_request_run_check\tCHECK"));
     assert!(checks.contains("model_calls_texts_check"));
