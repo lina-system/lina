@@ -675,7 +675,7 @@ printf '%s\n' "$*" >> "{log}"
         )
         .await;
 
-    let (_, exit_code, _, _) = h.reaches(run, "rejected").await;
+    let (_, exit_code, _, _) = h.reaches(run, "unverified").await;
     assert_eq!(exit_code, Some(1));
     assert!(
         !log_file.exists(),
