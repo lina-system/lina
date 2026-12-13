@@ -1,23 +1,43 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
-use reqwest::header::{AUTHORIZATION, HeaderValue, RETRY_AFTER};
-use reqwest::{Client, Response, Url};
+use reqwest::header::{AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
+use reqwest::{Body, Client, Response, Url};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
 
-use super::{
-    Completion, Embed, EmbedFor, MAX_TEXT, Message, ModelError, Purpose, Request, WIDTH, stream,
-};
-use crate::store::{Store, StoreError, Transaction};
+use super::{Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, WIDTH, stream};
+use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 
 const RECORD: &str = "INSERT INTO public.model_calls
-        (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+        (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts,
+         reasoning_effort, selection)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
+
+/// The one model a run's chat calls name, summaries left out; a run whose calls name several, or summaries only, has none
+/// here, since the record does not say which model did the work. A run's calls are rows of its goal's agent, so a
+/// transaction in another agent's scope, or in none, finds none of them.
+const RUN_MODELS: &str = "SELECT run_id, min(model) FROM public.model_calls
+    WHERE run_id = ANY($1) AND purpose <> 'summary' AND texts IS NULL
+    GROUP BY run_id HAVING count(DISTINCT model) = 1";
+
+pub async fn run_models(
+    tx: &Transaction<'_>,
+    runs: &[Uuid],
+) -> Result<HashMap<Uuid, String>, StoreError> {
+    Ok(tx
+        .query(RUN_MODELS, &[&runs])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
@@ -50,10 +70,76 @@ pub struct Magpie {
     store: Option<Store>,
 }
 
-struct Sent {
-    response: Response,
+/// What a call's row says it was for and whose it was.
+struct Row<'a> {
+    agent: Option<&'a AgentId>,
+    purpose: &'static str,
+    turn: Option<Uuid>,
+    model: &'a str,
+    choice: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> Row<'a> {
+    fn of(purpose: Purpose<'a>, model: &'a str) -> Self {
+        Self {
+            agent: purpose.agent(),
+            purpose: purpose.name(),
+            turn: purpose.turn(),
+            model,
+            choice: None,
+        }
+    }
+}
+
+/// A chat request on its way, and the one owner of its row. `settle` hands the row to a task of its own, which a caller
+/// that stops waiting does not stop. A caller that stops before that drops this: a request that went out still leaves
+/// its row, failed, with no usage, as its reply was never read; one that never went out leaves none.
+struct Unended {
+    store: Option<Store>,
+    /// Set when the HTTP client reads the body to write it to an open connection. The gateway may or may not have
+    /// received the request after that; before it, it has not.
+    sent: Arc<AtomicBool>,
+    agent: Option<AgentId>,
+    purpose: &'static str,
+    turn: Option<Uuid>,
+    model: String,
     started: SystemTime,
     began: Instant,
+}
+
+impl Unended {
+    fn settle(&mut self, course: Course) -> Option<JoinHandle<()>> {
+        let store = self.store.take()?;
+        let (agent, model) = (self.agent.take(), std::mem::take(&mut self.model));
+        let (purpose, turn) = (self.purpose, self.turn);
+        Some(tokio::spawn(async move {
+            let row = Row {
+                agent: agent.as_ref(),
+                purpose,
+                turn,
+                model: &model,
+                choice: None,
+            };
+            write(&store, &row, &course).await;
+        }))
+    }
+}
+
+impl Drop for Unended {
+    fn drop(&mut self) {
+        if !self.sent.load(Ordering::SeqCst) {
+            return;
+        }
+        let course = Course {
+            started: self.started,
+            duration: self.began.elapsed(),
+            first_token: None,
+            usage: None,
+            failed: true,
+            texts: None,
+        };
+        self.settle(course);
+    }
 }
 
 pub(crate) struct Course {
@@ -196,7 +282,12 @@ impl Magpie {
             failed,
             texts: Some(1),
         };
-        write(store, Purpose::Probe, &self.embedding_model, &course).await;
+        write(
+            store,
+            &Row::of(Purpose::Probe, &self.embedding_model),
+            &course,
+        )
+        .await;
         match answer.map(|(answered, _)| answered) {
             Ok(Ok(vectors)) => {
                 if let Some(width) = vectors.iter().map(Vec::len).find(|width| *width < WIDTH) {
@@ -230,61 +321,42 @@ impl Magpie {
         url
     }
 
-    async fn post(&self, request: &Request<'_>) -> Result<Sent, ModelError> {
-        let (started, began) = (SystemTime::now(), Instant::now());
-        match self.open(request).await {
-            Ok(response) => Ok(Sent {
-                response,
-                started,
-                began,
-            }),
-            Err(error) => {
-                self.record(
-                    request,
-                    Course {
-                        started,
-                        duration: began.elapsed(),
-                        first_token: None,
-                        usage: None,
-                        failed: true,
-                        texts: None,
-                    },
-                )
-                .await;
-                Err(error)
-            }
-        }
-    }
-
-    async fn record(&self, request: &Request<'_>, course: Course) {
-        if let Some(store) = &self.store {
-            write(store, request.purpose, request.model, &course).await;
-        }
-    }
-
     fn refused(&self) -> MutexGuard<'_, HashSet<String>> {
         self.refused.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn open(&self, request: &Request<'_>) -> Result<Response, ModelError> {
-        let session = session_header(request.conversation)?;
-        let messages: Vec<Value> =
-            std::iter::once(json!({"role": "system", "content": request.system}))
-                .chain(request.messages.iter().map(message))
-                .collect();
+    async fn open(
+        &self,
+        request: &Request<'_>,
+        session: HeaderValue,
+        sent: &Arc<AtomicBool>,
+    ) -> Result<Response, ModelError> {
         let body = json!({
             "model": request.model,
             "reasoning_effort": request.effort,
             "stream": true,
             "stream_options": {"include_usage": true},
-            "messages": messages,
+            "messages": [
+                {"role": "system", "content": request.system},
+                {"role": "user", "content": request.input},
+            ],
+        });
+        let body = body.to_string().into_bytes();
+        let length = body.len();
+        let sent = Arc::clone(sent);
+        // The client reads the body only once the request is on a connection, the point it leaves for the gateway.
+        let read = futures_util::stream::once(async move {
+            sent.store(true, Ordering::SeqCst);
+            Ok::<_, std::convert::Infallible>(body)
         });
         let mut response = self
             .http
             .post(self.endpoint.clone())
             .header(AUTHORIZATION, self.authorization.clone())
             .header("session-id", session)
-            .json(&body)
+            .header(CONTENT_TYPE, "application/json")
+            .header(CONTENT_LENGTH, length)
+            .body(Body::wrap_stream(read))
             .send()
             .await
             .map_err(|error| ModelError::Retry {
@@ -344,39 +416,56 @@ impl Magpie {
     }
 
     pub async fn complete(&self, request: Request<'_>) -> Result<Completion, ModelError> {
-        let sent = self.post(&request).await?;
+        let session = session_header(request.conversation)?;
+        let (started, began) = (SystemTime::now(), Instant::now());
+        let sent = Arc::new(AtomicBool::new(false));
+        let mut unended = Unended {
+            store: self.store.clone(),
+            sent: Arc::clone(&sent),
+            agent: request.purpose.agent().cloned(),
+            purpose: request.purpose.name(),
+            turn: request.purpose.turn(),
+            model: request.model.to_owned(),
+            started,
+            began,
+        };
         let label = format!(
             "{} {} {}",
             request.conversation, request.model, request.effort
         );
         let mut first = None;
-        let result = stream::read(sent.response, &self.key, &label, &mut first).await;
+        let result = match self.open(&request, session, &sent).await {
+            Ok(response) => stream::read(response, &self.key, &label, &mut first).await,
+            Err(error) => Err(error),
+        };
+        if !sent.load(Ordering::SeqCst) {
+            return result;
+        }
         let course = Course {
-            started: sent.started,
-            duration: sent.began.elapsed(),
-            first_token: first.map(|at| at.duration_since(sent.began)),
+            started,
+            duration: began.elapsed(),
+            first_token: first.map(|at| at.duration_since(began)),
             usage: result.as_ref().ok().and_then(|done| done.usage.clone()),
             failed: result.is_err(),
             texts: None,
         };
-        self.record(&request, course).await;
+        // Waited on, so the row is there when the call returns; a caller that stops here leaves the write running.
+        if let Some(written) = unended.settle(course) {
+            let _ = written.await;
+        }
         result
     }
 }
 
 /// Writes the row of one call this client made, in the agent's scope or, for a call of no agent, the shared one.
-async fn write(store: &Store, purpose: Purpose<'_>, model: &str, course: &Course) {
-    let written = match purpose.agent() {
+async fn write(store: &Store, row: &Row<'_>, course: &Course) {
+    let written = match row.agent {
         Some(agent) => {
             store
-                .scoped(agent, async |tx| record(tx, purpose, model, course).await)
+                .scoped(agent, async |tx| insert(tx, row, course).await)
                 .await
         }
-        None => {
-            store
-                .shared(async |tx| record(tx, purpose, model, course).await)
-                .await
-        }
+        None => store.shared(async |tx| insert(tx, row, course).await).await,
     };
     if let Err(error) = written {
         eprintln!("lina-core: a model call's row is not written: {error}");
@@ -389,21 +478,34 @@ pub(crate) async fn record(
     purpose: Purpose<'_>,
     model: &str,
     course: &Course,
+    choice: Option<(&str, &str)>,
+) -> Result<(), StoreError> {
+    let mut row = Row::of(purpose, model);
+    row.choice = choice;
+    insert(transaction, &row, course).await
+}
+
+async fn insert(
+    transaction: &Transaction<'_>,
+    row: &Row<'_>,
+    course: &Course,
 ) -> Result<(), StoreError> {
     transaction
         .execute(
             RECORD,
             &[
-                &purpose.agent().map(|agent| agent.as_str()),
-                &purpose.name(),
-                &purpose.turn(),
-                &model,
+                &row.agent.map(AgentId::as_str),
+                &row.purpose,
+                &row.turn,
+                &row.model,
                 &course.usage,
                 &course.started,
                 &millis(course.duration),
                 &course.first_token.map(millis),
                 &course.failed,
                 &course.texts,
+                &row.choice.map(|(effort, _)| effort),
+                &row.choice.map(|(_, selection)| selection),
             ],
         )
         .await?;
@@ -460,7 +562,7 @@ impl Embedding {
                 failed: vectors.is_err(),
                 texts: Some(i32::try_from(texts.len()).unwrap_or(i32::MAX)),
             };
-            write(store, purpose.purpose(), &self.model, &course).await;
+            write(store, &Row::of(purpose.purpose(), &self.model), &course).await;
         }
         vectors
     }
@@ -577,16 +679,6 @@ fn matryoshka(mut vector: Vec<f32>) -> Option<Vec<f32>> {
         .max(f32::MIN_POSITIVE);
     vector.iter_mut().for_each(|v| *v /= norm);
     Some(vector)
-}
-
-fn message(message: &Message) -> Value {
-    match message {
-        Message::User { content, .. } => json!({"role": "user", "content": content}),
-        Message::Assistant { content, .. } => json!({"role": "assistant", "content": content}),
-        Message::Tool { call, content, .. } => {
-            json!({"role": "tool", "tool_call_id": call, "content": content})
-        }
-    }
 }
 
 fn endpoint(base_url: &str) -> Result<Url, String> {

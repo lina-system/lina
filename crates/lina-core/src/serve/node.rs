@@ -5,7 +5,7 @@ use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, State};
+use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
@@ -18,9 +18,10 @@ use uuid::Uuid;
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
 use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
 use crate::artifacts::{self, KeepError};
+use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
-use crate::goals::run_skills::{self, Folder, Skills};
+use crate::goals::run_skills::{Folder, Skills};
 use crate::goals::{self, AfterRow, Claim, Claimed, End, RunId, guidance, verify};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
@@ -100,6 +101,9 @@ struct Given {
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
+    /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    preview: bool,
 }
 
 /// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
@@ -109,24 +113,6 @@ struct Handed {
     env: String,
     file: bool,
     value: String,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Cause {
-    Exit,
-    Timeout,
-    Stopped,
-}
-
-impl Cause {
-    fn as_str(self) -> &'static str {
-        match self {
-            Cause::Exit => "exit",
-            Cause::Timeout => "timeout",
-            Cause::Stopped => "stopped",
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -170,13 +156,7 @@ async fn agent_role(tx: &Transaction<'_>, run: Uuid) -> Result<String, StoreErro
     let agent: String = tx.query_one(AGENT, &[&run]).await?.get(0);
     tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
         .await?;
-    let role: String = tx
-        .query_one(
-            "SELECT role FROM world.agents WHERE agent_id = $1",
-            &[&agent],
-        )
-        .await?
-        .get(0);
+    let role = crate::world::agent::current_role(tx).await?;
     tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
         .await?;
     Ok(role)
@@ -196,10 +176,7 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
         .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
     {
         let role = agent_role(tx, run.run.0).await?;
-        let joined = folder
-            .gather(&run.skills, |_, text| skills::role_may_start(text, &role))
-            .map_err(|error| error.to_string())
-            .and_then(|given| run_skills::join(&run.needs.own, run.tool.as_deref(), &given));
+        let joined = folder.requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref());
         match joined {
             Ok(needs) => goals::task_needs_set(tx, run.task, &needs).await?,
             Err(refusal) => {
@@ -248,6 +225,7 @@ async fn give(
         guidance::Task::Other
     };
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let preview = super::preview::asked(tx, claimed.task.0).await?;
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
@@ -261,6 +239,7 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
+        preview,
     };
     Ok(Some((given, entries)))
 }
@@ -463,6 +442,12 @@ async fn read_after(
 }
 
 fn recorded_cause(kind: &str, report: &Report) -> String {
+    if matches!(
+        report.cause,
+        Cause::Authentication | Cause::Permission | Cause::MissingBinary
+    ) {
+        return report.cause.as_str().to_owned();
+    }
     let readable = report
         .result
         .as_deref()
@@ -505,15 +490,12 @@ pub(super) fn invalid_name() -> Refusal {
     )
 }
 
-pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
+pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
-        .route(
-            "/runs/{run}/artifacts/{*name}",
-            put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
-        )
+        .route("/runs/{run}/artifacts/{*name}", put(upload))
 }
 
 /// Authenticated via `FromRequestParts` so unauthenticated requests are rejected before reading any body.
@@ -627,6 +609,10 @@ async fn poll(
         },
         None => None,
     };
+    let mut run = run;
+    if let Some(given) = &mut run {
+        super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
+    }
     Ok(Json(Answer {
         run,
         stop,
@@ -641,6 +627,7 @@ async fn end(
     Path(run): Path<Uuid>,
     Json(report): Json<Report>,
 ) -> Res<StatusCode> {
+    let limit = report.limit_until.filter(|_| report.cause == Cause::Exit);
     let ended = app
         .shared(async |tx| {
             let (run, claim) = (RunId(run), Claim(report.claim));
@@ -651,7 +638,7 @@ async fn end(
                 );
                 return goals::run_unstarted(tx, run, claim, &cause).await;
             }
-            if let Some(until) = report.limit_until {
+            if let Some(until) = limit {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
                 return goals::run_waits(tx, run, claim, until, "usage limit").await;
             }
@@ -673,7 +660,7 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    if report.limit_until.is_some() || report.leak.is_some() {
+    if limit.is_some() || report.leak.is_some() {
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();
@@ -743,7 +730,7 @@ mod tests {
     use crate::permissions::secrets::StandIn;
     use axum::Extension;
     use axum::body::Bytes;
-    use axum::extract::{FromRequest, Request};
+    use axum::extract::{DefaultBodyLimit, FromRequest, Request};
     use serde_json::Value;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

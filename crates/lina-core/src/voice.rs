@@ -16,7 +16,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
-use crate::model::{Magpie, Message, ModelError, Purpose, Request};
+use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
 use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
@@ -125,10 +125,21 @@ pub enum VoiceError {
 
 /// Refuses `folder` if any resolved ancestor holds `.git` so private voice sets never sit in a checkout.
 fn outside_repository(folder: &Path) -> Result<(), VoiceError> {
-    let abs = path::absolute(folder).map_err(|source| VoiceError::Read {
+    match repository_holding(folder).map_err(|source| VoiceError::Read {
         path: folder.to_owned(),
         source,
-    })?;
+    })? {
+        Some(root) => Err(VoiceError::InRepository {
+            folder: folder.to_owned(),
+            root,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The root of the Git checkout that holds `folder`, with `..` and links resolved, if any does.
+pub(crate) fn repository_holding(folder: &Path) -> io::Result<Option<PathBuf>> {
+    let abs = path::absolute(folder)?;
     let mut resolved = PathBuf::new();
     for part in abs.components() {
         match part {
@@ -141,16 +152,10 @@ fn outside_repository(folder: &Path) -> Result<(), VoiceError> {
             resolved = c;
         }
     }
-    match resolved
+    Ok(resolved
         .ancestors()
         .find(|a| a.join(".git").symlink_metadata().is_ok())
-    {
-        Some(root) => Err(VoiceError::InRepository {
-            folder: folder.to_owned(),
-            root: root.to_owned(),
-        }),
-        None => Ok(()),
-    }
+        .map(Path::to_owned))
 }
 
 #[derive(Deserialize)]
@@ -437,17 +442,14 @@ impl Compare<'_> {
     }
 
     async fn ask<T: DeserializeOwned>(&self, system: &str, message: &Value) -> Result<T, String> {
-        let messages = [Message::User {
-            content: message.to_string(),
-            parts: Vec::new(),
-        }];
+        let input = message.to_string();
         let request = Request {
             purpose: Purpose::Comparison,
             model: &self.set.compare.model,
             effort: &self.set.compare.reasoning_effort,
             conversation: &self.session,
             system,
-            messages: &messages,
+            input: &input,
         };
         for _ in 0..2 {
             let reply = self
@@ -1051,7 +1053,7 @@ async fn ask(
     for _ in 0..=ANSWERS {
         let owner = Input::from_words(input::Client::Terminal, words);
         let Admission::Admitted(admitted) =
-            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner)
+            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner, None)
                 .await
                 .map_err(store::stored)?
         else {

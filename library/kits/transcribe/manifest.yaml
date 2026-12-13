@@ -1,0 +1,18 @@
+kind: transcribe
+skills:
+  entry: [transcribe]
+  listed: []
+  on_request: []
+  never: []
+tools: [bash, read, transcribe]
+machine: {gpu_memory: 8000, steady: true}
+outbound: []
+secrets: []
+spend_limit: none
+paid_tools: []
+ask_first: []
+checks:
+  proof: [artifacts]
+  judged: []
+result: {artifacts: [transcript.txt]}
+origin: {source: lina, commit: lina, approval: merge, sandbox: true}

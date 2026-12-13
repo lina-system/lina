@@ -4,6 +4,7 @@ mod disk;
 mod drive;
 mod fetch;
 mod folder;
+mod preview;
 mod protocol;
 mod seal;
 mod secrets;
