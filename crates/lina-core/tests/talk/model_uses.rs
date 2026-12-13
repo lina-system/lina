@@ -119,7 +119,7 @@ fn delegate() -> Reply {
     )
 }
 
-async fn check_batch(name: &str, goal: bool) {
+async fn check_batch(name: &str, goal: bool, turn_effort: &str, large_effort: &str) {
     let db = database(name);
     db.lina_core(&[
         "agent",
@@ -128,7 +128,7 @@ async fn check_batch(name: &str, goal: bool) {
         "--model",
         "model-a",
         "--reasoning-effort",
-        "medium",
+        turn_effort,
     ]);
     let mut replies = Vec::new();
     if goal {
@@ -159,8 +159,8 @@ async fn check_batch(name: &str, goal: bool) {
     ]);
     let gateway = Magpie::keyed(assignment, replies);
     gateway.models_with_levels(&[
-        ("model-a", &["medium", "low"]),
-        ("model-b", &["high", "medium"]),
+        ("model-a", &["medium", "low", "none"]),
+        ("model-b", &["high", "medium", "none"]),
     ]);
     let owned = owner_args(&scratch(name));
     let args: Vec<_> = owned.iter().map(String::as_str).collect();
@@ -171,7 +171,7 @@ async fn check_batch(name: &str, goal: bool) {
             "goal": {"model": "model-b", "reasoning_effort": "high"},
             "subagent": {
                 "S": {"model": "model-a", "reasoning_effort": "low"},
-                "L": {"model": "model-b", "reasoning_effort": "medium"}
+                "L": {"model": "model-b", "reasoning_effort": large_effort}
             }
         }),
     )
@@ -205,7 +205,7 @@ async fn check_batch(name: &str, goal: bool) {
     let (parent, effort, purpose) = if goal {
         ("model-b", "high", "goal_turn")
     } else {
-        ("model-a", "medium", "turn")
+        ("model-a", turn_effort, "turn")
     };
     let sent = gateway.requests();
     let batch = &sent[before..];
@@ -235,7 +235,7 @@ async fn check_batch(name: &str, goal: bool) {
     for (i, req) in batch.iter().enumerate() {
         let (model, depth, rule, tokens) = match assignment(req) {
             "Amber" => ("model-a", "low", Some("subagent.S"), 11),
-            "Blue" => ("model-b", "medium", Some("subagent.L"), 22),
+            "Blue" => ("model-b", large_effort, Some("subagent.L"), 22),
             "Coral" => (parent, effort, Some("inherit:omitted"), 33),
             "Denim" => (parent, effort, Some("inherit:unmapped:M"), 44),
             "parent" if i == 0 => (parent, effort, None, 100),
@@ -267,10 +267,16 @@ async fn check_batch(name: &str, goal: bool) {
 
 #[tokio::test]
 async fn conversation_subagents_use_their_own_size_and_record_each_request_once() {
-    check_batch("talk_sizes_conversation", false).await;
+    check_batch("talk_sizes_conversation", false, "medium", "medium").await;
 }
 
 #[tokio::test]
 async fn goal_subagents_inherit_the_active_goal_choice_unless_mapped() {
-    check_batch("talk_sizes_goal", true).await;
+    check_batch("talk_sizes_goal", true, "medium", "medium").await;
+}
+
+#[tokio::test]
+async fn subagents_record_none_when_selected_or_inherited() {
+    check_batch("talk_sizes_selected_none", false, "medium", "none").await;
+    check_batch("talk_sizes_inherited_none", false, "none", "medium").await;
 }

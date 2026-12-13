@@ -112,6 +112,7 @@ import {
 	resolveTaskEffortLevel,
 	type TaskEffort,
 	type ThinkingLevelCeiling,
+	toReasoningEffort,
 } from "../thinking/levels";
 import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { ContextFileEntry, ToolSession } from "../tools";
@@ -2172,7 +2173,7 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 			event,
 			...(event.type === "message_end" && {
 				size: args.size,
-				reasoningEffort: activeSession?.agent.state.thinkingLevel ?? "none",
+				reasoningEffort: toReasoningEffort(activeSession?.thinkingLevel) ?? "none",
 			}),
 		};
 		emitSubagentFrame(args.eventBus, args.subagentEventBus, TASK_SUBAGENT_EVENT_CHANNEL, payload);
