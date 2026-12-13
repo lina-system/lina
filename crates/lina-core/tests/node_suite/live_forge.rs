@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio_postgres::NoTls;
 use uuid::Uuid;
 
-use super::lina_node::{self, Runner, Scratch, git, tip};
+use super::lina_node::{Runner, Scratch, git, tip};
 use super::magpie::{Magpie, Reply, Request};
 use super::server::{self, Core, GOAL_DRIVER_ON, TOKEN};
 use super::support::{self, Database};

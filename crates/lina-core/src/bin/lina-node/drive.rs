@@ -291,7 +291,7 @@ fn copy_output(
 }
 
 enum Running {
-    External(Process),
+    External(Box<Process>),
     Engine(Box<engine::Session>),
 }
 
@@ -754,13 +754,13 @@ async fn start(
         let _ = ties.led.set(g);
     }
     Ok((
-        Running::External(Process {
+        Running::External(Box::new(Process {
             child,
             group,
             log_from,
             copy,
             events,
-        }),
+        })),
         prepared.checkout,
     ))
 }
@@ -822,7 +822,7 @@ async fn watch(
                 ending = interrupt => ending,
                 status = process.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
             };
-            (ended(folder, process, ending, secrets).await?, None)
+            (ended(folder, *process, ending, secrets).await?, None)
         }
         Running::Engine(mut session) => {
             let result = tokio::select! {
