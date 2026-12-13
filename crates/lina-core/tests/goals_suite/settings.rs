@@ -69,19 +69,19 @@ struct Ans {
 struct App {
     db: Database,
     s: Store,
-    _m: Magpie,
+    gateway: Magpie,
     core: Core,
     from: Option<&'static str>,
 }
 impl App {
     async fn new(name: &str) -> Self {
         let db = support::database(name);
-        let (s, _m) = (store(&db, 1).await, Magpie::start(Vec::new()));
-        let (core, _) = start_gated(&db, &_m, name);
+        let (s, gateway) = (store(&db, 1).await, Magpie::start(Vec::new()));
+        let (core, _) = start_gated(&db, &gateway, name);
         Self {
             db,
             s,
-            _m,
+            gateway,
             core,
             from: Some(OWNER_ADDRESS),
         }
@@ -184,6 +184,96 @@ impl App {
 
 fn refused(a: &Ans, st: u16, code: &str) {
     eq! { (a.status, &a.body["error"]["code"]), (st, &json!(code)), "{}", a.body };
+}
+
+#[tokio::test]
+async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edit() {
+    let app = App::new("settings_model_uses").await;
+    app.gateway
+        .models_with_levels(&[("model-b", &["high"]), ("model-a", &[])]);
+    let other = json!({"todos": {"ceiling": 3}});
+    app.rev(&other).await;
+    let path = "/settings/models/uses";
+    let read = async || {
+        app.send(
+            "GET /settings/models/uses",
+            app.req(Method::GET, path, None, app.from),
+        )
+        .await
+    };
+    let patch = async |tag: Option<&str>, from: Option<&str>, body: Value| {
+        app.send(
+            "PATCH /settings/models/uses",
+            app.req(Method::PATCH, path, tag, from).json(&body),
+        )
+        .await
+    };
+    let first = read().await;
+    eq! { first.status, 200 };
+    eq! { first.body["writable"], true };
+    eq! { first.body["uses"]["goal"], Value::Null };
+    ok! { first.body["uses"]["embedding"]["model"].is_string() };
+    let choice = json!({"goal": {"model": "model-b", "reasoning_effort": "high"}});
+    let old = first.etag.as_deref();
+    refused(
+        &patch(None, app.from, choice.clone()).await,
+        428,
+        "precondition_required",
+    );
+    refused(
+        &patch(old, Some(OTHER_ADDRESS), choice.clone()).await,
+        403,
+        "not_owner_device",
+    );
+    let written = patch(old, app.from, choice.clone()).await;
+    eq! { written.status, 200, "{}", written.body };
+    let tag = written.etag.as_deref();
+    let saved = read().await;
+    eq! { saved.etag.as_deref(), tag };
+    eq! { saved.body["uses"]["goal"], choice["goal"] };
+    eq! { saved.body["uses"]["embedding"], first.body["uses"]["embedding"] };
+    let before = events_after(&app.s, 0).await;
+    refused(
+        &patch(old, app.from, json!({"goal": null})).await,
+        412,
+        "stale",
+    );
+    for bad in [
+        json!({
+            "goal": {"model": "model-a", "reasoning_effort": "low"},
+            "embedding": {"model": "model-b"}
+        }),
+        json!({"goal": null, "embedding": null}),
+        json!({"goal": null, "unknown": {}}),
+        json!({"goal": {"model": "model-a"}}),
+        json!({"goal": ["model-a", "low"]}),
+        json!({"goal": {"model": "model-a", "reasoning_effort": "low", "extra": true}}),
+    ] {
+        refused(&patch(tag, app.from, bad).await, 400, "invalid_model_uses");
+    }
+    for (model, effort) in [
+        ("unlisted", "high"),
+        ("model-b", "low"),
+        ("model-a", "unknown"),
+    ] {
+        let bad = json!({"goal": {"model": model, "reasoning_effort": effort}});
+        refused(&patch(tag, app.from, bad).await, 422, "invalid_settings");
+    }
+    let bypass = json!({"model_uses": null, "todos": {"ceiling": 9}});
+    refused(&app.patch(tag, &bypass).await, 422, "invalid_settings");
+    let unchanged = patch(tag, app.from, choice.clone()).await;
+    eq! { unchanged.status, 200 };
+    eq! { unchanged.etag.as_deref(), tag };
+    app.state(2, &before, &[]).await;
+    eq! { read().await.body["uses"], saved.body["uses"] };
+    let settings = app.read().await;
+    eq! { settings.body["settings"]["todos"], other["todos"] };
+    eq! { settings.body["settings"]["model_uses"], choice };
+    eq! { patch(tag, app.from, json!({"goal": null})).await.status, 200 };
+    eq! { app.read().await.body["settings"], other };
+    let newest = app.read().await;
+    eq! { app.rb(newest.etag.as_deref()).await.status, 200 };
+    eq! { read().await.body["uses"], saved.body["uses"] };
 }
 
 #[tokio::test]

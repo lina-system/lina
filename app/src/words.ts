@@ -9,7 +9,7 @@ export const REASON_WORD: Readonly<Record<string, string>> = {
   no_response: "응답 없음", unresponsive: "응답 없음", failed: "실패", rejected: "실패", result_missing: "결과 누락",
 };
 
-export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", ceiling: "결정 대기" } as const;
+export const READING_WORD = { queued: "대기열", no_node: "머신 없음", verifying: "검증 중", unchecked: "검증 안 됨", ceiling: "결정 대기" } as const;
 const wordIn = (map: Readonly<Record<string, string>>, key: string | null | undefined): string | null =>
   key && Object.hasOwn(map, key) ? map[key] : null;
 export const reasonWord = (reason: string | null | undefined) => wordIn(REASON_WORD, reason);
@@ -17,7 +17,8 @@ export const todoWord = (reason: string | null | undefined) =>
   wordIn(STOP_WAIT, reason) ?? (reason === "blocked_by_item" ? STOP_WORD.why.blocked_by_item : null);
 
 export function stateLabel(state: WorkState, reason?: string | null): string {
-  if (reason === "queued" || reason === "no_node" || reason === "verifying" || reason === "ceiling") return READING_WORD[reason];
+  const reading = wordIn(READING_WORD, reason);
+  if (reading) return reading;
   const wait = todoWord(reason);
   if (wait) return state === "waiting" ? wait : `${STATE_WORD[state]} · ${wait}`;
   const word = reasonWord(reason);
@@ -35,10 +36,13 @@ export const W = {
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
   activity: "활동", search: "검색", searchNone: "결과 없음", panel: "패널", resize: "폭 조절", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
+  results: "결과",
   byDefault: "기본값", ownerWords: "내 말", todos: "할 일", cards: "작업", runs: "실행", todo: "할 일",
   stoppedCount: (n: number) => `중단됨 ${n}`,
   fresh: (seconds: number) => `갱신 ${seconds < 5 ? JUST_NOW : `${seconds}초 전`}`,
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
+  unsupportedPreview: "미리보기를 지원하지 않는 형식", missingFileUrl: "파일 주소 없음",
+  fileExpired: "파일 주소 만료", fileRefused: "파일 접근 거절",
   readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),
   loading: "불러오는 중", notFound: "찾을 수 없음", empty: "없음", send: "보내기", sendWhyBusy: "보내는 중",
   justNow: JUST_NOW, writeFailed: "보내지 못함", answerField: "답 달기", answered: "답함", undo: "되돌리기", cancel: "취소", retry: "다시 시도",
@@ -111,6 +115,8 @@ export const W = {
   ruleOrder: "배정 규칙 순서", alias: (name: string) => `${name} 별칭`, modeDefault: (mode: string) => `${mode} 기본`,
   rollbackOne: "한 단계 되돌리기", rollbackQuestion: "이전 설정으로 되돌립니다. 되돌리기도 기록에 남습니다.", rollbackConfirm: "이전 설정으로 되돌리기",
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
+  // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
+  progressUnknown: "진행률 미상", progressPercent: (part: number) => `${part > 0 && part < 1 ? Math.min(99, Math.max(1, Math.round(part * 100))) : Math.round(part * 100)}%`,
 };
 
 export const GOAL_ASK = {
@@ -120,8 +126,20 @@ export const GOAL_ASK = {
 export const DECISION_CHOICE: Readonly<Record<string, string>> = { keep: "그대로 두기", change: "바꾸기" };
 export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: READING_WORD.queued, running: STATE_WORD.in_progress, checking: READING_WORD.verifying,
-  unverified: "검증 중", proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
+  unverified: READING_WORD.unchecked, proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
 };
+
+export const FILE_WORDS = {
+  search: "파일 검색", brain: "기억", source: "원본 파일", run: (n: number) => `실행 ${n}`,
+} as const;
+
+export const FILE_VERSION_WORD = {
+  label: "파일 버전", draft: "초안", final: "최종본", accept: "최종 승인", upload: "새 버전 올리기",
+  person: "사람", latest: "최신", compare: "최신과 비교", same: "차이 없음", restore: "복원하기", restoreAsNew: "새 버전으로 복원",
+  mine: "내 초안", changed: "새 버전이 있어요", current: "최신 버전", readAgain: "최신 버전 다시 읽기", download: "최신 파일 받기",
+  restoreFailed: "새 버전이 있어 복원하지 못했어요.",
+  saveOver: "최신 버전 위에 저장", reopen: "새 버전이 있어요. 다시 열어 주세요.", denied: "이 기기에 변경 권한이 없어요",
+} as const;
 
 export const REPORT_WORD = {
   report: "보고서", updated: "업데이트", updatedNow: "업데이트됨",
@@ -170,7 +188,7 @@ export const STEP_WORD: Readonly<Record<ToolStep, string>> = {
   making_a_view: "도구 만드는 중", opening_a_view: "도구 여는 중", changing_a_view: "도구 고치는 중", removing_a_view: "도구 지우는 중",
 };
 export const NOW_WORD = { item: "다른 일을 기다리는 중", agent: "다른 에이전트를 기다리는 중", review: "검증 중", gate: "검사를 기다리는 중", time: "정한 시각을 기다리는 중" } as const;
-export const DETAIL_WORD = { more: "더 보기", close: "접기" };
+export const DETAIL_WORD = { more: "더 보기", close: "접기", openQuestion: "질문 보기", openDecision: "결정 보기" };
 export const STOP_WORD = {
   why: { blocked_by_item: "다른 일 대기", failed: "실패", rejected: "실패", gate: "승인 필요", budget: "예산 초과" } as Readonly<Record<string, string>>,
   timeWait: "시각 대기", timeWaitUntil: (time: string) => `시각 대기 · ${time}`,

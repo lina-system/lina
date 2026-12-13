@@ -641,6 +641,11 @@ export interface components {
                         title: string;
                         vault: string;
                     } | null;
+                    /**
+                     * Format: uuid
+                     * @description The original question has not been shown. Reveal this entry only when the person opens it.
+                     */
+                    held_todo?: string;
                     /** @enum {string} */
                     origin: "person" | "agent" | "default";
                     sentence: string | null;
@@ -858,6 +863,8 @@ export interface components {
                 options: string[];
                 reason: string;
                 recommend?: string;
+                /** @description The core has shown this to-do to the person. A recommendation can take effect before this happens. */
+                shown: boolean;
                 /** @description It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal's session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts. */
                 went_ahead: boolean;
             };

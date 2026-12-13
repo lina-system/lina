@@ -330,7 +330,9 @@ async fn wake_turn(
     digest_uid: Option<String>,
     why: &str,
 ) -> Result<(Turn, String), StoreError> {
-    let turn = talk::queue_turn(tx, &goal.agent, row, goal.conversation, id).await?;
+    let choice = crate::settings::goal_model(tx).await?;
+    let turn =
+        talk::queue_turn_with_model(tx, &goal.agent, row, goal.conversation, id, choice).await?;
     let digest = digest(tx, goal, turn.id).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");
