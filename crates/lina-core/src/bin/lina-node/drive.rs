@@ -130,7 +130,7 @@ fn allowed_target(path: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
+fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
     let folders: Vec<&Path> = writable.iter().map(PathBuf::as_path).collect();
     let ruleset = lina_core::wire::landlock::ruleset(&folders)?.ok_or_else(|| {
         io::Error::other("this machine has no Landlock to hold a run without its sandbox")
@@ -142,7 +142,7 @@ pub(crate) fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Re
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
+fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
     let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
     let mut kept: Vec<String> = writable
         .iter()

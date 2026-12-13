@@ -12,8 +12,22 @@ use super::*;
 use crate::test_support::{TempDir, write};
 
 async fn check(work: &Path, spec: Value) -> Reading {
+    check_kept(work, &[], spec).await
+}
+
+async fn check_kept(work: &Path, kept: &[PathBuf], spec: Value) -> Reading {
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
-    observe(work, &condition).await
+    observe(work, kept, &condition).await
+}
+
+fn script(dir: &Path, name: &str, body: &str) {
+    let path = dir.join(name);
+    write(&path, body);
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn unsealed() -> bool {
+    cfg!(target_os = "linux") && !lina_core::wire::landlock::available()
 }
 
 #[tokio::test]
@@ -40,7 +54,7 @@ async fn command_runs_in_work_with_literal_arguments_and_a_clean_environment() {
         );
     }
     let env = json!({"command": {
-        "argv": ["printenv"], "timeout_secs": 5, "stdout": "^PATH=/usr/bin:/bin\n$"
+        "argv": ["printenv"], "timeout_secs": 5, "stdout": "^PATH=/usr/bin:/bin\nTMPDIR=/[^\n]+\n$"
     }});
     assert_eq!(
         check(work.path(), env).await,
@@ -228,4 +242,117 @@ async fn an_unreachable_url_returns_a_reason_without_the_address() {
         matches!(check(Path::new("."), spec).await, Reading::Unavailable { reason }
         if !reason.is_empty() && !reason.contains("hidden") && !reason.contains("127.0.0.1"))
     );
+}
+
+#[tokio::test]
+async fn a_command_reads_neither_the_node_folder_nor_other_processes() {
+    let node = TempDir::new("check-sealed");
+    let work = node.path().join("tasks/task/work");
+    let state = node.path().join("state.json");
+    write(&state, r#"{"token":"node-secret"}"#);
+    write(&work.join("mine"), "node-secret in work\n");
+    script(&work, "probe", "#!/bin/sh\nexec cat \"$1\"\n");
+    let kept = [fs::canonicalize(node.path()).unwrap()];
+    let read = |path: &str, pattern: &str| json!({"command": {"argv": ["./probe", path], "timeout_secs": 5, "stdout": pattern}});
+    let own = check_kept(&work, &kept, read("mine", "node-secret")).await;
+    if unsealed() {
+        assert!(matches!(own, Reading::Unavailable { .. }));
+        return;
+    }
+    assert_eq!(
+        own,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+    let environ = format!("/proc/{}/environ", std::process::id());
+    for (path, pattern) in [
+        (state.to_str().unwrap(), "node-secret"),
+        (environ.as_str(), "PATH="),
+    ] {
+        let reading = check_kept(&work, &kept, read(path, pattern)).await;
+        assert!(
+            matches!(reading, Reading::Command { exit_code: Some(code), stdout_matches: false } if code != 0),
+            "{path}: {reading:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_command_cannot_open_a_connection() {
+    let work = TempDir::new("check-offline");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    script(
+        work.path(),
+        "probe",
+        "#!/bin/bash\nexec 3<>\"/dev/tcp/127.0.0.1/$1\" && echo connected\n",
+    );
+    let outside = std::process::Command::new(work.path().join("probe"))
+        .arg(&port)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&outside.stdout), "connected\n");
+    drop(listener.accept().await.unwrap());
+    let spec =
+        json!({"command": {"argv": ["./probe", port], "timeout_secs": 5, "stdout": "connected"}});
+    let reading = check(work.path(), spec).await;
+    if unsealed() {
+        assert!(matches!(reading, Reading::Unavailable { .. }));
+        return;
+    }
+    assert!(
+        matches!(reading, Reading::Command { exit_code: Some(code), stdout_matches: false } if code != 0),
+        "{reading:?}"
+    );
+    assert!(
+        timeout(Duration::from_millis(200), listener.accept())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_command_writes_temporary_files_in_its_own_folder_removed_afterwards() {
+    let work = TempDir::new("check-temp");
+    script(work.path(), "probe", "#!/bin/sh\nmktemp > made\n");
+    let reading = check(
+        work.path(),
+        json!({"command": {"argv": ["./probe"], "timeout_secs": 5}}),
+    )
+    .await;
+    if unsealed() {
+        assert!(matches!(reading, Reading::Unavailable { .. }));
+        return;
+    }
+    assert_eq!(
+        reading,
+        Reading::Command {
+            exit_code: Some(0),
+            stdout_matches: true,
+        }
+    );
+    let made = fs::read_to_string(work.path().join("made")).unwrap();
+    let made = Path::new(made.trim());
+    assert!(
+        made.is_absolute() && !made.starts_with(work.path()),
+        "{made:?}"
+    );
+    assert!(
+        !made.exists() && !made.parent().unwrap().exists(),
+        "{made:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_node_folder_the_command_could_read_refuses_the_command() {
+    let work = TempDir::new("check-kept");
+    write(&work.path().join("input"), "x\n");
+    let spec = json!({"command": {"argv": ["grep", "x", "input"], "timeout_secs": 5}});
+    assert!(matches!(
+        check_kept(work.path(), &[PathBuf::from("/etc")], spec).await,
+        Reading::Unavailable { .. }
+    ));
 }

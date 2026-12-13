@@ -1,8 +1,9 @@
 //! Read the evidence on the node. Only the summary and fixed error messages leave it.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,10 +15,11 @@ use rustix::fs::{Access, AtFlags, Mode, OFlags, accessat, open, openat};
 use rustix::io::Errno;
 use rustix::process::{WaitId, WaitIdOptions, waitid};
 use tokio::io::AsyncReadExt as _;
+use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::{self, Instant, timeout};
 
-use crate::drive::{Group, child_group, confinement_command};
+use crate::drive::{Group, child_group};
 use crate::folder::{Folder, note};
 use crate::protocol::Core;
 use crate::{PAUSE, seal};
@@ -32,6 +34,38 @@ const OUTPUT_LIMIT: usize = 64 * 1024;
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
 const COMMAND_LIMIT: Duration = Duration::from_secs(120);
 const GET_LIMIT: Duration = Duration::from_secs(10);
+#[cfg(target_os = "linux")]
+const UNSEALED: &str = "the node could not seal the command off from the rest of the machine";
+
+/// Where a command check may read and run programs on Linux, besides its work and temp folders.
+#[cfg(target_os = "linux")]
+const READABLE: [&str; 17] = [
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib32",
+    "/lib64",
+    "/libx32",
+    "/etc",
+    "/opt",
+    "/nix",
+    "/sys",
+    "/dev/zero",
+    "/dev/random",
+    "/dev/urandom",
+    "/proc/cpuinfo",
+    "/proc/meminfo",
+    "/proc/stat",
+];
+#[cfg(target_os = "linux")]
+const DEVICES: [&str; 5] = [
+    "/dev/null",
+    "/dev/full",
+    "/dev/tty",
+    "/dev/ptmx",
+    "/dev/pts",
+];
 
 pub async fn finish(core: &Core, run: uuid::Uuid, folder: &Folder, request: Request) {
     let now = SystemTime::now()
@@ -48,9 +82,20 @@ pub async fn finish(core: &Core, run: uuid::Uuid, folder: &Folder, request: Requ
             .as_ref()
             .is_none_or(|head| seal::sha(&folder.work.join(".git"), "HEAD").as_ref() == Some(head))
     };
+    // A command check runs code from the task. It must not read the node's state (its token) or the home's keys.
+    // The node folder holds `tasks/<task>`, as `Folder::open` lays it out.
+    let kept: Vec<PathBuf> = folder
+        .root
+        .ancestors()
+        .nth(2)
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain(std::env::var_os("HOME").map(PathBuf::from))
+        .filter_map(|path| fs::canonicalize(path).ok())
+        .collect();
     let observation = match parse_condition(&request.spec) {
         Ok(Some(condition)) if fingerprint(&request.spec) == request.fingerprint && same_head() => {
-            match time::timeout_at(until, observe(&folder.work, &condition)).await {
+            match time::timeout_at(until, observe(&folder.work, &kept, &condition)).await {
                 Ok(reading) if same_head() => reading,
                 Ok(_) => Reading::Unavailable {
                     reason: "the checkout changed during the check".into(),
@@ -77,13 +122,13 @@ pub async fn finish(core: &Core, run: uuid::Uuid, folder: &Folder, request: Requ
     }
 }
 
-async fn observe(work: &Path, condition: &Condition) -> Reading {
+async fn observe(work: &Path, kept: &[PathBuf], condition: &Condition) -> Reading {
     let result = match condition {
         Condition::Command {
             argv, timeout_secs, ..
         } => {
             let limit = Duration::from_secs(timeout_secs.get().into()).min(COMMAND_LIMIT);
-            timeout(limit, command(work, argv))
+            timeout(limit, command(work, kept, argv))
                 .await
                 .unwrap_or(Err("the command timed out"))
                 .map(|(exit_code, stdout)| {
@@ -138,7 +183,166 @@ fn work_dir(work: &Path) -> Result<OwnedFd, &'static str> {
         .map_err(|_| "the work folder could not be opened")
 }
 
-async fn command(work: &Path, argv: &[String]) -> Result<(Option<i32>, String), &'static str> {
+/// A temp folder only one command check can use, removed when the check ends.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Result<Self, &'static str> {
+        let path = std::env::temp_dir().join(format!("lina-check-{}", uuid::Uuid::new_v4()));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .and_then(|()| fs::canonicalize(&path))
+            .map(Self)
+            .map_err(|_| "the node could not make a temp folder for the command")
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The command reads only system folders, its work folder and its temp folder, and opens no socket.
+#[cfg(target_os = "linux")]
+fn sealed_command(
+    binary: &Path,
+    work: &Path,
+    temp: &Path,
+    kept: &[PathBuf],
+) -> Result<Command, &'static str> {
+    fn existing(paths: &[&str]) -> Vec<PathBuf> {
+        paths
+            .iter()
+            .filter_map(|p| fs::canonicalize(p).ok())
+            .collect()
+    }
+    let readable = existing(&READABLE);
+    // Landlock cannot take back a folder beneath one it allows.
+    if kept
+        .iter()
+        .any(|k| readable.iter().any(|r| k.starts_with(r)))
+    {
+        return Err("the node folder or home is inside a folder the command could read");
+    }
+    let devices = existing(&DEVICES);
+    let read: Vec<&Path> = readable.iter().map(PathBuf::as_path).collect();
+    let write: Vec<&Path> = [work, temp]
+        .into_iter()
+        .chain(devices.iter().map(PathBuf::as_path))
+        .collect();
+    let ruleset = lina_core::wire::landlock::sealed(&read, &write)
+        .map_err(|_| UNSEALED)?
+        .ok_or(UNSEALED)?;
+    let filter = no_sockets();
+    let mut cmd = Command::new(binary);
+    // SAFETY: open, the Landlock calls, prctl and seccomp are plain syscalls with no allocation between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            ruleset.restrict_with_own_proc()?;
+            deny(&filter)
+        })
+    };
+    Ok(cmd)
+}
+
+/// A seccomp filter that fails `socket` and `io_uring_setup` (which can open sockets) with EACCES.
+/// `socketpair` stays: it reaches nothing outside the process tree.
+#[cfg(target_os = "linux")]
+fn no_sockets() -> Vec<libc::sock_filter> {
+    #[cfg(target_arch = "x86_64")]
+    const AUDIT_ARCH: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    const AUDIT_ARCH: u32 = 0xc000_00b7;
+    // x32 system calls carry this bit and the x86_64 architecture.
+    const X32: u32 = 0x4000_0000;
+    let op = |code: u32, k: u32, jt: u8, jf: u8| libc::sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let (load, jeq, ret) = (
+        libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+        libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+        libc::BPF_RET | libc::BPF_K,
+    );
+    vec![
+        op(load, 4, 0, 0), // seccomp_data.arch
+        op(jeq, AUDIT_ARCH, 1, 0),
+        op(ret, libc::SECCOMP_RET_KILL_PROCESS, 0, 0),
+        op(load, 0, 0, 0), // seccomp_data.nr
+        op(libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K, X32, 3, 0),
+        op(jeq, libc::SYS_socket as u32, 2, 0),
+        op(jeq, libc::SYS_io_uring_setup as u32, 1, 0),
+        op(ret, libc::SECCOMP_RET_ALLOW, 0, 0),
+        op(ret, libc::SECCOMP_RET_ERRNO | libc::EACCES as u32, 0, 0),
+    ]
+}
+
+#[cfg(target_os = "linux")]
+fn deny(filter: &[libc::sock_filter]) -> std::io::Result<()> {
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_ptr().cast_mut(),
+    };
+    // SAFETY: program points at the filter, which outlives the call. Landlock already set no_new_privs.
+    let set = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            0,
+            &raw const program,
+        )
+    };
+    if set < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The command writes only its work and temp folders, reads nothing else in the node folder or home, and has no
+/// network.
+#[cfg(target_os = "macos")]
+fn sealed_command(
+    binary: &Path,
+    work: &Path,
+    temp: &Path,
+    kept: &[PathBuf],
+) -> Result<Command, &'static str> {
+    let quoted = |p: &Path| {
+        let p = p.to_str().ok_or("a folder name is not UTF-8")?;
+        Ok::<_, &'static str>(format!(
+            "\"{}\"",
+            p.replace('\\', "\\\\").replace('"', "\\\"")
+        ))
+    };
+    let own = format!(
+        "(require-not (subpath {})) (require-not (subpath {}))",
+        quoted(work)?,
+        quoted(temp)?
+    );
+    let mut profile = format!(
+        "(version 1)\n(allow default)\n(deny network*)\n(deny file-write* (require-all {own} \
+         (require-not (literal \"/dev/null\")) (require-not (literal \"/dev/tty\"))))\n"
+    );
+    for folder in kept {
+        profile.push_str(&format!(
+            "(deny file-read-data (require-all (subpath {}) {own}))\n",
+            quoted(folder)?
+        ));
+    }
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.arg("-p").arg(profile).arg(binary);
+    Ok(cmd)
+}
+
+async fn command(
+    work: &Path,
+    kept: &[PathBuf],
+    argv: &[String],
+) -> Result<(Option<i32>, String), &'static str> {
     let (program, args) = argv.split_first().ok_or("the command has no program")?;
     let dir = work_dir(work)?;
     // On macOS the sandbox launcher starts even if the requested program is missing.
@@ -170,14 +374,15 @@ async fn command(work: &Path, argv: &[String]) -> Result<(Option<i32>, String), 
                 .map_err(|_| "the work folder name is not UTF-8")?,
         )
     };
-    let mut cmd = confinement_command(&binary, &[writable])
-        .map_err(|_| "the node could not confine the command to the work folder")?;
+    let temp = Temp::new()?;
+    let mut cmd = sealed_command(&binary, &writable, &temp.0, kept)?;
     // SAFETY: fchdir is async-signal-safe. Use the same directory even if its name is replaced.
     unsafe { cmd.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into)) };
     let mut child = cmd
         .args(args)
         .env_clear()
         .env("PATH", SAFE_PATH)
+        .env("TMPDIR", &temp.0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
