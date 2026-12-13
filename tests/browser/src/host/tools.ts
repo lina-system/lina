@@ -1,18 +1,14 @@
 // `Tools` over the browser host's tool API: each method is one `POST <host>/v1/runs/<id>/call`, so the scripted
 // reference solutions prove the host's tools. The host answers 422 with the tool's error text, which is thrown here.
-// Profiles, hand-offs, approvals and the desktop are not served by the host; `signIn` is composed here from the
-// vault of the mock services and the host's own fill and click tools.
+// Persistent profiles, hand-offs, approvals and the desktop are not served by the host.
 
 import type { Start } from "../model.ts";
-import { refOf } from "../reference/tools.ts";
 import type * as files from "../reference/files.ts";
 import type * as http from "../reference/http.ts";
 import type * as signin from "../reference/signin.ts";
 import type * as visual from "../reference/visual.ts";
-import { control } from "../reference/control.ts";
 import type { Element, SnapshotOptions, TabInfo, Tools } from "../tools.ts";
 import type * as handoff from "../reference/handoff.ts";
-import type { VaultItem } from "../model.ts";
 
 interface HostResult {
   kind: "snapshot" | "diff" | "result";
@@ -70,11 +66,10 @@ export class HostTools implements Tools {
     return this.#text({ action: "keep", tab });
   }
 
-  /** The host has one profile per run. A name other than a persistent one selects it, so a task that wants an
-   * empty profile gets the run's fresh one. */
-  async profile(name: string, options: { persistent?: boolean } = {}) {
+  /** A named, empty, non-persistent profile of the run. Persistent profiles are not served by the host. */
+  profile(name: string, options: { persistent?: boolean } = {}) {
     if (options.persistent) return unsupported("persistent profile");
-    return `profile ${name}`;
+    return this.#text({ action: "profile", name });
   }
   closeProfile() {
     return unsupported("closeProfile");
@@ -122,21 +117,9 @@ export class HostTools implements Tools {
     return (await this.#call({ action: "request", url: options.url, method: options.method, body: options.body })).value as http.Response;
   }
 
-  /** Signs in by filling the form of the active tab from a vault item, with the host's own tools. The password
-   * travels in the fill call only: no host result echoes a filled value. */
-  async signIn(options: signin.SignInOptions): Promise<string> {
-    const item = await control<VaultItem>(this.#start, "GET", `/vault/${encodeURIComponent(options.item)}`);
-    if (item.totp) return unsupported("one-time code");
-    const form = await this.snapshot({ interactive: true });
-    await this.fill({ ref: refOf(form, /textbox "(User|E-?mail|Username)/i) }, item.username);
-    const password = refOf(form, /textbox "Password"/);
-    await this.fill({ ref: password }, item.password);
-    await this.press("Enter", { ref: password });
-    for (let attempt = 0; attempt < 40; attempt++) {
-      if (!/textbox "Password"/.test(await this.snapshot({ interactive: true }))) return `signed in as ${item.username}`;
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    throw new Error("the sign-in form is still shown: the credentials were not accepted");
+  /** The host reads the vault item and fills the form itself; the password never travels through here. */
+  signIn(options: signin.SignInOptions) {
+    return this.#text({ action: "sign_in", item: options.item });
   }
   handOff(): Promise<handoff.HandoffResult> {
     return unsupported("handOff");

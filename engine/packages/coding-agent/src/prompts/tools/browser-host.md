@@ -8,6 +8,8 @@ Start by reading the page. Call `snapshot` first, then act on elements by the `r
 
 Tabs: `open` a `url` (optionally in the `background`), `goto` a `url` in the current tab, list them with `tabs`, switch with `use`, and `close` a tab. `keep` a tab you want left open when the run ends.
 
+Sign-in and profiles: to sign in, call `sign_in` with the vault `item` the task names. Never type a password yourself. `profile` with a `name` switches to a new empty profile of that name (the first time) or back to one you made; tabs you open next and `request` use it.
+
 Acting: `click`, `fill` (`value`), `select` (`value`), `press` (`key`, optionally on a target), and `upload` (`files`). Upload only by the file names staged for you. Never invent a path.
 
 Seeing: `screenshot` and `click_at` (`x`, `y`) are for what the structure cannot show, such as a canvas or a layout question. Prefer a `snapshot` every time it answers the question. `annotate` marks refs on a screenshot, `full_page` captures the whole page, and `save` names a file to keep it in.
