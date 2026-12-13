@@ -853,7 +853,11 @@ pub async fn drive(
         });
     }
     // The port is given back when this drive returns, after the tool's group is gone and the report is made.
-    let port = preview::grant(given.preview, &mut given.brief, || {
+    let brief = given
+        .worker
+        .as_mut()
+        .map_or(&mut given.brief, |worker| &mut worker.brief);
+    let port = preview::grant(given.preview, brief, || {
         preview::Port::reserve()
             .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
     });

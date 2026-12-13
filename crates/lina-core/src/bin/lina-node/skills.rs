@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use lina_core::artifacts;
 use lina_core::goals::node_tools::{TOOLS, Tool};
 use lina_core::goals::run_skills::Skills;
+use lina_core::goals::worker::Worker;
 
 use crate::folder::{self, Dir};
 use crate::seal;
@@ -132,6 +133,148 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
     ))
 }
 
+const KIT: &str = "skills-";
+
+fn safe_name(name: &str) -> bool {
+    artifacts::valid(name) && !name.contains('/')
+}
+
+fn check_kit(skills: &Skills) -> io::Result<()> {
+    if !safe_name(&skills.version) {
+        return Err(refused(format!(
+            "the skills version {:?} is no folder name",
+            skills.version
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for skill in &skills.skills {
+        if !safe_name(&skill.name) || skill.name == MARKER || !seen.insert(skill.name.as_str()) {
+            return Err(refused(format!(
+                "the skill name {:?} is not a folder of its own",
+                skill.name
+            )));
+        }
+        if let Some(f) = skill.files.iter().find(|f| !artifacts::valid(&f.path)) {
+            return Err(refused(format!(
+                "the skill file path {:?} leaves its folder",
+                f.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn kit_dir(parent: &Path, name: &str) -> io::Result<Dir> {
+    let path = parent.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.is_dir() && (marked(&path) || fs::read_dir(&path)?.next().is_none()) => {}
+        Ok(_) => {
+            return Err(refused(format!(
+                "{} is not a skills folder of this node",
+                path.display()
+            )));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let dir = Dir::open(parent, name)?;
+    for entry in fs::read_dir(&path)? {
+        let name = entry?.file_name();
+        if name != MARKER {
+            dir.remove(name)?;
+        }
+    }
+    dir.write(MARKER, b"")?;
+    Ok(dir)
+}
+
+fn agents(work: &Path) -> io::Result<Option<String>> {
+    if !fs::symlink_metadata(work.join("AGENTS.md")).is_ok_and(|m| m.is_file()) {
+        return Ok(None);
+    }
+    Ok(Dir::open(work, "")?
+        .read("AGENTS.md")?
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+pub fn worker_prompt(work: &Path, checkout: bool, worker: &Worker) -> io::Result<String> {
+    worker.check_agents().map_err(refused)?;
+    let skills = &worker.kit;
+    check_kit(skills)?;
+    fs::create_dir_all(work)?;
+    if !fs::symlink_metadata(work)?.is_dir() {
+        return Err(refused("The work folder must be a directory.".to_owned()));
+    }
+    if checkout {
+        for skill in &skills.skills {
+            let relative = Path::new("skills").join(&skill.name);
+            if seal::tracks(work, &relative)? {
+                return Err(refused(format!(
+                    "The checkout tracks {}.",
+                    relative.display()
+                )));
+            }
+        }
+    }
+    clean(work, checkout)?;
+    let absolute = std::path::absolute(work)?;
+    let (Some(parent), Some(leaf)) = (absolute.parent(), absolute.file_name()) else {
+        return Err(refused("work/ has no parent folder".to_owned()));
+    };
+    let parent = fs::canonicalize(parent)?;
+    let work = parent.join(leaf);
+    let current = (!skills.skills.is_empty()).then(|| format!("{KIT}{}", skills.version));
+    let parent_dir = Dir::open(&parent, "")?;
+    for entry in fs::read_dir(&parent)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name.as_encoded_bytes().starts_with(KIT.as_bytes())
+            && name.to_str().is_none_or(|n| Some(n) != current.as_deref())
+            && marked(&entry.path())
+        {
+            parent_dir.remove(&name)?;
+        }
+    }
+    let mut listed = String::new();
+    if let Some(kit_name) = &current {
+        let kit = kit_dir(&parent, kit_name)?;
+        for skill in &skills.skills {
+            let dir = kit.sub(&skill.name)?;
+            for file in &skill.files {
+                let path = Path::new(&file.path);
+                let (Some(inside), Some(file_name)) = (path.parent(), path.file_name()) else {
+                    continue;
+                };
+                let mode = if file.executable {
+                    folder::EXECUTABLE
+                } else {
+                    folder::FILE
+                };
+                dir.at(inside)?.write_with(file_name, &file.content, mode)?;
+            }
+            if skill.files.iter().any(|f| f.path == "SKILL.md") {
+                let manual = parent.join(kit_name).join(&skill.name).join("SKILL.md");
+                listed.push_str(&format!("- {}\n", manual.display()));
+            }
+        }
+    }
+    let mut prompt = worker.system_prompt.trim_end().to_owned();
+    prompt.push_str(&format!(
+        "\n\n## Work\n\nYour work folder is {}.\n",
+        work.display()
+    ));
+    if !listed.is_empty() {
+        prompt.push_str(&format!(
+            "\n## Skills\n\nThis run's skills, version {}, are outside the work folder. Read a skill's SKILL.md before you use it.\n\n{listed}",
+            skills.version
+        ));
+    }
+    if let Some(text) = checkout.then(|| agents(&work)).transpose()?.flatten() {
+        prompt.push_str(&format!("\n## AGENTS.md\n\n{}\n", text.trim_end()));
+    }
+    Ok(prompt)
+}
+
 fn renamed(content: &[u8], name: &str) -> Vec<u8> {
     let (mut out, mut frontmatter) = (Vec::new(), false);
     for (index, line) in content.split_inclusive(|&b| b == b'\n').enumerate() {
@@ -250,5 +393,127 @@ mod tests {
             render(&w3, claude, &named(&["a"]), checkout).unwrap();
             assert!(written.iter().all(|f| f.is_file()));
         }
+    }
+
+    fn skill(name: &str, files: &[(&str, &[u8])]) -> Skill {
+        Skill { name: name.to_owned(), files: files.iter().map(|(p, c)| sfile(p, c)).collect() }
+    }
+    fn worker(version: &str, skills: Vec<Skill>, prompt: &str) -> Worker {
+        Worker { kit: Skills { version: version.to_owned(), skills }, system_prompt: prompt.to_owned(), brief: String::new(), tools: Vec::new(), agents: Vec::new() }
+    }
+    fn names(dir: &Path) -> Vec<String> {
+        let mut all: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn worker_kit_sits_beside_the_checkout_with_names_and_links_intact() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let t = TempDir::new("kit1");
+        let run = fs::canonicalize(t.path()).unwrap();
+        let work = run.join("work");
+        git_init(&work);
+        write(&work.join("AGENTS.md"), "Keep it small.\n");
+        let alpha: &[u8] = b"---\nname: alpha\n---\nSee ../beta/SKILL.md\n";
+        let mut beta = skill("beta", &[("SKILL.md", b"---\nname: beta\n---\nbody\n"), ("scripts/run.sh", b"#!/bin/sh\n")]);
+        beta.files[1].executable = true;
+        let w = worker("v1", vec![skill("alpha", &[("SKILL.md", alpha)]), beta], "Today is 2030-01-02.\n");
+
+        let prompt = worker_prompt(&work, true, &w).unwrap();
+        assert!(prompt.starts_with("Today is 2030-01-02.\n"), "{prompt}");
+        assert!(prompt.contains(&format!("work folder is {}.", work.display())), "{prompt}");
+        for name in ["alpha", "beta"] {
+            let manual = run.join("skills-v1").join(name).join("SKILL.md");
+            assert!(prompt.contains(&format!("- {}\n", manual.display())), "{prompt}");
+        }
+        assert!(prompt.contains("Keep it small."), "{prompt}");
+        assert_eq!(fs::read(run.join("skills-v1/alpha/SKILL.md")).unwrap(), alpha);
+        assert!(run.join("skills-v1/alpha").join("../beta/SKILL.md").is_file());
+        let script = fs::metadata(run.join("skills-v1/beta/scripts/run.sh")).unwrap();
+        assert_ne!(script.permissions().mode() & 0o111, 0);
+        assert_eq!(names(&work), [".git", "AGENTS.md"]);
+
+        assert!(!worker_prompt(&work, false, &w).unwrap().contains("Keep it small."));
+        let secret = run.join("outside.md");
+        write(&secret, "Outside text.\n");
+        fs::remove_file(work.join("AGENTS.md")).unwrap();
+        symlink(&secret, work.join("AGENTS.md")).unwrap();
+        assert!(!worker_prompt(&work, true, &w).unwrap().contains("Outside text."));
+    }
+
+    #[test]
+    fn worker_kit_retry_drops_stale_files_and_old_versions_but_keeps_what_is_not_ours() {
+        let t = TempDir::new("kit2");
+        let run = fs::canonicalize(t.path()).unwrap();
+        let work = run.join("work");
+        let outside = run.join("outside");
+        write(&outside.join("keep.txt"), "mine");
+        let first = worker("v1", vec![skill("alpha", &[("SKILL.md", b"one\n"), ("notes.md", b"n\n")])], "p");
+        worker_prompt(&work, false, &first).unwrap();
+        let kit = run.join("skills-v1");
+        write(&kit.join("alpha/stale.md"), "old");
+        write(&kit.join("gone/SKILL.md"), "old");
+        symlink(&outside, kit.join("alpha/link")).unwrap();
+
+        let again = worker("v1", vec![skill("alpha", &[("SKILL.md", b"two\n")])], "p");
+        worker_prompt(&work, false, &again).unwrap();
+        assert_eq!(names(&kit), [".lina-node", "alpha"]);
+        assert_eq!(names(&kit.join("alpha")), ["SKILL.md"]);
+        assert_eq!(fs::read(kit.join("alpha/SKILL.md")).unwrap(), b"two\n");
+        assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"mine");
+
+        write(&run.join("skills-keep/x"), "mine");
+        let next = worker("v2", vec![skill("alpha", &[("SKILL.md", b"three\n")])], "p");
+        worker_prompt(&work, false, &next).unwrap();
+        assert!(!kit.exists() && run.join("skills-v2/alpha/SKILL.md").is_file());
+        assert_eq!(fs::read(run.join("skills-keep/x")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn worker_kit_refuses_unsafe_input_and_never_overwrites_what_is_not_ours() {
+        let t = TempDir::new("kit3");
+        let run = fs::canonicalize(t.path()).unwrap();
+        let work = run.join("work");
+        let good = || skill("ok", &[("SKILL.md", b"body\n")]);
+        let attempt = |version: &str, skills: Vec<Skill>| worker_prompt(&work, false, &worker(version, skills, "p"));
+        assert!(attempt("v1", vec![good(), skill("alpha", &[("../x", b"")])]).is_err());
+        assert!(attempt("v1", vec![good(), skill("alpha", &[("/x", b"")])]).is_err());
+        assert!(attempt("v1", vec![good(), skill("a/b", &[("SKILL.md", b"")])]).is_err());
+        assert!(attempt("v1", vec![good(), skill("..", &[("SKILL.md", b"")])]).is_err());
+        assert!(attempt("v1", vec![good(), good()]).is_err());
+        assert!(attempt("../v", vec![good()]).is_err());
+        assert!(!run.join("skills-v1").exists() && !run.join("x").exists());
+
+        let outside = run.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, run.join("skills-v1")).unwrap();
+        assert!(attempt("v1", vec![good()]).is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        fs::remove_file(run.join("skills-v1")).unwrap();
+
+        write(&run.join("skills-v1/mine.txt"), "mine");
+        assert!(attempt("v1", vec![good()]).is_err());
+        assert_eq!(fs::read(run.join("skills-v1/mine.txt")).unwrap(), b"mine");
+        fs::remove_dir_all(run.join("skills-v1")).unwrap();
+
+        git_init(&work);
+        let tools = folder(&TOOLS[0]);
+        let tracked = work.join(tools).join("lina-old/SKILL.md");
+        write(&tracked, "the repository's\n");
+        write(&work.join(tools).join("lina-old").join(MARKER), "");
+        write(&work.join(tools).join("lina-gone").join(MARKER), "");
+        git(&work, &["add", "--force", &format!("{tools}/lina-old/SKILL.md")]);
+        worker_prompt(&work, true, &worker("v1", vec![good()], "p")).unwrap();
+        assert_eq!(fs::read_to_string(&tracked).unwrap(), "the repository's\n");
+        assert!(!work.join(tools).join("lina-gone").exists());
+        assert!(!work.join(tools).join("lina-ok").exists());
+        let manual = work.join("skills/ok/SKILL.md");
+        write(&manual, "Tracked content");
+        git(&work, &["add", "skills/ok/SKILL.md"]);
+        fs::remove_file(&manual).unwrap();
+        assert!(worker_prompt(&work, true, &worker("v2", vec![good()], "p")).is_err());
+        assert!(!run.join("skills-v2").exists() && !manual.exists());
     }
 }

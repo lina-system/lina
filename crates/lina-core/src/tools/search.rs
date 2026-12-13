@@ -7,7 +7,7 @@ use tokio_postgres::Row;
 
 use super::{Needs, Step, Tools, arg_str, store_err};
 use crate::memory::reembed;
-use crate::model::{self, Embed as _, EmbedFor, Embedding};
+use crate::model::{self, Embed as _, EmbedFor, Embedding, SearchSource};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 
@@ -104,16 +104,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         |args| arg_str(args, "query").to_owned(),
         ctx,
         |(agent, turn, store, embed), args, _| async move {
-            search(&store, &embed, &agent, turn, &args).await
+            search(&store, &embed, &agent, SearchSource::Turn(turn), &args).await
         },
     );
 }
 
-async fn search(
+pub(super) async fn search(
     store: &Store,
     embed: &Embedding,
     agent: &AgentId,
-    turn: uuid::Uuid,
+    source: SearchSource,
     args: &Value,
 ) -> Result<Value, Value> {
     let query = arg_str(args, "query");
@@ -136,7 +136,7 @@ async fn search(
                 &[query.to_owned()],
                 EmbedFor::Search {
                     agent: agent.clone(),
-                    turn,
+                    source,
                 },
             )
             .await
