@@ -92,6 +92,22 @@ test("any other status is reported as a host failure", async () => {
 	expect(lastToolResult()).toContain("browser host failed with status 502");
 }, 90_000);
 
+test("a body that is not the host's JSON is a host failure, whatever the status", async () => {
+	for (const status of [200, 422]) {
+		answer = () => new Response("<html>proxy error</html>", { status });
+		await drive({ action: "tabs" });
+		expect(lastToolResult()).toContain("The browser host failed");
+		expect(lastToolResult()).not.toContain("proxy error");
+	}
+}, 120_000);
+
+test("a screenshot is read-only unless it saves a file", async () => {
+	const looking = await drive({ action: "screenshot" });
+	expect(looking.asked[0]).toMatchObject({ tool: "browser", tier: "read" });
+	const saving = await drive({ action: "screenshot", save: "page.png" });
+	expect(saving.asked[0]).toMatchObject({ tool: "browser", tier: "write" });
+}, 120_000);
+
 const frame = (browser: unknown) =>
 	JSON.stringify({
 		type: "open",
@@ -125,6 +141,10 @@ test.each([
 	["an empty run", { url: "http://host.example", run: "" }, '"run"'],
 	["a run with a space", { url: "http://host.example", run: "a b" }, '"run"'],
 	["a run with a query", { url: "http://host.example", run: "a?b" }, '"run"'],
+	["a run named .", { url: "http://host.example", run: "." }, '"run"'],
+	["a run named ..", { url: "http://host.example", run: ".." }, '"run"'],
+	["a url with a query", { url: "http://host.example/?a=1", run: "r" }, '"url"'],
+	["a url with a fragment", { url: "http://host.example/#a", run: "r" }, '"url"'],
 	["a run of 201 characters", { url: "http://host.example", run: "r".repeat(201) }, '"run"'],
 	["a browser that is no object", "http://host.example", '"browser"'],
 ])("%s is malformed", (_name, browser, problem) => {

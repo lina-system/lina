@@ -234,8 +234,11 @@ const isObjList = (v: unknown): v is JsonObject[] => Array.isArray(v) && v.every
 /** The session names a folder under the engine home, so nothing in it may lead out of that folder. */
 const isFolderName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(v);
 /** The run id goes into a URL path of the browser host, so it is held to the characters the host accepts. */
-const isRunId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_./-]{1,200}$/.test(v);
-const isHttpUrl = (v: unknown): v is string => typeof v === "string" && URL.canParse(v) && /^https?:$/.test(new URL(v).protocol);
+const isRunId = (v: unknown): v is string =>
+	typeof v === "string" && /^[A-Za-z0-9_./-]{1,200}$/.test(v) && v !== "." && v !== "..";
+/** The browser host's base URL: the engine appends a path to it, so a query or fragment would swallow that path. */
+const isHostUrl = (v: unknown): v is string =>
+	typeof v === "string" && URL.canParse(v) && /^https?:$/.test(new URL(v).protocol) && !/[?#]/.test(v);
 const isDuration = (v: unknown): v is number => isNumber(v) && v > 0;
 const malformed = (type: string, problem: string): FrameError =>
 	new FrameError("malformed", `frame "${type}": ${problem}`);
@@ -278,8 +281,8 @@ function parseBrowser(open: JsonObject): BrowserSpec | undefined {
 	const f = { ...browser, type: "open" },
 		p = 'in "browser", ';
 	return {
-		url: req(f, "url", isHttpUrl, "an http or https URL", p),
-		run: req(f, "run", isRunId, "1 to 200 letters, digits, and - _ / .", p),
+		url: req(f, "url", isHostUrl, "an http or https URL without a query or fragment", p),
+		run: req(f, "run", isRunId, "1 to 200 letters, digits, and - _ / . (not . or ..)", p),
 	};
 }
 

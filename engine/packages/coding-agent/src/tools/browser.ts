@@ -93,6 +93,23 @@ const failure = (text: string): AgentToolResult<undefined> => ({
 	details: undefined,
 });
 
+/** Actions that look at a page, except a screenshot saved to a file, which writes one. */
+const looks = (params: { action?: unknown; save?: unknown } | undefined) =>
+	LOOKING.has(String(params?.action)) &&
+	!(params?.action === "screenshot" && params.save !== undefined && params.save !== null);
+
+/** The JSON object a host answer holds, or undefined when the body is not one. */
+function hostObject(text: string): Record<string, unknown> | undefined {
+	try {
+		const body: unknown = JSON.parse(text);
+		return typeof body === "object" && body !== null && !Array.isArray(body)
+			? (body as Record<string, unknown>)
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 function timeoutFor(params: Record<string, unknown>): number {
 	if (params.action !== "wait_for_text") return CALL_TIMEOUT_MS;
 	const asked = typeof params.timeout_ms === "number" && params.timeout_ms > 0 ? params.timeout_ms : undefined;
@@ -102,28 +119,32 @@ function timeoutFor(params: Record<string, unknown>): number {
 /** The `browser` tool of a session: each call is sent to the host as the JSON the model wrote. */
 export function createBrowserTool(host: BrowserHost): CustomTool {
 	// A run id may hold "/", so it travels as one encoded path segment.
-	const endpoint = `${host.url.replace(/\/+$/, "")}/v1/runs/${encodeURIComponent(host.run)}/call`;
+	const base = new URL(host.url);
+	if (!base.pathname.endsWith("/")) base.pathname += "/";
+	const endpoint = new URL(`v1/runs/${encodeURIComponent(host.run)}/call`, base);
 	return {
 		name: "browser",
 		label: "browser",
 		description: browserDescription.trim(),
 		parameters: BROWSER_PARAMETERS,
-		approval: params =>
-			LOOKING.has(String((params as { action?: unknown } | undefined)?.action)) ? "read" : "write",
+		approval: params => (looks(params as { action?: unknown; save?: unknown } | undefined) ? "read" : "write"),
 		strict: false,
 		refuseUnknownArgs: true,
 		loadMode: "essential",
 		async execute(_toolCallId, params, _onUpdate, _ctx, signal) {
 			const body = params as unknown as Record<string, unknown>;
 			const timeout = AbortSignal.timeout(timeoutFor(body));
-			let response: Response;
+			let status: number;
+			let text: string;
 			try {
-				response = await fetch(endpoint, {
+				const response = await fetch(endpoint, {
 					method: "POST",
 					headers: { "content-type": "application/json" },
 					body: JSON.stringify(body),
 					signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
 				});
+				status = response.status;
+				text = await response.text();
 			} catch (error) {
 				signal?.throwIfAborted();
 				const why = timeout.aborted
@@ -131,19 +152,22 @@ export function createBrowserTool(host: BrowserHost): CustomTool {
 					: String(error instanceof Error ? error.message : error);
 				return failure(`The browser host failed: ${why}.`);
 			}
-			if (response.status === 200) {
-				const result = (await response.json()) as HostResult;
+			if (status === 200) {
+				const body = hostObject(text);
+				if (typeof body?.text !== "string") return failure("The browser host failed: its answer was not a result.");
+				const result = body as unknown as HostResult;
 				const image: ImageContent[] = result.image
 					? [{ type: "image", data: result.image.data, mimeType: result.image.mime }]
 					: [];
 				return { content: [{ type: "text", text: result.text }, ...image], details: undefined };
 			}
-			const text = await response.text();
-			if (response.status === 422) {
-				const message = (JSON.parse(text) as { error: string }).error;
-				return failure(message);
+			if (status === 422) {
+				const error = hostObject(text)?.error;
+				return failure(
+					typeof error === "string" ? error : "The browser host failed: its refusal was not readable.",
+				);
 			}
-			return failure(`The browser host failed with status ${response.status}: ${text.slice(0, 500)}`);
+			return failure(`The browser host failed with status ${status}: ${text.slice(0, 500)}`);
 		},
 	};
 }
