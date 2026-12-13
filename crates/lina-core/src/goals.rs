@@ -22,6 +22,7 @@ pub(crate) mod end;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;
+pub mod kit;
 pub mod node_tools;
 mod outward;
 mod plan;
