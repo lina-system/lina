@@ -4,7 +4,7 @@
  * never the expanded body. An agent/autoload injection is not: the leaf lands ON it.
  */
 import { expect, it } from "bun:test";
-import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
+import { SKILL_PROMPT_MESSAGE_TYPE } from "@lina-engine/coding-agent/session/messages";
 import { assistantMsg, createTestSession, userMsg } from "./utilities";
 
 const BODY = "<skill>huge expanded skill body</skill>";

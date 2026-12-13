@@ -1,18 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { Model } from "@oh-my-pi/pi-ai";
-import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
-import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import type { ThinkingConfig } from "@oh-my-pi/pi-catalog/types";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import * as sdk from "@oh-my-pi/pi-coding-agent/sdk";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { runStructuredSubagent } from "@oh-my-pi/pi-coding-agent/task/structured-subagent";
-import type { TaskEffort } from "@oh-my-pi/pi-coding-agent/thinking/levels";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import type { Model } from "@lina-engine/ai";
+import { unregisterCustomApis } from "@lina-engine/ai/api-registry";
+import { createMockModel, registerMockApi } from "@lina-engine/ai/providers/mock";
+import { Effort } from "@lina-engine/catalog/effort";
+import type { ThinkingConfig } from "@lina-engine/catalog/types";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
+import * as sdk from "@lina-engine/coding-agent/sdk";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { runStructuredSubagent } from "@lina-engine/coding-agent/task/structured-subagent";
+import type { TaskEffort } from "@lina-engine/coding-agent/thinking/levels";
+import { TempDir } from "@lina-engine/utils";
 import { mockDiscovery, taskSession, testAgent } from "../helpers/Ucodingagen10";
 
 const perCallSettings = (model: Model, extra: Record<string, unknown> = {}) =>

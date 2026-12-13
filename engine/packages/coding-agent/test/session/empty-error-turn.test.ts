@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { isEmptyErrorTurn, sanitizeAssistantForReparentedHistory } from "@oh-my-pi/pi-coding-agent/session/messages";
+import type { AssistantMessage } from "@lina-engine/ai";
+import { isEmptyErrorTurn, sanitizeAssistantForReparentedHistory } from "@lina-engine/coding-agent/session/messages";
 import { assistant } from "../helpers/session-dirs-3";
 
 describe("isEmptyErrorTurn", () => {

@@ -4,9 +4,9 @@
 import type * as fs1 from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
-import * as zod from "@oh-my-pi/omptype/zod";
-import type { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { type } from "@lina-engine/schema";
+import * as zod from "@lina-engine/schema/zod";
+import type { ThinkingLevel } from "@lina-engine/agent-core";
 import type {
 	ImageContent,
 	Model,
@@ -15,9 +15,9 @@ import type {
 	ServiceTierFamily,
 	TextContent,
 	TSchema,
-} from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
 import { type KeyId } from "./render-types";
-import { flattenLine, hasFsCode, isEacces, isEnoent, logger, sanitizeText } from "@oh-my-pi/pi-utils";
+import { flattenLine, hasFsCode, isEacces, isEnoent, logger, sanitizeText } from "@lina-engine/utils";
 import { type ExtensionModule, extensionModuleCapability } from "../../capability/extension-module";
 import { type Hook, hookCapability } from "../../capability/hook";
 import { isServiceTierFamily, isServiceTierForFamily } from "../../config/service-tier";

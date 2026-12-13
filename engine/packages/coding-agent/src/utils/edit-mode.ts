@@ -1,5 +1,5 @@
-import { classifyModel } from "@oh-my-pi/pi-catalog/identity";
-import { $flag } from "@oh-my-pi/pi-utils";
+import { classifyModel } from "@lina-engine/catalog/identity";
+import { $flag } from "@lina-engine/utils";
 
 import type { EditMode } from "../tools/details/edit";
 import type { Settings } from "../config/settings";

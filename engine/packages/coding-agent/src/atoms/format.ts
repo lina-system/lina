@@ -7,7 +7,7 @@ import {
 	type TspPropNode,
 	type TspSpan,
 	type TspTrayStatus,
-} from "@oh-my-pi/pi-wire";
+} from "@lina-engine/wire";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import { PLACEHOLDER_RE } from "../secrets/placeholder";
 import { formatWireXmlTag, modelAgentRefNumber, type WireReferenceKind } from "./wire-reference";

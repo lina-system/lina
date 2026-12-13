@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "bun:test";
-import type { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async/job-manager";
-import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
-import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
-import type { TaskToolDetails } from "@oh-my-pi/pi-coding-agent/task/task-details";
+import type { AsyncJobManager } from "@lina-engine/coding-agent/async/job-manager";
+import { TaskTool } from "@lina-engine/coding-agent/task";
+import * as executorModule from "@lina-engine/coding-agent/task/executor";
+import type { TaskToolDetails } from "@lina-engine/coding-agent/task/task-details";
 import { mockDiscovery, taskResult, taskSession, taskText, testAgent, useJobManagers } from "../helpers/Ucodingagen10";
 
 const agents = [testAgent(), { ...testAgent("scout"), blocking: true }];

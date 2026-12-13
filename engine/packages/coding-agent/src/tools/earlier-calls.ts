@@ -12,9 +12,9 @@
  * ```
  */
 import * as path from "node:path";
-import type { AgentToolContext, EarlierToolCall, ToolCallContext } from "@oh-my-pi/pi-agent-core";
-import { effectWaitsFor, type ToolEffect } from "@oh-my-pi/pi-ai";
-import { untilAborted } from "@oh-my-pi/pi-utils";
+import type { AgentToolContext, EarlierToolCall, ToolCallContext } from "@lina-engine/agent-core";
+import { effectWaitsFor, type ToolEffect } from "@lina-engine/ai";
+import { untilAborted } from "@lina-engine/utils";
 
 /** The earlier calls a call doing each effect waits for. */
 export const OBSERVED_BY: Record<ToolEffect, (call: EarlierToolCall) => boolean> = {

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { isDefinitiveOAuthFailure, OAuthError } from "@oh-my-pi/pi-ai/error";
+import { isDefinitiveOAuthFailure, OAuthError } from "@lina-engine/ai/error";
 
 // A false positive permanently disables a working credential instead of backing off.
 it.each([

@@ -29,7 +29,7 @@ This folder (`engine/`) contains multiple TypeScript packages and Rust crates; *
 |`crates/shell`, `crates/builtins`|Embedded Rust shell engine and builtin commands (`rg`, `fd`, etc.)|
 |`crates/edit`, `crates/web`, `crates/xfs`, `crates/vcs`, `crates/vfs`, `crates/ast`, `crates/iso`, `crates/diff`, `crates/vendor`|Supporting Rust libraries for editing, web rendering, filesystems, VCS, AST, and diffing|
 
-**Catalog import convention**: code in this repo imports catalog _values_ (bundled models, model-thinking helpers, identity, descriptors, model manager/cache) from `@oh-my-pi/pi-catalog/<module>` — never via `@oh-my-pi/pi-ai`. The `pi-ai` barrel re-exports only the model/effort _types_ its own signatures use (`Model`, `Api`, `ThinkingConfig`, `Effort`, ...); type-only imports of those from `@oh-my-pi/pi-ai` are fine.
+**Catalog import convention**: code in this repo imports catalog _values_ (bundled models, model-thinking helpers, identity, descriptors, model manager/cache) from `@lina-engine/catalog/<module>` — never via `@lina-engine/ai`. The `pi-ai` barrel re-exports only the model/effort _types_ its own signatures use (`Model`, `Api`, `ThinkingConfig`, `Effort`, ...); type-only imports of those from `@lina-engine/ai` are fine.
 
 ## Code Quality
 
@@ -41,11 +41,11 @@ This folder (`engine/`) contains multiple TypeScript packages and Rust crates; *
 - **Class privacy**: use ES `#private` fields; leave externally accessible members bare. **No `private`/`protected`/`public` keyword on fields or methods**, except on **constructor parameter properties** where TypeScript requires it.
 - **Promises**: use `Promise.withResolvers()` instead of `new Promise((resolve, reject) => ...)`.
 - **Prompts**: never build prompts in code (no inline strings, template literals, or concatenation). Prompts live in static `.md` files; use Handlebars/template files imported with `{ type: "text" }` — not `readFile`.
-- **Judge questions**: one JSON file per feature (`src/prompts/judge/<feature>.json`) maps question ids to `{ instructions, criteria? }`. Load it with `judgeQuestions(file)` from `@oh-my-pi/pi-ai`; fill instructions with `renderQuestion(question, context)`.
+- **Judge questions**: one JSON file per feature (`src/prompts/judge/<feature>.json`) maps question ids to `{ instructions, criteria? }`. Load it with `judgeQuestions(file)` from `@lina-engine/ai`; fill instructions with `renderQuestion(question, context)`.
 
 ## Central Utilities
 
-Before writing a helper, check whether one already exists in `packages/coding-agent/src/utils/`, `@oh-my-pi/pi-utils`, or domain modules next to your callsite (VCS wrappers via `@oh-my-pi/pi-natives/vcs` and `src/utils/active-repo-context.ts`, image handling, streams, temp files, caching). Extend central helpers rather than forking logic locally.
+Before writing a helper, check whether one already exists in `packages/coding-agent/src/utils/`, `@lina-engine/utils`, or domain modules next to your callsite (VCS wrappers via `@lina-engine/natives/vcs` and `src/utils/active-repo-context.ts`, image handling, streams, temp files, caching). Extend central helpers rather than forking logic locally.
 
 ## Bun Over Node
 
@@ -56,7 +56,7 @@ Use Bun APIs where they provide a cleaner alternative; fall back to `node:*` onl
 |File read/write|`Bun.file()`, `Bun.write()`|`readFileSync`, `writeFileSync`|
 |Spawn process|`` $`cmd` ``, `Bun.spawn()`|`child_process`|
 |Sleep|`Bun.sleep(ms)`|`setTimeout` promise|
-|Binary lookup|`$which("git")` from `@oh-my-pi/pi-utils`|`spawnSync(["which", "git"])`|
+|Binary lookup|`$which("git")` from `@lina-engine/utils`|`spawnSync(["which", "git"])`|
 |HTTP server|`Bun.serve()`|`http.createServer()`|
 |SQLite|`bun:sqlite`|`better-sqlite3`|
 |Hashing|`Bun.hash()`, `Bun.password.*`, WebCrypto|`node:crypto`|
@@ -66,7 +66,7 @@ Use Bun APIs where they provide a cleaner alternative; fall back to `node:*` onl
 |String width|`Bun.stringWidth()`|`get-east-asian-width`, custom|
 |Text wrapping|`Bun.wrapAnsi()`|custom ANSI-aware wrappers|
 
-Always use namespace imports for `node:fs/promises`, `node:fs`, `node:path`, and `node:os`. Use `isEnoent` from `@oh-my-pi/pi-utils` instead of check-then-read patterns.
+Always use namespace imports for `node:fs/promises`, `node:fs`, `node:path`, and `node:os`. Use `isEnoent` from `@lina-engine/utils` instead of check-then-read patterns.
 
 ## Model/Provider Policy Lives in KDL
 
@@ -85,7 +85,7 @@ Always use namespace imports for `node:fs/promises`, `node:fs`, `node:path`, and
 
 ## Logging
 
-Code running inside the headless engine MUST NOT use `console.log`/`error`/`warn` (stdout/stderr are reserved for protocol framing and diagnostics). Use `logger` from `@oh-my-pi/pi-utils`.
+Code running inside the headless engine MUST NOT use `console.log`/`error`/`warn` (stdout/stderr are reserved for protocol framing and diagnostics). Use `logger` from `@lina-engine/utils`.
 
 ## Commands
 

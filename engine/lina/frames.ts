@@ -1,8 +1,8 @@
 /** Wire protocol framing between core and engine (docs/core/engine.md). */
 import * as fs from "node:fs";
-import type { ToolLoadMode, ToolTier } from "@oh-my-pi/pi-agent-core";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
-import type { TokenField } from "@oh-my-pi/pi-catalog/types";
+import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
+import type { ImageContent } from "@lina-engine/ai";
+import type { TokenField } from "@lina-engine/catalog/types";
 
 export const PROTOCOL_VERSION = 1;
 export const TOOL_SEARCH = "tool_search";

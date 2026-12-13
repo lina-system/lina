@@ -1,4 +1,4 @@
-import type { TokenField } from "@oh-my-pi/pi-catalog/types";
+import type { TokenField } from "@lina-engine/catalog/types";
 
 export function tokenCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;

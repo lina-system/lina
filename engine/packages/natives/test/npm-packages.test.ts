@@ -21,7 +21,7 @@ describe("generated native npm leaf packages", () => {
 	])("builds the %s leaf manifest exposing its addon files without package exports", (tag, os, cpu, files) => {
 		const manifest = buildLeafManifest({ tag, os, cpu, files, version: "15.5.15" });
 		expect(manifest).toMatchObject({
-			name: `@oh-my-pi/pi-natives-${tag}`,
+			name: `@lina-engine/natives-${tag}`,
 			version: "15.5.15",
 			os: [os],
 			cpu: [cpu],

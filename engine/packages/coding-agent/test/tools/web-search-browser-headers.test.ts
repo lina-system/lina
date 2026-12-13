@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { buildBrowserNavigationHeaders } from "@oh-my-pi/pi-coding-agent/web/search/providers/browser-headers";
+import { buildBrowserNavigationHeaders } from "@lina-engine/coding-agent/web/search/providers/browser-headers";
 
 it("builds complete navigation profiles; the non-randomized one is a fixed Mac Chrome identity copied per call", () => {
 	const stable = buildBrowserNavigationHeaders({ randomized: false });

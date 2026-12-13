@@ -186,8 +186,8 @@ pub fn start(
         .current_dir(&launch.dir)
         .env_clear()
         .env("LINA_ENGINE_HOME", &launch.home)
-        // Engine unpacks its native add-on into $HOME unless PI_NATIVES_DIR is set.
-        .env("PI_NATIVES_DIR", launch.home.join("natives"))
+        // Engine unpacks its native add-on into $HOME unless LINA_ENGINE_NATIVES_DIR is set.
+        .env("LINA_ENGINE_NATIVES_DIR", launch.home.join("natives"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

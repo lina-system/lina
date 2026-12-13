@@ -9,8 +9,8 @@
  */
 import * as tty from "node:tty";
 import { parentPort } from "node:worker_threads";
-import type * as Natives from "@oh-my-pi/pi-natives";
-import { consumeWorkerInbox } from "@oh-my-pi/pi-utils/worker-host";
+import type * as Natives from "@lina-engine/natives";
+import { consumeWorkerInbox } from "@lina-engine/utils/worker-host";
 import { isParentWatchdogRequest, type ParentWatchdogRequest } from "./parent-watchdog";
 
 const POLL_INTERVAL_MS = 250;
@@ -49,7 +49,7 @@ async function watch({ parentPid, terminal }: ParentWatchdogRequest): Promise<vo
 	try {
 		if (!process.env.PI_TEST_NO_NATIVES) {
 			// Dynamic: PI_TEST_NO_NATIVES hosts must never load the addon.
-			natives = await import("@oh-my-pi/pi-natives");
+			natives = await import("@lina-engine/natives");
 			// Null when pidfd_open is blocked (pre-5.3 kernels, restrictive
 			// seccomp) even for a live parent; the probes below cover that.
 			parent = natives.Process.fromPid(parentPid);
