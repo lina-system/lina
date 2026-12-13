@@ -46,12 +46,11 @@ const HELD_IN: &str =
     "SELECT g.conversation_id, g.agent FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $1 AND t.held_by <> '{}'";
 fn closed_in_this_conversation(todo: &str, conversation: &str) -> String {
+    let handled = talk::turn_of_message_complete("d.message_id", conversation);
     format!(
         "NOT EXISTS (SELECT FROM goals.decisions d
-                JOIN talk.messages m ON m.message_id = d.message_id
-                JOIN talk.turns c ON c.turn_id = m.turn_id
                 WHERE d.todo_id = {todo}.todo_id AND d.at = {todo}.state_at
-                  AND c.conversation_id = {conversation} AND c.state = 'complete')"
+                  AND {handled})"
     )
 }
 static TASK_HELD: LazyLock<String> = LazyLock::new(|| {
@@ -611,7 +610,10 @@ pub(crate) async fn task_held(tx: &Transaction<'_>, task: TaskId) -> Result<bool
         let (complete, ended): (Option<SystemTime>, Option<SystemTime>) =
             (turns.get(2), turns.get(3));
         Ok(tx
-            .query_one(TASK_HELD.as_str(), &[&task.0, &complete, &ended, &conversation])
+            .query_one(
+                TASK_HELD.as_str(),
+                &[&task.0, &complete, &ended, &conversation],
+            )
             .await?
             .get(0))
     })

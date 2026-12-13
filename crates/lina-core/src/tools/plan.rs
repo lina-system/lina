@@ -394,7 +394,8 @@ async fn change(
                 .get::<_, bool>(0);
         if held {
             let kept_ground = if msg.is_none() && d.tier == 3 {
-                tx.query(KEPT_GROUND, &[&goal.id.0, &tried, &d.said]).await?
+                tx.query(KEPT_GROUND, &[&goal.id.0, &tried, &d.said])
+                    .await?
             } else {
                 Vec::new()
             };

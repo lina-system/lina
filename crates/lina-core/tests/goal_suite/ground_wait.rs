@@ -275,7 +275,12 @@ async fn a_retry_that_repeats_an_entry_answered_during_it_holds_its_new_task_unt
     // Bytes are on the wire and the call is not finished, so plan has not run. A hold before the
     // first byte lets the request time out, and the engine prompts again while that call is open.
     let (retry_gate, retry_hold) = mpsc::channel();
-    let repeating = Reply::PausedCall("retry-plan".into(), "plan".into(), again.to_string(), retry_hold);
+    let repeating = Reply::PausedCall(
+        "retry-plan".into(),
+        "plan".into(),
+        again.to_string(),
+        retry_hold,
+    );
     let drop = json!({"drop": [{"task": 1, "why": REFUSED}, {"task": 2, "why": REFUSED}]});
     let (dropping, answer_gate) = held("plan", drop);
     // The asking turn ends on its own words after the plan, so its engine is idle before the retry prompts.
@@ -730,8 +735,14 @@ struct ChatHold {
 
 async fn chat_closed(name: &str, said: &str, answer: Reply) -> ChatHold {
     let (db, s) = store(name).await;
-    let (goal, conv, tasks) =
-        open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[new_task(ORDER, other())]).await;
+    let (goal, conv, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Order chairs",
+        "Order the chairs.",
+        &[new_task(ORDER, other())],
+    )
+    .await;
     let order = tasks[0];
     let todo = open_todo(
         &s,
@@ -757,10 +768,18 @@ async fn chat_closed(name: &str, said: &str, answer: Reply) -> ChatHold {
     let m = Magpie::keyed(by_wake, replies);
     let core = driver(&db, &m);
     wait_settled(&s, conv).await;
-    assert!(runs(&s, order).await.is_empty(), "the task waits before the chat");
+    assert!(
+        runs(&s, order).await.is_empty(),
+        "the task waits before the chat"
+    );
     talk(&core, said).await;
     until("the chat did not close the to-do", async || {
-        q1::<String>(&s, "SELECT state FROM goals.todos WHERE todo_id = $1", &[&todo.0]).await
+        q1::<String>(
+            &s,
+            "SELECT state FROM goals.todos WHERE todo_id = $1",
+            &[&todo.0],
+        )
+        .await
             == "done"
     })
     .await;
@@ -789,7 +808,10 @@ async fn a_chat_close_holds_the_task_until_the_answer_turn_drops_it() {
     gate.send(()).unwrap();
     wait_settled(&r.s, r.conv).await;
     passes().await;
-    assert!(runs(&r.s, r.order).await.is_empty(), "the dropped task does not run");
+    assert!(
+        runs(&r.s, r.order).await.is_empty(),
+        "the dropped task does not run"
+    );
     let state = "SELECT state FROM goals.tasks WHERE task_id = $1";
     assert_eq!(q1::<String>(&r.s, state, &[&r.order.0]).await, "dropped");
 }
