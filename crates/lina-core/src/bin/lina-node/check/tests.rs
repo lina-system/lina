@@ -316,7 +316,12 @@ async fn a_command_cannot_open_a_connection() {
 #[tokio::test]
 async fn a_command_writes_temporary_files_in_its_own_folder_removed_afterwards() {
     let work = TempDir::new("check-temp");
-    script(work.path(), "probe", "#!/bin/sh\nmktemp > made\n");
+    // macOS mktemp without a template ignores TMPDIR for the user's shared temp folder, which the sandbox blocks.
+    script(
+        work.path(),
+        "probe",
+        "#!/bin/sh\nmktemp \"$TMPDIR/probe.XXXXXX\" > made\n",
+    );
     let reading = check(
         work.path(),
         json!({"command": {"argv": ["./probe"], "timeout_secs": 5}}),
