@@ -38,6 +38,7 @@ export type NodesView = Platform["schemas"]["NodesView"];
 export type MachineTool = Platform["schemas"]["RecordNode"]["tools"][number];
 export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
 export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
+export type NodeUpdate = Platform["schemas"]["NodeUpdate"]; export type NodeDetails = Platform["schemas"]["NodeDetails"]; export type NodeChange = Platform["schemas"]["NodeChange"];
 export type Automation = Platform["schemas"]["Automation"];
 export type AutomationAction = "pause" | "resume" | "run";
 export type PreviewAddress = Goals["schemas"]["PreviewAddress"];

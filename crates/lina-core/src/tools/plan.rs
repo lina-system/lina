@@ -11,7 +11,10 @@ use super::{
 use crate::events;
 use crate::goals::run_skills;
 use crate::goals::session;
-use crate::goals::{self, Content, Decision, GoalId, NewTask, Origin, Outward, Proof, TaskKind};
+use crate::goals::{
+    self, Content, Decision, GoalId, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind,
+    TodoId,
+};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
@@ -56,6 +59,10 @@ const KEPT: &str = "SELECT n, title, state FROM goals.tasks
     WHERE goal_id = $1 AND added_turn = ANY($2) AND lower(btrim(title)) = lower(btrim($3)) AND n <> ALL($4)
     ORDER BY n LIMIT 1";
 const KEPT_DECISION: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1 AND turn_id = ANY($2) AND sentence = $3)";
+/// The to-dos earlier attempts opened for a kept decision on the person's ground, answered or not: crate::goals::drive::
+/// task_held says how long they hold the call's tasks (lina#572).
+const KEPT_GROUND: &str = "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND what = $3
+    AND split_part(once_key, ':', 1) = 'ground' AND split_part(once_key, ':', 2) = ANY($2::uuid[]::text[])";
 const UNCITED: &str = "a decided entry by the person needs the message they said it in: give its id from the digest, or leave message out when it is their message of this turn; a choice they did not say is yours";
 
 #[derive(Deserialize)]
@@ -144,13 +151,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "items": obj!({
                     "title": {"type": "string", "description": "A short title of the task"},
                     "purpose": {"type": "string", "description": "What the task is for, in the person's words, apart from the check in done_when"},
-                    "done_when": {"type": "string", "description": "What a check can decide the task by, e.g. 'the tests in the pull request pass' or 'RESULT.md names report.md, which lists five vendors'"},
+                    "done_when": {"type": "string", "description": "A condition for review or one JSON check as text: nonempty_files or forge_checks (names), command (argv, timeout_secs, optional stdout pattern), file (path, optional sha256 and json with field and value), or url (url, status, optional body pattern)."},
                     "proof": {
                         "type": "array",
                         "minItems": 1,
                         "description": "What the result must bring, numbered in this order; the worker answers each number in its result, and accept is refused without it",
                         "items": obj!({
-                            "kind": {"type": "string", "enum": ["test", "source", "picture", "file"], "description": "test: a test that must pass, with its counts and command; source: where the values were read and on which day; picture: an image file the run uploads; file: any other file the run uploads."},
+                            "kind": {"type": "string", "enum": ["test", "source", "picture", "file"], "description": "test: use a command check in done_when. Report passed N, failed 0, by COMMAND with N > 0. The core must observe that exact command pass on this run. source: where and when the values were read. picture: an uploaded image. file: another uploaded file."},
                             "what": {"type": "string", "description": "Which one, in a sentence, e.g. 'the date tests of the parser pass' or 'each price with the page it was read on'"}
                         }, "kind", "what")
                     },
@@ -376,15 +383,30 @@ async fn change(
         }
     }
     let mut kept_decided = Vec::new();
-    for (d, msg) in args.decided.iter().zip(cited) {
+    let mut grounds = Vec::new();
+    // One turn may call plan more than once, so each call keys its to-dos apart.
+    let call = Uuid::new_v4();
+    for (i, (d, msg)) in args.decided.iter().zip(cited).enumerate() {
         let held = !tried.is_empty()
             && tx
                 .query_one(KEPT_DECISION, &[&goal.id.0, &tried, &d.said])
                 .await?
                 .get::<_, bool>(0);
         if held {
-            kept_decided.push(d.said.as_str());
-            continue;
+            let kept_ground = if msg.is_none() && d.tier == 3 {
+                tx.query(KEPT_GROUND, &[&goal.id.0, &tried, &d.said])
+                    .await?
+            } else {
+                Vec::new()
+            };
+            let reuses_saved = msg.is_some() || d.tier != 3 || !kept_ground.is_empty();
+            if reuses_saved {
+                kept_decided.push(d.said.as_str());
+                for r in kept_ground {
+                    grounds.push(TodoId(r.get(0)));
+                }
+                continue;
+            }
         }
         let origin = if msg.is_some() {
             Origin::Person
@@ -407,6 +429,35 @@ async fn change(
             },
         )
         .await?;
+        // A decision on the person's ground that they did not say is theirs to answer, and the tasks this call adds
+        // wait for that answer (lina#572).
+        if msg.is_none() && d.tier == 3 {
+            let once = format!("ground:{}:{call}:{i}", ctx.turn);
+            let new = NewTodo {
+                goal: Some(goal.id),
+                task: None,
+                what: &d.said,
+                why: why.unwrap_or_default(),
+                recommend: "",
+                material: "",
+                once_key: Some(&once),
+                options: &[],
+                due: None,
+                judgement: true,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            };
+            let todo = goals::todo_open(tx, &goal.agent, new)
+                .await?
+                .expect("a to-do with a once key of this call always opens");
+            if let Some(chat) = session::chat(tx, &goal.agent).await? {
+                point::card(tx, chat, todo.0).await?;
+            }
+            grounds.push(todo);
+        }
+    }
+    if !grounds.is_empty() {
+        goals::tasks_hold(tx, &added, &grounds).await?;
     }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
@@ -489,6 +540,8 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
         let has_req = !task.title.trim().is_empty() && !task.purpose.trim().is_empty() && !task.done_when.trim().is_empty();
         ensure!(has_req, "every task needs a title, a purpose and a done_when");
         ensure!(!hollow(&task.done_when), format!("the done_when of '{}' holds nothing a check can decide", task.title));
+        goals::check::parse_condition(&task.done_when)
+            .map_err(|why| err(format!("invalid done_when for '{}': {why}", task.title)))?;
         ensure!(!task.proof.is_empty(), format!("the task '{}' names no proof: say in proof what its result must bring, as a test, a source, a picture or a file", task.title));
         ensure!(task.proof.iter().all(|p| !p.what.trim().is_empty()), format!("every proof of '{}' needs a what: which test, source, picture or file", task.title));
         ensure!(task.tool.as_deref() != Some("subagent"), format!("the task '{}' names the tool subagent, which no longer exists: for a short look-up, call the task tool in this goal session; for longer work, plan a run on a machine, leaving tool out or naming one of the proven tools", task.title));
@@ -568,5 +621,41 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(tasks(&add).unwrap()[0].proof.len(), 1);
+    }
+
+    #[test]
+    fn a_bad_check_refuses_the_entire_plan_before_writing() {
+        let task = |condition: &str| {
+            json!({
+                "title": "Check report", "purpose": "Check totals", "kind": "other", "brief": "Check totals",
+                "proof": [{"kind":"file", "what":"report"}], "done_when": condition
+            })
+        };
+        for invalid in [
+            json!({"unknown":["x"]}),
+            json!({"file":{"path":"a"},"nonempty_files":["a"]}),
+            json!({"file":{"path":"a","other":true}}),
+            json!({"file":{"path":"../a"}}),
+            json!({"file":{"path":"/a"}}),
+            json!({"file":{"path":"a","sha256":"0123"}}),
+            json!({"file":{"path":"a","json":{"field":"x"}}}),
+            json!({"command":{"argv":[],"timeout_secs":1}}),
+            json!({"command":{"argv":["true"],"timeout_secs":1}}),
+            json!({"command":{"argv":["/bin/true"],"timeout_secs":1}}),
+            json!({"command":{"argv":"make test","timeout_secs":1}}),
+            json!({"command":{"argv":["/bin/sh","-c","make test"],"timeout_secs":1}}),
+            json!({"command":{"argv":["make"],"timeout_secs":0}}),
+            json!({"command":{"argv":["make"],"timeout_secs":1,"stdout":".*"}}),
+            json!({"url":{"url":"https://example.org"}}),
+            json!({"url":{"url":"https://example.org","status":200,"body":"["}}),
+            json!({"url":{"url":"https://example.org","status":200,"body":"a*"}}),
+        ] {
+            let tasks_in: Vec<Add> = serde_json::from_value(json!([
+                task("Review the report"),
+                task(&invalid.to_string())
+            ]))
+            .unwrap();
+            assert!(tasks(&tasks_in).is_err(), "{invalid}");
+        }
     }
 }

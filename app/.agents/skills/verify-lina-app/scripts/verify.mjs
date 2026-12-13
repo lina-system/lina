@@ -306,21 +306,6 @@ async function dragBy(page, locator, dx, dy) {
   await page.mouse.up();
 }
 
-// Text under 4.5:1 that only a palette change clears (lina-app#213): white on the accent fill (a selected row, the
-// current sidebar row in light), the accent as a text button's colour in light, and the state red and orange as words.
-// The contrast sweep lets these exact pairs through and fails on any other. In dark the current sidebar row and the
-// sidebar's red counts reach 4.5:1 (lina-app#232), so their pairs are not open.
-const OPEN_CONTRAST = new Set([
-  "#ffffff on #007aff",
-  "#007aff on #ffffff",
-  "#007aff on #f2f2f7",
-  "#ff3b30 on #ffffff",
-  "#ff3b30 on #f2f2f7",
-  "#ff3b30 on #efeff4",
-  "#ff9500 on #ffffff",
-  "#ff9500 on #f2f2f7",
-]);
-
 // Rows show a title and the card's own name, both never cut (they wrap and the row grows, lina-app#156), and one
 // status line (a stopped row's, with its ask, wraps at a word beside its button). A line drawn to wrap (a goal's title
 // and done condition, a decision's question, lina-app#167) may take as many lines as it needs (lina-app#172). A work
@@ -1218,6 +1203,34 @@ const drivers = {
       check(joined === true, "the record does not hold the node as joined");
       return command + "; " + measured;
     });
+    await step("a node's page renames it and moves to the new address, and a new token waits for the node's name before it shows the new command", async () => {
+      await page.getByTestId("node-close").click();
+      await rows().filter({ hasText: "새 노드" }).getByRole("link").click();
+      await page.getByTestId("node-rename").click();
+      const sheet = page.getByTestId("node-action-sheet");
+      await sheet.getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-save").click();
+      await page.waitForURL((url) => url.hash === "#/settings/device/" + encodeURIComponent("다른 노드"), { timeout: 3_000 });
+      await page.getByTestId("node-renew").click();
+      check((await page.getByTestId("node-confirm-text").innerText()) === "다른 노드 · 토큰 교체", "the confirmation does not name the node");
+      check(await page.getByTestId("node-confirm").isDisabled(), "the button is on before the name is typed");
+      await sheet.getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-confirm").click();
+      await waitCheck(page.getByTestId("node-command").waitFor({ timeout: 3_000 }), "no command after the new token");
+      const command = (await page.getByTestId("node-command").innerText()).trim();
+      check(COMMAND.test(command), "the command reads " + command);
+      return "renamed to 다른 노드; " + command;
+    });
+    await step("removal waits for the node's name and goes back to the list without the node", async () => {
+      await page.getByTestId("node-close").click();
+      await page.getByTestId("node-remove").click();
+      check((await page.getByTestId("node-confirm-text").innerText()) === "다른 노드 · 노드 제거", "the confirmation does not name the node");
+      await page.getByTestId("node-action-sheet").getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-confirm").click();
+      await page.waitForURL((url) => url.hash === "#/nodes", { timeout: 3_000 });
+      await waitCheck(rows().filter({ hasText: "다른 노드" }).waitFor({ state: "detached", timeout: 3_000 }), "the removed node is still listed");
+      return "removed";
+    });
   },
 
   async talk(page, step) {
@@ -1731,13 +1744,13 @@ const drivers = {
           // The current row's fill fades in (--motion): read the colours it settles on. The running mark's loop never ends.
           await page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity).map((animation) => animation.finished.catch(() => undefined))));
           const nodes = await page.evaluate(readTextLayers);
-          const failing = failingPairs(nodes).filter((pair) => !OPEN_CONTRAST.has(`${pair.text} on ${pair.surface}`));
+          const failing = failingPairs(nodes);
           check(nodes.length > 10 && failing.length === 0, `${colorScheme} ${hash}, ${nodes.length} texts: ` + failing.map((pair) => `${pair.where} ${pair.text} on ${pair.surface} ${pair.ratio}:1 < ${pair.needs}:1`).join("; "));
           seen.push(`${colorScheme} ${hash} ${nodes.length}`);
         }
       }
       await page.emulateMedia({ colorScheme: "light" });
-      return seen.join(", ") + " texts, none under but the open pairs";
+      return seen.join(", ") + " texts, none under the minimum";
     });
     await turnControls(page, step, { hash: "#/talk/ag-1", testid: "agent-talk", earlier: ["어디까지 왔어요?"], liveReplies: 2 });
     // lina#91: pictures and @ references. `&attached=demo` adds one earlier message of the owner with a picture and a reference.

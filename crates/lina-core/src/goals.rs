@@ -19,6 +19,7 @@ mod artifact;
 pub mod assign;
 pub(crate) mod attempts;
 pub(crate) mod branch;
+pub mod check;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
@@ -76,7 +77,7 @@ pub use goal::{
 };
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};
-pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in};
+pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in, tasks_hold};
 pub use pull_request::{
     Checked, CodeRun, Opened, PullRequest, Review, Reviewer, RunCheck, RunHead, code_checking,
     pull_request, pull_request_link, pull_request_record,

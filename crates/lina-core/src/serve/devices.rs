@@ -55,6 +55,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         )
         .route("/nodes/{name}", patch(node_update))
         .route("/nodes/{name}/remove", post(node_remove))
+        .route("/nodes/{name}/probe", post(node_probe))
         .route("/nodes/{name}/restart", post(restart))
         .route("/nodes/{name}/sign-in", post(sign_in))
         .route("/pairings", get(pairings).post(pair_start))
@@ -163,6 +164,21 @@ async fn node_remove(
         .await?
         .ok_or_else(|| Refusal::not_found("node_not_found", "no node has this name"))?;
     Ok(Json(json!(change)))
+}
+
+/// Waits one lease for the node's report: a polling node asks at least twice in that time.
+async fn node_probe(State(app): AppState, _d: Device, Path(name): Path<String>) -> JsonRes {
+    let outcome = nodes::probe(&app.services.store, &name, app.lease)
+        .await
+        .map_err(Refusal::store)?
+        .map_err(|error| {
+            let message = error.to_string();
+            match error {
+                nodes::ProbeError::NotFound => Refusal::not_found("node_not_found", message),
+                nodes::ProbeError::NotJoined => Refusal::conflict("node_not_joined", message),
+            }
+        })?;
+    Ok(Json(json!(outcome)))
 }
 
 async fn restart(

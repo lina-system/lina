@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::sync::LazyLock;
 
 use serde::de::{self, IgnoredAny, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -39,18 +40,23 @@ pub struct Skills {
 }
 
 impl Skills {
-    /// Whether a run whose task names the skills `requested` is given the skill `name`.
-    pub fn gives(&self, name: &str, requested: &[String]) -> bool {
+    /// Whether a run whose task names the skills `requested` is given the skill `name`, where `kits` are the kits
+    /// shipped beside this one. `listed: all` leaves out a skill another kit names under `entry`: it is that kit's
+    /// way in, for its own kind of work.
+    pub fn gives(&self, name: &str, requested: &[String], kits: &[Manifest]) -> bool {
         let among = |names: &[Name]| names.iter().any(|n| n.0 == name);
         if among(&self.never) {
             return false;
+        }
+        if among(&self.entry) {
+            return true;
         }
         if among(&self.on_request) {
             return requested.iter().any(|r| r == name);
         }
         match &self.listed {
-            Listed::All => true,
-            Listed::Names(listed) => among(&self.entry) || among(listed),
+            Listed::All => !kits.iter().any(|kit| among(&kit.skills.entry)),
+            Listed::Names(listed) => among(listed),
         }
     }
 }
@@ -376,8 +382,9 @@ pub fn parse(kind: &str, manifest: &str) -> Result<Manifest, Error> {
     }
     let asked: Vec<String> = skills.on_request.iter().map(|n| n.0.clone()).collect();
     for proof in &declared.checks.proof {
+        // A manifest is read alone, so no other kit narrows `all` here; the kit tests check the bundled kits together.
         if let Proof::Rerun(script) = proof
-            && !skills.gives(script.skill(), &asked)
+            && !skills.gives(script.skill(), &asked, &[])
         {
             return Err(Error::Check(script.0.clone()));
         }
@@ -395,4 +402,35 @@ pub fn parse(kind: &str, manifest: &str) -> Result<Manifest, Error> {
         result: declared.result,
         origin: declared.origin.try_into()?,
     })
+}
+
+/// The kits this build ships, one for each folder in `library/kits`, in order of kind.
+pub fn bundled() -> &'static [Manifest] {
+    static BUNDLED: LazyLock<Vec<Manifest>> = LazyLock::new(|| {
+        [
+            (
+                "code",
+                include_str!("../../../library/kits/code/manifest.yaml"),
+            ),
+            (
+                "image",
+                include_str!("../../../library/kits/image/manifest.yaml"),
+            ),
+            (
+                "research",
+                include_str!("../../../library/kits/research/manifest.yaml"),
+            ),
+            (
+                "transcribe",
+                include_str!("../../../library/kits/transcribe/manifest.yaml"),
+            ),
+        ]
+        .into_iter()
+        .map(|(kind, manifest)| {
+            parse(kind, manifest)
+                .unwrap_or_else(|error| panic!("library/kits/{kind}/manifest.yaml: {error}"))
+        })
+        .collect()
+    });
+    &BUNDLED
 }

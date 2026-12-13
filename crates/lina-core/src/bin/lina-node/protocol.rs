@@ -9,6 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
+use lina_core::goals::check::{Request, Submission};
 use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
@@ -47,6 +48,23 @@ pub struct Answer {
     pub lease: f64,
     #[serde(default)]
     pub notes: Vec<Noted>,
+    #[serde(default)]
+    pub probe: Option<Probe>,
+}
+
+/// A harmless, deterministic check the owner asked of this node; the core gives each one exactly once.
+#[derive(Deserialize)]
+pub struct Probe {
+    pub probe: Uuid,
+    pub tools: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct ProbeReport {
+    pub passed: bool,
+    /// Null exactly when the probe passed.
+    pub reason: Option<String>,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -333,20 +351,53 @@ impl Core {
     }
 
     /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
-    pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
+    pub async fn end(
+        &self,
+        held: Held,
+        report: &Report,
+        checks: bool,
+    ) -> Result<Option<Request>, CallError> {
         #[derive(Serialize)]
         struct End<'a> {
             claim: Uuid,
+            checks: bool,
             #[serde(flatten)]
             report: &'a Report,
         }
         let url = Url::parse(&format!("{}/runs/{}/end", self.base, held.run))?;
         let req = self.req(Method::POST, url).json(&End {
             claim: held.claim,
+            checks,
             report,
         });
-        check_status(req, true).await?;
+        let response = check_status(req, true).await?;
+        if response.status() == StatusCode::OK && checks {
+            return Ok(Some(response.json().await?));
+        }
+        Ok(None)
+    }
+
+    pub async fn submit_check(&self, run: Uuid, result: &Submission) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/runs/{run}/check", self.base))?;
+        check_status(self.req(Method::POST, url).json(result), false).await?;
         Ok(())
+    }
+
+    /// Delivers a probe report; 409 means the probe is no longer open (timed out or not this node's), so the
+    /// node stops instead of retrying.
+    pub async fn probe_end(&self, probe: Uuid, report: &ProbeReport) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/probes/{probe}/end", self.base))?;
+        let status = self
+            .req(Method::POST, url)
+            .json(report)
+            .send()
+            .await?
+            .status();
+        if status.is_success() || status == StatusCode::CONFLICT {
+            Ok(())
+        } else {
+            Err(CallError::Status(status))
+        }
     }
 
     /// Whether the run may push `pushing` to its branch now; `head` is the commit origin's branch was at last

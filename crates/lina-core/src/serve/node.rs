@@ -1,11 +1,13 @@
 //! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
+mod check;
+mod probe;
 mod usage;
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
@@ -26,7 +28,7 @@ use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{Folder, Skills};
 use crate::goals::worker::{self, Worker};
-use crate::goals::{self, AfterRow, Claim, Claimed, End, Handoff, RunId, Wait, guidance, verify};
+use crate::goals::{self, AfterRow, Claim, Claimed, Handoff, RunId, Wait, guidance};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
@@ -81,6 +83,9 @@ struct Answer {
     stop: Vec<Uuid>,
     notes: Vec<Note>,
     lease: f64,
+    /// Left out when the owner asked no probe, so the answer to every other poll stays as it was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe: Option<nodes::GivenProbe>,
 }
 
 #[derive(Serialize)]
@@ -133,6 +138,8 @@ struct Handed {
 #[derive(Deserialize)]
 struct Report {
     claim: Uuid,
+    #[serde(default)]
+    checks: bool,
     cause: Cause,
     exit_code: Option<i32>,
     result: Option<String>,
@@ -544,11 +551,12 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/activity", post(append_activity))
-        .route("/runs/{run}/end", post(end))
+        .merge(check::routes())
         .route("/runs/{run}/read", post(worker_read))
         .route("/runs/{run}/usage", post(usage::record))
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .route("/probes/{probe}/end", post(probe::end))
 }
 
 /// Authenticated via `FromRequestParts` so unauthenticated requests are rejected before reading any body.
@@ -610,11 +618,12 @@ async fn poll(
     Json(poll): Json<Poll>,
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
-    let (stop, notes, run) = app
+    let (stop, notes, run, probe) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
                 return Ok(None);
             }
+            let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
             nodes::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
@@ -659,7 +668,7 @@ async fn poll(
                 Some(claimed) => give(tx, &app.services.home, folder.as_ref(), claimed).await?,
                 None => None,
             };
-            Ok(Some((stop, notes, run)))
+            Ok(Some((stop, notes, run, probe)))
         })
         .await?
         .ok_or_else(unauthorized)?;
@@ -680,6 +689,7 @@ async fn poll(
         stop,
         notes,
         lease: app.lease.as_secs_f64(),
+        probe,
     }))
 }
 
@@ -771,67 +781,6 @@ async fn append_activity(
         Append::Stale => Err(stale_claim()),
         Append::Invalid => Err(invalid()),
     }
-}
-
-async fn end(
-    State(app): AppState,
-    Machine(_machine): Machine,
-    Path(run): Path<Uuid>,
-    Json(report): Json<Report>,
-) -> Res<StatusCode> {
-    let limit = report.limit_until.filter(|_| report.cause == Cause::Exit);
-    let ended = app
-        .shared(async |tx| {
-            let (run, claim) = (RunId(run), Claim(report.claim));
-            if let Some(leak) = &report.leak {
-                let cause = format!(
-                    "secrets: the value of \"{}\" was in {}",
-                    leak.item, leak.file
-                );
-                return goals::run_unstarted(tx, run, claim, &cause).await;
-            }
-            if matches!(report.cause, Cause::RoundLimit) {
-                return goals::run_round_limit(tx, run, claim).await;
-            }
-            if matches!(report.cause, Cause::NotHanded) {
-                return goals::run_not_handed(tx, run, claim).await;
-            }
-            if let Some(until) = limit {
-                let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
-                return goals::run_waits(tx, run, claim, until, Wait::Limit).await;
-            }
-            let kind = tx
-                .query_opt(KIND, &[&run.0])
-                .await?
-                .map(|r| r.get::<_, String>(0))
-                .unwrap_or_default();
-            let stored = recorded_cause(&kind, &report);
-            let end = End {
-                cause: &stored,
-                exit_code: report.exit_code,
-                result: report.result.as_deref(),
-                head: report.head.as_deref(),
-            };
-            goals::run_end(tx, run, claim, end).await
-        })
-        .await?;
-    if !ended {
-        return Err(stale_claim());
-    }
-    if limit.is_some()
-        || report.leak.is_some()
-        || matches!(report.cause, Cause::NotHanded | Cause::RoundLimit)
-    {
-        return Ok(StatusCode::NO_CONTENT);
-    }
-    let store = app.services.store.clone();
-    let forge = app.services.forge.clone();
-    tokio::spawn(async move {
-        if let Err(error) = verify::one(&store, RunId(run), forge.as_deref()).await {
-            store::report(&error);
-        }
-    });
-    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]
