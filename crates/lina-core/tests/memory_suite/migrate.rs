@@ -885,7 +885,7 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
 
 #[tokio::test]
 async fn the_run_answers_migration_counts_each_answer_of_a_live_runs_task_as_in_its_brief() {
-    let (store, c) = store_below("0264").await;
+    let (store, c) = store_below("0268").await;
     batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
         INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
         INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'alpha');
