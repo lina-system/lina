@@ -129,14 +129,16 @@ Measured classes in that installation, from build machines in the week before th
 
 ### When a run fits
 
-A node can take a run when all of these hold:
+A node can take a build run when all of these hold:
 
-- the run's `needs` match the node's `facts` (OS, tools, permissions, GPU memory, marks);
+- the run's `needs` match the node's `facts` (OS, tools, permissions, marks);
 - `avail_memory_mib ≥ W`;
 - `avail_cpus > 0`;
 - `pressure` is `ok`;
 - free disk on the work volume is above the floor;
-- a GPU run finds a whole free GPU in `free_gpus`.
+- the node is under the cap on concurrent runs that the owner approved, if the owner set one.
+
+A GPU run instead needs a whole free GPU in `free_gpus` that meets its GPU memory. It draws on that GPU's host share, which is reserved for it and never counted in `avail_memory_mib` or `avail_cpus`, so an idle GPU always admits a GPU run. Only the part of `W` above the host share comes from build capacity.
 
 Memory is a hard limit: past it, runs are killed. CPU is where throughput stops rising: past it, runs share CPUs and each one slows down. A node admits a run while any build CPU is still unreserved, so the last run may overshoot by part of its `P`.
 
@@ -293,7 +295,7 @@ LINA Worker runs have a larger gap. `lina-node` starts the coding tool on the ho
 | --- | --- | --- |
 | Prepare | `lina-core machine prepare <name> --role <role>...` | The install file or package list exists, and the roster has the machine as `preparing`. |
 | Conform | `lina-node conform --before-join` on the machine | Every check that needs no joined node passes. The full `lina-node conform` runs after Join. |
-| Join | `lina-node join <url> <code>` | The node polls with its `facts` and `live` capacity, and the owner confirmed its mode and fixed limits (host reserve, extra reserve, marks). No slot count is part of the confirmation. |
+| Join | `lina-node join <url> <code>` | The node polls with its `facts` and `live` capacity, and the owner confirmed its mode and fixed limits (host reserve, extra reserve, an optional cap on concurrent runs, marks). No slot count or slot size is part of the confirmation. |
 | Drain | `lina-core node drain <name>` | No run is placed there, and running work finished or went back to the queue through the same requeue as a pressure eviction. |
 | Retire | `lina-core node remove <name>` | The node and its token are gone ([#1019](https://github.com/lina-system/lina/issues/1019)), the machine is out of every rendered place, and its data is kept as the backup rule says. |
 

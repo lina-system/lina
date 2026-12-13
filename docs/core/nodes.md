@@ -15,9 +15,9 @@ This section describes the target. For the current host tools and slot counts, s
 | `lina-node` measures at join and refreshes on polls | `os` (`linux` or `macos`), `arch`, logical `cpus`, `memory` in MiB, and each GPU's `index` and `memory` in MiB. Linux in a virtual machine reports Linux. Windows is outside the supported set. |
 | The person grants rights in the OS | `permissions` lists the grants the daemon actually holds. On a Mac, `screen_recording` and `accessibility` belong to `lina-node` on the work machine. |
 | The person sets marks at join | **Unsteady** sets `facts.steady` to false. **Slow link** sets `facts.fast_link` to false. Both facts default to true. |
-| The node checks tools and capacity | `tools` lists tools that passed proof. `failing` lists failed proofs. The node reports the confirmed mode and layout, free slots, free GPUs and whole-device load as applicable. |
+| The node checks tools and capacity | `tools` lists tools that passed proof. `failing` lists failed proofs. A separate `live` object reports free memory, free CPUs, free GPUs and the pressure level on every poll ([Live capacity and placement](machines.md#live-capacity-and-placement)). |
 
-The **Nodes** screen shows the last report, when it arrived, and the difference between approved and available capacity. A poll replaces the previous facts. A withdrawn grant or missing GPU immediately rules out new claims that need it. The node checks again before launch. An added GPU appears for review and stays outside the allocation until the owner confirms a revised layout.
+The **Nodes** screen shows the last report, when it arrived, the hardware in `facts`, and the free capacity and pressure in `live`. A poll replaces the previous facts. A withdrawn grant or missing GPU immediately rules out new claims that need it. The node checks again before launch. An added GPU appears for review and takes no run until the owner selects it.
 
 ### What a task requires
 
@@ -31,25 +31,23 @@ If no joined node offers both the proven tool and a matching allocation, the run
 
 `lina-node` measures the machine at join. On Linux the initial proposal is **Container slots**. Selecting native builds, screen use, or dedicated hardware as the intended workload changes the proposal to **Whole device**. A Mac always uses **Whole device**.
 
-Count logical CPUs and round RAM down to whole GiB. Reserve capacity for the OS and daemon first. The initial tiers use multiples of a small slot so the owner can trade one large slot for four small ones at join.
+The proposal holds fixed limits only, never a slot count or a slot size.
 
-| Allocation | CPUs | RAM (GiB) | GPU access |
-| --- | ---: | ---: | --- |
-| Host reserve | 2 | 4 | None |
-| small | 2 | 4 | None |
-| large | 8 | 16 | None |
-| GPU | 4 | 8 | One dedicated GPU, up to its reported memory |
+| Limit | Default |
+| --- | --- |
+| Host reserve | 2 CPUs and 4 GiB |
+| Extra reserve (`extra_reserve_mib`) | 0 |
+| Cap on concurrent runs | None |
+| GPUs offered | Every detected GPU, each reserving its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) |
 
-For containers, propose one GPU slot per selected device in index order while both budgets fit. While a large slot fits, allocate one and then a small slot if space permits. Fill any remaining space with small slots. Leave the remainder to the host. For example, 16 CPUs, 32 GiB and one selected GPU leave 14 CPUs and 28 GiB after the reserve. One GPU, one large and one small slot use exactly that budget.
-
-After the join code is accepted (#93), **Nodes** shows the measured totals, marks, proposed mode, reserve and remaining capacity. On Linux the owner can switch between **Container slots** and **Whole device**. Show editable marks and GPU selection in both modes. Show editable tier counts for containers and the load and exclusivity rules for a whole device. Recalculate the remainder after each edit. Show any shortfall and disable **Confirm** if the proposal double-books a GPU, exceeds either budget or cannot fit one run. Until the owner confirms on an authenticated owner device, the node accepts no runs. Changing a confirmed split requires draining the node and confirming again. Idle slots keep their size and count.
+After the join code is accepted (#93), **Nodes** shows the measured totals, marks, proposed mode and limits. On Linux the owner can switch between **Container slots** and **Whole device**. Show editable marks, GPU selection and the limits in both modes, and the load and exclusivity rules for a whole device. Disable **Confirm** if the reserves leave no room for one run. Until the owner confirms on an authenticated owner device, the node accepts no runs. A changed limit applies from the next poll. Runs already going keep their slots.
 
 ### How the core places a run
 
 The core filters by tool proof, needs and allowed mode. The work kit declares whether the task needs a native build, screen use or dedicated host access. Each requires a whole device. Portable work can use either mode. Third-party plugins require containers. Reject incompatible requirements before queueing. The node pulls the assignment on a poll.
 
-- **Containers.** For ordinary work, choose the smallest free CPU slot that covers the RAM minimum, starting at small. A 12 GiB build needs large even on a host with ample free RAM. Never combine free slots. A batch run needs a GPU slot with enough RAM and one GPU meeting `gpu_memory`. Choose the smallest fitting free GPU. Each slot caps CPU time, RAM and device access. An out-of-memory kill ends only that run.
-- **Whole device.** Take eligible runs in queue order. A screen, native build, batch GPU or other heavy run (above small limits) waits for the machine to empty and runs alone. Once it reaches the front, no light run can pass it. For light work, charge one small budget per active run. For an exclusive run, check its full requirements against capacity after the reserve. Admit the next only if both the uncommitted budget and current free CPU and RAM still cover it after the reserve. On unified memory, charge GPU and host memory against the same pool.
+- **Containers.** The core sizes each run from measured runs of its class and places it on a node whose live capacity covers it, warm work tree first, then by balance ([Live capacity and placement](machines.md#live-capacity-and-placement)). A batch run needs one whole free GPU meeting `gpu_memory`. Choose the smallest fitting free GPU. Each slot caps CPU time, RAM and device access. An out-of-memory kill ends only that run.
+- **Whole device.** Take eligible runs in queue order. A screen, native build, batch GPU or other heavy run (above 2 CPUs or 4 GiB) waits for the machine to empty and runs alone. Once it reaches the front, no light run can pass it. For light work, charge 2 CPUs and 4 GiB per active run. For an exclusive run, check its full requirements against capacity after the reserve. Admit the next only if both the uncommitted budget and current free CPU and RAM still cover it after the reserve. On unified memory, charge GPU and host memory against the same pool.
 - **Batch order.** In either mode, the oldest queued batch that fits a free GPU goes first. Hold that GPU for one run until its processes exit. A job too large for that GPU keeps its place for a larger one.
 
 ### Long runs and stops
@@ -81,11 +79,11 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
 
 | Name | Deliverable | Prerequisites |
 | --- | --- | --- |
-| Proposal | Measure resources and propose a supported mode and fixed counts. | Depends on: #127 |
+| Proposal | Measure resources and propose a supported mode and fixed limits. | Depends on: #127 |
 | Confirmation | Extend the join flow from #93 with owner review and save the approved allocation. | Depends on: Proposal |
-| Availability | Report changes to approved capacity and show them on Nodes. | Depends on: Confirmation |
+| Availability | Report live capacity on every poll and show it on Nodes ([#1040](https://github.com/lina-system/lina/issues/1040)). | Depends on: Confirmation |
 | Slots | Enforce container limits and release only the affected slot after overrun. | Depends on: Confirmation, #111 |
-| Placement | Match needs to the smallest free slot and distinguish a busy node from `no_node`. | Depends on: Availability, Slots |
+| Placement | Match measured run size to live capacity and distinguish a busy node from `no_node` ([#1040](https://github.com/lina-system/lina/issues/1040)). | Depends on: Availability, Slots |
 | Queue | Admit light work by load and drain for exclusive whole-device runs. | Depends on: Availability, #111 |
 | Proof | Run the kit fixture per GPU and report eligibility for that version. | Depends on: Slots, Queue, #163 |
 | Batch | Dispatch GPU runs in queue order and hold each device until exit. | Depends on: Placement, Proof |
