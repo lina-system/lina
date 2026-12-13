@@ -138,6 +138,79 @@ async fn reverting_two_replacements_in_one_commit_restores_the_first_fact() {
 }
 
 #[tokio::test]
+async fn reverting_a_replacement_and_its_published_removal_restores_the_first_fact() {
+    let db = db_init("brain_removed_chain", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-removed-chain");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now()),
+        ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'New choice', 'y', now())");
+    let first = refine(&s, "Apricots in May", "Spring").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let one = forge.head(BRAIN).await.unwrap().unwrap();
+    let second = replace(&s, first, "Blueberries in June").await;
+    ex!(c, "SELECT memory.set_compiled('person:owner', 'Summer')");
+    pages::sync(&s, &forge).await.unwrap();
+    sc! { &s, "a", |tx| {
+        let ended: bool = tx.query_one("SELECT memory.end_line($1, 'outdated', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))", &[&second]).await?.get(0);
+        assert!(ended);
+        Ok(())
+    } };
+    ex!(c, "SELECT memory.set_compiled('person:owner', 'Autumn')");
+    pages::sync(&s, &forge).await.unwrap();
+    let three = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &three, ".md").await.unwrap();
+    assert_eq!(files.len(), 1);
+    let body = std::str::from_utf8(&files[0].1).unwrap();
+    assert!(!body.contains("Apricots") && !body.contains("Blueberries"));
+    git(&["clone", "brain.git", "work"]);
+    assert_eq!(git(&["-C", "work", "rev-parse", "HEAD~2"]), one);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD~2..HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let visible: Vec<i64> = rows!(
+            c,
+            "SELECT line_id FROM memory.lines WHERE page_slug = 'person:owner' AND state = 'current'"
+        );
+        assert_eq!(
+            visible,
+            [first],
+            "restore the first fact across the published removal of its replacement"
+        );
+        let compiled: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(compiled, "Spring");
+        let indexed_head: String = q1!(
+            c,
+            "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'"
+        );
+        assert_eq!(indexed_head, undo);
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'outdated'",
+            second
+        ),
+        1
+    );
+    let events: Vec<String> = rows!(
+        c,
+        "SELECT kind FROM memory.line_events WHERE line_id = $1 ORDER BY event_id",
+        first
+    );
+    assert_eq!(events, ["added", "replaced", "added"]);
+}
+
+#[tokio::test]
 async fn a_forgotten_source_leaves_its_line_out_and_later_facts_still_publish() {
     let db = db_init("brain_forgotten", &["a"]);
     let c = owner(&db).await;

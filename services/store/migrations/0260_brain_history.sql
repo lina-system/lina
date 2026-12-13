@@ -82,6 +82,8 @@ BEGIN
 END $$;
 
 -- A revert switches the visible set of existing lines. No markdown can create a source or change a grade.
+-- A replaced line returns only when the last line of its replacement chain is ended or leaves with this revert,
+-- so a published removal of that last line cannot strand it and an unpublished successor is never shown beside it.
 CREATE FUNCTION memory.accept_refinement(page bigint, body text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -109,13 +111,14 @@ BEGIN
     IF h.digest IS NOT DISTINCT FROM version THEN RETURN; END IF;
     SELECT lines INTO prior FROM memory.refinement_versions WHERE page_id = page AND digest = h.digest;
     IF EXISTS (
-        WITH RECURSIVE chain(line_id, visited) AS (
-            SELECT id, ARRAY[id] FROM unnest(coalesce(prior, '{}'::bigint[])) AS id
+        WITH RECURSIVE successor(origin, line_id, visited) AS (
+            SELECT l.line_id, l.replaced_by, ARRAY[l.line_id]
+            FROM memory.lines l WHERE l.line_id = ANY(target.lines) AND l.state = 'replaced'
             UNION ALL
-            SELECT prev.line_id, chain.visited || prev.line_id
-            FROM chain JOIN memory.lines prev ON prev.replaced_by = chain.line_id
-            WHERE prev.page_slug = page_key AND prev.agent_id = '*' AND prev.state = 'replaced'
-                AND NOT (prev.line_id = ANY(chain.visited))
+            SELECT successor.origin, step.replaced_by, successor.visited || step.line_id
+            FROM successor JOIN memory.lines step ON step.line_id = successor.line_id
+            WHERE step.page_slug = page_key AND step.agent_id = '*' AND step.state = 'replaced'
+                AND NOT (step.line_id = ANY(successor.visited))
         )
         SELECT FROM unnest(target.lines) AS id WHERE NOT EXISTS (
             SELECT FROM memory.lines l WHERE l.line_id = id AND l.page_slug = page_key
@@ -123,7 +126,10 @@ BEGIN
                 AND (l.grade <> 'external' OR l.confirmed)
                 AND (l.state IN ('current', 'ended')
                     OR (l.state = 'replaced' AND EXISTS (
-                        SELECT FROM chain WHERE chain.line_id = l.line_id AND cardinality(chain.visited) > 1)))
+                        SELECT FROM successor JOIN memory.lines tail ON tail.line_id = successor.line_id
+                        WHERE successor.origin = l.line_id AND tail.page_slug = page_key AND tail.agent_id = '*'
+                            AND (tail.state = 'ended' OR (tail.state = 'current'
+                                AND tail.line_id = ANY(prior) AND NOT tail.line_id = ANY(target.lines))))))
                 AND NOT memory.shared_line_forgotten(id)
                 AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = id)
                     OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = id))
