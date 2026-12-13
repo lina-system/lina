@@ -73,10 +73,10 @@ pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
 pub use goal::{
-    AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
-    goal_area_by_person, goal_area_kept, goal_done, goal_done_by_person, goal_expect, goal_folders,
-    goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set,
-    valid_area,
+    AreaSet, Closed, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add,
+    goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_by_person,
+    goal_expect, goal_folders, goal_follow, goal_known, goal_open, goal_rename,
+    goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};

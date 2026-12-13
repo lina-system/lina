@@ -54,6 +54,8 @@ mod desk;
 mod devices;
 #[path = "goals_suite/finish.rs"]
 mod finish;
+#[path = "goals_suite/follows.rs"]
+mod follows;
 #[path = "goals_suite/goals.rs"]
 mod goals;
 #[path = "goals_suite/home.rs"]

@@ -480,6 +480,12 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
         .shared(async |tx| {
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
+                Reopened::Unknown if goals::goal_known(tx, GoalId(id)).await? => {
+                    Err(Refusal::conflict(
+                        "goal_not_reopenable",
+                        "a goal is never opened again: once it is done, say what is still wanted and a new goal that follows it is opened; an open or stopped goal takes what is still wanted as it is",
+                    ))
+                }
                 Reopened::Unknown => Err(unknown("to-do")),
                 Reopened::Refused => Err(Refusal::conflict(
                     "not_reopenable",

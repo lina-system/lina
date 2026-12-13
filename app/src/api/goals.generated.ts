@@ -1037,6 +1037,13 @@ export interface components {
                  * @enum {string|null}
                  */
                 flag: "limit" | "stopped" | "stuck" | "overdue" | "check_left" | null;
+                /** @description The goals that follow this one, oldest first. */
+                followed_by: string[];
+                /**
+                 * Format: uuid
+                 * @description The done goal this goal follows (lina#54): a goal is never opened again, a new one is opened that names it.
+                 */
+                follows: string | null;
                 /** @description The line the goal's agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own. */
                 nowLine: string | null;
                 purpose: string | null;
