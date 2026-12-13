@@ -361,6 +361,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .item-card-ring { flex: none; width: 28px; height: 28px; }
 .item-card-ring circle { fill: none; stroke-width: 4; }
 .item-card-ring-track { stroke: var(--fill); }
+.item-card-ring-dash { stroke: var(--label-3); stroke-width: 3; stroke-linecap: round; }
 .item-card-ring-fill { stroke: var(--dot, var(--label-3)); }
 .item-card-tiles { display: grid; gap: 10px; padding: 0 14px 14px; }
 .item-card-tiles.is-pictures { grid-template-columns: 1fr 1fr; }

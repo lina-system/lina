@@ -33,8 +33,8 @@ export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null
 export type Mark =
   | { readonly kind: "checkbox"; readonly ticked: boolean }
   | { readonly kind: "question" }
-  /** `part`: tasks_verified out of tasks_planned, 0 while either is null. */
-  | { readonly kind: "ring"; readonly part: number }
+  /** `part`: tasks_verified out of tasks_planned; null while either is null, which is no count, not 0. */
+  | { readonly kind: "ring"; readonly part: number | null }
   | { readonly kind: "done" }
   /** A to-do its agent ended with no words of the person's from that turn: the agent's face. */
   | { readonly kind: "agent" }
@@ -59,7 +59,7 @@ export function cardOf(item: Item, context: CardContext): Card {
   if (item.kind === "goal") {
     if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows) };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
-    const part = verified !== null && planned ? Math.min(1, verified / planned) : 0;
+    const part = verified !== null && planned ? Math.min(1, verified / planned) : null;
     const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;
     return { ...card, mark: { kind: "ring", part }, status };
   }
