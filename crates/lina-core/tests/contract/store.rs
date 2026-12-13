@@ -195,6 +195,15 @@ async fn report_images_follow_the_visible_version_and_require_the_report_token()
 async fn the_settings_start_at_r0_and_then_read_as_their_newest_revision() {
     let (db, _s, _m, core) = setup_core("contract_settings", vec![]).await;
     let start = get_ok(&core, "GET /settings", "/settings").await;
+    let unset = post(
+        &core,
+        "POST /settings/route",
+        "/settings/route",
+        json!({"labels": [], "size": null}),
+    )
+    .await
+    .json();
+    check!(unset; "runner" => "lina-engine", "rule" => Value::Null, "matched" => false);
     let first = json!({"worker": {"default_runner": "claude"}});
     let second = json!({"worker": {"default_runner": "codex", "runners": {"codex": {"type": "command"}, "gemini": {"type": "command", "on": false}}, "routing": [{"name": "large", "runner": "codex", "when": {"size": ["L"]}}, {"name": "docs-off", "runner": "gemini", "when": {"labels_any": ["docs"]}}, {"name": "docs", "runner": "claude", "when": {"labels_any": ["docs"]}}]}});
     seq! {
@@ -211,7 +220,7 @@ async fn the_settings_start_at_r0_and_then_read_as_their_newest_revision() {
         again_is_304(&core, "GET /settings", "/settings", &tag).await;
         eq! { mapv(arr(&history["revisions"]), |l| l["rev"].as_str().unwrap().to_owned()) => ["r2", "r1"]; one["settings"] => first; one["revision"]["id"] => "r1"; }
         table! { |(op, path, st, code)| { assert_err(&get(&core, op, path).await, st, code); }; ("GET /settings/history/{rev}", "/settings/history/r9", 404, "unknown_revision"); ("GET /settings/history", "/settings/history?limit=0", 400, "invalid_limit"); }
-        table! { |(body, r, rule, m)| { let v = post(&core, "POST /settings/route", "/settings/route", body).await.json(); check!(v; "runner" => r, "rule" => rule, "matched" => m); }; (json!({"labels": [], "size": "L"}), json!("codex"), json!("large"), true); (json!({"labels": ["docs"], "size": "S"}), json!("claude"), json!("docs"), true); (json!({"labels": ["bug"], "size": null}), json!("codex"), Value::Null, false); }
+        table! { |(body, r, rule, m)| { let v = post(&core, "POST /settings/route", "/settings/route", body).await.json(); check!(v; "runner" => r, "rule" => rule, "matched" => m); }; (json!({"labels": [], "size": "L"}), json!("lina-engine"), json!("large"), true); (json!({"labels": ["docs"], "size": "S"}), json!("lina-engine"), json!("docs"), true); (json!({"labels": ["bug"], "size": null}), json!("lina-engine"), Value::Null, false); }
         table! { |body| { assert_err(&post(&core, "POST /settings/route", "/settings/route", body).await, 400, "invalid_route"); }; json!({"labels": "docs"}); json!({"size": "XL"}); json!([]); }
     }
 }

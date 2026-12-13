@@ -2,6 +2,9 @@
 //! Landlock/Seatbelt confinement when unconfined), pushes the branch, tracks usage-limit resets,
 //! and builds the end report. Secrets never leave the machine before being scanned or masked.
 
+#[path = "engine.rs"]
+mod engine;
+
 use std::env;
 use std::fmt::Display;
 use std::fs::{self, File};
@@ -13,7 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
-use lina_core::goals::node_tools::{Brief, Mode, Tool};
+use lina_core::goals::node_tools::{Brief, ENGINE, Mode, Tool};
 use lina_core::goals::recovery::{Cause as Failure, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::permissions::redact::Exact;
@@ -294,6 +297,11 @@ fn copy_output(
     let _ = log.write_all(&mask.end());
 }
 
+enum Running {
+    External(Box<Process>),
+    Engine(Box<engine::Session>),
+}
+
 struct Process {
     child: Child,
     group: Option<Pid>,
@@ -437,7 +445,7 @@ where
     }
 }
 
-async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) {
+async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) -> bool {
     let Some(large) = retry_note(
         &folder.log,
         name,
@@ -446,24 +454,25 @@ async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path)
     )
     .await
     else {
-        return;
+        return false;
     };
     if matches!(large, Large::Stored) {
-        return;
+        return true;
     }
     let Ok(bytes) = tokio::fs::read(path)
         .await
         .inspect_err(|e| note(&folder.log, format_args!("could not upload {name}: {e}")))
     else {
-        return;
+        return false;
     };
-    let _ = retry_note(
+    retry_note(
         &folder.log,
         name,
         || core.upload(held, name, bytes.clone()),
         CallError::away,
     )
-    .await;
+    .await
+    .is_some()
 }
 
 async fn upload_artifacts(
@@ -472,6 +481,7 @@ async fn upload_artifacts(
     folder: &Folder,
     text: &str,
     secrets: &[Handed],
+    uploaded: &mut Vec<String>,
 ) -> Option<Leak> {
     let parsed = RunResult::parse(text)?;
     let (work_c, res_c) = (
@@ -500,14 +510,18 @@ async fn upload_artifacts(
             continue;
         }
         if secrets.is_empty() {
-            send(core, held, folder, name, &path).await;
+            if send(core, held, folder, name, &path).await {
+                uploaded.push(name.clone());
+            }
             continue;
         }
         // Snapshot beside work/ and scan as copied so lingering processes cannot alter sent bytes.
         let copy = folder.root.join("upload");
         let found = secrets::snapshot(&path, &copy, secrets).await;
-        if let Ok(None) = found {
-            send(core, held, folder, name, &copy).await;
+        if let Ok(None) = found
+            && send(core, held, folder, name, &copy).await
+        {
+            uploaded.push(name.clone());
         }
         let _ = fs::remove_file(&copy);
         match found {
@@ -653,12 +667,12 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 async fn start(
     core: &Core,
     folder: &Folder,
-    given: &Given,
+    given: &mut Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
     ties: Ties<'_>,
     port: Option<&preview::Port>,
-) -> Result<(Process, Option<Checkout>), SetUp> {
+) -> Result<(Running, Option<Checkout>), SetUp> {
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool, disk).await?;
@@ -668,6 +682,13 @@ async fn start(
             claim: given.claim,
         };
         handed(core, held, at, &folder.log).await?;
+    }
+    if tool.name == ENGINE {
+        let session = engine::Session::start(core, folder, given, &binary, &prepared, port).await?;
+        if let Some(group) = session.group() {
+            let _ = ties.led.set(group);
+        }
+        return Ok((Running::Engine(Box::new(session)), prepared.checkout));
     }
     let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
@@ -745,14 +766,14 @@ async fn start(
         let _ = ties.led.set(g);
     }
     Ok((
-        Process {
+        Running::External(Box::new(Process {
             child,
             group,
             log_from,
             copy,
             events,
             read,
-        },
+        })),
         prepared.checkout,
     ))
 }
@@ -794,20 +815,68 @@ async fn ended(
 async fn watch(
     gate: Gate<'_>,
     folder: &Folder,
-    mut tool: Process,
+    tool: Running,
     checkout: Option<Checkout>,
     limits: Limits,
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
-) -> Option<Report> {
+) -> Option<(Report, Option<engine::Updates>)> {
     let (before, secrets) = (checkout.as_ref().and_then(Checkout::pushed), gate.secrets);
-    let ending = tokio::select! {
-        status = tool.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
-        () = time::sleep_until(wall) => Ending::Wall,
-        _ = &mut *stop => Ending::Stop,
-        leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every) => Ending::Leak(leak),
+    let interrupt = async {
+        tokio::select! {
+            biased;
+            _ = &mut *stop => Ending::Stop,
+            () = time::sleep_until(wall) => Ending::Wall,
+            leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every) => Ending::Leak(leak),
+        }
     };
-    let mut report = ended(folder, tool, ending, secrets).await?;
+    let (mut report, updates) = match tool {
+        Running::External(mut process) => {
+            let ending = tokio::select! {
+                ending = interrupt => ending,
+                status = process.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
+            };
+            (ended(folder, *process, ending, secrets).await?, None)
+        }
+        Running::Engine(mut session) => {
+            let result = tokio::select! {
+                biased;
+                ending = interrupt => {
+                    session.stop().await;
+                    match ending {
+                        Ending::Wall => failed(Cause::Timeout),
+                        Ending::Leak(leak) => Report { leak: Some(leak), ..failed(Cause::Exit) },
+                        Ending::Stop => return None,
+                        Ending::Exit(_) => unreachable!(),
+                    }
+                }
+                outcome = session.run(gate) => match outcome {
+                    Ok(report) => {
+                        if report.leak.is_some() { session.stop().await; }
+                        report
+                    }
+                    Err(error) => {
+                        session.stop().await;
+                        note(&folder.log, format_args!("the worker ended: {error}"));
+                        if matches!(error, engine::Failure::Stale) { return None; }
+                        if let Err(error) = session.flush(gate).await { note(&folder.log, format_args!("the worker's usage was not recorded: {error}")); }
+                        return Some((failed(Cause::Exit), None));
+                    }
+                },
+            };
+            // The usage of a request the stop broke off is recorded before the run ends.
+            if let Err(error) = session.flush(gate).await {
+                note(
+                    &folder.log,
+                    format_args!("the worker's usage was not recorded: {error}"),
+                );
+                if matches!(error, engine::Failure::Stale) {
+                    return None;
+                }
+            }
+            (result, Some(session.updates))
+        }
+    };
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
@@ -828,7 +897,7 @@ async fn watch(
     if report.leak.is_some() {
         (report.result, report.limit_until) = (None, None);
     }
-    Some(report)
+    Some((report, updates))
 }
 
 pub struct Ties<'a> {
@@ -887,7 +956,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(core, &folder, &given, tool, limits.disk, ties, port.as_ref()) => match res {
+        res = start(core, &folder, &mut given, tool, limits.disk, ties, port.as_ref()) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
@@ -906,7 +975,7 @@ pub async fn drive(
         secrets: &given.secrets,
     };
     // The preview is carried only while the tool is watched: it ends with the tool's group.
-    let mut report = {
+    let (mut report, updates) = {
         let watching = watch(gate, &folder, started.0, started.1, limits, wall, stop);
         tokio::pin!(watching);
         match &port {
@@ -917,15 +986,34 @@ pub async fn drive(
             None => watching.await,
         }
     }?;
+    let mut files = Vec::new();
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
         let leak = tokio::select! {
-            leak = upload_artifacts(core, held, &folder, text, &given.secrets) => leak,
+            leak = upload_artifacts(core, held, &folder, text, &given.secrets, &mut files) => leak,
             _ = &mut *stop => return None,
         };
         if leak.is_some() {
             (report.result, report.leak) = (None, leak);
+        }
+    }
+    if let Some(mut updates) = updates
+        && report.leak.is_none()
+    {
+        let result = tokio::select! {
+            _ = &mut *stop => return None,
+            sent = updates.finish(gate, given.branch, &report, files) => sent,
+        };
+        if let Err(error) = result {
+            note(
+                &folder.log,
+                format_args!("the run's activity could not be recorded: {error}"),
+            );
+            return match error {
+                engine::Failure::Stale => None,
+                _ => Some(failed(Cause::Exit)),
+            };
         }
     }
     if let Some(leak) = &report.leak {

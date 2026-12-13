@@ -39,7 +39,8 @@ const RECORD: &str = concat!("SELECT g.direction, s.reading, s.detail,
         ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.' || coalesce(' (task ' || t.n || ')', '') FROM goals.todos w LEFT JOIN goals.tasks t ON t.task_id = w.task_id WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
         (SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
         g.wakes,
-        (SELECT m.message_id FROM talk.messages m WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native -> 'opened' ? g.goal_id::text ORDER BY m.message_id DESC LIMIT 1)
+        (SELECT m.message_id FROM talk.messages m WHERE m.agent_id = g.agent AND m.role = 'user' AND m.speaker = 'owner' AND m.native -> 'opened' ? g.goal_id::text ORDER BY m.message_id DESC LIMIT 1),
+        g.expected
     FROM goals.goals g JOIN goals.goal_stand s USING (goal_id) WHERE g.goal_id = $1");
 
 static TASKS: LazyLock<String> = LazyLock::new(|| {
@@ -307,11 +308,11 @@ async fn digest(
         Some(m) => format!("Direction, the person's from message {m}: {direction}"),
         None => format!("Direction: {direction}"),
     };
-    let mut lines = vec![
-        format!("Goal: {}", goal.title),
-        dir,
-        format!("Stand: {reading}"),
-    ];
+    let mut lines = vec![format!("Goal: {}", goal.title), dir];
+    if let Some(expected) = record.get::<_, Option<&str>>("expected") {
+        lines.push(format!("Expected: {expected}"));
+    }
+    lines.push(format!("Stand: {reading}"));
     let col = |i| record.get::<_, Vec<String>>(i);
     lines.extend(bullets(&col(2)));
     let decisions = record

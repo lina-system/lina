@@ -1167,9 +1167,16 @@ async fn box_machine(s: &Store) -> String {
     token
 }
 async fn poll(core: &str, token: &str) -> Value {
+    poll_offering(core, token, &["claude"]).await
+}
+/// A poll by a node that offers only the worker engine: it takes the work a plan saves, which names the engine.
+async fn poll_engine(core: &str, token: &str) -> Value {
+    poll_offering(core, token, &["lina-engine"]).await
+}
+async fn poll_offering(core: &str, token: &str, tools: &[&str]) -> Value {
     let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [],
         "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true});
-    let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
+    let body = json!({"room": 1, "tools": tools, "claims": [], "facts": facts});
     let u = format!("{core}/api/lina/node/poll");
     let r = client().post(u).bearer_auth(token);
     let r = r.json(&body).send().await.unwrap();
@@ -1309,7 +1316,7 @@ async fn a_part_that_asks_for_a_file_ends_unstarted_once_and_its_session_reads_w
         .await
     };
     until("a queued run", async || runs().await.len() == 1).await;
-    assert!(poll(&core, &token).await == Value::Null);
+    assert!(poll_engine(&core, &token).await == Value::Null);
 
     let refused = "secrets: \"mail\" is asked for as a file in MAIL_KEY_FILE, and a run is given values only in variables; it did not start";
     wait_goal(&m, 3).await;
@@ -1318,7 +1325,7 @@ async fn a_part_that_asks_for_a_file_ends_unstarted_once_and_its_session_reads_w
     // The session rejects the run; nothing queues the task again, and no later poll hands it out.
     wait_goal(&m, 4).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(poll(&core, &token).await == Value::Null);
+    assert!(poll_engine(&core, &token).await == Value::Null);
     let ran = runs().await;
     let rejected = Some("It asks for the key as a file.");
     assert!(

@@ -5,7 +5,7 @@ use lina_core::nodes::{FailingTool, Failure, FailureKind};
 
 const NO_MACHINE: &str = "   run 1: queued; no machine can take it";
 const QUEUED: &str = "   run 1: queued";
-const REFUSED: &str = "no joined machine offers the tool codex as proven; the proven tools: claude. Name one of them, or leave tool out";
+const REFUSED: &str = "no joined machine offers the tool lina-engine as proven; the proven tools: transcribe. Name one of them, or leave tool out";
 
 fn local_session(req: &Request) -> &'static str {
     if req.body["tools"].as_array().is_none_or(Vec::is_empty) {
@@ -26,8 +26,15 @@ fn run_lines(d: &str) -> Vec<&str> {
 fn digest_of(m: &Magpie, n: usize) -> String {
     content(&messages(&asked_goal(m)[n])[0])
 }
+fn add_as(title: &str, tool: Option<&str>) -> Value {
+    let mut task = json!({"title": title, "purpose": "Find the vendors", "done_when": "RESULT.md names vendors.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect five vendors."});
+    if let Some(tool) = tool {
+        task["tool"] = json!(tool);
+    }
+    task
+}
 fn add(tool: &str) -> Value {
-    json!({"title": "Collect vendors", "purpose": "Find the vendors", "done_when": "RESULT.md names vendors.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect five vendors.", "tool": tool})
+    add_as("Collect vendors", Some(tool))
 }
 
 #[tokio::test]
@@ -119,14 +126,14 @@ async fn a_goal_digest_names_a_failing_tool_a_planned_task_needs() {
 #[tokio::test]
 async fn a_plan_and_a_re_route_name_only_a_tool_a_joined_machine_offers_as_proven() {
     let (db, s) = store("goal_proven_tool").await;
-    let (machine, _) = join_machine(&s, "box", &["claude"], &[]).await;
+    let (machine, _) = join_machine(&s, "box", &["transcribe"], &[]).await;
     let failure = Failure {
         kind: FailureKind::NoToken,
         exit_code: Some(1),
         tail: "not signed in".into(),
     };
     let failing = [FailingTool {
-        tool: "codex".into(),
+        tool: "lina-engine".into(),
         failure,
     }];
     shared(&s, async |tx| {
@@ -134,13 +141,12 @@ async fn a_plan_and_a_re_route_name_only_a_tool_a_joined_machine_offers_as_prove
     })
     .await;
     let (goal, _, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
-    let drop_add =
-        json!({"drop": [{"task": 1, "why": "claude's runs failed"}], "add": [add("codex")]});
+    let drop_add = json!({"drop": [{"task": 1, "why": "transcribe's runs failed"}], "add": [add("lina-engine")]});
     let m = keyed(vec![
-        ("goal", call("plan", json!({"add": [add("codex")]}))),
-        ("goal", call("plan", json!({"add": [add("claude")]}))),
+        ("goal", call("plan", json!({"add": [add("lina-engine")]}))),
+        ("goal", call("plan", json!({"add": [add("transcribe")]}))),
         ("goal", call("plan", drop_add)),
-        ("goal", text("Task 1 stays with claude.")),
+        ("goal", text("Task 1 stays with transcribe.")),
     ]);
     let _core = driver(&db, &m);
     wait_asked(&m, "goal", 4).await;
@@ -157,7 +163,55 @@ async fn a_plan_and_a_re_route_name_only_a_tool_a_joined_machine_offers_as_prove
         .iter()
         .map(|r| (r.get(0), r.get(1), r.get(2)))
         .collect();
-    assert_eq!(tasks, [(1, Some("claude".into()), "planned".into())]);
+    assert_eq!(tasks, [(1, Some("transcribe".into()), "planned".into())]);
+}
+
+#[tokio::test]
+async fn a_part_that_names_no_tool_or_an_outside_coding_app_is_saved_on_the_engine() {
+    let (db, s) = store("goal_engine_tool").await;
+    join_machine(&s, "box", &["claude"], &[]).await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
+    let m = keyed(vec![
+        (
+            "goal",
+            call(
+                "plan",
+                json!({"add": [add_as("Collect vendors", Some("claude"))]}),
+            ),
+        ),
+        (
+            "goal",
+            call(
+                "plan",
+                json!({"add": [add_as("Collect prices", Some("codex"))]}),
+            ),
+        ),
+        (
+            "goal",
+            call("plan", json!({"add": [add_as("Collect terms", None)]})),
+        ),
+        ("goal", text("Three parts run on the engine.")),
+    ]);
+    let _core = driver(&db, &m);
+    wait_asked(&m, "goal", 4).await;
+
+    let exp = [
+        json!({"tasks": [{"n": 1, "title": "Collect vendors"}]}),
+        json!({"tasks": [{"n": 2, "title": "Collect prices"}]}),
+        json!({"tasks": [{"n": 3, "title": "Collect terms"}]}),
+    ];
+    assert_eq!(tool_results(&asked(&m, "goal")[3]), exp);
+    let tsql = "SELECT n, tool FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
+    let tasks: Vec<(i32, Option<String>)> = query(&s, tsql, &[&goal.0])
+        .await
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    let engine = Some("lina-engine".to_owned());
+    assert_eq!(
+        tasks,
+        [(1, engine.clone()), (2, engine.clone()), (3, engine)]
+    );
 }
 
 #[tokio::test]

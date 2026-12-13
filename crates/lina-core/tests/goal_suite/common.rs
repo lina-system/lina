@@ -700,6 +700,7 @@ pub struct Runner {
     client: reqwest::Client,
     base: String,
     token: String,
+    tools: &'static [&'static str],
 }
 pub struct Given {
     pub run: RunId,
@@ -709,11 +710,20 @@ pub struct Given {
     pub repo: Option<String>,
 }
 impl Runner {
+    /// A node that offers an outside coding app only: it takes work queued on that app and work that names no tool.
     pub fn new(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["claude"])
+    }
+    /// A node that offers the worker engine only: it takes the work a plan saves, which names the engine.
+    pub fn engine(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["lina-engine"])
+    }
+    fn offering(core: &Core, token: &str, tools: &'static [&'static str]) -> Self {
         Self {
             client: http(),
             base: format!("{}/node", api(core)),
             token: token.to_owned(),
+            tools,
         }
     }
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -722,7 +732,7 @@ impl Runner {
             .bearer_auth(&self.token)
     }
     pub async fn poll(&self) -> Option<Given> {
-        let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": node_facts()});
+        let body = json!({"room": 1, "tools": self.tools, "claims": [], "facts": node_facts()});
         let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
         assert_eq!(r.status(), StatusCode::OK);
         let run = &r.json::<Value>().await.unwrap()["run"];
@@ -739,7 +749,7 @@ impl Runner {
     /// hands that run.
     pub async fn notes(&self, given: &Given) -> Vec<Value> {
         let held = json!([{"run": given.run.0, "claim": given.claim}]);
-        let body = json!({"room": 0, "tools": ["claude"], "claims": held, "facts": node_facts()});
+        let body = json!({"room": 0, "tools": self.tools, "claims": held, "facts": node_facts()});
         let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
         assert_eq!(r.status(), StatusCode::OK);
         let answer = r.json::<Value>().await.unwrap();

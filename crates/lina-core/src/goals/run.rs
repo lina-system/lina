@@ -737,13 +737,6 @@ pub async fn run_take(
     claim_queued(tx, machine, tools, free_gpus, lease, Some(next), true).await
 }
 
-fn plain(tools: &[String]) -> Option<&str> {
-    tools
-        .iter()
-        .map(String::as_str)
-        .find(|&t| node_tools::needs(t).is_empty())
-}
-
 async fn claim_queued(
     tx: &Transaction<'_>,
     machine: MachineId,
@@ -755,7 +748,7 @@ async fn claim_queued(
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let (only, free) = (only.map(|r| r.0), indexes(free_gpus));
-    let tool = plain(tools);
+    let tool = node_tools::default_of(tools);
     let secs = lease.as_secs_f64();
     let candidates = tx.query(claim_candidates_sql(), &[&only, &skills]).await?;
     for candidate in candidates {

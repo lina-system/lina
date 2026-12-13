@@ -27,6 +27,8 @@ mod goal_decision;
 mod goal_digest;
 #[path = "goal_suite/goal_end.rs"]
 mod goal_end;
+#[path = "goal_suite/goal_expected.rs"]
+mod goal_expected;
 #[path = "goal_suite/goal_files.rs"]
 mod goal_files;
 #[path = "goal_suite/goal_ground.rs"]

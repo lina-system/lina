@@ -55,7 +55,7 @@ async fn a_planned_task_keeps_its_proof_and_outward_steps_and_its_run_is_handed_
         (proof, json!(["comment"]))
     );
 
-    let given = Runner::new(&core, &token).take().await;
+    let given = Runner::engine(&core, &token).take().await;
     let parts = [
         "Kind of work: other",
         "What to reach: Vendors to choose from",

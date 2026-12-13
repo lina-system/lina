@@ -9,6 +9,7 @@ use super::{
     refuse, refuse_unserved,
 };
 use crate::events;
+use crate::goals::node_tools;
 use crate::goals::run_skills;
 use crate::goals::session;
 use crate::goals::{
@@ -76,6 +77,7 @@ struct Arguments {
     #[serde(default)]
     decided: Vec<Decided>,
     line: Option<String>,
+    expected: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -143,7 +145,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line. To read a task and its results instead, give only read and optionally at.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected or line. To read a task and its results instead, give only read and optionally at.",
         obj!({
             "add": {
                 "type": "array",
@@ -167,7 +169,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "base": {"type": "string", "description": "The branch a code task starts from; the default branch when left out"},
                     "brief": {"type": "string", "description": "Everything the worker needs, since it reads nothing else: what to do, where, and what to leave"},
                     "skills": {"type": "array", "items": {"type": "string"}, "description": "Folder names from the [LINA skills] note. A name that is not in that note is refused, and no run is made"},
-                    "tool": {"type": "string", "description": "The tool that must run it, one a joined machine offers as proven, e.g. 'claude'; left out, the machine that takes it chooses"},
+                    "tool": {"type": "string", "description": "A machine tool the work needs, one a joined machine offers as proven, e.g. 'transcribe'; left out, the worker engine runs it. An outside coding app named here is replaced by the engine"},
                     "agent": {"type": "string", "description": "The id of another agent that takes this part as a goal of its own; only with kind 'other', and with no tool or after. Never an agent that handed this goal's work down to you, and a chain goes at most three hand-offs deep"},
                     "after": {"type": "array", "items": {"type": "integer"}, "description": "The numbers of the tasks that must be done first"},
                     "needs": {
@@ -214,7 +216,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             },
             "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
             "at": {"type": "integer", "minimum": 0, "description": "Character offset for read, starting at zero."},
-            "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"}
+            "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"},
+            "expected": {"type": "string", "description": "The goal's expected line: one concrete example of what done looks like, with the person's figures or names. Set it when you first plan; replace it only when the person corrects what done looks like"}
         }),
         Step::Goal,
         Some(BUDGET),
@@ -222,7 +225,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         ctx,
         |(ctx, home, role, vault), args, _| async move {
             let arguments = parse_args::<Arguments>("plan", args)?;
-            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.line.is_some();
+            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.line.is_some();
             if let Some(n) = arguments.read {
                 ensure!(!has_op, "read a task separately from changing the plan");
                 let at = arguments.at.unwrap_or(0);
@@ -238,7 +241,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }).await);
             }
             ensure!(arguments.at.is_none(), "at needs a task number in read");
-            ensure!(has_op, "plan needs at least one of add, drop, decided or line");
+            ensure!(has_op, "plan needs at least one of add, drop, decided, expected or line");
+            let blank = arguments.expected.as_deref().is_some_and(|e| e.trim().is_empty());
+            ensure!(!blank, "plan's expected is one concrete example of what done looks like; leave it out to keep the current line");
             let mut add = tasks(&arguments.add)?;
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
@@ -286,7 +291,13 @@ async fn change(
         dropped.push((goal_task(tx, goal.id, r.task).await?, r.why.as_str()));
     }
     // Validate everything before mutating so a refused call commits no partial plan changes.
-    let named: Vec<_> = add.iter().filter_map(|t| t.tool.as_deref()).collect();
+
+    let named: Vec<_> = args
+        .add
+        .iter()
+        .filter_map(|t| t.tool.as_deref())
+        .filter(|t| !node_tools::outside(t))
+        .collect();
     if !named.is_empty() {
         let rows = tx.query(PROVEN, &[]).await?;
         let proven: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
@@ -462,6 +473,9 @@ async fn change(
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
     }
+    if let Some(expected) = &args.expected {
+        goals::goal_expect(tx, goal.id, expected.trim()).await?;
+    }
     let ids: Vec<Uuid> = added.iter().map(|t| t.0).collect();
     let rows = tx.query(ADDED, &[&ids]).await?;
     let mut tasks = Vec::with_capacity(rows.len());
@@ -565,10 +579,12 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
             (AddKind::Code, None) => return Err(err(format!("the code task '{}' needs a repo", task.title))),
             (AddKind::Other, _) => TaskKind::Other { doer: task.agent.as_deref().map(AgentId::new) },
         };
-        let needs = goals::TaskNeeds::planned(needs, task.tool.as_deref()).map_err(bad_n)?;
+
+        let tool = task.agent.is_none().then(|| node_tools::for_new_work(task.tool.as_deref()));
+        let needs = goals::TaskNeeds::planned(needs, tool.as_deref()).map_err(bad_n)?;
         Ok(NewTask {
             title: task.title.clone(), purpose: task.purpose.clone(), done_when: task.done_when.clone(),
-            kind, brief: task.brief.clone(), skills: task.skills.clone(), tool: task.tool.clone(),
+            kind, brief: task.brief.clone(), skills: task.skills.clone(), tool,
             after: task.after.clone(), needs, secrets: task.secrets.clone(),
             proof: task.proof.clone(), outward: task.outward.clone(),
         })
@@ -621,6 +637,31 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(tasks(&add).unwrap()[0].proof.len(), 1);
+    }
+
+    #[test]
+    fn a_task_runs_on_the_engine_unless_it_names_a_machine_tool_or_is_handed_to_an_agent() {
+        let tool = |extra: Value| {
+            let mut task = json!({"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": "vendors.md lists five vendors", "kind": "other", "brief": "Collect them.", "proof": [{"kind": "file", "what": "the vendor list"}]});
+            for (key, value) in extra.as_object().unwrap() {
+                task[key] = value.clone();
+            }
+            let add: Vec<Add> = serde_json::from_value(json!([task])).unwrap();
+            tasks(&add).unwrap().remove(0).tool
+        };
+        assert_eq!(tool(json!({})).as_deref(), Some("lina-engine"));
+        for outside in ["claude", "codex", "cursor", "antigravity"] {
+            assert_eq!(
+                tool(json!({"tool": outside})).as_deref(),
+                Some("lina-engine"),
+                "{outside}"
+            );
+        }
+        assert_eq!(
+            tool(json!({"tool": "transcribe"})).as_deref(),
+            Some("transcribe")
+        );
+        assert_eq!(tool(json!({"agent": "beta"})), None);
     }
 
     #[test]

@@ -981,6 +981,7 @@ export interface components {
                     tier: 1 | 2 | 3 | null;
                 }[];
                 direction: string;
+                expected: string | null;
                 /**
                  * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
                  * @enum {string|null}

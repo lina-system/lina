@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use lina_core::goals::node_tools::ENGINE;
 use tokio::fs;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -40,7 +41,10 @@ async fn check(dir: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)]) ->
         let Some(binary) = binary else {
             return Some(format!("missing:{name}"));
         };
-        if upkeep::version(binary).await.is_err() {
+        // The engine gets a home of its own inside the scratch folder, which cleanup removes.
+        let home = (name == ENGINE).then(|| dir.join("home"));
+        if upkeep::version(binary, home.as_deref()).await.is_err() {
+            let _ = cleanup(dir).await;
             return Some(format!("version:{name}"));
         }
     }
