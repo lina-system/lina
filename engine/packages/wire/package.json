@@ -1,6 +1,6 @@
 {
   "type": "module",
-  "name": "@oh-my-pi/pi-wire",
+  "name": "@lina-engine/wire",
   "version": "19.4.6",
   "description": "Shared wire protocol types for omp packages",
   "homepage": "https://omp.sh",

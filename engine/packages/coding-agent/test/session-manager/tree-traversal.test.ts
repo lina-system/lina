@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { assistantMsg, userMsg } from "../utilities";
 
 /** Appends alternating user/assistant messages; returns their ids. */

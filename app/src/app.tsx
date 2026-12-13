@@ -1,6 +1,6 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
+import { agentFinalItems, conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
 import { HttpSource, type AppLabel } from "./data/http-source";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nextSeen, readSeen, writeSeen } from "./data/seen";
@@ -9,7 +9,7 @@ import { useClock, useStore, type Store, type Want } from "./data/store";
 import { forgetToken, readToken } from "./data/token";
 import { WORK_ONLY } from "./mode";
 import { buildModel, chatHolding, firstChat, type Model } from "./model";
-import { todoTitle } from "./model/todos";
+import { heldQuestion, todoTitle } from "./model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
 import { back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, navigate, onSaveScroll, onStackMotion, parse, tabOf, useNav, type Route, type Tab } from "./router";
@@ -17,7 +17,9 @@ import { Bell } from "./screens/bell";
 import { AppSidebar, Sidebar } from "./screens/chat-list";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
-import { ItemScreen } from "./screens/details";
+import { ViewRoute } from "./views/view-route";
+import { FrameClose, ItemScreen } from "./screens/details";
+import { ResultScreen } from "./screens/results";
 import { NodesScreen } from "./screens/nodes";
 import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
 import { SidePanel } from "./screens/side-panel";
@@ -33,7 +35,7 @@ import { Ctx, SeenCtx, useApp, useDismiss, useMedia, type AppContext } from "./u
 import { PushCtx, usePushFor } from "./ui/push-row";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
-import { REPORT_WORD, SEP, W } from "./words";
+import { REPORT_WORD, SEP, W, VIEW_WORD } from "./words";
 
 export const WIDE_QUERY = "(min-width: 900px)";
 const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
@@ -41,31 +43,44 @@ const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
 export function titleOf(route: Route, model: Model, store: Store): string {
   switch (route.name) {
     case "home": return W.tabWork;
-    case "settings": case "todos": case "desk": case "nodes": return W[route.name];
+    case "todos": return route.panel?.kind === "detail" ? titleOf({ name: "item", id: route.panel.id }, model, store) : W.todos;
+    case "settings": case "desk": case "nodes": return W[route.name];
     case "talks": return W.talk;
     case "talk": return model.names.get(route.id) ?? W.talk;
     case "setting": return settingTitle(route.page);
     case "goal": case "item": {
-      const item = store.get("item", route.id), goal = item?.goal_id ? (store.get("item", item.goal_id)?.title ?? model.items.get(item.goal_id)?.title) : undefined;
-      return (item && todoTitle(item, goal)) ?? model.items.get(route.id)?.title ?? (route.name === "goal" ? W.goals : W.todo);
+      const item = store.get("item", route.id) ?? model.items.get(route.id);
+      if (!item) return route.name === "goal" ? W.goals : W.todo;
+      if (heldQuestion(item)) return W.ask;
+      const goal = item.goal_id ? (store.get("item", item.goal_id)?.title ?? model.items.get(item.goal_id)?.title) : undefined;
+      return todoTitle(item, goal);
     }
     case "report": return store.get("report", reportKey(route.id, route.version))?.title ?? store.get("report", route.id)?.title ?? REPORT_WORD.report;
     case "file": case "result": return route.path.slice(route.path.lastIndexOf("/") + 1);
+    case "view": return VIEW_WORD.view;
   }
 }
 
 function itemWants(id: string, store: Store): Want {
   const item = store.get("item", id);
-  return [["item", id], ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []), ...(!WORK_ONLY && item?.kind === "task" ? ([["reports", id]] as const) : [])];
+  return [
+    ["item", id],
+    ...(item?.kind === "todo" && item.task_id ? ([["item", item.task_id]] as const) : []),
+    ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []),
+    ...(!WORK_ONLY && (item?.kind === "task" || item?.kind === "goal") ? ([["reports", id]] as const) : []),
+    ...(item?.kind === "task" ? ([["previews"]] as const) : []),
+  ];
 }
 
 function wantsFor(route: Route, store: Store): Want {
   if (route.name === "goal" || route.name === "item") return itemWants(route.id, store);
   if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store);
   if (WORK_ONLY) return [];
+  if (route.name === "talk" && route.side?.kind === "agent") return [["items", agentFinalItems(route.id)], ["automations", route.id]];
+  if (route.name === "talk" && route.side?.kind === "automation") return [["automations", route.id]];
   if (route.name === "talk") return route.side?.kind === "item" ? itemWants(route.side.id, store) : route.side?.kind === "report" ? [["report", reportKey(route.side.id, route.side.version)]] : [];
   if (route.name === "report") return [["report", reportKey(route.id, route.version)]];
-  if (route.name === "desk" || route.name === "file") return [["desk"]];
+  if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
     const want: Want = [["settings"], ["settingsModels"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
@@ -86,8 +101,9 @@ function Screen({ route }: { route: Route }) {
     case "setting": return <SettingPage page={route.page} />;
     case "goal": case "item": return <ItemScreen id={route.id} />;
     case "report": return <PanelReport id={route.id} version={route.version} />;
-    case "file": return <DeskFileScreen key={href(route)} path={route.path} read={(s) => s.deskFile(route.repo, route.path)} />;
-    case "result": return <DeskFileScreen key={href(route)} path={route.path} read={(s) => s.runFile(route.run, route.path)} />;
+    case "file": return <DeskFileScreen key={href(route)} repo={route.repo} path={route.path} read={(s) => s.deskFile(route.repo, route.path)} />;
+    case "result": return <ResultScreen run={route.run} path={route.path} />;
+    case "view": return <ViewRoute key={route.id} id={route.id} />;
   }
 }
 
@@ -220,6 +236,13 @@ function TalkShell({ route }: { route: Route }) {
   );
 }
 
+function FrameBody({ route }: { route: Route }) {
+  const { wide } = useApp();
+  if (wide && route.name === "setting") return <><div class="detail-sheet-bar"><FrameClose /></div><Screen route={route} /></>;
+  if (route.name !== "todos" || route.panel?.kind !== "detail") return <Screen route={route} />;
+  return <div data-testid="todo-panel">{wide && <TodoPanelHead panel={route.panel} />}<TodoPanelBody panel={route.panel} /></div>;
+}
+
 function WideShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
   const { model, store } = useApp(), frame = isFrame(route) ? route : null, base = baseOf(route, stack), tab = tabOf(base);
   const listRoute: Route = base.name === "home" ? { name: "todos" } : isList(base) ? base : (lastListIn(stack, tab) ?? defaultListFor(base));
@@ -231,7 +254,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
       <section class="pane list-pane" ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
       {detailRoute ? (
         <section class="pane detail-pane" ref={detailRef} aria-label={titleOf(detailRoute, model, store)} data-testid="detail-pane">
-          {frame ? <div class="detail-frame" data-testid="detail-frame" data-frame="panel"><Screen key={href(frame)} route={frame} /></div> : <Screen route={detailRoute} />}
+          {frame ? <div class="detail-frame" data-testid="detail-frame" data-frame="panel"><FrameBody key={href(frame)} route={frame} /></div> : <Screen route={detailRoute} />}
         </section>
       ) : panel ? (
         <aside class="pane card-pane detail-pane todo-panel" aria-label={titleOf(panel.kind === "chat" ? { name: "talk", id: panel.agent } : { name: "goal", id: panel.id }, model, store)} data-testid="todo-panel">
@@ -282,8 +305,10 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
         <>
           <div class="detail-scrim" aria-hidden="true" onClick={goBack} />
           <section class={reportDrag ? "detail-sheet is-report" : "detail-sheet"} role="dialog" aria-modal="true" aria-label={titleOf(sheet, model, store)} data-testid="detail-frame" data-frame="sheet" data-height={reportDrag ? reportDrag.height : undefined} style={reportDrag && reportDrag.offset > 0 ? { transform: `translateY(${reportDrag.offset}px)`, transition: "none" } : undefined}>
-            <div class="detail-sheet-bar" {...(reportDrag ? reportDrag.bar : {})} data-testid={reportDrag ? "report-sheet-bar" : undefined}><span class="detail-sheet-grabber" aria-hidden="true" /><button type="button" class="text-button" onClick={goBack} data-testid="frame-close">{W.close}</button></div>
-            <div class="detail-sheet-body" ref={sheetRef}><Screen key={href(sheet)} route={sheet} /></div>
+            <div class="detail-sheet-bar" {...(reportDrag ? reportDrag.bar : {})} data-testid={reportDrag ? "report-sheet-bar" : undefined}><span class="detail-sheet-grabber" aria-hidden="true" />
+              {sheet.name === "todos" && sheet.panel?.kind === "detail" ? <TodoPanelHead panel={sheet.panel} /> : <button type="button" class="text-button" onClick={goBack} data-testid="frame-close">{W.close}</button>}
+            </div>
+            <div class="detail-sheet-body" ref={sheetRef}><FrameBody key={href(sheet)} route={sheet} /></div>
           </section>
         </>
       ) : null}

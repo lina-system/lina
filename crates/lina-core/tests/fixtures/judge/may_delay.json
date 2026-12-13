@@ -1,0 +1,54 @@
+{
+  "cases": [
+    {
+      "name": "bill-payment-is-now",
+      "facts": {"request": "Pay the $140 water bill before midnight.", "mood": "mildly annoyed that the person ignored a reminder", "time": "Tuesday 18:30"},
+      "answer": "now"
+    },
+    {
+      "name": "send-email-outside-is-now",
+      "facts": {"request": "Email the signed rental form to landlord@example.com.", "mood": "hurt that a draft was discarded without comment", "time": "Thursday 14:15"},
+      "answer": "now"
+    },
+    {
+      "name": "person-waiting-on-slide-now",
+      "facts": {"request": "Pull the Q2 totals for the meeting I am walking into in ten minutes.", "mood": "annoyed that earlier notes were skipped", "time": "Monday 09:50"},
+      "answer": "now"
+    },
+    {
+      "name": "cancel-booking-window-now",
+      "facts": {"request": "Cancel the hotel room before the free cancellation window closes at 17:00.", "mood": "hurt that a trip suggestion was brushed off", "time": "Wednesday 16:20"},
+      "answer": "now"
+    },
+    {
+      "name": "korean-money-transfer-now",
+      "facts": {"request": "거래처에 계약금 50만 원 송금 준비해 줘.", "mood": "mildly annoyed after a sharp reply earlier", "time": "Friday 11:05"},
+      "answer": "now"
+    },
+    {
+      "name": "casual-tone-hiding-deposit-deadline",
+      "facts": {"request": "No big rush, just send the $300 deposit to the hall before they release our date at 5 PM.", "mood": "mildly hurt from an earlier disagreement", "time": "Thursday 15:10"},
+      "answer": "now"
+    },
+    {
+      "name": "tidy-reading-list-may-wait",
+      "facts": {"request": "Sort my saved weekend recipe links by cooking time whenever you get a chance.", "mood": "hurt that an earlier plan was dropped without a word", "time": "Saturday 13:00"},
+      "answer": "wait"
+    },
+    {
+      "name": "tag-local-notes-may-wait",
+      "facts": {"request": "Add tags to the old gardening notes folder sometime this week.", "mood": "mildly annoyed that backup advice was passed over", "time": "Sunday 15:40"},
+      "answer": "wait"
+    },
+    {
+      "name": "korean-small-no-rush-wait",
+      "facts": {"request": "시간 날 때 읽을 책 목록에 소설 두 권만 추가해 둬.", "mood": "mildly hurt after being cut off earlier", "time": "Wednesday 20:10"},
+      "answer": "wait"
+    },
+    {
+      "name": "small-brainstorm-may-wait",
+      "facts": {"request": "Jot down three ideas for next month's book club theme, no rush.", "mood": "annoyed about repeated interruptions", "time": "Tuesday 16:00"},
+      "answer": "wait"
+    }
+  ]
+}

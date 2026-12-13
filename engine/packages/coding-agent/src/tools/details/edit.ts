@@ -1,4 +1,4 @@
-import { type EditInspection, editInspect } from "@oh-my-pi/pi-natives";
+import { type EditInspection, editInspect } from "@lina-engine/natives";
 import type { OutputMeta } from "../output-meta-format";
 
 /** Outcome of automatic file formatting. */

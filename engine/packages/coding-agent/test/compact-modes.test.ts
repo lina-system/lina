@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { findCompactMode, parseCompactArgs } from "@oh-my-pi/pi-coding-agent/session/compact-modes";
+import { findCompactMode, parseCompactArgs } from "@lina-engine/coding-agent/session/compact-modes";
 
 it("looks up trimmed, case-insensitive mode names without assuming a fallback", () => {
 	expect(findCompactMode("  REMOTE ")?.name).toBe("remote");

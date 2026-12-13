@@ -2,9 +2,9 @@ import type { ModelIdentity } from "./compat/types";
 import type { Effort } from "./effort";
 import type { DatedCostCard } from "./pricing";
 
-// Re-exported from @oh-my-pi/pi-utils so the whole workspace shares one
+// Re-exported from @lina-engine/utils so the whole workspace shares one
 // `fetch`-compatible signature (tls-fetch's wrappers produce/accept it).
-export type { FetchImpl } from "@oh-my-pi/pi-utils";
+export type { FetchImpl } from "@lina-engine/utils";
 
 export type KnownApi =
 	| "openai-completions"
@@ -226,7 +226,12 @@ export type Provider = string;
 /** Token budgets for each thinking level (token-based providers only) */
 export type ThinkingBudgets = { [key in Effort]?: number };
 
+export type TokenField = "input" | "output" | "cache_read" | "cache_write";
+
 export interface Usage {
+	promptTokens?: number;
+	provided?: TokenField[];
+	measured?: boolean;
 	/** Non-cached conversation input tokens (matches the bucket the provider bills as new input). */
 	input: number;
 	/** Total conversation output tokens for the turn, including thinking, assistant text, and tool-call argument tokens. */

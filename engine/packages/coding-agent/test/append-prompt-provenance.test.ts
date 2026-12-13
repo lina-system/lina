@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { composeAppendPrompt } from "@oh-my-pi/pi-coding-agent/system-prompt";
+import { composeAppendPrompt } from "@lina-engine/coding-agent/system-prompt";
 
 it("separates user instructions from server-controlled text without changing Markdown", () => {
 	const memory = "memory guidance";

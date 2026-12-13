@@ -1,7 +1,7 @@
 // Regression: a duplicated `branch.reverse()` once returned branches leaf→root, so getLastModelChangeRole()
 // (which scans from the end) picked the OLDEST role and broke role cycling and model restore.
 import { describe, expect, it } from "bun:test";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 
 function managerWithChanges(...roles: string[]) {
 	const manager = SessionManager.inMemory();

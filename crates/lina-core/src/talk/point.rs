@@ -6,8 +6,9 @@ use serde_json::json;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::events;
+use super::picture::Picture;
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::{events, goals};
 
 const AGENT: &str = "SELECT agent_id FROM talk.conversations WHERE conversation_id = $1";
 // Source is `core` because a pointing message belongs to no turn; ON CONFLICT handles messages_one_card.
@@ -23,18 +24,33 @@ const CREATED: &str =
 pub enum PointerKind {
     Item,
     Report,
+    View,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pointer {
     pub kind: PointerKind,
     pub id: String,
+    /// A view's title when its card was written. The card opens the view as it is now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl Pointer {
+    pub fn to(kind: PointerKind, id: String) -> Self {
+        Self {
+            kind,
+            id,
+            title: None,
+        }
+    }
 }
 
 pub struct NewReport<'a> {
     pub title: &'a str,
     pub summary: &'a str,
     pub body: &'a str,
+    pub images: &'a [Picture],
     pub line: &'a str,
     pub item: Option<Uuid>,
 }
@@ -69,10 +85,7 @@ async fn card_of(
     asked_in: Option<Uuid>,
 ) -> Result<Option<String>, StoreError> {
     let agent = lock_and_agent(tx, conv).await?;
-    let ptr = Pointer {
-        kind: PointerKind::Item,
-        id: item.to_string(),
-    };
+    let ptr = Pointer::to(PointerKind::Item, item.to_string());
     insert(tx, &agent, conv, "", &ptr, asked_in).await
 }
 
@@ -95,11 +108,11 @@ pub async fn report_save(
         &[&id, &a, &report.title, &report.summary, &report.body, &conv],
     )
     .await?;
+    for (position, image) in (0_i32..).zip(report.images) {
+        goals::report_image_add(tx, &id, &agent, position, image.media, &image.bytes).await?;
+    }
     tx.execute(CREATED, &[&id]).await?;
-    let ptr = Pointer {
-        kind: PointerKind::Report,
-        id: id.clone(),
-    };
+    let ptr = Pointer::to(PointerKind::Report, id.clone());
     let message = insert(tx, &agent, conversation, report.line, &ptr, None)
         .await?
         .expect("only a card meets messages_one_card");
@@ -107,6 +120,26 @@ pub async fn report_save(
         report: id,
         message,
     })
+}
+
+/// A message that points at a view (lina#26), with the agent's line on what the view is for.
+pub async fn view_card(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    view: &str,
+    title: &str,
+    line: &str,
+) -> Result<(String, Pointer), StoreError> {
+    let agent = lock_and_agent(tx, conversation).await?;
+    let ptr = Pointer {
+        kind: PointerKind::View,
+        id: view.to_owned(),
+        title: Some(title.to_owned()),
+    };
+    let message = insert(tx, &agent, conversation, line, &ptr, None)
+        .await?
+        .expect("only a card of an item meets messages_one_card");
+    Ok((message, ptr))
 }
 
 async fn lock_and_agent(tx: &Transaction<'_>, conv: Uuid) -> Result<AgentId, StoreError> {

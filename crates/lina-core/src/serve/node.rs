@@ -1,11 +1,13 @@
 //! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
+mod usage;
+
 use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, State};
+use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
@@ -18,10 +20,12 @@ use uuid::Uuid;
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
 use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
 use crate::artifacts::{self, KeepError};
+use crate::goals::activity::{self, Append, Line};
+use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
-use crate::goals::run_skills::{self, Folder, Skills};
-use crate::goals::{self, AfterRow, Claim, Claimed, End, RunId, guidance, verify};
+use crate::goals::run_skills::{Folder, Skills};
+use crate::goals::{self, AfterRow, Claim, Claimed, End, Handoff, RunId, Wait, guidance, verify};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
@@ -88,6 +92,9 @@ struct Note {
 struct Given {
     run: Uuid,
     claim: Uuid,
+    activity_after: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity_usage: Option<serde_json::Value>,
     task: Uuid,
     tool: Option<String>,
     /// Stored brief plus kind rules, added here so the record keeps only what the session/driver wrote.
@@ -100,32 +107,24 @@ struct Given {
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
+    branch: Option<String>,
+    branch_pushed: bool,
+    branch_at: Option<String>,
+    /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    preview: bool,
+    /// Left out when nothing was allowed, so a node that does not read it holds the run to its folders.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    write: Option<String>,
 }
 
+/// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
 #[derive(Serialize)]
 struct Handed {
     item: String,
     env: String,
     file: bool,
     value: String,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Cause {
-    Exit,
-    Timeout,
-    Stopped,
-}
-
-impl Cause {
-    fn as_str(self) -> &'static str {
-        match self {
-            Cause::Exit => "exit",
-            Cause::Timeout => "timeout",
-            Cause::Stopped => "stopped",
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -169,13 +168,7 @@ async fn agent_role(tx: &Transaction<'_>, run: Uuid) -> Result<String, StoreErro
     let agent: String = tx.query_one(AGENT, &[&run]).await?.get(0);
     tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
         .await?;
-    let role: String = tx
-        .query_one(
-            "SELECT role FROM world.agents WHERE agent_id = $1",
-            &[&agent],
-        )
-        .await?
-        .get(0);
+    let role = crate::world::agent::current_role(tx).await?;
     tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
         .await?;
     Ok(role)
@@ -194,11 +187,13 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
         .into_iter()
         .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
     {
+        if run.resumes {
+            let cause = "skills: the skills folder changed while the run waited at a usage limit";
+            goals::run_unjoined(tx, run.run, cause).await?;
+            continue;
+        }
         let role = agent_role(tx, run.run.0).await?;
-        let joined = folder
-            .gather(&run.skills, |_, text| skills::role_may_start(text, &role))
-            .map_err(|error| error.to_string())
-            .and_then(|given| run_skills::join(&run.needs.own, run.tool.as_deref(), &given));
+        let joined = folder.requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref());
         match joined {
             Ok(needs) => goals::task_needs_set(tx, run.task, &needs).await?,
             Err(refusal) => {
@@ -216,6 +211,12 @@ async fn give(
     mut claimed: Claimed,
 ) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
     let entries = std::mem::take(&mut claimed.secrets);
+    // Before any vault read: no value is resolved for a run that cannot be given it.
+    if let Some(entry) = entries.iter().find(|e| e.file) {
+        let cause = secrets::in_a_file(&entry.item, &entry.env);
+        goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
+        return Ok(None);
+    }
     let skills = if claimed.skills.is_empty() {
         None
     } else {
@@ -241,12 +242,25 @@ async fn give(
         guidance::Task::Other
     };
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let activity_after = activity::cursor(tx, claimed.run).await?;
+    let handoff = Handoff::of(tx, claimed.task).await?.brief();
+    let preview = super::preview::asked(tx, claimed.task.0).await?;
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
+        activity_after,
+        activity_usage: if activity_after > 0 {
+            Some(activity::usage(tx, claimed.run).await?)
+        } else {
+            None
+        },
         task: claimed.task.0,
         tool: claimed.tool,
-        brief: claimed.brief + &guidance::rules(task) + &after_note(&after_rows),
+        brief: handoff
+            + "\n\n"
+            + &claimed.brief
+            + &guidance::rules(task)
+            + &after_note(&after_rows),
         repo: claimed.repo,
         base: claimed.base,
         skills,
@@ -254,6 +268,11 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
+        branch: claimed.branch,
+        branch_pushed: claimed.branch_pushed,
+        branch_at: claimed.branch_at,
+        preview,
+        write: claimed.write,
     };
     Ok(Some((given, entries)))
 }
@@ -313,7 +332,7 @@ async fn handed(
         .map(|(entry, used)| Handed {
             item: entry.item.clone(),
             env: entry.env.clone(),
-            file: entry.file,
+            file: false,
             value: STANDARD.encode(used.value.open()),
         })
         .collect();
@@ -341,10 +360,12 @@ async fn unread(
     let until = SystemTime::now() + SECRETS_WAIT;
     match error {
         SecretsError::Away(line) => {
-            goals::run_waits(tx, run, claim, until, &format!("secrets: {line}")).await?;
+            let cause = format!("secrets: {line}");
+            goals::run_waits(tx, run, claim, until, Wait::Unstarted(&cause)).await?;
         }
         error @ SecretsError::Off => {
-            goals::run_waits(tx, run, claim, until, &format!("secrets: {error}")).await?;
+            let cause = format!("secrets: {error}");
+            goals::run_waits(tx, run, claim, until, Wait::Unstarted(&cause)).await?;
         }
         SecretsError::Missing(title) => {
             goals::run_unstarted(
@@ -456,6 +477,12 @@ async fn read_after(
 }
 
 fn recorded_cause(kind: &str, report: &Report) -> String {
+    if matches!(
+        report.cause,
+        Cause::Authentication | Cause::Permission | Cause::MissingBinary
+    ) {
+        return report.cause.as_str().to_owned();
+    }
     let readable = report
         .result
         .as_deref()
@@ -498,15 +525,15 @@ pub(super) fn invalid_name() -> Refusal {
     )
 }
 
-pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
+pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
+        .route("/runs/{run}/activity", post(append_activity))
         .route("/runs/{run}/end", post(end))
-        .route(
-            "/runs/{run}/artifacts/{*name}",
-            put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
-        )
+        .route("/runs/{run}/usage", post(usage::record))
+        .route("/runs/{run}/push", post(push))
+        .route("/runs/{run}/artifacts/{*name}", put(upload))
 }
 
 /// Authenticated via `FromRequestParts` so unauthenticated requests are rejected before reading any body.
@@ -620,6 +647,10 @@ async fn poll(
         },
         None => None,
     };
+    let mut run = run;
+    if let Some(given) = &mut run {
+        super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
+    }
     Ok(Json(Answer {
         run,
         stop,
@@ -628,12 +659,55 @@ async fn poll(
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityReport {
+    claim: Uuid,
+    lines: Vec<Line>,
+}
+
+async fn append_activity(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Res<StatusCode> {
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_activity",
+            "Expected consecutive activity lines for this run.",
+        )
+    };
+    let ActivityReport { claim, lines } = super::json_body(body).ok_or_else(invalid)?;
+    if lines
+        .iter()
+        .any(|l| l.seq <= 0 || !(0..=253402300799).contains(&l.at))
+        || lines
+            .windows(2)
+            .any(|pair| pair[0].seq.checked_add(1) != Some(pair[1].seq))
+    {
+        return Err(invalid());
+    }
+    match app
+        .shared(async |tx| activity::append(tx, RunId(run), machine.0, Claim(claim), &lines).await)
+        .await?
+    {
+        Append::Accepted => {
+            app.activity.notify_one();
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Append::Stale => Err(stale_claim()),
+        Append::Invalid => Err(invalid()),
+    }
+}
+
 async fn end(
     State(app): AppState,
     Machine(_machine): Machine,
     Path(run): Path<Uuid>,
     Json(report): Json<Report>,
 ) -> Res<StatusCode> {
+    let limit = report.limit_until.filter(|_| report.cause == Cause::Exit);
     let ended = app
         .shared(async |tx| {
             let (run, claim) = (RunId(run), Claim(report.claim));
@@ -644,9 +718,15 @@ async fn end(
                 );
                 return goals::run_unstarted(tx, run, claim, &cause).await;
             }
-            if let Some(until) = report.limit_until {
+            if matches!(report.cause, Cause::RoundLimit) {
+                return goals::run_round_limit(tx, run, claim).await;
+            }
+            if matches!(report.cause, Cause::NotHanded) {
+                return goals::run_not_handed(tx, run, claim).await;
+            }
+            if let Some(until) = limit {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
-                return goals::run_waits(tx, run, claim, until, "usage limit").await;
+                return goals::run_waits(tx, run, claim, until, Wait::Limit).await;
             }
             let kind = tx
                 .query_opt(KIND, &[&run.0])
@@ -666,16 +746,60 @@ async fn end(
     if !ended {
         return Err(stale_claim());
     }
-    if report.limit_until.is_some() || report.leak.is_some() {
+    if limit.is_some()
+        || report.leak.is_some()
+        || matches!(report.cause, Cause::NotHanded | Cause::RoundLimit)
+    {
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();
+    let forge = app.services.forge.clone();
     tokio::spawn(async move {
-        if let Err(error) = verify::one(&store, RunId(run)).await {
+        if let Err(error) = verify::one(&store, RunId(run), forge.as_deref()).await {
             store::report(&error);
         }
     });
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct Push {
+    claim: Uuid,
+    head: Option<String>,
+    #[serde(default)]
+    pushing: Option<String>,
+}
+
+/// Asked before each push of a run's branch with the commit it pushes, and after it with the commit origin is at
+/// (lina#600): 204 while the claim holds the running run and runs hold the branch, else 409 and the node does not push.
+/// The run of a hand-back asks first with the commit it found the person's branch at, which gives the branch back.
+async fn push(
+    State(app): AppState,
+    Machine(_machine): Machine,
+    Path(run): Path<Uuid>,
+    Json(push): Json<Push>,
+) -> Res<StatusCode> {
+    if [&push.head, &push.pushing]
+        .into_iter()
+        .flatten()
+        .any(|h| !goals::branch::commit(h))
+    {
+        return Err(Refusal::unprocessable(
+            "invalid_head",
+            "head and pushing must be commit ids of 40 or 64 lowercase hex digits",
+        ));
+    }
+    let (head, pushing) = (push.head.as_deref(), push.pushing.as_deref());
+    let may = app
+        .shared(async |tx| {
+            goals::run_may_push(tx, RunId(run), Claim(push.claim), head, pushing).await
+        })
+        .await?;
+    if may {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(stale_claim())
+    }
 }
 
 async fn upload(
@@ -736,7 +860,7 @@ mod tests {
     use crate::permissions::secrets::StandIn;
     use axum::Extension;
     use axum::body::Bytes;
-    use axum::extract::{FromRequest, Request};
+    use axum::extract::{DefaultBodyLimit, FromRequest, Request};
     use serde_json::Value;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

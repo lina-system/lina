@@ -19,9 +19,9 @@
  * notifier.poll();
  * ```
  */
-import { LineMatcher } from "@oh-my-pi/pi-natives";
+import { LineMatcher } from "@lina-engine/natives";
 import { ToolError } from "../tools/tool-errors";
-import { sanitizeText, truncate } from "@oh-my-pi/pi-utils";
+import { sanitizeText, truncate } from "@lina-engine/utils";
 
 const MAX_LINE_CHARS = 4096;
 

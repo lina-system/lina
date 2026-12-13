@@ -1,38 +1,38 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { Agent, type AgentMessage, type AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { Message } from "@oh-my-pi/pi-ai";
-import { createMockModel, type MockResponseSource } from "@oh-my-pi/pi-ai/providers/mock";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { CustomTool } from "@oh-my-pi/pi-coding-agent/extensibility/custom-tools/types";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import type { Skill } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
-import { cfgStartupQuiet } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AgentSessionConfig } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
-import { type CustomMessage, convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionMaintenance } from "@oh-my-pi/pi-coding-agent/session/session-maintenance";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { type } from "@lina-engine/schema";
+import { Agent, type AgentMessage, type AgentTool } from "@lina-engine/agent-core";
+import type { Message } from "@lina-engine/ai";
+import { createMockModel, type MockResponseSource } from "@lina-engine/ai/providers/mock";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { CustomTool } from "@lina-engine/coding-agent/extensibility/custom-tools/types";
+import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
+import type { Skill } from "@lina-engine/coding-agent/extensibility/skills";
+import { cfgStartupQuiet } from "@lina-engine/coding-agent/session/settings";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import type { AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session-types";
+import { type CustomMessage, convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { SessionMaintenance } from "@lina-engine/coding-agent/session/session-maintenance";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import {
 	collectMountedMCPToolRoutes,
 	projectMountedMCPToolCommandGuidance,
-} from "@oh-my-pi/pi-coding-agent/session/session-tools";
-import { cfgSkillful } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { GlobTool } from "@oh-my-pi/pi-coding-agent/tools/glob";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools/index";
+} from "@lina-engine/coding-agent/session/session-tools";
+import { cfgSkillful } from "@lina-engine/coding-agent/session/settings";
+import { GlobTool } from "@lina-engine/coding-agent/tools/glob";
+import type { ToolSession } from "@lina-engine/coding-agent/tools/index";
 import {
 	cfgToolsCommandDocs,
 	cfgToolsCommandInline,
 	cfgToolsCommandNotices,
-} from "@oh-my-pi/pi-coding-agent/tools/settings";
+} from "@lina-engine/coding-agent/tools/settings";
 import {
 	listToolCommands,
 	TOOL_COMMAND_EXTERNAL_DESCRIPTION_CAP,
 	type ToolCommandState,
-} from "@oh-my-pi/pi-coding-agent/tools/tool-commands";
-import { logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/tools/tool-commands";
+import { logger } from "@lina-engine/utils";
 
 // Cache-stability invariant: when MCP servers reconnect with byte-identical tool
 // definitions, `refreshMCPTools` must not rebuild the system prompt. A rebuild

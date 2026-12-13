@@ -7,8 +7,8 @@
  * newest one in the session file wins, whatever branch it sits on, so a
  * scheduled prompt follows the session rather than one branch of it.
  */
-import { formatDuration, sanitizeText } from "@oh-my-pi/pi-utils";
-import { resolveUsedFraction, type UsageLimit } from "@oh-my-pi/pi-ai";
+import { formatDuration, sanitizeText } from "@lina-engine/utils";
+import { resolveUsedFraction, type UsageLimit } from "@lina-engine/ai";
 import { TRUNCATE_LENGTHS } from "../utils/render-utils";
 import { singleLine, truncateToWidth } from "../utils/text-width";
 import { formatSlowModeResetClock } from "./anthropic-slow-mode";

@@ -1,11 +1,11 @@
-import type { AssistantMessage, ImageContent, MessageAttribution, TextContent } from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { COLLAB_PROMPT_MESSAGE_TYPE, type RichTextPart } from "@oh-my-pi/pi-wire";
-import type { BranchSummaryMessage, CompactionSummaryMessage } from "@oh-my-pi/pi-agent-core/compaction/messages";
+import type { AssistantMessage, ImageContent, MessageAttribution, TextContent } from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
+import { COLLAB_PROMPT_MESSAGE_TYPE, type RichTextPart } from "@lina-engine/wire";
+import type { BranchSummaryMessage, CompactionSummaryMessage } from "@lina-engine/agent-core/compaction/messages";
 import type { OutputMeta } from "../../tools/output-meta-format";
 
 // The transcript's own message roles, known to every AgentMessage switch.
-declare module "@oh-my-pi/pi-agent-core" {
+declare module "@lina-engine/agent-core" {
 	interface CustomAgentMessages {
 		bashExecution: BashExecutionMessage;
 		pythonExecution: PythonExecutionMessage;

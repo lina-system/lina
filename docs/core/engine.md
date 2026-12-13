@@ -17,6 +17,16 @@ From `engine/` after `bun install`:
 
 Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each supported target (`darwin-arm64`, `linux-x64`, `linux-arm64`) builds on its own OS.
 
+Release jobs run `LINA_ENGINE_NATIVE_CARGO_PROFILE=ci bun lina/build.ts`. The `--release` flag always selects the `release` profile.
+
+## Engine state
+
+Stop the server and its engines before switching versions. Back up `LINA_ENGINE_HOME` with its permissions intact. Install the matching core and engine together.
+
+On startup the engine uses `state/lina-engine` under `LINA_ENGINE_HOME`. If that directory exists, the engine leaves `state/omp` alone. Otherwise it renames the old directory in place or creates a new directory on a fresh install. If a move fails, correct the path or permissions and retry. The engine rejects a link or file where it needs a directory.
+
+To roll back, stop the server and engines and back up the current state. If the upgrade moved the directory and the old path is absent, rename `state/lina-engine` back to `state/omp` before starting the previous core and engine. If both directories exist, preserve both and check the backups before choosing which state to restore.
+
 ## Wire protocol (v1)
 
 `lina-core` and `lina-engine` communicate solely over engine stdin/stdout as UTF-8 JSON-line frames (`<= 64 MiB` per line, `type` string). Engine `stderr` drains separately (last 4 KiB redacted into core failure logs). Protocol version is `1` (`hello` -> `open`); version mismatch aborts immediately with error `version`. Core implementation lives in `crates/lina-core/src/wire/` (`frame`, `session`, `pump`, `lines`, `kept`).
@@ -33,9 +43,10 @@ Requires bun >= `1.4.4`, rustup (`engine/rust-toolchain.toml`), and cmake. Each 
 | `unasked` | `call`, `tool`, `arguments`, `subagent?` (`true`), `id?` | A call that failed before any `ask` or `tool_call` (an unknown tool, arguments its schema refused). A subagent's carries `id`, which the core answers with `counted` once it counted the call; the session's has none and gets no response. |
 | `mask` | `id`, `texts`, optional `quote` (`source`, `count`), `files?` | Redact engine tool output texts before model sees them (`masked`). With `quote`, the first `count` texts are outside text (a web page, a search result, an MCP tool's answer) and come back inside the core's quoted `<external-data>` block, every line marked (lina#575). `files` are the absolute paths the texts came from (a read's file, the files a search shows); the core reads each itself and masks the lines of its private key blocks (lina#297). |
 | `piece` | `answer` (assistant timestamp ms), `text` | Streaming text delta (`"\n"` between text blocks). |
-| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed`, `subagent?` (`true`) | Model call usage/timing for every completed, stopped, or failed assistant call, including each request of a subagent the `task` tool starts (`subagent: true`, no `first_token_ms`). |
+| `report_card` | `call`, `previous_call?`, `title`, `line` | The title and action line so far for a report. If the engine repairs a reused ID, the first frame with the new ID carries the old ID in `previous_call` so an interrupted draft stays cancelled. The core sends `report.card` until `message.started` replaces it with the saved report or `tool.failed` clears it. |
+| `usage` | `model`, `input`, `output`, `cache_read`, `cache_write`, `cost?`, `started_at`, `duration_ms`, `first_token_ms?`, `failed`, `subagent?` (`true`), `selection?`, `reasoning_effort?` | Model call usage/timing for every completed, stopped, or failed assistant call, including each request of a subagent the `task` tool starts (`subagent: true`, no `first_token_ms`). |
 | `read` | `tool`, `call`, `kind` (`file\|web_page\|tool_result`), `source`, (`text` or `sha256`+`bytes`) | File/page/MCP/web_search ground record (`<= 8 MiB` inline text, larger digested). The first one that is not a `file` marks the turn: `talk.turns.outside_tool` and `outside_call` (lina#575). A subagent's reads arrive under the `call` of the `task` call that started it. |
-| `settled` | `says`, `outcome` (`completed\|stopped\|failed`), `error?` (`message`, `status?`, `retry_after_ms?`, `model_call?`, `images?`) | Turn finished; reconciles counted `say`/`retry` frames. |
+| `settled` | `says`, `outcome` (`completed\|stopped\|failed\|round_limit`), `error?` (`message`, `status?`, `retry_after_ms?`, `model_call?`, `images?`) | Turn finished; reconciles counted `say`/`retry` frames. |
 | `held` | none | Paused cleanly after `hold`: no model request of the session or of any of its subagents will go out. Sent once. |
 | `error` | `name` (`version\|malformed\|unknown_frame\|failed`), `message` | Fatal engine error; process exits. |
 
@@ -49,6 +60,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"ask","id":"a1","call":"call_2","tool":"write","arguments":{"path":"[release/notes.md]","content":"Ship it."},"tier":"write","targets":["/srv/build/release/notes.md"]}
 {"type":"mask","id":"m1","texts":["1:db postgres://reader:invented@db.example/app"]}
 {"type":"piece","answer":"1767225600000","text":"The build is "}
+{"type":"report_card","call":"call_plan","title":"Plan","line":"Read the"}
 {"type":"usage","model":"example-large","input":1200,"output":85,"cache_read":0,"cache_write":0,"cost":0.0049,"started_at":1767225600000,"duration_ms":2300,"first_token_ms":410,"failed":false}
 {"type":"read","tool":"read","call":"call_1","kind":"file","source":"/srv/work/notes/plan.md","text":"The plan.\n"}
 {"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}
@@ -56,7 +68,9 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
 
-A subagent's requests are recorded like the session's own: one `public.model_calls` row per `usage` frame, with the turn's model, tied to the turn that started the subagent. A subagent runs at the turn's model and effort, so the row needs no effort of its own. A `usage` frame with `subagent: true` writes that row and nothing else: it does not change the usage stored with the turn, which the next turn's compaction trigger reads, it does not feed the retry state, and it does not count toward the conversation's length.
+`round_limit` sets the maximum number of model requests in an open session. It must be a positive integer. Each retry counts. Before the next request would exceed the limit, the engine returns `round_limit` without an error. Sessions without the field keep their usual behavior. Subagents have separate limits.
+
+Each subagent request writes one `public.model_calls` row on the parent turn. Its `usage` frame carries `subagent: true`, the actual model and reasoning effort, and the [selection rule or inheritance reason](model-uses.md#choose-a-model-for-a-direct-subagent). It leaves the parent's last usage, retry state and compaction count unchanged.
 
 A file or page that a tool of the session reads is kept as a row of `memory.sources` when the tool row of its `call` is written, with the bytes read at the call and the same masking as the rest of the turn. A subagent's reads become sources of the turn that started it, linked to the tool row of the `task` call, so one `task` call with several subagents holds the sources of all of them.
 
@@ -65,7 +79,7 @@ A file or page that a tool of the session reads is kept as a row of `memory.sour
 | Type | Fields | Meaning |
 | --- | --- | --- |
 | `line` | `line` | Replay stored session line after `hello` and before `open`. |
-| `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session` (letters, digits and hyphens, starting with a letter or digit: it names a folder), `mcp_servers`, `tool_limit?`, `result_max`, `env?`, `ended_lines?`, `subagents` (`depth`, `at_once`, `answers`, `turn_requests`), `agents` (`name`, `description`, `prompt`) | Open session with fixed system prompt, host tool schemas, gateway models, MCP servers ([mcp.md](mcp.md)), the result bound ([Result bound](#result-bound)), turn env, the limits on its subagents, and the agents `task` offers beside the engine's own ([Subagents](#subagents)). |
+| `open` | `version`, `system_prompt`, `tools`, `models`, `model`, `effort` (`none..max`), `session` (letters, digits and hyphens, starting with a letter or digit: it names a folder), `mcp_servers`, `tool_limit?`, `round_limit?`, `result_max`, `env?`, `ended_lines?`, `subagents` (`depth`, `at_once`, `answers`, `turn_requests`, `models?`), `agents` (`name`, `description`, `prompt`) | Open session with fixed system prompt, host tool schemas and load modes, gateway models, MCP servers ([mcp.md](mcp.md)), the result bound ([Result bound](#result-bound)), turn env, the limits on its subagents, and the agents `task` offers beside the engine's own ([Subagents](#subagents)). |
 | `say` | `text`, `images?`, `when` (`now\|after`), `notes?`, `may_end_empty?` | User input (with `notes` on turn opening only). Images normalize to `200..1568` px / `<= 500 KiB` when supported. `may_end_empty` lets the turn end on one empty model stop; without it the engine asks the model again for a final answer. |
 | `stop` | none | Abort active turn and queued unstarted `say` frames; settles as `stopped`. The core sends no more of the answer from the moment it stops, and ends an engine that has not settled 1 s later, so a stop ends the turn within 5 s whatever the size of the answer. The stored reply keeps only the text the stream sent: the core marks the stop's place among what the engine reported, sends nothing after it, and cuts each answer line after it to the text sent before the line is stored, so no store, however slow, holds text the person was not shown. |
 | `hold` | none | Pause before the next model request of the session once background commands finish, and before the next one of each running subagent; responds `held`. |
@@ -79,7 +93,7 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 
 ```json
 {"type":"line","line":"{\"type\":\"message\"}"}
-{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"result_max":32000,"env":{"DEPLOY_TOKEN":"invented-token"},"ended_lines":12,"subagents":{"depth":1,"at_once":4,"answers":30,"turn_requests":120},"agents":[{"name":"checker","description":"Checks one claim against the notes.","prompt":"You check one claim."}]}
+{"type":"open","version":1,"system_prompt":"You are the build helper.","tools":[{"name":"search","load_mode":"essential","description":"Searches the notes.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}}],"models":[{"id":"example-large","api":"openai-completions","base_url":"http://127.0.0.1:4000/v1","api_key":"invented-key","context_window":200000,"max_output":8192,"reasoning":true,"images":true}],"model":"example-large","effort":"medium","session":"0f8b2c4e-6a1d-4e2b-9c3f-5d7a8e1b2c4d","mcp_servers":[{"name":"notes","load_mode":"discoverable","tool_modes":{"find":"essential"},"command":"notes-mcp","args":["--read-only"],"env":{"NOTES_DIR":"/srv/notes"},"timeout_ms":10000},{"name":"tracker","load_mode":"discoverable","url":"http://127.0.0.1:4100/mcp","headers":{"Authorization":"Bearer invented-key"}}],"tool_limit":60,"result_max":32000,"env":{"DEPLOY_TOKEN":"invented-token"},"ended_lines":12,"subagents":{"depth":1,"at_once":4,"answers":30,"turn_requests":120},"agents":[{"name":"checker","description":"Checks one claim against the notes.","prompt":"You check one claim."}]}
 {"type":"say","text":"Is the build green?","images":["data:image/png;base64,aGVsbG8="],"when":"now","notes":"Today: Thu 2026-01-01."}
 {"type":"stop"}
 {"type":"hold"}
@@ -89,10 +103,27 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"masked","id":"m1","texts":["1:db postgres://reader:***@db.example/app"]}
 ```
 
+### Tool discovery
+
+Each host tool in `open.tools` has a `load_mode`. Each MCP server supplies a `load_mode` for tools it reports at startup. Its optional `tool_modes` map overrides that default by original tool name, before the engine adds the server prefix.
+
+The core chooses which host tools need a schema on every request. It only marks tools the session already has.
+
+| Package | Essential host tools | Purpose |
+| --- | --- | --- |
+| Conversation | `clarify`, `goal_open`, `open`, `remember`, `search`, `todo_open` | The tools in the basic conversation set |
+| Goal | `goal_set`, `open`, `plan`, `search`, `todo_open`, `verify` | Read evidence, plan the work, ask a question, and check the result |
+| Worker | `lina_recall`, `lina_open` | The two reads in the worker contract (#163). See [current worker execution](nodes.md). |
+
+An `essential` tool carries its schema on every request. The `tool_search` description lists the `discoverable` names in order. A query that matches several tools returns their names. A single match returns the tool's schema in the search result. The model calls that tool by its original name on the same execution path, with the same checks and approvals.
+
+Each subagent builds its own catalog from the same tools as the parent. The list stays fixed for the session. A lookup adds a result after the prompt and earlier messages. Changes to an MCP server's list take effect on the next `open`.
+
 ### Subagents
 
 A subagent that the `task` tool starts is its session narrowed (lina#582):
 
+- **Model.** Each task item can give a `size` of `S`, `M` or `L`. The engine looks up that key in `open.subagents.models`. Each entry supplies a model from `open.models` and its reasoning effort. An absent or unmapped size inherits `open.model` and `open.effort`.
 - **Prompt.** Its system prompt is the session's `system_prompt` byte for byte, then one block (`engine/lina/subagent-block.md`): it is a subagent of that session for one piece of work, it answers with the result, which goes back to the session and not to the person, it asks the person nothing and starts no subagent, its agent's text as its role, and the `context` of the `task` call. The engine's own prompt is not used. The gateway models the core gives (`openai-completions`) take the two as one system message joined by a blank line, or as two system messages where the model takes several, so either way the session's prompt is the prefix of the subagent's.
 - **Tools.** Its requests carry the session's tools: the same names, schemas and descriptions in the same order, host tools included. Every call it makes is an `ask` marked `subagent`, a host tool's too, and a host tool's `tool_call` that follows is marked as well.
 - **Rights.** The core refuses `task` (with depth 1 a subagent starts no subagent) and every host tool except the ones that only read: `open`, `search`, `skill_view`, `skills_list` and `work_list` (`crates/lina-core/src/talk/subagent.rs`), also when a marked `tool_call` comes without an `ask`. A host tool call that would ask the person is refused. Any other call meets the rules of its turn: in a conversation its policy, grants and cards, as a call of the session would; in a goal turn only reads pass. The refusal is the tool's result, and the subagent goes on in the next round.
@@ -108,13 +139,17 @@ One tool result reaches the model whole or not at all: the gateway route swaps a
 - **The engine** writes the same block for every other result, errors included, a subagent's too, at the session's result boundary (`boundToolResult`, applied after redaction, so the file holds what the model would have seen). That boundary also takes the results the loop makes itself, which no extension sees: a validation error, which quotes the arguments the model sent, an unknown tool, an abort. The file goes under `<TMPDIR>/tool-results/<uuid>.txt` with mode `0600`. Images stay. `TMPDIR` is the conversation's scratch folder on app chats and the core's own on a goal's turn; the core's read rules judge a path in either as they judge any file outside `LINA_HOME`'s credential stores.
 - **Spills.** The engine keeps a result of its own tools near 24 KB (`tools.artifactSpillThreshold` 24, 10 KB of head and of tail) and saves the rest as `local://N.log`. The `ask` frame for a `read` of that URL carries the file's absolute path, so the core's read rules can judge it.
 
+## The judge's requests
+
+The judge of the decision points ([goals.md](goals.md#the-judge-and-its-switch-table)) is a model call of the core, not an engine session: one chat request to the gateway with the point's prompt and the case as JSON, recorded in `public.model_calls` with the purpose `judge`. At the `injection` point it can only add a flag to a tool's output or a page before a worker acts on it. It never clears what the result bound flagged, and the bound above holds with the judge off.
+
 ## Owner input
 
 Owner input normalization, masking, `@file:`/`@url:` references, forwarded text, client-made idempotency IDs, and steering rules live in [talk.md](talk.md#owner-input).
 
 ## Process isolation and `lina` entry
 
-- **Cleared environment.** `wire::pump` spawns `lina-engine` in its own process group with `env_clear()`, passing only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` (`LINA_HOME/scratch/<conversation>` for app chats), `LINA_ENGINE_HOME` (`LINA_HOME/engine`), and `PI_NATIVES_DIR` (`LINA_ENGINE_HOME/natives`, plus Landlock env when held under Landlock). Core credentials (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) never enter the engine environment.
+- **Cleared environment.** `wire::pump` spawns `lina-engine` in its own process group with `env_clear()`, passing only `PATH`, `HOME`, `USER`, `LANG`, `LC_ALL`, `TMPDIR` (`LINA_HOME/scratch/<conversation>` for app chats), `LINA_ENGINE_HOME` (`LINA_HOME/engine`), and `LINA_ENGINE_NATIVES_DIR` (`LINA_ENGINE_HOME/natives`, plus Landlock env when held under Landlock). Core credentials (`LINA_STORE_*`, `LINA_APP_TOKEN`, `MAGPIE_API_KEY`, `LINA_LARGE_FILES_*`, `LINA_PUSH_VAPID_PRIVATE_KEY`, `LINA_SECRETS_TOKEN`, `OP_*`) never enter the engine environment.
 - **Reaping and errors.** Closing stdin lets a healthy engine exit within stop grace before the core kills its entire process group (`SIGTERM`/`SIGINT` kills all live engines). Protocol/process errors: `malformed`, `unknown_frame`, `version`, `out_of_order`, `no_hello` (60s), `exited`, `unsettled` (5s), `engine`, `size`, `reopened`, `store`.
 - **Working folder.** The engine runs in its agent's folder, or else in `LINA_HOME/work/<conversation>` ([permissions.md](permissions.md#where-a-terminal-starts)), never in `LINA_ENGINE_HOME`.
 - **`lina` entry.** `engine/lina/bin.ts` bypasses the interactive CLI/TUI and requires `LINA_ENGINE_HOME` plus the `lina` subcommand. Every tool call of the engine or an MCP server emits `ask` before running, and the engine's own repeat guard is off; shell tools inherit `tool_limit`; relative `file_path` resolves under the working directory or `TMPDIR` without expanding `~`.

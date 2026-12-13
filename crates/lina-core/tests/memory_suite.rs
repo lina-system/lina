@@ -65,6 +65,8 @@ mod migrate;
 mod pages;
 #[path = "memory_suite/search.rs"]
 mod search;
+#[path = "memory_suite/search_forgotten.rs"]
+mod search_forgotten;
 #[path = "memory_suite/search_goals.rs"]
 mod search_goals;
 #[path = "memory_suite/secrets_check.rs"]
@@ -73,6 +75,8 @@ mod secrets_check;
 mod session_backfill;
 #[path = "memory_suite/session_lines.rs"]
 mod session_lines;
+#[path = "memory_suite/source_dates.rs"]
+mod source_dates;
 #[path = "memory_suite/storage_backup.rs"]
 mod storage_backup;
 #[path = "memory_suite/storage_check.rs"]

@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { normalizeResponsesToolCallId } from "@oh-my-pi/pi-ai/utils";
+import { normalizeResponsesToolCallId } from "@lina-engine/ai/utils";
 
 it("preserves opaque call IDs while shortening oversized Responses item IDs", () => {
 	const callId = `googleai-ts1:${"a".repeat(80)}.signature`;
