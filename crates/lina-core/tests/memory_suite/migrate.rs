@@ -628,7 +628,7 @@ async fn the_handoff_migration_keeps_every_task_and_run_and_gives_the_tasks_no_p
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;
     batch! { c, ALPHA_1_FIRST_START };
-    migrate_below(&c, "0263").await;
+    migrate_below(&c, "0244").await;
     batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {TASKS_BEFORE_HANDOFF}") };
     let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("handoff_migration");
     fs::create_dir_all(&reports).unwrap();
