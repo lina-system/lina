@@ -454,7 +454,12 @@ fn last_line(text: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io::Result<String> {
+fn appended(
+    folder: &Folder,
+    from: u64,
+    events: bool,
+    secrets: &[Handed],
+) -> io::Result<(String, Option<String>)> {
     let mut log = File::open(folder.root.join(LOG))?;
     let tail_start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
     // JSON escaping in secrets::mask expands up to 6x (`\u00xx`); overlap covers boundary splits.
@@ -481,16 +486,34 @@ fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io:
         out
     };
     let text = String::from_utf8_lossy(&masked);
-    if events {
-        Ok(text
-            .lines()
-            .skip(usize::from(tail_start > from))
-            .filter(|l| stream_event(l.as_bytes()).is_none())
-            .collect::<Vec<_>>()
-            .join("\n"))
-    } else {
-        Ok(text.into_owned())
+    if !events {
+        let line = last_line(&text);
+        return Ok((text.into_owned(), line));
     }
+    let mut visible = Vec::new();
+    let mut diagnostic = String::new();
+    for line in text.lines().skip(usize::from(tail_start > from)) {
+        let Some(event) = stream_event(line.as_bytes()) else {
+            visible.push(line);
+            continue;
+        };
+        if event["type"] != "error" && event["is_error"] != true && event["error"].is_null() {
+            continue;
+        }
+        for value in ["error", "errors", "message", "result"]
+            .into_iter()
+            .filter_map(|field| event.get(field))
+        {
+            match value {
+                Value::String(message) => diagnostic.push_str(message),
+                other => diagnostic.push_str(&other.to_string()),
+            }
+            diagnostic.push('\n');
+        }
+    }
+    let text = visible.join("\n");
+    diagnostic.push_str(&text);
+    Ok((diagnostic, last_line(&text)))
 }
 
 fn failed(cause: Cause) -> Report {
@@ -602,16 +625,6 @@ async fn start(
     ))
 }
 
-async fn read_tail_and_last(
-    folder: &Folder,
-    tool: &Process,
-    secrets: &[Handed],
-) -> (Option<String>, Option<String>) {
-    let added = appended(folder, tool.log_from, tool.events, secrets).ok();
-    let line = added.as_deref().and_then(last_line);
-    (added, line)
-}
-
 async fn ended(
     folder: &Folder,
     mut tool: Process,
@@ -620,15 +633,14 @@ async fn ended(
 ) -> Option<Report> {
     tool.stop().await;
     let mut report = failed(Cause::Exit);
+    let output = || appended(folder, tool.log_from, tool.events, secrets).unwrap_or_default();
     match ending {
         Ending::Stop => return None,
         Ending::Leak(leak) => report.leak = Some(leak),
         Ending::Exit(code) => {
-            let (added, line) = read_tail_and_last(folder, &tool, secrets).await;
+            let (text, line) = output();
             report.line = line;
-            if code != Some(0)
-                && let Some(text) = added
-            {
+            if code != Some(0) {
                 (report.cause, report.limit_until) = failure(&text, SystemTime::now());
                 if report.cause != Cause::Exit {
                     report.line = None;
@@ -638,7 +650,7 @@ async fn ended(
         }
         Ending::Wall => {
             // Read before the note below so `line` belongs to the tool rather than the node.
-            (_, report.line) = read_tail_and_last(folder, &tool, secrets).await;
+            (_, report.line) = output();
             note(&folder.log, "the tool reached the wall time; stopping it");
             report.cause = Cause::Timeout;
         }
@@ -825,12 +837,13 @@ mod tests {
         base.extend_from_slice(secret);
         base.extend_from_slice(&vec![b'y'; LOG_TAIL as usize - (secret.len() - 5)]);
         fs::write(folder.root.join(LOG), &base).unwrap();
-        let line = last_line(&appended(&folder, 0, false, &secrets).unwrap()).map(|l| secrets::masked(&secrets, &l)).unwrap();
+        let line = appended(&folder, 0, false, &secrets).unwrap().1.map(|l| secrets::masked(&secrets, &l)).unwrap();
         assert!(!line.contains("secret-straddle-value") && line.contains("[secret API_KEY]"));
         base.extend_from_slice(b"\n{\"type\":\"assistant\",\"text\":\"ok\"}\nfinal line\n");
         fs::write(folder.root.join(LOG), base).unwrap();
-        let added = appended(&folder, 0, true, &secrets).unwrap();
+        let (added, line) = appended(&folder, 0, true, &secrets).unwrap();
         assert!(!added.contains("secret-straddle-value") && added == "final line");
+        assert_eq!(line.as_deref(), Some("final line"));
     }
 
     #[tokio::test]
@@ -840,12 +853,13 @@ mod tests {
         let refusal = r#"{"type":"result","is_error":true,"result":"authentication failed"}"#;
         let nested = r#"{"type":"error","error":{"message":"authentication failed"}}"#;
         let assistant = r#"{"type":"assistant","text":"authentication failed 429"}"#;
+        let unknown = r#"{"type":"error","error":"unclassified"}"#;
         for (event, plain, cause, line) in [
             (refusal, "", Cause::Authentication, None),
             (refusal, "429 Too Many Requests", Cause::Authentication, None),
             (nested, "429 Too Many Requests", Cause::Authentication, None),
             (assistant, "last visible line", Cause::Exit, Some("last visible line")),
-            (r#"{"type":"error","error":"unclassified"}"#, "last visible line", Cause::Exit, Some("last visible line")),
+            (unknown, "last visible line", Cause::Exit, Some("last visible line")),
         ] {
             fs::write(folder.root.join(LOG), format!("{plain}\n{event}\n")).unwrap();
             let tool = Process {
@@ -856,7 +870,11 @@ mod tests {
                 events: true,
             };
             let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
-            assert_eq!((report.cause, report.limit_until, report.line.as_deref()), (cause, None, line), "{event} {plain}");
+            assert_eq!(
+                (report.cause, report.limit_until, report.line.as_deref()),
+                (cause, None, line),
+                "{event} {plain}"
+            );
         }
     }
 
