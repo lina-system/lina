@@ -706,11 +706,19 @@ async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() 
                 CASE WHEN n = 3 THEN node_id END, CASE WHEN n = 3 THEN gen_random_uuid() END,
                 CASE WHEN n = 3 THEN now() + interval '90 seconds' END
             FROM goals.tasks CROSS JOIN public.nodes" };
-    let before: Vec<Value> = rows! { c, "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id" };
+    let runs = "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id";
+    let before: Vec<Value> = rows! { c, runs };
     eq! { before.len(), 3 };
     store.migrate("lina");
-    let kept: Vec<Value> = rows! { c, "SELECT to_jsonb(r) - ARRAY['limit_until', 'limit_waited', 'limit_spent'] FROM goals.runs r ORDER BY run_id" };
-    eq! { kept, before };
+    let after: Vec<Value> = rows! { c, runs };
+    eq! { after.len(), before.len() };
+    for (old, new) in before.iter().zip(&after) {
+        for (key, value) in old.as_object().unwrap() {
+            eq! { new.get(key.as_str()), Some(value), "column {key}" };
+        }
+        eq! { new.get("activity_at"), Some(&Value::Null) };
+        eq! { new.get("activity_notified_at"), Some(&Value::Null) };
+    }
     let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand" };
     let reset: i64 = q1! { c, "SELECT floor(extract(epoch FROM not_before))::bigint FROM goals.runs
     WHERE cause = 'usage limit' AND limit_until = not_before AND limit_waited = interval '1 hour' AND NOT limit_spent" };
@@ -755,4 +763,40 @@ async fn the_acts_migration_keeps_every_decision_row_and_takes_the_new_kind() {
     let add = "INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('ada', $1, 'Mail the vendors', 'left unknown, so no run does it again')";
     eq! { c.execute(add, &[&"act"]).await.unwrap(), 1 };
     ok! { c.execute(add, &[&"guess"]).await.is_err(), "a kind the constraint does not name was written" };
+}
+
+#[tokio::test]
+async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_object() {
+    let (store, c) = store_below(&number_of("_model_calls_digest.sql")).await;
+    batch! { c, r#"INSERT INTO public.model_calls
+        (purpose, model, usage, started_at, duration_ms, failed, texts, run_id, request_id, reasoning_effort, selection)
+        SELECT p, 'test-model', '{"total_tokens": 12}', now(), 10, false,
+            CASE WHEN p IN ('index','search','probe') THEN 2 END,
+            CASE WHEN p = 'worker' THEN gen_random_uuid() END,
+            CASE WHEN p = 'worker' THEN gen_random_uuid() END,
+            CASE WHEN p = 'subagent' THEN 'high' END,
+            CASE WHEN p = 'subagent' THEN 'explicit' END
+        FROM unnest(ARRAY['turn', 'goal_turn', 'summary', 'extraction', 'promotion', 'consolidation',
+            'person', 'sentence', 'subagent', 'comparison', 'index', 'search', 'probe', 'worker', 'judge']) p"# };
+    let rows =
+        "SELECT jsonb_agg(to_jsonb(c) - 'digest' ORDER BY call_id) FROM public.model_calls c";
+    let before: Value = q1! { c, rows };
+    eq! { before.as_array().unwrap().len(), 15 };
+    store.migrate("lina");
+    let after: Value = q1! { c, rows };
+    eq! { after, before };
+    let bare: bool = q1! { c, "SELECT bool_and(digest IS NULL) FROM public.model_calls" };
+    ok! { bare };
+    let insert =
+        "INSERT INTO public.model_calls (purpose, model, started_at, duration_ms, failed, digest)
+        VALUES ($1, 'test-model', now(), 10, false, $2)";
+    eq! { c.execute(insert, &[&"goal_turn",&serde_json::json!({"bytes": 42})]).await.unwrap(), 1 };
+    for (purpose, digest) in [
+        ("goal_turn", serde_json::json!([])),
+        ("judge", serde_json::json!({})),
+        ("subagent", serde_json::json!({})),
+    ] {
+        let error = c.execute(insert, &[&purpose, &digest]).await.unwrap_err();
+        eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_digest_check") };
+    }
 }

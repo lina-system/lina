@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::goals::drive::LIMITS;
 use crate::goals::run_result::RunResult;
-use crate::goals::{self, GoalId, TaskId};
+use crate::goals::{self, GoalId, TaskId, fit};
 use crate::memory::briefing;
 use crate::prompt;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -34,7 +34,7 @@ const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisi
 
 /// Goal reading, decisions (data fallback for own writes), open to-dos, run/wake counts, and opening message id.
 const RECORD: &str = concat!("SELECT g.direction, s.reading, s.detail,
-        ARRAY(SELECT coalesce(d.choice, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')' FROM ", super::drift::current!(), " d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
+        ARRAY(SELECT jsonb_build_array(d.decision_id, coalesce(d.choice, d.data::text) || ' (' || d.origin || coalesce(', tier ' || d.tier, '') || ')') FROM ", super::drift::current!(), " d WHERE d.goal_id = g.goal_id ORDER BY d.decision_id),
         ARRAY(SELECT w.todo_id::text || ' ' || w.what || '. Why: ' || w.why || coalesce('. Recommended: ' || nullif(w.recommend, ''), '') || '.' || coalesce(' (task ' || t.n || ')', '') FROM goals.todos w LEFT JOIN goals.tasks t ON t.task_id = w.task_id WHERE w.goal_id = g.goal_id AND w.state = 'open' ORDER BY w.created_at, w.todo_id),
         (SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = g.goal_id AND r.state_at >= g.state_at),
         g.wakes,
@@ -45,10 +45,10 @@ static TASKS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT t.n, t.title, i.state, t.done_when, t.after, r.attempt, r.state, r.verified_by, r.cause, r.result, t.doer, t.line,
         CASE WHEN l.state = 'stopped' THEN l.state_why END, coalesce(({}), false), r.run_id,
-        CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool)
+        CASE WHEN r.state IN ('proven', 'accepted') THEN {} END, m.name, coalesce(r.tool, t.tool), r.state_at
     FROM goals.tasks t JOIN goals.items i ON i.item_id = t.task_id LEFT JOIN goals.runs r ON r.task_id = t.task_id
         LEFT JOIN public.nodes m ON m.node_id = r.node_id LEFT JOIN goals.goals l ON l.task_id = t.task_id
-    WHERE t.goal_id = $1 ORDER BY t.n, r.attempt",
+    WHERE t.goal_id = $1 AND ($2::int IS NULL OR t.n = $2) ORDER BY t.n, r.attempt",
         crate::goals::no_node(),
         super::artifact::output_names!()
     )
@@ -283,10 +283,15 @@ pub(crate) async fn chat(
     }
 }
 
-pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<String, StoreError> {
+async fn digest(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    turn: Uuid,
+    budget: usize,
+) -> Result<(String, fit::Sizes), StoreError> {
     let (g, a) = (&goal.id.0, goal.agent.as_str());
     let record = tx.query_one(RECORD, &[g]).await?;
-    let tasks = tx.query(TASKS.as_str(), &[g]).await?;
+    let tasks = tx.query(TASKS.as_str(), &[g, &None::<i32>]).await?;
     let needed = tx.query(NEEDED, &[g]).await?;
     let earlier =
         talk::history::entries(tx, &goal.agent, Some(&goal.conversation.to_string())).await?;
@@ -308,8 +313,19 @@ pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Str
     ];
     let col = |i| record.get::<_, Vec<String>>(i);
     lines.extend(bullets(&col(2)));
-    section_bullets(&mut lines, "Decided:", &col(3));
-    section(&mut lines, "Tasks:", plan(&tasks));
+    let decisions = record
+        .get::<_, Vec<Json<(i64, String)>>>(3)
+        .into_iter()
+        .map(|Json((id, text))| {
+            (
+                format!("- {text}"),
+                format!("- {} (decision:{id})", fit::clip(&text)),
+            )
+        })
+        .collect();
+    let (tasks, results) = plan(&tasks);
+    let start = lines.join("\n");
+    lines.clear();
     section_bullets(&mut lines, "Proven tools:", &proven_lines(&proven));
     section_bullets(
         &mut lines,
@@ -340,7 +356,14 @@ pub async fn digest(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Str
         .collect();
     section(&mut lines, "Earlier in this conversation:", recent);
     section_bullets(&mut lines, "The person said about this goal:", &said);
-    Ok(lines.join("\n"))
+    Ok(fit::digest(
+        start,
+        lines.join("\n"),
+        decisions,
+        tasks,
+        results,
+        budget,
+    ))
 }
 
 async fn wake_turn(
@@ -354,16 +377,23 @@ async fn wake_turn(
     let choice = crate::settings::goal_model(tx).await?;
     let turn =
         talk::queue_turn_with_model(tx, &goal.agent, row, goal.conversation, id, choice).await?;
-    let digest = digest(tx, goal, turn.id).await?;
+    // At two bytes per token, leave half the window for tools, notes and replies.
+    let window = usize::try_from(row.get::<_, i32>("context_window")).unwrap_or(0);
+    let system: String = tx.query_one(STORED, &[&goal.conversation]).await?.get(0);
+    let timezone: &str = row.get("timezone");
+    let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
+    let budget =
+        window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
+    let (digest, sizes) = digest(tx, goal, turn.id, budget).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");
     let content = talk::insert_message(
         tx,
         &turn,
         uid,
-        row.get("timezone"),
+        timezone,
         Said::Core(Opener::Goal, &body),
-        Some(json!({"note": {}})),
+        Some(json!({"note": {}, "digest": sizes})),
     )
     .await?;
     Ok((turn, content))
@@ -689,7 +719,7 @@ pub(super) async fn run_facts(
 ) -> Result<(Vec<String>, Vec<String>), StoreError> {
     let mut runs = Vec::new();
     let mut files = Vec::new();
-    for row in tx.query(TASKS.as_str(), &[&goal]).await? {
+    for row in tx.query(TASKS.as_str(), &[&goal, &None::<i32>]).await? {
         let Some(run) = run(&row) else { continue };
         let (n, title): (i32, &str) = (row.get(0), row.get(1));
         runs.push(format!("{n}. {title}, {}", run.line));
@@ -700,30 +730,28 @@ pub(super) async fn run_facts(
     Ok((runs, files))
 }
 
-fn plan(rows: &[Row]) -> Vec<String> {
-    let (mut lines, mut last) = (Vec::new(), None);
-    for row in rows {
-        let n: i32 = row.get(0);
-        if last != Some(n) {
-            last = Some(n);
-            let (title, state, done_when, after): (&str, &str, &str, Vec<i32>) =
-                (row.get(1), row.get(2), row.get(3), row.get(4));
-            let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
-            if let Some(doer) = row.get::<_, Option<&str>>(10) {
-                let _ = write!(line, "; handed to {doer}");
-                if let Some(why) = row.get::<_, Option<&str>>(12) {
-                    let _ = write!(line, ", whose goal stopped: {}", one_line(why));
-                }
-                let ended: &str = row.get(11);
-                if !ended.is_empty() {
-                    let _ = write!(line, ": {ended}");
-                }
-            }
-            for (i, a) in after.iter().enumerate() {
-                let _ = write!(line, "{}{a}", if i == 0 { "; after " } else { ", " });
-            }
-            lines.push(line);
+fn task_item(rows: &[Row]) -> fit::Item {
+    let row = &rows[0];
+    let n: i32 = row.get(0);
+    let (title, state, done_when, after): (&str, &str, &str, Vec<i32>) =
+        (row.get(1), row.get(2), row.get(3), row.get(4));
+    let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
+    if let Some(doer) = row.get::<_, Option<&str>>(10) {
+        let _ = write!(line, "; handed to {doer}");
+        if let Some(why) = row.get::<_, Option<&str>>(12) {
+            let _ = write!(line, ", whose goal stopped: {}", one_line(why));
         }
+        let ended: &str = row.get(11);
+        if !ended.is_empty() {
+            let _ = write!(line, ": {ended}");
+        }
+    }
+    for (i, a) in after.iter().enumerate() {
+        let _ = write!(line, "{}{a}", if i == 0 { "; after " } else { ", " });
+    }
+    let short = format!("{n}. {} [{state}]", fit::clip(title));
+    let mut lines = vec![line];
+    for row in rows {
         let Some(run) = run(row) else { continue };
         let (verified_by, cause, result): (Option<&str>, &str, Option<&str>) =
             (row.get(7), row.get(8), row.get(9));
@@ -736,20 +764,65 @@ fn plan(rows: &[Row]) -> Vec<String> {
             line.push_str("; no machine can take it");
         }
         let result = result.unwrap_or_default();
-        if verified_by.is_some() {
-            if let Some(g) = gist(result) {
-                let _ = write!(line, ". {g}");
-            }
-            lines.push(line);
-        } else {
-            lines.push(line);
-            lines.extend(result.lines().map(|t| format!("     {t}")));
+        if verified_by.is_some()
+            && let Some(g) = gist(result)
+        {
+            let _ = write!(line, ". {g}");
         }
+        lines.push(line);
         for name in run.files {
             lines.push(format!("     open file:{}/{name}", run.id));
         }
     }
-    lines
+    (lines.join("\n"), short)
+}
+
+fn plan(rows: &[Row]) -> (Vec<fit::Item>, Vec<fit::Item>) {
+    let tasks = rows
+        .chunk_by(|a, b| a.get::<_, i32>(0) == b.get::<_, i32>(0))
+        .map(task_item)
+        .collect();
+    let mut results = Vec::new();
+    for row in rows {
+        if row.get::<_, Option<&str>>(7).is_some() {
+            continue;
+        }
+        let Some(result) = row.get::<_, Option<&str>>(9).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let (n, attempt): (i32, i32) = (row.get(0), row.get(5));
+        let label = format!("Task {n}, run {attempt}:");
+        let short = fit::clip(&gist(result).unwrap_or_default());
+        let mut whole = label.clone();
+        for text in result.lines() {
+            let _ = write!(whole, "\n     {text}");
+        }
+        results.push((
+            row.get::<_, SystemTime>(18),
+            (whole, format!("{label} {short}")),
+        ));
+    }
+    results.sort_by_key(|(at, _)| *at);
+    (tasks, results.into_iter().map(|(_, item)| item).collect())
+}
+
+pub(crate) async fn read_task(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    n: i32,
+) -> Result<Option<String>, StoreError> {
+    let rows = tx.query(TASKS.as_str(), &[&goal.0, &n]).await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let (mut text, _) = task_item(&rows);
+    for row in rows {
+        if let Some(result) = row.get::<_, Option<&str>>(9) {
+            let attempt: i32 = row.get(5);
+            let _ = write!(text, "\nRun {attempt}:\n{result}");
+        }
+    }
+    Ok(Some(text))
 }
 
 fn gist(result: &str) -> Option<String> {

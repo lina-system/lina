@@ -7,6 +7,7 @@ pub mod keep;
 pub mod pages;
 pub mod people;
 pub(crate) mod recall;
+pub mod reembed;
 pub(crate) mod refine;
 pub(crate) mod sources;
 

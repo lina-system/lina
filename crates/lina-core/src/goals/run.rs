@@ -66,6 +66,7 @@ fn claim_sql() -> &'static str {
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
+        line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
         gpu = goals.gpu_for(m.facts, task.needs->'joined', $6),
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END, limit_until = NULL
     FROM goals.tasks task, public.nodes m

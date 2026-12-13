@@ -395,9 +395,14 @@ async fn a_goal_session_starts_a_subagent_with_task_for_a_short_look_up() {
         ("goal", text("The look-up is under way.")),
         ("sub", text("Vendor One.")),
     ];
-    let (_db, _s, m, _core) = boot_talk("goal_task_look_up", r, "Look it up.", "goal", 2).await;
+    let (_db, s, m, _core) = boot_talk("goal_task_look_up", r, "Look it up.", "goal", 2).await;
     let started = tool_result_text(&asked(&m, "goal")[1], "call_task");
     assert!(started.contains(r#"status="completed""#), "{started}");
+    let sql = "SELECT digest IS NULL FROM public.model_calls WHERE purpose = 'goal_turn' ORDER BY call_id LIMIT 2";
+    let calls = squery(&s, "alpha", sql, &[]).await;
+    assert_eq!(calls.len(), 2);
+    assert!(!calls[0].get::<_, bool>(0));
+    assert!(calls[1].get::<_, bool>(0));
     until("the subagent did not ask the gateway", async || {
         asked(&m, "sub")
             .iter()

@@ -108,6 +108,7 @@ struct App {
     hold: Duration,
     large_files: LargeFiles,
     lease: Duration,
+    activity: Arc<Notify>,
     night: Notify,
     owner: Owner,
     owner_store: OwnerStore,
@@ -248,6 +249,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
+        activity: Arc::default(),
         night: Notify::new(),
         owner: core.owner,
         owner_store: core.owner_store,
@@ -335,6 +337,10 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         let s = &removing.services;
         removal::daily(&s.store, &s.home, s.forge.as_deref(), &removing.large_files).await;
     });
+    tokio::spawn(crate::goals::activity::notifications(
+        app.services.store.clone(),
+        app.activity.clone(),
+    ));
     tokio::spawn(talk::routines(app));
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(
