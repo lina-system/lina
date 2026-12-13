@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs one command on a rented GPU and releases the rental however the command ends.
-import { spawn } from 'node:child_process';
-import { readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -9,10 +9,12 @@ import { parseArgs } from 'node:util';
 const usage = `Usage: node lease.mjs --config <config.json> --record <rental.json> -- <command...>
        node lease.mjs --config <config.json> --record <rental.json> --release-only
 Exit codes: 0 done, the command's own code when it fails, 2 the spend gate did not start the call,
-3 a rental is not confirmed released or a requested rental has no lease id, 124 over the approved minutes,
+3 a rental is not confirmed released, a requested rental has no lease id, or a process the command started
+outlived SIGKILL (the rental is still released), 124 over the approved minutes,
 143 stopped, 1 usage or rental error.`;
 
 const GRACE_MS = 10_000;
+const KILL_WAIT_MS = 5_000;
 const RELEASE_TRIES = 3;
 
 function readConfig(path) {
@@ -100,14 +102,32 @@ async function sweep(config, recordPath, record) {
   return ok;
 }
 
-// Whether any process of the group `pgid` is left. Only ESRCH proves the group is gone.
-function groupAlive(pgid) {
-  try { process.kill(-pgid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
+// Whether the group `pgid` still has a process that can run. ESRCH proves the group is gone. A zombie no longer runs,
+// and where nothing reaps orphans it stays in the group forever, so it does not count. When the members cannot be
+// read, the group counts as running.
+function groupRunning(pgid) {
+  try { process.kill(-pgid, 0); } catch (error) { if (error.code === 'ESRCH') return false; }
+  if (existsSync('/proc/self/stat')) {
+    for (const pid of readdirSync('/proc').filter(name => /^\d+$/.test(name))) {
+      let stat;
+      try { stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch { continue; }
+      const [state, , pgrp] = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      if (Number(pgrp) === pgid && !['Z', 'X', 'x'].includes(state)) return true;
+    }
+    return false;
+  }
+  // `ps -g` means the session on Linux and is ignored on some BSDs, so the group is filtered here.
+  const ps = spawnSync('ps', ['-A', '-o', 'pgid=', '-o', 'stat='], { encoding: 'utf8' });
+  if (ps.status !== 0) return true;
+  return ps.stdout.split('\n').some(line => {
+    const [pgrp, state = ''] = line.trim().split(/\s+/);
+    return Number(pgrp) === pgid && !state.startsWith('Z');
+  });
 }
 
-async function groupGone(pgid, ms) {
+async function groupEnded(pgid, ms) {
   const end = Date.now() + ms;
-  while (groupAlive(pgid)) {
+  while (groupRunning(pgid)) {
     if (Date.now() > end) return false;
     await new Promise(resolve => setTimeout(resolve, 50));
   }
@@ -115,14 +135,15 @@ async function groupGone(pgid, ms) {
 }
 
 // Ends every process the command started, not only its first one: a process that ignores SIGTERM is killed after
-// the grace time, and this returns only once the whole group is gone.
+// the grace time. True once no process of the group can run; false when one still runs after SIGKILL, so the
+// caller releases the rental instead of holding it while it waits.
 async function endGroup(pgid) {
   const kill = signal => { try { process.kill(-pgid, signal); } catch { /* the group is gone */ } };
-  if (!groupAlive(pgid)) return;
+  if (!groupRunning(pgid)) return true;
   kill('SIGTERM');
-  if (await groupGone(pgid, GRACE_MS)) return;
+  if (await groupEnded(pgid, GRACE_MS)) return true;
   kill('SIGKILL');
-  await groupGone(pgid, Infinity);
+  return groupEnded(pgid, KILL_WAIT_MS);
 }
 
 async function main(argv) {
@@ -142,7 +163,7 @@ async function main(argv) {
   let stopping = null;
   let child = null;
   let ending = null;
-  const endChild = () => (ending ??= child.pid === undefined ? Promise.resolve() : endGroup(child.pid));
+  const endChild = () => (ending ??= child.pid === undefined ? Promise.resolve(true) : endGroup(child.pid));
   const onSignal = signal => {
     stopping ??= signal;
     if (child) endChild();
@@ -189,7 +210,10 @@ async function main(argv) {
     });
     clearTimeout(overTime);
     // The first process can exit while others it started still run; none may outlive the rental.
-    await endChild();
+    if (!(await endChild())) {
+      entry.left_running = true;
+      console.error(`lease: a process the command started still runs ${KILL_WAIT_MS / 1000}s after SIGKILL; the rental is released anyway`);
+    }
     if (stopping !== null) [end, code] = ['stopped', 143];
     else if (end === 'over-time') code = 124;
     else [end, code] = exit === 0 ? ['done', 0] : ['failed', exit];
@@ -199,7 +223,7 @@ async function main(argv) {
   const released = await release(config, entry);
   writeRecord(recordPath, record);
   if (released && entry.call !== null) await settle(config, recordPath, record, entry);
-  return released ? code : 3;
+  return released && !entry.left_running ? code : 3;
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

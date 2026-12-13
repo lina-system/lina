@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -40,7 +40,11 @@ function setup(t, { maxMinutes = 5, env = {} } = {}) {
 }
 
 const active = ledger => Object.values(ledger).filter(l => l.state !== 'released');
-const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+// Whether `pid` can still run: a zombie cannot, and where nothing reaps orphans it stays, so it counts as gone.
+const alive = pid => {
+  const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+  return stat !== '' && !stat.startsWith('Z');
+};
 
 async function until(check, ms = 10_000) {
   const end = Date.now() + ms;
@@ -278,4 +282,49 @@ test('a command whose first process exits leaves no process it started running p
   assert.equal(code, 0);
   assert.equal(alive(pid()), false);
   assert.deepEqual(Object.values(s.ledger()).map(l => [l.state, l.watched_alive]), [['released', false]]);
+});
+
+// The command's group outlives its first process, held by a keeper outside the group (group.test-helper.py).
+function heldGroup(t, mode) {
+  const s = setup(t);
+  const pidsFile = join(dirname(s.files.pid), 'held.pids');
+  // Read before the run folder goes: setup's own cleanup removes it first.
+  let pids = [];
+  let group = 0;
+  t.after(() => {
+    // The keeper's group holds the standbys; ending it first leaves nothing to rejoin the command's group.
+    if (pids[0] > 0) try { process.kill(-pids[0], 'SIGKILL'); } catch { /* already gone */ }
+    if (group > 0) try { process.kill(-group, 'SIGKILL'); } catch { /* already gone */ }
+  });
+  const run = () => {
+    const started = Date.now();
+    const proc = s.run('--', 'python3', '-I', join(here, 'group.test-helper.py'), mode, pidsFile);
+    const deadline = new Promise(resolve => setTimeout(() => { proc.kill('SIGKILL'); resolve('still running after 40s'); }, 40_000).unref());
+    return Promise.race([proc.done, deadline]).then(code => {
+      if (existsSync(pidsFile)) pids = readFileSync(pidsFile, 'utf8').split(' ').map(Number);
+      group = s.childPid();
+      return { code, seconds: (Date.now() - started) / 1000 };
+    });
+  };
+  return { s, run, pids: () => pids };
+}
+
+test('a group left with only an unreaped zombie counts as ended, so the rental is released and settled at once', { timeout: 60_000 }, async t => {
+  const { s, run, pids } = heldGroup(t, 'zombie');
+  const { code, seconds } = await run();
+  assert.equal(code, 0);
+  assert.ok(seconds < 10, `took ${seconds}s`);
+  const zombie = spawnSync('ps', ['-o', 'stat=', '-p', String(pids()[1])], { encoding: 'utf8' }).stdout.trim();
+  assert.match(zombie, /^Z/, 'the zombie is still in the group while the rental is released');
+  assert.deepEqual(Object.values(s.ledger()).map(l => l.state), ['released']);
+  assert.deepEqual(s.record().leases.map(l => [l.state, l.end, l.settle, l.left_running]), [['released', 'done', 'Settled', undefined]]);
+});
+
+test('a group that still runs after SIGKILL does not hold the rental: it is released and settled and the run ends with 3', { timeout: 60_000 }, async t => {
+  const { s, run } = heldGroup(t, 'joiners');
+  const { code, seconds } = await run();
+  assert.equal(code, 3);
+  assert.ok(seconds >= 15 && seconds < 40, `took ${seconds}s`);
+  assert.deepEqual(Object.values(s.ledger()).map(l => l.state), ['released']);
+  assert.deepEqual(s.record().leases.map(l => [l.state, l.settle, l.left_running]), [['released', 'Settled', true]]);
 });

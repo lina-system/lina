@@ -5,6 +5,7 @@
 // MOCK_RENT "refuse" to answer that nothing was rented, "fail" to exit 1 without renting or answering,
 // "crash" to rent and die before answering, "garbled" to rent but answer without a lease id;
 // MOCK_WATCH_PID a file holding a pid whose liveness each release records in the ledger.
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const path = process.env.MOCK_LEDGER;
@@ -30,7 +31,9 @@ if (verb === 'rent') {
     ledger.leases[id].state = 'released';
     if (process.env.MOCK_WATCH_PID) {
       const pid = Number(readFileSync(process.env.MOCK_WATCH_PID, 'utf8'));
-      try { process.kill(pid, 0); ledger.leases[id].watched_alive = true; } catch { ledger.leases[id].watched_alive = false; }
+      // A zombie no longer runs, and where nothing reaps orphans it stays, so it counts as gone.
+      const stat = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+      ledger.leases[id].watched_alive = stat !== '' && !stat.startsWith('Z');
     }
   }
   save();
