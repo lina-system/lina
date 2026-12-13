@@ -103,6 +103,9 @@ struct Given {
     branch: Option<String>,
     branch_pushed: bool,
     branch_at: Option<String>,
+    /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    preview: bool,
 }
 
 /// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
@@ -254,6 +257,7 @@ async fn give(
         guidance::Task::Other
     };
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let preview = super::preview::asked(tx, claimed.task.0).await?;
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
@@ -270,6 +274,7 @@ async fn give(
         branch: claimed.branch,
         branch_pushed: claimed.branch_pushed,
         branch_at: claimed.branch_at,
+        preview,
     };
     Ok(Some((given, entries)))
 }

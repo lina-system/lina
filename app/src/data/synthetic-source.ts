@@ -1,4 +1,4 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup } from "./desk-versions";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
@@ -63,6 +63,7 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
     case "desk": return DESK;
     case "notices": return noticePage(scene.notices, id);
+    case "previews": return { previews: offeredRuns(scene).map((run) => ({ run })) };
   }
 }
 
@@ -216,6 +217,9 @@ export class SyntheticPushManager implements PushManagerLike {
 export interface SyntheticPush { readonly enabled: boolean; readonly subscriptions: Map<string, PushSubscriptionRequest>; saves: number; removes: number; }
 
 const work = (kind: string, id: string): Omit<ChangeEvent, "at"> => ({ source: "goals", kind, id });
+/** In the synthetic scene a node offers the preview of every running run. */
+const offeredRuns = (scene: Scene) => scene.rows.flatMap((r) => (r.kind === "task" ? r.task.runs.filter((run) => run.state === "running").map((run) => run.run) : []));
+
 const okData = <T,>(data: T): WriteResult<T> => ({ ok: true, data: structuredClone(data) });
 const fail = (status: number, detail: string, code?: string): WriteResult<never> => ({ ok: false, status, detail, code });
 
@@ -432,7 +436,17 @@ export class SyntheticSource implements Source {
 
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     const row = this.scene.rows.find((e) => e.id === id);
-    return row ? this.startTalk(row.doer ?? row.agent, body, signal, this.talkRefusal, `-${id}`) : { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    if (!row) return { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    const agent = row.doer ?? row.agent, result = await this.startTalk(agent, body, signal, this.talkRefusal, `-${id}`);
+    // As the core reads it: the person's message to a goal is a line of the agent's chat that points at the goal; the
+    // goal's reply stays in the goal (lina#793).
+    const checked = checkTalkBody(body);
+    if (result.ok && row.kind === "goal" && checked.ok) {
+      const at = nowSeconds(), userId = body.id === undefined ? `user-${agent}-${at}-${id}` : sentMessageId(agent, body.id);
+      this.agentHistory(agent).push({ ...sentMsg(userId, checked.message, at, keptParts(checked.parts)), ref: { kind: "item", id }, to_goal: true });
+      this.talked(agent);
+    }
+    return result;
   }
 
   async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
@@ -546,6 +560,11 @@ export class SyntheticSource implements Source {
     if (!notice) return fail(404, "unknown_notice");
     if (!notice.read) { notice.read = true; this.changed(work("notice", id)); }
     return okData(notice);
+  }
+
+  async openPreview(run: string): Promise<WriteResult<PreviewAddress>> {
+    if (!offeredRuns(this.scene).includes(run)) return fail(404, "no node offers this run's preview", "not_offered");
+    return okData({ address: `/preview/${run}/`, expires_in: 1800 });
   }
 
   async markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>> {

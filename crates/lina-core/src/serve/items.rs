@@ -1,6 +1,11 @@
 //! Goals board view, reports and notices: `/agents`, `/goals/items*`, `/runs/{run}/cancel`, `/reports*`, and `/notices*`.
 
-use std::{num::NonZeroU32, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    num::NonZeroU32,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -22,7 +27,7 @@ use super::{
 use crate::{
     goals::{
         self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, Moved, NewTodo, OpenedBy,
-        Renamed, Reopened, RunId, TaskId, TodoId,
+        Renamed, Reopened, RunId, TaskId, TodoId, drive,
     },
     permissions::ask::{
         grant,
@@ -37,6 +42,8 @@ use crate::{
 
 const FINISHED: i64 = 50;
 const NEWEST_NOTICES: i64 = 100;
+/// The person's date now, in their time zone.
+const LOCAL_DAY: &str = "SELECT to_char(now() AT TIME ZONE $1::text, 'YYYY-MM-DD')";
 
 macro_rules! report_summary {
     () => {
@@ -155,6 +162,54 @@ async fn load_items(
     Ok(items)
 }
 
+/// Completes goal items with what only the person's side knows (lina#59): each worker's model from the usage ledger,
+/// and whether a due day passed on the person's calendar.
+///
+/// A run's calls are rows of its goal's agent, so each agent's runs are read in that agent's own scope, as the usage
+/// read does (`/usage/agents`): no transaction reads one agent's rows in another's scope, and a goal item's model never
+/// comes from another agent's calls. The person's date is read in their time zone ([`drive::person_zone`], UTC when
+/// none is set), as the to-do hold rule and the usage read do, never as the database session's date.
+async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
+    let mut by_agent: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+    for item in items.iter() {
+        if let Some(agent) = item.agent().filter(|_| !item.worker_runs().is_empty()) {
+            by_agent
+                .entry(agent.as_str().to_owned())
+                .or_default()
+                .extend(item.worker_runs());
+        }
+    }
+    let mut models = HashMap::new();
+    for (agent, runs) in &by_agent {
+        let agent = AgentId::new(agent.clone());
+        models.extend(
+            app.scoped(&agent, async |tx| crate::model::run_models(tx, runs).await)
+                .await?,
+        );
+    }
+    let today = if items.iter().any(Item::has_due) {
+        let zone = drive::person_zone(&app.services.store)
+            .await
+            .map_err(Refusal::store)?;
+        let day: String = app
+            .shared(async |tx| Ok(tx.query_one(LOCAL_DAY, &[&zone]).await?.get(0)))
+            .await?;
+        Some(
+            day.parse::<NaiveDate>()
+                .expect("to_char gives the date as YYYY-MM-DD"),
+        )
+    } else {
+        None
+    };
+    for item in items {
+        item.set_models(&models);
+        if let Some(today) = today {
+            item.set_today(today);
+        }
+    }
+    Ok(())
+}
+
 async fn unread_notices(tx: &Transaction<'_>) -> Result<i64, StoreError> {
     Ok(tx.query_one(NOTICES_UNREAD, &[]).await?.get(0))
 }
@@ -183,18 +238,20 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         finished: (query(&uri, "final").as_deref() == Some("true")).then_some(limit),
         hold: app.hold,
     };
-    let items = app
+    let mut items = app
         .shared(async |tx| goals::items(tx, &filter).await)
         .await?;
+    for_the_person(&app, &mut items).await?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
+    let mut item = app
         .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?
         .ok_or_else(unknown_item)?;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(tagged(&headers, &json!(item)))
 }
 
@@ -357,7 +414,7 @@ async fn answer(
 
 async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
@@ -369,6 +426,7 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
             })
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -424,7 +482,7 @@ async fn hand_back(
 
 async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, unknown_item)?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(match goals::goal_done_by_person(tx, GoalId(id)).await? {
                 Marked::Done => Ok(load_item(tx, id, app.hold).await?),
@@ -436,6 +494,7 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
             })
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -450,7 +509,7 @@ async fn title(
     let title = json_trimmed(Ok(body), "title")
         .ok_or_else(|| Refusal::bad_request("empty_title", "the title is empty"))?;
     let title = Input::from_words(client, &title);
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(
                 match goals::goal_rename_by_person(tx, GoalId(id), title.words()).await? {
@@ -460,6 +519,7 @@ async fn title(
             )
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 
@@ -485,7 +545,7 @@ async fn area(
     if !goals::valid_area(&area) {
         return Err(invalid());
     }
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             Ok(
                 match goals::goal_area_by_person(tx, GoalId(id), &area).await? {
@@ -497,6 +557,7 @@ async fn area(
             )
         })
         .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 

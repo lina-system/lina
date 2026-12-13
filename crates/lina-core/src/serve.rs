@@ -6,11 +6,13 @@ mod app;
 mod decisions;
 mod desk;
 mod devices;
+mod forge;
 mod gate;
 mod items;
 mod large_files;
 mod magpie;
 mod node;
+mod preview;
 mod push;
 mod settings;
 mod talk;
@@ -50,6 +52,7 @@ use uuid::Uuid;
 use crate::{
     events,
     forge::Git,
+    forge::sync::OutsideSync,
     large_files::LargeFiles,
     memory::refine,
     model::Magpie,
@@ -75,6 +78,8 @@ pub struct Core {
     pub app: Option<PathBuf>,
     pub cors: Option<Origin>,
     pub forge: Option<Git>,
+    /// The outside host the Forge's branches are copied to. Unset copies them nowhere.
+    pub forge_sync: Option<OutsideSync>,
     pub engine: PathBuf,
     /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
@@ -85,6 +90,8 @@ pub struct Core {
     pub model: Magpie,
     pub owner: Owner,
     pub owner_store: OwnerStore,
+    /// How long an address of a run's preview answers (docs/core/preview.md).
+    pub preview_life: Duration,
     pub secrets: Option<Arc<Vault>>,
     pub spool: Option<PathBuf>,
     pub store: Store,
@@ -101,6 +108,7 @@ struct App {
     night: Notify,
     owner: Owner,
     owner_store: OwnerStore,
+    previews: preview::Previews,
     push_key: Option<String>,
     services: Services,
     spool: Option<PathBuf>,
@@ -222,7 +230,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     if let Err(error) = core.large_files.clear_unfinished().await {
         eprintln!("lina-core: emptying the unfinished uploads: {error}");
     }
-    let (cors, goal_driver) = (core.cors, core.goal_driver);
+    let (cors, goal_driver, forge_sync) = (core.cors, core.goal_driver, core.forge_sync);
     let app_folder = core.app;
     let vapid = push::Vapid::from_env();
     let model = core.model.recording(core.store.clone());
@@ -240,6 +248,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         night: Notify::new(),
         owner: core.owner,
         owner_store: core.owner_store,
+        previews: preview::Previews::new(core.preview_life),
         push_key: vapid.as_ref().map(|v| v.public.clone()),
         services: Services {
             app_tools: AppTools::All,
@@ -269,10 +278,12 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .merge(views::routes())
         .merge(access::routes())
         .merge(devices::routes())
+        .merge(forge::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
         .merge(items::routes())
         .merge(magpie::routes())
+        .merge(preview::routes())
         .merge(push::routes())
         .merge(settings::routes())
         .merge(talk::routes())
@@ -290,10 +301,13 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         // Beside `/api/lina`: nodes use a node token, and `/pair` trades a pairing code before having one.
         .nest(
             "/api/lina/node",
-            node::routes().merge(large_files::routes()),
+            node::routes()
+                .merge(large_files::routes())
+                .merge(preview::node_routes()),
         )
         .route("/api/lina/pair", post(devices::pair))
         .merge(large_files::signed_routes())
+        .merge(preview::page_routes())
         .with_state(Arc::clone(&app));
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));
@@ -307,9 +321,10 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
     if app.services.forge.is_some() {
-        tokio::spawn(desk::committing(Arc::clone(&app)));
+        tokio::spawn(desk::committing(Arc::clone(&app), forge_sync));
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
+    tokio::spawn(preview::sweeping(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let removing = Arc::clone(&app);

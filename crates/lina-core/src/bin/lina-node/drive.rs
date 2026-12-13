@@ -27,6 +27,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::PAUSE;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
 };
@@ -592,8 +593,8 @@ async fn start(
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
-    led: &OnceLock<Pid>,
-    noted: mpsc::UnboundedReceiver<String>,
+    ties: Ties<'_>,
+    port: Option<&preview::Port>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
@@ -625,6 +626,7 @@ async fn start(
             .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
             .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
     }
+    command.envs(preview::variables(port, given.run));
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
     let (mut child, copy) = if given.secrets.is_empty() && !events {
@@ -649,7 +651,7 @@ async fn start(
         tokio::spawn(hand_notes(
             input,
             prepared.brief,
-            noted,
+            ties.notes,
             resulted,
             writer_log,
         ));
@@ -657,7 +659,7 @@ async fn start(
     let group = child_group(&child);
     // No await since spawn, so a stop cannot interrupt between spawn and recording the group.
     if let Some(g) = group {
-        let _ = led.set(g);
+        let _ = ties.led.set(g);
     }
     Ok((
         Process {
@@ -762,7 +764,7 @@ pub struct Ties<'a> {
 pub async fn drive(
     core: &Core,
     folder: &Path,
-    given: Given,
+    mut given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
     ties: Ties<'_>,
@@ -789,6 +791,12 @@ pub async fn drive(
             ..failed(Cause::Exit)
         });
     }
+    // The port is given back when this drive returns, after the tool's group is gone and the report is made.
+    let port = preview::grant(given.preview, &mut given.brief, || {
+        preview::Port::reserve()
+            .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+    });
+    let led = ties.led;
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -798,7 +806,7 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(core, &folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
+        res = start(core, &folder, &given, tool, limits.disk, ties, port.as_ref()) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
@@ -816,7 +824,18 @@ pub async fn drive(
         held,
         secrets: &given.secrets,
     };
-    let mut report = watch(gate, &folder, started.0, started.1, limits, wall, stop).await?;
+    // The preview is carried only while the tool is watched: it ends with the tool's group.
+    let mut report = {
+        let watching = watch(gate, &folder, started.0, started.1, limits, wall, stop);
+        tokio::pin!(watching);
+        match &port {
+            Some(port) => tokio::select! {
+                report = &mut watching => report,
+                () = preview::carry(core, held, port.number(), led, &given.secrets) => watching.await,
+            },
+            None => watching.await,
+        }
+    }?;
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
