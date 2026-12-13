@@ -1,7 +1,14 @@
 // The HTTP face of the host (`protocol.ts`). Every body is parsed here, at the boundary; inside, types are trusted.
 import * as http from "node:http";
+import { type AgentConfig, runTask } from "./agent.ts";
 import { ToolError, parseStart } from "./protocol.ts";
 import type { Runs } from "./run.ts";
+
+/** The host's own agent for `POST /v1/tasks`, and the URL its engine reaches this host by. */
+export interface TaskAgent {
+  config: AgentConfig;
+  url: string;
+}
 
 const MAX_BODY_BYTES = 1_000_000;
 
@@ -26,9 +33,9 @@ const send = (res: http.ServerResponse, status: number, body: unknown) => {
   res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 };
 
-export function createServer(runs: Runs): http.Server {
+export function createServer(runs: Runs, agent?: TaskAgent): http.Server {
   return http.createServer((req, res) => {
-    handle(runs, req, res).catch((error: unknown) => {
+    handle(runs, agent, req, res).catch((error: unknown) => {
       if (error instanceof BadRequest) return send(res, 400, { error: error.message });
       console.error(error);
       send(res, 500, { error: "the host failed" });
@@ -36,7 +43,7 @@ export function createServer(runs: Runs): http.Server {
   });
 }
 
-async function handle(runs: Runs, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+async function handle(runs: Runs, agent: TaskAgent | undefined, req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://host");
   if (req.method !== "POST") return send(res, 405, { error: "POST only" });
   const body = await readJson(req);
@@ -70,8 +77,28 @@ async function handle(runs: Runs, req: http.IncomingMessage, res: http.ServerRes
       await runs.release(id);
       return send(res, 200, {});
     }
-    case "/v1/tasks":
-      return send(res, 501, { error: "no agent is configured" });
+    case "/v1/tasks": {
+      if (!agent) return send(res, 501, { error: "no agent is configured" });
+      let parsed;
+      try {
+        parsed = parseStart(body);
+      } catch (error) {
+        throw new BadRequest((error as Error).message);
+      }
+      const { prompt, group } = body as { prompt?: unknown; group?: unknown };
+      if (typeof prompt !== "string" || typeof group !== "string") throw new BadRequest('a task needs {"id", "group", "prompt", "start"}');
+      if (runs.get(parsed.id)) return send(res, 409, { error: `run ${parsed.id} exists` });
+      // The suite stops waiting at the task's time limit; the agent's turn stops with it.
+      const abort = new AbortController();
+      res.on("close", () => abort.abort());
+      const run = await runTask(
+        agent.config,
+        { url: agent.url, create: async (id, start) => void (await runs.create(id, start)), end: (id) => runs.get(id)!.end() },
+        { id: parsed.id, group, prompt, start: parsed.start },
+        abort.signal,
+      );
+      return send(res, 200, run);
+    }
     default:
       return send(res, 404, { error: "not found" });
   }
