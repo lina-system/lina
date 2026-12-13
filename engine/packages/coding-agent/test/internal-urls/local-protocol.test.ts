@@ -8,8 +8,8 @@ import {
 	resolveLocalRoot,
 	listLocalFiles,
 	resolveLocalUrlToPath,
-} from "@oh-my-pi/pi-coding-agent/internal-urls";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/internal-urls";
+import { TempDir } from "@lina-engine/utils";
 
 describe("LocalProtocolHandler", () => {
 	let tmp: TempDir;

@@ -5,12 +5,12 @@
  * by providing authorization URL, token URL, and client credentials.
  */
 
-import type { OAuthCallbackFlowOptions } from "@oh-my-pi/pi-ai/oauth/callback-server";
-import { OAuthCallbackFlow } from "@oh-my-pi/pi-ai/oauth/callback-server";
-import type { OAuthController, OAuthCredentials } from "@oh-my-pi/pi-ai/oauth/types";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
-import { getActiveProfile } from "@oh-my-pi/pi-utils/dirs";
-import { wrapFetchForExtraCa } from "@oh-my-pi/pi-utils";
+import type { OAuthCallbackFlowOptions } from "@lina-engine/ai/oauth/callback-server";
+import { OAuthCallbackFlow } from "@lina-engine/ai/oauth/callback-server";
+import type { OAuthController, OAuthCredentials } from "@lina-engine/ai/oauth/types";
+import type { FetchImpl } from "@lina-engine/ai/types";
+import { getActiveProfile } from "@lina-engine/utils/dirs";
+import { wrapFetchForExtraCa } from "@lina-engine/utils";
 import type { OAuthCredential } from "../session/auth-storage";
 import { buildWellKnownUrls } from "./oauth-discovery";
 

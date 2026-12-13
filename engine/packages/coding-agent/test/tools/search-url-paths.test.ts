@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { createTools, type ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { createTools, type ToolSession } from "@lina-engine/coding-agent/tools";
+import { removeWithRetries } from "@lina-engine/utils";
 import { mockFetch } from "../helpers/fetch-mock";
 
 function createSession(testDir: string, request: Parameters<typeof mockFetch>[0]): ToolSession {

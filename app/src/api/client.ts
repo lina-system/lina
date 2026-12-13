@@ -22,6 +22,8 @@ export type ViewChangeBody = Goals["schemas"]["ViewChange"]; export type ViewRec
 export type DeskViewsList = Goals["schemas"]["DeskViews"];
 export type Answer = Goals["schemas"]["Answer"]; export type CoreReportSummary = Goals["schemas"]["CoreReportSummary"];
 export type CoreReport = Goals["schemas"]["CoreReport"]; export type CoreReportList = Goals["schemas"]["CoreReportList"];
+export type AgentSettings = World["schemas"]["AgentSettings"];
+export type AgentChange = World["schemas"]["AgentChange"];
 export type AgentCard = World["schemas"]["AgentCard"]; export type AgentList = World["schemas"]["AgentList"];
 export type Settings = Platform["schemas"]["Settings"]; export type SettingsView = Platform["schemas"]["SettingsView"];
 export type SettingsDevice = Platform["schemas"]["Device"]; export type SettingsRunner = Platform["schemas"]["Runner"];
@@ -38,6 +40,7 @@ export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
 export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
 export type Automation = Platform["schemas"]["Automation"];
 export type AutomationAction = "pause" | "resume" | "run";
+export type PreviewAddress = Goals["schemas"]["PreviewAddress"];
 
 export type Routes = {
   items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
@@ -47,6 +50,7 @@ export type Routes = {
   reports: Json<GoalsPaths["/reports"]["get"]>; report: Json<GoalsPaths["/reports/{id}"]["get"]>;
   desk: Json<GoalsPaths["/desk/tree"]["get"]>; notices: Json<TalkPaths["/notices"]["get"]>;
   automations: Json<PlatformPaths["/agents/{agent}/automations"]["get"]>;
+  previews: Json<GoalsPaths["/previews"]["get"]>;
 };
 export type RouteName = keyof Routes;
 
@@ -87,7 +91,8 @@ export type PushSubscriptionRequest = Platform["schemas"]["SubscriptionRequest"]
 export type PushRemoveRequest = Platform["schemas"]["RemoveRequest"]; export type PushRemoveResult = Platform["schemas"]["RemoveResult"];
 export type PushMessage = Platform["schemas"]["PushMessage"]; export type PushShowMessage = Platform["schemas"]["ShowMessage"];
 export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeURIComponent(itemId)}/talk`;
-export const agentTalkPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
+export const agentPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}`;
+export const agentTalkPath = (agent: string) => `${agentPath(agent)}/talk`;
 export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
@@ -113,7 +118,9 @@ export function routePath(name: RouteName, id?: string): string {
     item: `${ITEMS_PATH}/${enc}`, agents: `${BOARD_BASE}/agents`, settings: SETTINGS_PATH,
     settingsHistory: `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`,
     settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
-    reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`, automations: `${BOARD_BASE}/agents/${enc}/automations`,
+    reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`,
+    automations: `${BOARD_BASE}/agents/${enc}/automations`,
+    previews: `${BOARD_BASE}/previews`,
   }[name];
 }
 
@@ -123,4 +130,5 @@ export const viewPath = (id: string) => `${BOARD_BASE}/desk/view?${new URLSearch
 export const accessPath = (repo: string, path: string) => `${BOARD_BASE}/desk/access?${new URLSearchParams({ repo, path })}`;
 export const ACCESS_ALLOW_PATH = `${BOARD_BASE}/desk/access/allow`, ACCESS_REVOKE_PATH = `${BOARD_BASE}/desk/access/revoke`;
 export const deskFilePath = (repo: string, path: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams({ repo, path })}`;
+export const previewPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/preview`;
 export const runFilePath = (run: string, name: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/artifacts/${name.split("/").map(encodeURIComponent).join("/")}`;

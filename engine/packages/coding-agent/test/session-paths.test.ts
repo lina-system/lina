@@ -9,10 +9,10 @@ import {
 	readCwdIdentity,
 	sessionDirForCwd,
 	writeTerminalBreadcrumb,
-} from "@oh-my-pi/pi-coding-agent/session/session-paths";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { FileSessionStorage, MemorySessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import { getTerminalId } from "@oh-my-pi/pi-coding-agent/utils/ttyid";
+} from "@lina-engine/coding-agent/session/session-paths";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { FileSessionStorage, MemorySessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { getTerminalId } from "@lina-engine/coding-agent/utils/ttyid";
 import {
 	getAgentDir,
 	getCustomSessionFilesDir,
@@ -20,9 +20,9 @@ import {
 	getTerminalSessionsDir,
 	hashPath,
 	setAgentDir,
-} from "@oh-my-pi/pi-utils";
-import * as nativePath from "@oh-my-pi/pi-natives/path";
-import { resolveEquivalentPath } from "@oh-my-pi/pi-utils/dirs";
+} from "@lina-engine/utils";
+import * as nativePath from "@lina-engine/natives/path";
+import { resolveEquivalentPath } from "@lina-engine/utils/dirs";
 
 const cleanup: string[] = [];
 const originalAgentDir = getAgentDir();

@@ -1,5 +1,6 @@
 export type SideItem =
   | { readonly kind: "agent" }
+  | { readonly kind: "agent-settings" }
   | { readonly kind: "activity" }
   | { readonly kind: "automation"; readonly id: string }
   /** A goal, a to-do, or a card: the one item screen. */

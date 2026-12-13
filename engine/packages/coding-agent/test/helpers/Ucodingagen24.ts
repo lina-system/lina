@@ -1,8 +1,8 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import type { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { TempDir } from "@lina-engine/utils";
 
 export function fileToolSession(cwd: string, settings: Settings): ToolSession {
 	return {

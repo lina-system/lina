@@ -1,7 +1,7 @@
-import type { AuthStorage, FetchImpl } from "@oh-my-pi/pi-ai";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import type { AuthStorage, FetchImpl } from "@lina-engine/ai";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 
 export function toolSession(cwd: string, overrides: Partial<ToolSession> = {}): ToolSession {
 	return {

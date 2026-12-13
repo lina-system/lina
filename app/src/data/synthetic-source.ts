@@ -1,10 +1,11 @@
-import { BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeInvite, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import type { Lookup } from "./desk-versions";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
-import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
+import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
 import type { AccessCan } from "../views/access-model";
 import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../views/view-model";
 import { SyntheticAccess } from "./synthetic-access";
@@ -79,6 +80,7 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "desk": return DESK;
     case "notices": return noticePage(scene.notices, id);
     case "automations": { const list = automationsFor(scene, id ?? ""); return list && { automations: list }; }
+    case "previews": return { previews: offeredRuns(scene).map((run) => ({ run })) };
   }
 }
 
@@ -87,10 +89,11 @@ const fileEntry = (path: string, size: number, changed_at: number, changed_by: {
 const folderEntry = (path: string, changed_at: number, goal?: { id: string; title: string; started_at: number; state: "open" }) => ({ path, kind: "folder" as const, changed_at, ...(goal ? { goal } : {}) });
 const DESK: DeskTree = {
   areas: [
-    { area: "home", repos: [{ repo: "home", entries: [fileEntry("list.md", 412, 1_796_400_000, PERSON)] }] },
+    { area: "home", repos: [{ repo: "home", entries: [fileEntry("list.md", 412, 1_796_400_000, PERSON), folderEntry("G3", 1_796_400_000), fileEntry("G3/contract.pdf", 596, 1_796_400_000, PERSON)] }] },
     { area: "studio", repos: [{ repo: "studio", entries: [folderEntry("media", 1_796_300_000), fileEntry("media/session.wav", 48_000_000, 1_796_300_000, PERSON), folderEntry("notes", 1_796_500_000), folderEntry("notes/mix", 1_796_500_000), fileEntry("notes/mix/take-1.txt", 1_204, 1_796_500_000, AGENT), fileEntry("notes/plan.md", 2_310, 1_796_200_000, PERSON), fileEntry("readme.md", 640, 1_796_100_000, PERSON)] }] },
   ],
-  inbox: { repo: "inbox", entries: [folderEntry("G1", 1_796_450_000, { id: "G1", title: "릴리스 노트 정리", started_at: 1_796_000_000, state: "open" }), fileEntry("G1/changes.md", 3_120, 1_796_450_000, AGENT), fileEntry("quote.pdf", 86_000, 1_796_350_000, PERSON)] },
+  inbox: { repo: "inbox", entries: [folderEntry("G1", 1_796_450_000, { id: "G1", title: "릴리스 노트 정리", started_at: 1_796_000_000, state: "open" }), fileEntry("G1/changes.md", 3_120, 1_796_450_000, AGENT), fileEntry("quote.pdf", 86_000, 1_796_350_000, PERSON), folderEntry("G3", 1_796_400_000), fileEntry("G3/contract.pdf", 598, 1_796_400_000, AGENT)] },
+  brain: { repo: "brain", entries: [fileEntry("client.md", 80, 1_796_400_000, AGENT)] },
 };
 
 function syntheticPdf(line: string): string {
@@ -103,6 +106,9 @@ function syntheticPdf(line: string): string {
 
 const VIEW_FILES: ReadonlySet<string> = new Set(Object.values(VIEW_EXAMPLES).flatMap((d) => Object.values(d.sources).flatMap((s) => (s.kind === "files" ? s.files.map((f) => `${f.repo}/${f.path}`) : []))));
 const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>> = {
+  "inbox/G3/contract.pdf": ["application/pdf", syntheticPdf("Backup service contract")],
+  "home/G3/contract.pdf": ["application/pdf", syntheticPdf("Home service contract")],
+  "brain/client.md": ["text/markdown", "# Client\n\nBackup schedule in `inbox/G3/contract.pdf`\n"],
   "home/list.md": ["text/markdown", "- 우유\n- 전구\n"],
   "studio/notes/plan.md": ["text/markdown", "# 녹음 계획\n\n- 드럼 먼저\n- 보컬은 마지막\n\n| 곡 | 테이크 |\n| --- | ---: |\n| 첫 곡 | 3 |\n| 둘째 곡 | 5 |\n"],
   "studio/notes/mix/take-1.txt": ["text/plain", "take 1\nvocal -3 dB\ndrums +1 dB\n"],
@@ -228,6 +234,9 @@ export class SyntheticPushManager implements PushManagerLike {
 export interface SyntheticPush { readonly enabled: boolean; readonly subscriptions: Map<string, PushSubscriptionRequest>; saves: number; removes: number; }
 
 const work = (kind: string, id: string): Omit<ChangeEvent, "at"> => ({ source: "goals", kind, id });
+/** In the synthetic scene a node offers the preview of every running run. */
+const offeredRuns = (scene: Scene) => scene.rows.flatMap((r) => (r.kind === "task" ? r.task.runs.filter((run) => run.state === "running").map((run) => run.run) : []));
+
 const okData = <T,>(data: T): WriteResult<T> => ({ ok: true, data: structuredClone(data) });
 const fail = (status: number, detail: string, code?: string): WriteResult<never> => ({ ok: false, status, detail, code });
 
@@ -304,7 +313,46 @@ export class SyntheticSource implements Source {
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
 
+  async goalSources(goal: string, _instruction?: string): Promise<ReadResult<GoalSources>> {
+    return { kind: "data", data: { goal, sources: [] }, at: nowSeconds() };
+  }
+  async deskLookup(repo: string, path: string): Promise<ReadResult<Lookup>> {
+    const at = nowSeconds();
+    if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
+    const artifacts: Lookup["artifacts"] = [];
+    for (const row of this.scene.rows) {
+      if (repo !== "inbox" || row.kind !== "task" || !row.goal_id) continue;
+      for (const run of row.task.runs) {
+        if (run.artifacts.some((name) => `${row.goal_id}/${name}` === path)) {
+          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: `saved-${run.run}` });
+        }
+      }
+    }
+    const ids = (key: "run" | "task" | "goal") => [...new Set(artifacts.map((a) => a[key]))];
+    return { kind: "data", at, data: { repo, path, artifacts, goals: ids("goal"), tasks: ids("task"), runs: ids("run") } };
+  }
+
+  async deskSearch(q: string): Promise<ReadResult<DeskSearch>> {
+    const at = nowSeconds();
+    if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
+    const hits: DeskSearch["hits"] = [], query = q.toLowerCase();
+    const repos = [DESK.inbox, ...(DESK.brain ? [DESK.brain] : []), ...DESK.areas.flatMap((a) => a.repos)];
+    for (const { repo, entries } of repos) {
+      for (const { kind, path } of entries) {
+        if (kind !== "file") continue;
+        if (path.toLowerCase().includes(query)) hits.push({ repo, path, line: null, text: null });
+        const file = DESK_TEXTS[`${repo}/${path}`];
+        if (!file?.[0].startsWith("text/")) continue;
+        file[1].split("\n").forEach((text, index) => {
+          if (text.toLowerCase().includes(query)) hits.push({ repo, path, line: index + 1, text: Array.from(text).slice(0, 200).join("") });
+        });
+      }
+    }
+    return { kind: "data", at, data: { hits } };
+  }
+
   async deskFile(repo: string, path: string): Promise<DeskFile> {
+    if (this.tokenRefused) return { ok: false, status: 401 };
     const key = `${repo}/${path}`;
     if (key === "studio/media/session.wav" || VIEW_FILES.has(key)) return { ok: true, kind: "large", size: 734003200, url: null };
     const found = DESK_TEXTS[key];
@@ -325,7 +373,9 @@ export class SyntheticSource implements Source {
   revokeAccess = (file: DeskRef, agent: string) => this.accessCore.revoke(file, agent);
 
   async runFile(run: string, name: string): Promise<DeskFile> {
-    const known = this.scene.rows.some((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
+    if (this.tokenRefused) return { ok: false, status: 401 };
+    const known = this.scene.rows.find((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
+    if (known?.goal_id && DESK_TEXTS[`inbox/${known.goal_id}/${name}`]) return this.deskFile("inbox", `${known.goal_id}/${name}`);
     return known ? { ok: true, kind: "large", size: 245760, url: null } : { ok: false, status: 404 };
   }
 
@@ -398,7 +448,7 @@ export class SyntheticSource implements Source {
     const id = `T${Math.max(0, ...this.scene.rows.flatMap((r) => (/^T\d+$/.test(r.id) ? [Number(r.id.slice(1))] : []))) + 1}`;
     const row: TodoItem = {
       id, kind: "todo", title: text, state: "waiting", detail: [], since: Math.floor(nowSeconds()), line: "", agent: keeper, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: body.due ?? null,
-      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, went_ahead: false, endable: true },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null },
     };
     this.scene.rows.push(row); this.changed(work("created", id));
     return okData(row);
@@ -419,7 +469,17 @@ export class SyntheticSource implements Source {
 
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     const row = this.scene.rows.find((e) => e.id === id);
-    return row ? this.startTalk(row.doer ?? row.agent, body, signal, this.talkRefusal, `-${id}`) : { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    if (!row) return { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    const agent = row.doer ?? row.agent, result = await this.startTalk(agent, body, signal, this.talkRefusal, `-${id}`);
+    // As the core reads it: the person's message to a goal is a line of the agent's chat that points at the goal; the
+    // goal's reply stays in the goal (lina#793).
+    const checked = checkTalkBody(body);
+    if (result.ok && row.kind === "goal" && checked.ok) {
+      const at = nowSeconds(), userId = body.id === undefined ? `user-${agent}-${at}-${id}` : sentMessageId(agent, body.id);
+      this.agentHistory(agent).push({ ...sentMsg(userId, checked.message, at, keptParts(checked.parts)), ref: { kind: "item", id }, to_goal: true });
+      this.talked(agent);
+    }
+    return result;
   }
 
   async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
@@ -499,6 +559,11 @@ export class SyntheticSource implements Source {
     if (!notice) return fail(404, "unknown_notice");
     if (!notice.read) { notice.read = true; this.changed(work("notice", id)); }
     return okData(notice);
+  }
+
+  async openPreview(run: string): Promise<WriteResult<PreviewAddress>> {
+    if (!offeredRuns(this.scene).includes(run)) return fail(404, "no node offers this run's preview", "not_offered");
+    return okData({ address: `/preview/${run}/`, expires_in: 1800 });
   }
 
   async markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>> {
@@ -690,6 +755,33 @@ export class SyntheticSource implements Source {
     if (!node || node.joined) return;
     Object.assign(node, machineRow(name, node.keeper, this.scene.devices.at, 1, 0, ["글결"]));
     this.changed(work("machine", name));
+  }
+
+  private readonly agentEdits = new Map<string, Pick<AgentSettings, "timezone" | "reasoning_effort">>();
+  async agentSettings(agent: string): Promise<ReadResult<AgentSettings>> {
+    const at = nowSeconds(), cards = this.scene.agents.agents;
+    if (!this.scene.settings.writable) return { kind: "failed", denied: true, offline: false, at };
+    const card = cards.find((entry) => entry.id === agent);
+    if (!card) return { kind: "missing", at };
+    const summary = agent === cards[0].id ? { taste_summary: "짧은 목록을 좋아해요.", relationship: "요즘 함께 계획을 짜고 있어요." } : { relationship: "아직 관계 기록이 없어요." };
+    const saved = this.agentEdits.get(agent) ?? { timezone: "UTC", reasoning_effort: card.reasoning_effort ?? "medium" };
+    return { kind: "data", at, data: { ...saved, ...summary } };
+  }
+  async patchAgent(agent: string, patch: AgentChange): Promise<WriteResult<AgentCard>> {
+    if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices");
+    const card = this.scene.agents.agents.find((each) => each.id === agent);
+    if (!card) return fail(404, "unknown agent");
+    if (patch.display_name?.trim() === "") return fail(400, "display_name: the name must not be empty");
+    if (patch.color !== undefined && !/^#[0-9a-f]{6}$/i.test(patch.color)) return fail(400, "color: the color must be # and six hexadecimal digits, as #1a2b3c");
+    if (patch.reasoning_effort === "") return fail(400, "reasoning_effort: reasoning_effort must be one of none, minimal, low, medium, high, xhigh, max");
+    const { display_name, timezone, reasoning_effort, ...fields } = patch;
+    const saved = this.agentEdits.get(agent);
+    const depth = reasoning_effort ?? saved?.reasoning_effort ?? card.reasoning_effort ?? "medium";
+    this.agentEdits.set(agent, { timezone: timezone ?? saved?.timezone ?? "UTC", reasoning_effort: depth });
+    Object.assign(card, fields, { name: display_name ?? card.name });
+    card.reasoning_effort = card.model === null ? null : depth;
+    this.changed({ source: "agents", kind: "agents", id: agent });
+    return { ok: true, data: card };
   }
 
   async patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {

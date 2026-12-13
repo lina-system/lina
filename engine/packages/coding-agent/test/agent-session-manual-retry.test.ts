@@ -1,14 +1,14 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { Agent, type AgentMessage, type AgentOptions, type AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { createMockModel, type MockModel, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { convertToLlm, USER_INTERRUPT_LABEL } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { type } from "@lina-engine/schema";
+import { Agent, type AgentMessage, type AgentOptions, type AgentTool } from "@lina-engine/agent-core";
+import type { AssistantMessage } from "@lina-engine/ai";
+import { createMockModel, type MockModel, type MockResponse } from "@lina-engine/ai/providers/mock";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { convertToLlm, USER_INTERRUPT_LABEL } from "@lina-engine/coding-agent/session/messages";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { createAssistantMessage, createInMemoryAuthStorage } from "./helpers/agent-session-setup";
 
 const model = getBundledModel("anthropic", "claude-sonnet-4-5");

@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { type AgentMessage, Tokenizer } from "@oh-my-pi/pi-agent-core";
-import type { ShakeConfig } from "@oh-my-pi/pi-agent-core/compaction";
+import { type AgentMessage, Tokenizer } from "@lina-engine/agent-core";
+import type { ShakeConfig } from "@lina-engine/agent-core/compaction";
 import {
 	AGGRESSIVE_SHAKE_CONFIG,
 	applyShakeRegion,
 	applyShakeRegions,
 	collectShakeRegions,
 	RESCUE_SHAKE_CONFIG,
-} from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, ImageContent, TextContent } from "@oh-my-pi/pi-ai";
+} from "@lina-engine/agent-core/compaction";
+import type { AssistantMessage, ImageContent, TextContent } from "@lina-engine/ai";
 import { convertMessageToLlm } from "../src/compaction/messages";
 import { createAssistantMessage } from "./helpers";
 import { messageEntry, toolResult } from "./helpers/uagent2";

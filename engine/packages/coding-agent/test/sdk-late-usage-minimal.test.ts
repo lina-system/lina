@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
-import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
-import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { kUsageLimitRequestProvider } from "@oh-my-pi/pi-coding-agent/session/turn-recovery";
+import type { AssistantMessage, Model } from "@lina-engine/ai";
+import { unregisterCustomApis } from "@lina-engine/ai/api-registry";
+import { createMockModel, registerMockApi } from "@lina-engine/ai/providers/mock";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { kUsageLimitRequestProvider } from "@lina-engine/coding-agent/session/turn-recovery";
 import { LeanSessionKit } from "./helpers/sdk-lean-session";
 
 const SOURCE = "sdk-late-usage-minimal-test";

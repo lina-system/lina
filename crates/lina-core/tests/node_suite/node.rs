@@ -6,9 +6,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use lina_core::goals::{self, Check, NewRun, Noted, RunId, StartedBy, TaskId, TaskKind};
+use lina_core::goals::{self, NewRun, Noted, RunId, StartedBy, TaskId, TaskKind, Verdict};
 use lina_core::nodes;
-use lina_core::store::Store;
+use lina_core::store::{AgentId, Store};
 use reqwest::StatusCode;
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ const TABLES: [&str; 10] = [
     "public.fires",
     "public.events",
 ];
+const REVIEW: &str = "exit: the pushed branch needs review";
 const UNREAD: &str = ": RESULT.md is missing or does not parse";
 const CLAUDE_SAID: &str = "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false} --input-format stream-json --output-format stream-json --verbose";
 
@@ -245,7 +246,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
     let (state, cause, _, _, _) = run_info(&h.store, RunId(first_id)).await;
-    assert_eq!((state.as_str(), cause.as_str()), ("rejected", "lost"));
+    assert_eq!((state.as_str(), cause.as_str()), ("cancelled", "lost"));
     let next = second_attempt(&h.store, task).await.unwrap();
     let (next_run, next_claim) = (text(&taken["run"]["run"]), text(&taken["run"]["claim"]));
     assert_eq!(
@@ -306,9 +307,9 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
         tokio::time::sleep(Duration::from_millis(500)).await;
     };
     let (st, c, _, _, _) = run_info(&h.store, first).await;
-    assert_eq!((st.as_str(), c.as_str()), ("rejected", "lost"));
-    let (cause, exit_code, _, head) = h.reaches(next, "checking").await;
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    assert_eq!((st.as_str(), c.as_str()), ("cancelled", "lost"));
+    let (cause, exit_code, _, head) = h.reaches(next, "unverified").await;
+    assert_eq!((cause.as_str(), exit_code), (REVIEW, Some(0)));
     let head = head.unwrap();
     assert_eq!(lina_node::tip(&origin, &branch).as_ref(), Some(&head));
     assert_eq!(git(&origin, &["rev-parse", &format!("{head}^")]), pushed);
@@ -336,10 +337,10 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     let (_, token) = h.join("only").await;
     let _runner = h.runner("machine", &token, 2, &[]);
 
-    let (cause, exit_code, run_result, head) = h.reaches(based_run, "checking").await;
+    let (cause, exit_code, run_result, head) = h.reaches(based_run, "unverified").await;
     assert_eq!(
         (cause.as_str(), exit_code, run_result.as_deref()),
-        ("exit", Some(0), Some("the run result"))
+        (REVIEW, Some(0), Some("the run result"))
     );
     let head = head.unwrap();
     assert_eq!(
@@ -369,16 +370,20 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
         "{given}"
     );
 
-    let (cause, exit_code, run_result, head) = h.reaches(failing_run, "checking").await;
+    let (cause, exit_code, run_result, head) = h.reaches(failing_run, "rejected").await;
     assert_eq!(
         (cause.as_str(), exit_code, run_result.as_deref(), head),
-        ("exit", Some(3), Some("failed"), None)
+        (
+            "exit: the run exited with code 3",
+            Some(3),
+            Some("failed"),
+            None
+        )
     );
 
     let continued = "test -f left.txt; test ! -f RESULT.md; printf continued > RESULT.md";
     let next = h
         .shared(async |tx| {
-            assert!(goals::run_check(tx, failing_run, Check::Rejected("it exited with 3")).await?);
             let nr = NewRun {
                 brief: continued,
                 started_by: StartedBy::Agent,
@@ -387,10 +392,14 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
             Ok(goals::run_queue(tx, failing_task, nr).await?.unwrap())
         })
         .await;
-    let (cause, exit_code, run_result, _) = h.reaches(next, "checking").await;
+    let (cause, exit_code, run_result, _) = h.reaches(next, "rejected").await;
     assert_eq!(
         (cause.as_str(), exit_code, run_result.as_deref()),
-        ("exit", Some(0), Some("continued"))
+        (
+            "exit: no branch head was pushed",
+            Some(0),
+            Some("continued")
+        )
     );
     let log = fs::read_to_string(h.task_dir("machine", failing_task).join("log.txt")).unwrap();
     let starts: Vec<&str> = log.lines().filter(|l| l.starts_with("args: ")).collect();
@@ -592,6 +601,30 @@ async fn a_runner_uploads_the_files_its_run_result_names_before_the_end_report()
     }
 }
 
+#[tokio::test]
+async fn authentication_beats_429_without_copying_the_refusal_or_waiting_for_quota() {
+    let h = Harness::with_args("runner_auth", &["--lease", LEASE]).await;
+    let brief = "if test -f tried; then echo repeated; exit 2; fi\ntouch tried\necho 'authentication failed: synthetic-value (429), resets at 2020-01-01T00:00:00Z'\nexit 1\n";
+    let (goal, _, run) = queued_task(&h, other(), brief).await;
+    let (_, token) = h.join("runner_auth").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    let (cause, code, _, _) = h.reaches(run, "unverified").await;
+    assert_eq!(code, Some(1), "the node ran the same brief again");
+    assert!(cause.starts_with("authentication") && !cause.contains("synthetic-value"));
+    let line: String = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT line FROM goals.goals WHERE goal_id = $1",
+                    &[&goal.0],
+                )
+                .await?
+                .get(0))
+        })
+        .await;
+    assert!(line.contains("authentication") && !line.contains("synthetic-value"));
+}
+
 async fn resumed(
     name: &str,
     brief: &str,
@@ -706,14 +739,24 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     let (_, task, first) = queued_task(&h, kind, ONE_MORE).await;
     let (_, here_token) = h.join("here").await;
     let (_, there_token) = h.join("there").await;
-    let again = async |run: RunId| {
+    let again = async |run: RunId, head: &str| {
+        let brief = format!("test \"$(git rev-parse HEAD)\" = '{head}' || exit 1\n{ONE_MORE}");
         h.shared(async |tx| {
-            assert!(goals::run_check(tx, run, Check::Rejected("once more")).await?);
+            assert!(
+                goals::run_verdict(
+                    tx,
+                    run,
+                    &AgentId::new("alpha"),
+                    Verdict::Rejected,
+                    "once more"
+                )
+                .await?
+            );
             Ok(goals::run_queue(
                 tx,
                 task,
                 NewRun {
-                    brief: ONE_MORE,
+                    brief: &brief,
                     started_by: StartedBy::Agent,
                     tool: None,
                 },
@@ -724,11 +767,11 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
         .await
     };
     let pushed = async |run: RunId, folder: &str| {
-        let (cause, exit_code, _, head) = h.reaches(run, "checking").await;
+        let (cause, exit_code, _, head) = h.reaches(run, "unverified").await;
         let log = h.task_dir(folder, task).join("log.txt");
         assert_eq!(
             (cause.as_str(), exit_code),
-            ("exit", Some(0)),
+            (REVIEW, Some(0)),
             "log.txt:\n{}",
             fs::read_to_string(log).unwrap_or_default()
         );
@@ -738,11 +781,11 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     let here = h.runner("here", &here_token, 1, &[]);
     let first_head = pushed(first, "here").await;
     drop(here);
-    let second = again(first).await;
+    let second = again(first, &first_head).await;
     let there = h.runner("there", &there_token, 1, &[]);
     let second_head = pushed(second, "there").await;
     drop(there);
-    let third = again(second).await;
+    let third = again(second, &second_head).await;
     let _here = h.runner("here", &here_token, 1, &[]);
     let third_head = pushed(third, "here").await;
 
@@ -851,7 +894,7 @@ async fn planted_git_is_not_run(name: &str, unconfined: bool) {
         h.runner("machine", &token, 1, &[])
     };
 
-    let (cause, exit_code, _, head) = h.reaches(run, "checking").await;
+    let (cause, exit_code, _, head) = h.reaches(run, "unverified").await;
     let tf = h.task_dir("machine", task);
     let (hook, ssh) = (tf.join("hook-marker"), tf.join("ssh-marker"));
     assert!(
@@ -861,7 +904,7 @@ async fn planted_git_is_not_run(name: &str, unconfined: bool) {
         ssh.exists(),
         fs::read_to_string(tf.join("log.txt")).unwrap_or_default()
     );
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    assert_eq!((cause.as_str(), exit_code), (REVIEW, Some(0)));
     let head = head.expect("the push did not land");
     assert_eq!(
         lina_node::tip(&origin, &format!("lina/{}", task.0)).as_ref(),
@@ -904,4 +947,98 @@ async fn a_run_that_names_its_result_as_an_artifact_keeps_no_artifact_of_that_na
             .await;
         assert_eq!(stored.is_some(), kept, "{name}");
     }
+}
+
+#[tokio::test]
+async fn a_quiet_node_s_long_run_is_requeued_once_by_the_core_with_no_other_machine_polling() {
+    let h = Harness::with_args(
+        "runner_quiet_node",
+        &["--goal-driver", "on", "--lease", "1", "--hold", "1800"],
+    )
+    .await;
+    let (goal, task, run) = queued_task(&h, other(), "a long job").await;
+    let (node, token) = h.join("quiet").await;
+    let (_, spare_token) = h.join("spare").await;
+    let (quiet, spare) = (h.scripted(&token), h.scripted(&spare_token));
+
+    let given = quiet.poll(1, &[]).await;
+    let (run_text, claim) = (text(&given["run"]["run"]), text(&given["run"]["claim"]));
+    assert_eq!(run_text, run.0.to_string());
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE public.nodes SET seen_at = now() - interval '2000 seconds' WHERE node_id = $1",
+            &[&node.0],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.runs SET state_at = now() - interval '3 hours',
+                 lease_until = now() - interval '2000 seconds' WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    let next = RunId(
+        eventually("the quiet node's run is not recovered", async || {
+            second_attempt(&h.store, task).await
+        })
+        .await,
+    );
+    let (state, cause, ..) = run_info(&h.store, run).await;
+    assert_eq!((state.as_str(), cause.as_str()), ("cancelled", "lost"));
+    assert_ne!(next, run);
+    assert_eq!(super::run_state(&h.store, next).await, "queued");
+
+    let decision: Value = h
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT data, origin = 'default' AND todo_id IS NULL,
+                NOT EXISTS (SELECT FROM goals.todos),
+                EXISTS (SELECT FROM goals.runs WHERE run_id = $2 AND node_id = $3
+                    AND claim IS NULL AND lease_until IS NULL)
+             FROM goals.decisions WHERE goal_id = $1",
+                    &[&goal.0, &run.0, &node.0],
+                )
+                .await?;
+            assert!(row.get::<_, bool>(1), "the decision was automatic");
+            assert!(row.get::<_, bool>(2), "the move opened a to-do");
+            assert!(row.get::<_, bool>(3), "the old node lost its claim");
+            Ok(row.get(0))
+        })
+        .await;
+    let quiet_seconds = decision["quiet_seconds"].as_i64().unwrap();
+    assert!((2000..2120).contains(&quiet_seconds), "{quiet_seconds}");
+    assert_eq!(
+        decision,
+        json!({
+            "kind": "node_quiet", "choice": "requeue", "node_id": node.0,
+            "task_id": task.0, "run_id": run.0,
+            "next_run_id": next.0,
+            "quiet_seconds": quiet_seconds,
+        })
+    );
+
+    assert_eq!(
+        quiet.end(run_text, claim, "late").await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        quiet.poll(0, &[(run_text, claim)]).await["stop"],
+        json!([run_text])
+    );
+    let retry = spare.poll(1, &[]).await;
+    assert_eq!(
+        (text(&retry["run"]["run"]), text(&retry["run"]["task"])),
+        (next.0.to_string().as_str(), task.0.to_string().as_str())
+    );
+    let runs: i64 = h
+        .shared(async |tx| {
+            let q = "SELECT count(*) FROM goals.runs WHERE task_id = $1";
+            Ok(tx.query_one(q, &[&task.0]).await?.get(0))
+        })
+        .await;
+    assert_eq!(runs, 2, "the run was requeued more than once");
 }

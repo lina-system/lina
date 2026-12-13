@@ -8,7 +8,7 @@
  * would be orphaned when the session exits.
  */
 import * as path from "node:path";
-import { getDaemonDir, isBunTestRuntime, logger, postmortem } from "@oh-my-pi/pi-utils";
+import { getDaemonDir, isBunTestRuntime, logger, postmortem } from "@lina-engine/utils";
 import {
 	MCP_MODULE_KIND,
 	type McpAttachment,

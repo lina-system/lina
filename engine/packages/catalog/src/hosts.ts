@@ -11,7 +11,7 @@
  * parse the URL and compare the hostname themselves.
  */
 
-import { $env } from "@oh-my-pi/pi-utils";
+import { $env } from "@lina-engine/utils";
 
 interface HostClassSpec {
 	/** Provider ids that imply this host class regardless of baseUrl. */

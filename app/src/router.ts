@@ -46,6 +46,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
 }
 
 function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | undefined {
+  if (rest.length === 1 && rest[0] === "settings") return { kind: "agent-settings" };
   if (rest.length === 1 && (rest[0] === "me" || rest[0] === "activity")) return { kind: rest[0] === "me" ? "agent" : "activity" };
   if (rest.length === 2 && rest[0] === "automations") return { kind: "automation", id: rest[1] };
   if (rest.length === 2 && rest[0] === "items") return { kind: "item", id: rest[1] };
@@ -59,6 +60,7 @@ function talkRoute(id: string, rest: readonly string[], query: URLSearchParams):
 }
 function sidePath(side: SideItem): { path: string; query: Record<string, string> } {
   if (side.kind === "agent") return { path: "/me", query: {} };
+  if (side.kind === "agent-settings") return { path: "/settings", query: {} };
   if (side.kind === "activity") return { path: "/activity", query: {} };
   if (side.kind === "automation") return { path: `/automations/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "item") return { path: `/items/${encodeURIComponent(side.id)}`, query: {} };
@@ -83,7 +85,9 @@ export function href(route: Route): string {
 }
 
 export const isList = (route: Route) => (LISTS as readonly string[]).includes(route.name);
-export const isFrame = (route: Route) => route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || route.name === "view";
+export const isFrame = (route: Route) =>
+  route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || route.name === "view" ||
+  (route.name === "todos" && route.panel?.kind === "detail") || (route.name === "setting" && route.page.startsWith("device/"));
 export function sideOfFrame(route: Route): SideItem | undefined {
   if (route.name === "goal" || route.name === "item") return { kind: "item", id: route.id };
   if (route.name === "report") return { kind: "report", id: route.id, ...(route.version ? { version: route.version } : {}) };

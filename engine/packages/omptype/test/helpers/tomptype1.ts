@@ -1,5 +1,5 @@
 import { expect } from "bun:test";
-import { type } from "@oh-my-pi/omptype/ark";
+import { type } from "@lina-engine/schema/ark";
 
 /** Asserts `T.allows` accepts every `accepted` value and rejects every `rejected` one, reporting offenders. */
 export function expectAllows(T: { allows(data: unknown): boolean }, accepted: unknown[], rejected: unknown[] = []) {

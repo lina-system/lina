@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { prompt } from "@oh-my-pi/pi-utils";
+import { prompt } from "@lina-engine/utils";
 import { Glob } from "bun";
 
 const SOURCE_DIR = `${import.meta.dir}/../src`;

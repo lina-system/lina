@@ -7,6 +7,8 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "node_suite/built_in_store.rs"]
+mod built_in_store;
 #[path = "node_suite/button.rs"]
 mod button;
 #[cfg(target_os = "linux")]
@@ -16,6 +18,8 @@ mod gpu_proof;
 mod large_files;
 #[path = "node_suite/node.rs"]
 mod node;
+#[path = "node_suite/preview.rs"]
+mod preview;
 #[path = "node_suite/secrets.rs"]
 mod secrets;
 #[path = "node_suite/skills.rs"]
@@ -24,6 +28,8 @@ mod skills;
 mod staging;
 #[path = "node_suite/upkeep.rs"]
 mod upkeep;
+#[path = "node_suite/verify_code.rs"]
+mod verify_code;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
