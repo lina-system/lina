@@ -664,8 +664,9 @@ async fn end(
         return Ok(StatusCode::NO_CONTENT);
     }
     let store = app.services.store.clone();
+    let forge = app.services.forge.clone();
     tokio::spawn(async move {
-        if let Err(error) = verify::one(&store, RunId(run)).await {
+        if let Err(error) = verify::one(&store, RunId(run), forge.as_deref()).await {
             store::report(&error);
         }
     });

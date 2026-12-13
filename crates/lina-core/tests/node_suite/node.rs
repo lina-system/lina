@@ -6,9 +6,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use lina_core::goals::{self, Check, NewRun, Noted, RunId, StartedBy, TaskId, TaskKind};
+use lina_core::goals::{self, NewRun, Noted, RunId, StartedBy, TaskId, TaskKind, Verdict};
 use lina_core::nodes;
-use lina_core::store::Store;
+use lina_core::store::{AgentId, Store};
 use reqwest::StatusCode;
 use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
@@ -30,6 +30,7 @@ const TABLES: [&str; 10] = [
     "public.fires",
     "public.events",
 ];
+const REVIEW: &str = "exit: the pushed branch needs review";
 const UNREAD: &str = ": RESULT.md is missing or does not parse";
 const CLAUDE_SAID: &str = "args: -p --permission-mode acceptEdits --allowedTools WebSearch,WebFetch --safe-mode --settings {\"ultracode\":false} --input-format stream-json --output-format stream-json --verbose";
 
@@ -307,8 +308,8 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
     };
     let (st, c, _, _, _) = run_info(&h.store, first).await;
     assert_eq!((st.as_str(), c.as_str()), ("cancelled", "lost"));
-    let (cause, exit_code, _, head) = h.reaches(next, "checking").await;
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    let (cause, exit_code, _, head) = h.reaches(next, "unverified").await;
+    assert_eq!((cause.as_str(), exit_code), (REVIEW, Some(0)));
     let head = head.unwrap();
     assert_eq!(lina_node::tip(&origin, &branch).as_ref(), Some(&head));
     assert_eq!(git(&origin, &["rev-parse", &format!("{head}^")]), pushed);
@@ -336,10 +337,10 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     let (_, token) = h.join("only").await;
     let _runner = h.runner("machine", &token, 2, &[]);
 
-    let (cause, exit_code, run_result, head) = h.reaches(based_run, "checking").await;
+    let (cause, exit_code, run_result, head) = h.reaches(based_run, "unverified").await;
     assert_eq!(
         (cause.as_str(), exit_code, run_result.as_deref()),
-        ("exit", Some(0), Some("the run result"))
+        (REVIEW, Some(0), Some("the run result"))
     );
     let head = head.unwrap();
     assert_eq!(
@@ -369,16 +370,20 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
         "{given}"
     );
 
-    let (cause, exit_code, run_result, head) = h.reaches(failing_run, "checking").await;
+    let (cause, exit_code, run_result, head) = h.reaches(failing_run, "rejected").await;
     assert_eq!(
         (cause.as_str(), exit_code, run_result.as_deref(), head),
-        ("exit", Some(3), Some("failed"), None)
+        (
+            "exit: the run exited with code 3",
+            Some(3),
+            Some("failed"),
+            None
+        )
     );
 
     let continued = "test -f left.txt; test ! -f RESULT.md; printf continued > RESULT.md";
     let next = h
         .shared(async |tx| {
-            assert!(goals::run_check(tx, failing_run, Check::Rejected("it exited with 3")).await?);
             let nr = NewRun {
                 brief: continued,
                 started_by: StartedBy::Agent,
@@ -387,10 +392,14 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
             Ok(goals::run_queue(tx, failing_task, nr).await?.unwrap())
         })
         .await;
-    let (cause, exit_code, run_result, _) = h.reaches(next, "checking").await;
+    let (cause, exit_code, run_result, _) = h.reaches(next, "rejected").await;
     assert_eq!(
         (cause.as_str(), exit_code, run_result.as_deref()),
-        ("exit", Some(0), Some("continued"))
+        (
+            "exit: no branch head was pushed",
+            Some(0),
+            Some("continued")
+        )
     );
     let log = fs::read_to_string(h.task_dir("machine", failing_task).join("log.txt")).unwrap();
     let starts: Vec<&str> = log.lines().filter(|l| l.starts_with("args: ")).collect();
@@ -733,7 +742,16 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
     let again = async |run: RunId, head: &str| {
         let brief = format!("test \"$(git rev-parse HEAD)\" = '{head}' || exit 1\n{ONE_MORE}");
         h.shared(async |tx| {
-            assert!(goals::run_check(tx, run, Check::Rejected("once more")).await?);
+            assert!(
+                goals::run_verdict(
+                    tx,
+                    run,
+                    &AgentId::new("alpha"),
+                    Verdict::Rejected,
+                    "once more"
+                )
+                .await?
+            );
             Ok(goals::run_queue(
                 tx,
                 task,
@@ -749,11 +767,11 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
         .await
     };
     let pushed = async |run: RunId, folder: &str| {
-        let (cause, exit_code, _, head) = h.reaches(run, "checking").await;
+        let (cause, exit_code, _, head) = h.reaches(run, "unverified").await;
         let log = h.task_dir(folder, task).join("log.txt");
         assert_eq!(
             (cause.as_str(), exit_code),
-            ("exit", Some(0)),
+            (REVIEW, Some(0)),
             "log.txt:\n{}",
             fs::read_to_string(log).unwrap_or_default()
         );
@@ -876,7 +894,7 @@ async fn planted_git_is_not_run(name: &str, unconfined: bool) {
         h.runner("machine", &token, 1, &[])
     };
 
-    let (cause, exit_code, _, head) = h.reaches(run, "checking").await;
+    let (cause, exit_code, _, head) = h.reaches(run, "unverified").await;
     let tf = h.task_dir("machine", task);
     let (hook, ssh) = (tf.join("hook-marker"), tf.join("ssh-marker"));
     assert!(
@@ -886,7 +904,7 @@ async fn planted_git_is_not_run(name: &str, unconfined: bool) {
         ssh.exists(),
         fs::read_to_string(tf.join("log.txt")).unwrap_or_default()
     );
-    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    assert_eq!((cause.as_str(), exit_code), (REVIEW, Some(0)));
     let head = head.expect("the push did not land");
     assert_eq!(
         lina_node::tip(&origin, &format!("lina/{}", task.0)).as_ref(),
