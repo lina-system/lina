@@ -306,21 +306,6 @@ async function dragBy(page, locator, dx, dy) {
   await page.mouse.up();
 }
 
-// Text under 4.5:1 that only a palette change clears (lina-app#213): white on the accent fill (a selected row, the
-// current sidebar row in light), the accent as a text button's colour in light, and the state red and orange as words.
-// The contrast sweep lets these exact pairs through and fails on any other. In dark the current sidebar row and the
-// sidebar's red counts reach 4.5:1 (lina-app#232), so their pairs are not open.
-const OPEN_CONTRAST = new Set([
-  "#ffffff on #007aff",
-  "#007aff on #ffffff",
-  "#007aff on #f2f2f7",
-  "#ff3b30 on #ffffff",
-  "#ff3b30 on #f2f2f7",
-  "#ff3b30 on #efeff4",
-  "#ff9500 on #ffffff",
-  "#ff9500 on #f2f2f7",
-]);
-
 // Rows show a title and the card's own name, both never cut (they wrap and the row grows, lina-app#156), and one
 // status line (a stopped row's, with its ask, wraps at a word beside its button). A line drawn to wrap (a goal's title
 // and done condition, a decision's question, lina-app#167) may take as many lines as it needs (lina-app#172). A work
@@ -1759,13 +1744,13 @@ const drivers = {
           // The current row's fill fades in (--motion): read the colours it settles on. The running mark's loop never ends.
           await page.evaluate(() => Promise.all(document.getAnimations().filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity).map((animation) => animation.finished.catch(() => undefined))));
           const nodes = await page.evaluate(readTextLayers);
-          const failing = failingPairs(nodes).filter((pair) => !OPEN_CONTRAST.has(`${pair.text} on ${pair.surface}`));
+          const failing = failingPairs(nodes);
           check(nodes.length > 10 && failing.length === 0, `${colorScheme} ${hash}, ${nodes.length} texts: ` + failing.map((pair) => `${pair.where} ${pair.text} on ${pair.surface} ${pair.ratio}:1 < ${pair.needs}:1`).join("; "));
           seen.push(`${colorScheme} ${hash} ${nodes.length}`);
         }
       }
       await page.emulateMedia({ colorScheme: "light" });
-      return seen.join(", ") + " texts, none under but the open pairs";
+      return seen.join(", ") + " texts, none under the minimum";
     });
     await turnControls(page, step, { hash: "#/talk/ag-1", testid: "agent-talk", earlier: ["어디까지 왔어요?"], liveReplies: 2 });
     // lina#91: pictures and @ references. `&attached=demo` adds one earlier message of the owner with a picture and a reference.
