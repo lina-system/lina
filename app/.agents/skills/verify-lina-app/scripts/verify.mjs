@@ -643,6 +643,58 @@ const drivers = {
       await waitCheck(row.waitFor({ timeout: 15_000 }), "기록 has no question with the answer");
       return (await row.innerText()).trim();
     });
+    await step("select the second file from a goal and a linked to-do, keeping each run distinct", async () => {
+      const documents = { earlier: "Earlier document", retry: "Retried document", later: "Verified document" };
+      const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
+      try {
+        const own = await context.newPage(), reads = [];
+        const { scene } = await serveScene(own, {}, (source) => {
+          const task = source.scene.rows.find((item) => item.id === "k-105").task;
+          const run = task.runs[0];
+          task.runs = [
+            { ...run, run: "earlier", state: "rejected", artifacts: ["archive/notes.md"] },
+            { ...run, run: "retry", attempt: 2, state: "rejected", artifacts: ["archive/notes.md"] },
+            { ...run, run: "later", attempt: 3, artifacts: ["summary.txt", "archive/notes.md"] },
+          ];
+        });
+        await own.route("**/goals/items?conversation=*", (route) => {
+          const id = new URL(route.request().url()).searchParams.get("conversation");
+          return route.fulfill({ json: { items: scene.rows.filter((row) => row.conversation_id === id) } });
+        });
+        await own.route("**/runs/*/artifacts/**", (route) => {
+          const address = new URL(route.request().url()).pathname;
+          reads.push(address);
+          return route.fulfill({ contentType: "application/octet-stream", body: documents[address.split("/")[4]] });
+        });
+        const title = scene.rows.find((row) => row.id === "k-105").title;
+        const headings = { later: "검증 통과", earlier: "검증 실패 · 실행 1", retry: "검증 실패 · 실행 2" };
+        for (const id of ["G3", "G3-ask"]) for (const parent of ["", "talk/ag-3/"]) {
+          for (const [run, status] of Object.entries(headings)) {
+            const before = reads.length;
+            await own.goto(`/app/#/${parent}items/${id}`);
+            const list = own.getByTestId("item-results"), group = list.getByRole("group", { name: `${title} · ${status}`, exact: true });
+            const link = group.getByRole("link", { name: "archive/notes.md" });
+            await link.waitFor();
+            check(await list.getByRole("link", { name: "archive/notes.md" }).count() === 3, "same-name result missing");
+            if (run === "later") check(await group.getByRole("link").nth(1).innerText() === "archive/notes.md", "the selected file was not second");
+            check(reads.length === before, "opened a file before selection");
+            const stem = path.join(evidenceRoot, "item-detail", `${id}-${parent ? "panel" : "direct"}-${page.viewportSize().width}`);
+            if (run === "later") await own.screenshot({ path: `${stem}-choices.png` });
+            await link.click();
+            await own.getByTestId("screen-file").getByText(documents[run], { exact: true }).waitFor();
+            check(reads.length === before + 1 && reads[before] === `/api/lina/runs/${run}/artifacts/archive/notes.md`, `unexpected result reads ${reads}`);
+            await own.screenshot({ path: `${stem}-${run}.png` });
+          }
+        }
+        await own.goto("/app/#/items/k-105");
+        const historyRuns = own.getByTestId("item-history").locator("[data-kind=run]");
+        await historyRuns.nth(2).waitFor();
+        const lines = await historyRuns.allInnerTexts();
+        check(lines.length === 3 && lines.every((line) => clock.test(line.trim())), "missing run time in history");
+        await own.screenshot({ path: path.join(evidenceRoot, "item-detail", `history-${page.viewportSize().width}.png`) });
+        return reads.join(", ");
+      } finally { await context.close(); }
+    });
   },
 
   // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or as a sheet over it, and the
