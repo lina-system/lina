@@ -23,6 +23,15 @@ const RENAME: &str = "WITH old AS (
         UPDATE goals.goals AS g SET title = $2, changed_at = now(), wake_tries = 0
         FROM old WHERE g.goal_id = old.goal_id RETURNING g.goal_id)
     SELECT renamed.goal_id FROM renamed JOIN kept ON kept.goal_id = renamed.goal_id";
+/// Single statement so keeping the old line and setting the new one share a snapshot.
+const EXPECT: &str = "WITH old AS (
+        SELECT goal_id, expected FROM goals.goals WHERE goal_id = $1 AND expected IS DISTINCT FROM $2),
+    kept AS (
+        INSERT INTO goals.goal_expected (goal_id, n, expected)
+        SELECT goal_id, coalesce((SELECT max(n) FROM goals.goal_expected WHERE goal_id = old.goal_id), 0) + 1, expected
+        FROM old WHERE expected IS NOT NULL)
+    UPDATE goals.goals AS g SET expected = $2, changed_at = now(), wake_tries = 0
+    FROM old WHERE g.goal_id = old.goal_id";
 const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 const FIRST: &str = "SELECT t.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
@@ -103,6 +112,14 @@ pub async fn goal_rename(
     }
     event(tx, Kind::Goal, goal.0).await?;
     Ok(true)
+}
+
+pub async fn goal_expect(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    expected: &str,
+) -> Result<bool, StoreError> {
+    lock_exec_event(tx, EXPECT, &[&goal.0, &expected], Kind::Goal, goal.0).await
 }
 
 pub(crate) async fn goal_link(

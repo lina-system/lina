@@ -77,6 +77,7 @@ struct Arguments {
     #[serde(default)]
     decided: Vec<Decided>,
     line: Option<String>,
+    expected: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -144,7 +145,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line. To read a task and its results instead, give only read and optionally at.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided, expected or line. To read a task and its results instead, give only read and optionally at.",
         obj!({
             "add": {
                 "type": "array",
@@ -215,7 +216,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             },
             "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
             "at": {"type": "integer", "minimum": 0, "description": "Character offset for read, starting at zero."},
-            "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"}
+            "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"},
+            "expected": {"type": "string", "description": "The goal's expected line: one concrete example of what done looks like, with the person's figures or names. Set it when you first plan; replace it only when the person corrects what done looks like"}
         }),
         Step::Goal,
         Some(BUDGET),
@@ -223,7 +225,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         ctx,
         |(ctx, home, role, vault), args, _| async move {
             let arguments = parse_args::<Arguments>("plan", args)?;
-            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.line.is_some();
+            let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.expected.is_some() || arguments.line.is_some();
             if let Some(n) = arguments.read {
                 ensure!(!has_op, "read a task separately from changing the plan");
                 let at = arguments.at.unwrap_or(0);
@@ -239,7 +241,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 }).await);
             }
             ensure!(arguments.at.is_none(), "at needs a task number in read");
-            ensure!(has_op, "plan needs at least one of add, drop, decided or line");
+            ensure!(has_op, "plan needs at least one of add, drop, decided, expected or line");
+            let blank = arguments.expected.as_deref().is_some_and(|e| e.trim().is_empty());
+            ensure!(!blank, "plan's expected is one concrete example of what done looks like; leave it out to keep the current line");
             let mut add = tasks(&arguments.add)?;
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
@@ -468,6 +472,9 @@ async fn change(
     }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
+    }
+    if let Some(expected) = &args.expected {
+        goals::goal_expect(tx, goal.id, expected.trim()).await?;
     }
     let ids: Vec<Uuid> = added.iter().map(|t| t.0).collect();
     let rows = tx.query(ADDED, &[&ids]).await?;

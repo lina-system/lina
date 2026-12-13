@@ -50,6 +50,7 @@ macro_rules! item_select {
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
+                        'expected', g.expected,
                         'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
                             WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(jsonb_build_object(

@@ -534,11 +534,12 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [purpose, area, direction, decided, decisions, tasks_verified, tasks_planned, waits, since, nowLine, workers, flag]
+          required: [purpose, area, direction, expected, decided, decisions, tasks_verified, tasks_planned, waits, since, nowLine, workers, flag]
           properties:
             purpose: { type: string, nullable: true }
             area: { type: string, nullable: true }
             direction: { type: string }
+            expected: { type: string, nullable: true }
             receipt:
               type: object
               description: Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure.
