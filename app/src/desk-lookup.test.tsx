@@ -26,7 +26,7 @@ test("the file screen reads the mark once on open and once after approval", asyn
   let kind: "draft" | "final" = "draft";
   const lookup = (): Lookup => ({
     repo: "inbox", path: "G1/changes.md", goals: ["G1"], tasks: ["k-101"], runs: ["r1"],
-    artifacts: [{ repo: "inbox", path: "G1/changes.md", goal: "G1", task: "k-101", run: "r1", commit: null, kind }],
+    artifacts: [{ repo: "inbox", path: "G1/changes.md", goal: "G1", task: "k-101", run: "r1", commit: "saved-draft", kind }],
   });
   const reads: string[] = [];
   const http = new HttpSource("web", { fetch: async (url) => {
@@ -54,6 +54,29 @@ test("the file screen reads the mark once on open and once after approval", asyn
   expect(updated.queryByRole("button", { name: "최종 승인" })).toBeNull();
   expect(reads).toEqual([url, url]);
   expect(files).toHaveBeenCalledTimes(2);
+});
+
+test("a staged run at an existing path has no result, final mark or approval", async () => {
+  const source = new SyntheticSource();
+  const read = source.deskFile.bind(source);
+  source.deskFile = async (repo, path) => {
+    const file = await read(repo, path);
+    return file.ok ? { ...file, etag: "v1" } : file;
+  };
+  Object.assign(source, { deskVersions: new HttpSource("web").deskVersions });
+  source.deskLookup = async (repo, path) => ({ kind: "data", at: 1, data: {
+    repo, path, goals: ["G1"], tasks: ["k-101"], runs: ["r1", "r2"],
+    artifacts: [
+      { repo, path, goal: "G1", task: "k-101", run: "r1", commit: null, kind: "draft" },
+      { repo, path, goal: "G1", task: "k-101", run: "r2", commit: null, kind: "final" },
+    ],
+  } });
+  const app = await openApp("#/desk/inbox/G1/changes.md", { source });
+  await app.findByTestId("file-context");
+  const file = within(app.getByTestId("screen-file"));
+  expect(file.queryByText(/최종본|초안/)).toBeNull();
+  expect(file.queryByRole("button", { name: "최종 승인" })).toBeNull();
+  expect(file.getAllByRole("link").some((a) => a.getAttribute("href")?.startsWith("#/runs/"))).toBe(false);
 });
 
 test("saving and restoring on a Desk link each refresh the file and its mark once", async () => {

@@ -17,6 +17,12 @@ paths:
       operationId: getItem
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/sources:
+    get:
+      operationId: getGoalSources
+      description: 'Owner device only. Look up an instruction from the goal, or match a Desk lookup by goal, run, repo, path and commit. A missing revision never resolves to a different file. Only a read of one instruction includes the masked text. A withdrawn source has no origin, text or evidence.'
+      parameters: [{$ref: '#/components/parameters/Id'}, {name: instruction, in: query, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/GoalSources'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/budget:
     post:
       operationId: proposeBudget
@@ -616,6 +622,36 @@ components:
     DeskDiff: {type: object, additionalProperties: false, required: [diff], properties: {diff: {type: string}}}
     DeskEntry: {type: object, additionalProperties: false, required: [path, kind, changed_at], properties: {path: {type: string}, kind: {type: string, enum: [folder, file]}, changed_at: {type: integer}, size: {type: integer}, changed_by: {$ref: '#/components/schemas/DeskAuthor'}, goal: {$ref: '#/components/schemas/DeskGoal'}}}
     DeskGoal: {type: object, additionalProperties: false, required: [id, title, started_at, state], properties: {id: {type: string, format: uuid}, title: {type: string}, started_at: {type: integer}, state: {type: string, enum: [open, done]}}}
+    GoalSources:
+      type: object
+      additionalProperties: false
+      required: [goal, sources]
+      properties:
+        goal: {type: string, format: uuid}
+        sources:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [instruction, files]
+            properties:
+              instruction: {type: string, format: uuid, description: 'The client id of the accepted goal message.'}
+              origin: {type: object, additionalProperties: false, required: [file, commit, version], properties: {file: {$ref: '#/components/schemas/DeskFileRef'}, commit: {type: string}, version: {type: string}}}
+              text: {type: string}
+              files:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [task, run, repo, path, commit, version]
+                  properties:
+                    task: {type: string, format: uuid}
+                    run: {type: string, format: uuid}
+                    repo: {type: string}
+                    path: {type: string}
+                    commit: {type: string}
+                    version: {type: string, description: 'Git blob at this exact commit.'}
+                    evidence: {type: string, enum: [attached, sent, cited], description: 'Attached to the instruction, sent in the worker brief, or cited by that worker for this file. A citation is a claim to check against the saved file.'}
     DeskHistory: {type: object, additionalProperties: false, required: [versions], properties: {versions: {type: array, items: {$ref: '#/components/schemas/DeskVersion'}}}}
     DeskHit: {type: object, additionalProperties: false, required: [repo, path, line, text], properties: {repo: {type: string}, path: {type: string}, line: {type: integer, nullable: true}, text: {type: string, nullable: true}}}
     DeskRepo: {type: object, additionalProperties: false, required: [repo, entries], properties: {repo: {type: string}, entries: {type: array, items: {$ref: '#/components/schemas/DeskEntry'}}}}

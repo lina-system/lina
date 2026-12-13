@@ -122,6 +122,58 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(back.queryByTestId("talk-target")).toBeNull();
   });
 
+  test("clearing a goal before its source loads never restores that goal or moves the source", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    let finish = () => {};
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    vi.spyOn(source, "deskAccess").mockImplementation(async () => {
+      await pending;
+      return { ok: true, file: "first", agents: [] };
+    });
+    vi.spyOn(source, "deskFile").mockResolvedValue({ ok: true, kind: "bytes", size: 4, blob: new Blob(["news"]), etag: `"${"a".repeat(40)}"` });
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    const picker = await talk.findByLabelText("데스크 출처 선택");
+    fireEvent.change(picker, { target: { value: within(picker).getAllByRole("option")[1].textContent } });
+    await talk.findByLabelText("출처 해제");
+    send(talk, "검토 요청");
+    expect(item).not.toHaveBeenCalled();
+    fireEvent.click(talk.getByLabelText(clearTarget));
+    await act(async () => { finish(); await pending; });
+    expect(talk.queryByTestId("talk-target")).toBeNull();
+    expect(field(talk).value).toBe("검토 요청");
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a Desk source is pinned to one explicitly selected goal and one transport retry", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const agent = vi.spyOn(source, "agentTalk");
+    const version = "a".repeat(40);
+    vi.spyOn(source, "deskAccess").mockResolvedValue({ ok: true, file: "first", agents: [] });
+    vi.spyOn(source, "deskFile").mockResolvedValue({ ok: true, kind: "bytes", size: 4, blob: new Blob(["news"]), etag: `"${version}"` });
+    const { talk } = await chat(source);
+    expect(talk.queryByLabelText("데스크 출처 선택")).toBeNull();
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    const pick = await talk.findByLabelText("데스크 출처 선택");
+    const name = within(pick).getAllByRole("option")[1].textContent ?? "";
+    fireEvent.change(pick, { target: { value: name } });
+    await talk.findByText(`${name} ×`);
+    expect(item).not.toHaveBeenCalled();
+    expect(agent).not.toHaveBeenCalled();
+    send(talk, "이 공지를 반영해 주세요");
+    fireEvent.click(await talk.findByTestId("talk-resend"));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(2));
+    const [repo, ...parts] = name.split("/");
+    expect(item.mock.calls[0][1].goal_source).toEqual({ goal: "G1", file: { repo, path: parts.join("/") }, identity: "first", version });
+    expect(item.mock.calls[1]).toEqual(item.mock.calls[0]);
+    expect(talk.queryByTestId("talk-target")).toBeNull();
+    send(talk, "다음 질문");
+    await waitFor(() => expect(agent).toHaveBeenCalledOnce());
+    expect(agent.mock.calls[0][1].goal_source).toBeUndefined();
+  });
+
   test("a send nobody answered is tried again under the same id, to the same goal, and never to the agent", async () => {
     const source = new SyntheticSource({ todoList: true });
     const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });

@@ -1111,11 +1111,21 @@ impl Forge for Git {
     }
 }
 
+macro_rules! desk_task {
+    () => {
+        "t.kind <> 'code'"
+    };
+}
+pub(crate) use desk_task;
+
 /// The files the commit pass still owes the Desk, over `goals.artifacts a`, `goals.runs r` and `goals.tasks t`:
 /// the pass commits them and a goal's end is not told while one is left (`crate::goals::end`).
 macro_rules! owed {
     () => {
-        "a.commit IS NULL AND r.state IN ('proven', 'accepted') AND t.kind <> 'code'"
+        concat!(
+            "a.commit IS NULL AND r.state IN ('proven', 'accepted') AND ",
+            $crate::forge::desk_task!()
+        )
     };
 }
 pub(crate) use owed;
@@ -1130,9 +1140,6 @@ const UNCOMMITTED: &str = concat!(
     owed!(),
     " GROUP BY r.run_id, g.goal_id, g.area, t.title, g.agent, r.state_at ORDER BY r.state_at"
 );
-
-const COMMITTED: &str = "UPDATE goals.artifacts SET repo = $2, commit = $3, committed_at = now()
-    WHERE run_id = $1 AND commit IS NULL";
 
 /// Failed passes in a row before the person is told: one pass alone can lose to a save that moved the branch.
 const TOLD_AFTER: i64 = 3;
@@ -1450,13 +1457,10 @@ async fn commit(
         .await?;
     store
         .shared(async |tx| {
-            // The lock of the events comes before the rows of the files, the order every writer of those rows
-            // keeps (`goals::lock`): the other way round deadlocks with a person accepting a file.
             if tx.execute(SAVED, &[&run.0]).await? > 0 {
                 talk::notice_desk_saved(tx, run.0).await?;
             }
-            tx.execute(COMMITTED, &[&run.0, &repo, &commit]).await?;
-            Ok(())
+            crate::goals::artifacts_committed(tx, run, repo, &commit).await
         })
         .await?;
     let staged = home.join("artifacts").join(run.0.to_string());

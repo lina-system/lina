@@ -8,6 +8,7 @@ mod desk;
 mod devices;
 mod forge;
 mod gate;
+mod goal_sources;
 mod items;
 mod large_files;
 mod magpie;

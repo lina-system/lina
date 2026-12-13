@@ -5,7 +5,7 @@ import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, t
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
-import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
+import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
 import type { AccessCan } from "../views/access-model";
 import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../views/view-model";
 import { SyntheticAccess } from "./synthetic-access";
@@ -293,6 +293,9 @@ export class SyntheticSource implements Source {
     return url ? { ok: true, url, release: () => {} } : { ok: false, status: 404 };
   }
 
+  async goalSources(goal: string, _instruction?: string): Promise<ReadResult<GoalSources>> {
+    return { kind: "data", data: { goal, sources: [] }, at: nowSeconds() };
+  }
   async deskLookup(repo: string, path: string): Promise<ReadResult<Lookup>> {
     const at = nowSeconds();
     if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
@@ -301,7 +304,7 @@ export class SyntheticSource implements Source {
       if (repo !== "inbox" || row.kind !== "task" || !row.goal_id) continue;
       for (const run of row.task.runs) {
         if (run.artifacts.some((name) => `${row.goal_id}/${name}` === path)) {
-          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: null });
+          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: `saved-${run.run}` });
         }
       }
     }

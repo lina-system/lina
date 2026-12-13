@@ -8,13 +8,19 @@ use crate::forge;
 use crate::store::{AgentId, StoreError, Transaction};
 
 macro_rules! output_names {
-    () => {
-        "ARRAY(SELECT a.name FROM goals.artifacts a
-               WHERE a.run_id = r.run_id AND a.name <> 'RESULT.md' ORDER BY a.name)"
+    ($($desk:literal)?) => {
+        concat!(
+            "ARRAY(SELECT a.name FROM goals.artifacts a
+               WHERE a.run_id = r.run_id AND a.name <> 'RESULT.md'",
+            $(" AND NOT (", $desk, " AND ", $crate::forge::desk_task!(), " AND a.commit IS NULL)",)?
+            " ORDER BY a.name)"
+        )
     };
 }
 pub(super) use output_names;
 
+const COMMITTED: &str = "UPDATE goals.artifacts SET repo = $2, commit = $3, committed_at = now()
+    WHERE run_id = $1 AND commit IS NULL";
 const ADD: &str = "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, large)
     SELECT run_id, $3, $4, $5, $6 FROM goals.runs
     WHERE run_id = $1 AND state = 'running' AND ($2::uuid IS NULL OR claim = $2)
@@ -151,6 +157,23 @@ pub async fn artifact_lookup(
         }
     })
     .await
+}
+
+pub(crate) async fn artifacts_committed(
+    tx: &Transaction<'_>,
+    run: RunId,
+    repo: &str,
+    commit: &str,
+) -> Result<(), StoreError> {
+    super::lock_exec_event(
+        tx,
+        COMMITTED,
+        &[&run.0, &repo, &commit],
+        super::Kind::Run,
+        run.0,
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn artifact_accept(
