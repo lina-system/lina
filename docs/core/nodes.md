@@ -33,6 +33,14 @@ Every `POST /api/lina/node/poll` reports:
 
 A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.
 
+## Worker package
+
+For a `lina-engine` run, the poll reply includes `worker`. The core selects one version of the kit by task kind. The brief gives the purpose, completion conditions, evidence, permitted outward steps, repository and base. The worker chooses its method. The prompt asks it to name every check it skipped.
+
+The node places the kit next to `work/` under `skills-<version>/`. It keeps sibling links valid and refuses a skill that would conflict with `skills/<name>` in the checkout. The prompt lists full paths to `SKILL.md` and includes the working folder, UTC date and the checkout's root `AGENTS.md` when present. The machine user's home supplies no instructions or tools.
+
+`POST /runs/{run}/read` takes the claim, tool name and arguments. `lina_recall` searches records available to the goal's agent. `lina_open` reads a hit by reference. The lead and its subagents get these tools and the same skill list. The core checks the node and claim before and after each read. A `409 stale_claim` ends the run.
+
 ## Placement, skills, and secrets
 
 - **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` runs, requiring at least one free slot and deducting `gpu_slots`).

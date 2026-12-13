@@ -480,8 +480,14 @@ impl Folder {
         };
         let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
         write_after(&self.work, &given.after, checkout.is_some(), &self.log)?;
-        let mut brief = given.brief.clone();
-        if let Some(skills) = &given.skills {
+        let mut brief = given
+            .worker
+            .as_ref()
+            .map_or(&given.brief, |worker| &worker.brief)
+            .clone();
+        if given.worker.is_none()
+            && let Some(skills) = &given.skills
+        {
             brief.push_str(&skills::render(
                 &self.work,
                 tool,

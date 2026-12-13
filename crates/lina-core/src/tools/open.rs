@@ -132,7 +132,7 @@ impl<'a> Target<'a> {
 }
 
 #[derive(Clone)]
-struct Disk {
+pub(super) struct Disk {
     home: PathBuf,
     forge: Option<Arc<Git>>,
 }
@@ -157,11 +157,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         None,
         |args| arg_str(args, "ref").to_owned(),
         ctx,
-        |(agent, store, disk), args, _| async move { open(&store, &agent, &disk, &args).await },
+        |(agent, store, disk), args, _| async move { open(&store, &agent, Some(&disk), &args).await },
     );
 }
 
-async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Result<Value, Value> {
+pub(super) async fn open(
+    store: &Store,
+    agent: &AgentId,
+    disk: Option<&Disk>,
+    args: &Value,
+) -> Result<Value, Value> {
     let reference = arg_str(args, "ref").trim();
     let target = Target::parse(reference).ok_or_else(|| {
         err(format!(
@@ -174,6 +179,7 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
         .filter(|&n| n >= 0)
         .ok_or_else(|| err("at must be a character position, 0 or more."))?;
     if let Target::File(run, name) = target {
+        let disk = disk.ok_or_else(|| err("Pass a search hit."))?;
         return file(store, agent, disk, reference, (run, name), at).await;
     }
     Ok(scoped_tx(store, agent, async |tx| {

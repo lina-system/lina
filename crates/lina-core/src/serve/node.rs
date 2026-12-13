@@ -21,6 +21,7 @@ use crate::artifacts::{self, KeepError};
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{self, Folder, Skills};
+use crate::goals::worker::{self, Worker};
 use crate::goals::{self, AfterRow, Claim, Claimed, End, RunId, guidance, verify};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
@@ -95,6 +96,8 @@ struct Given {
     repo: Option<String>,
     base: Option<String>,
     skills: Option<Skills>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker: Option<Worker>,
     after: Vec<AfterFile>,
     #[serde(skip)]
     after_rows: Vec<AfterRow>,
@@ -223,37 +226,60 @@ async fn give(
         goals::run_unstarted(tx, claimed.run, claimed.claim, &cause).await?;
         return Ok(None);
     }
-    let skills = if claimed.skills.is_empty() {
-        None
-    } else {
-        let role = agent_role(tx, claimed.run.0).await?;
-        let may_start = |_: &str, text: &str| skills::role_may_start(text, &role);
-        let gathered = match folder {
-            Some(folder) => folder.gather(&claimed.skills, may_start),
-            None => Folder::read(&home.join("skills"))
-                .and_then(|f| f.gather(&claimed.skills, may_start)),
-        };
-        match gathered {
-            Ok(skills) => Some(skills),
-            Err(error) => {
-                goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("skills: {error}"))
-                    .await?;
-                return Ok(None);
-            }
-        }
-    };
     let task = if claimed.repo.is_some() {
         guidance::Task::Code
     } else {
         guidance::Task::Other
     };
+    let engine = claimed.tool.as_deref() == Some("lina-engine");
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let mut brief = claimed.brief.clone() + &guidance::rules(task) + &after_note(&after_rows);
+    let mut worker = None;
+    let mut skills = None;
+    if engine || !claimed.skills.is_empty() {
+        let role = if engine {
+            None
+        } else {
+            Some(agent_role(tx, claimed.run.0).await?)
+        };
+        let gather = |folder: &Folder| match &role {
+            Some(role) => folder.gather(&claimed.skills, |_, text| {
+                skills::role_may_start(text, role)
+            }),
+            None => worker::kit(folder, task, &claimed.skills),
+        };
+        let gathered = match folder {
+            Some(f) => gather(f),
+            None => Folder::read(&home.join("skills")).and_then(|f| gather(&f)),
+        };
+        let kit = match gathered {
+            Ok(kit) => kit,
+            Err(error) => {
+                goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("skills: {error}"))
+                    .await?;
+                return Ok(None);
+            }
+        };
+        if engine {
+            let row = tx
+                .query_one(
+                    "SELECT purpose, done_when FROM goals.tasks WHERE task_id = $1",
+                    &[&claimed.task.0],
+                )
+                .await?;
+            brief = worker::handoff(&claimed, row.get(0), row.get(1)) + &brief;
+            worker = Some(Worker::new(brief.clone(), kit));
+        } else {
+            skills = Some(kit);
+        }
+    }
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
         task: claimed.task.0,
         tool: claimed.tool,
-        brief: claimed.brief + &guidance::rules(task) + &after_note(&after_rows),
+        brief,
+        worker,
         repo: claimed.repo,
         base: claimed.base,
         skills,
@@ -510,6 +536,7 @@ pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
         .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
+        .route("/runs/{run}/read", post(worker_read))
         .route(
             "/runs/{run}/artifacts/{*name}",
             put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
@@ -633,6 +660,54 @@ async fn poll(
         notes,
         lease: app.lease.as_secs_f64(),
     }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadRequest {
+    claim: Uuid,
+    name: String,
+    args: serde_json::Value,
+}
+
+async fn worker_read(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    Json(request): Json<ReadRequest>,
+) -> JsonRes<serde_json::Value> {
+    let holder = || async {
+        app.shared(async |tx| {
+            let row = tx
+                .query_opt(
+                    "SELECT g.agent FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                 JOIN goals.goals g USING (goal_id)
+                 WHERE r.run_id = $1 AND r.claim = $2 AND r.node_id = $3 AND r.state = 'running'
+                   AND r.lease_until > now() AND r.tool = 'lina-engine'",
+                    &[&run, &request.claim, &machine.0],
+                )
+                .await?;
+            Ok(row.map(|r| r.get::<_, String>(0)))
+        })
+        .await?
+        .ok_or_else(stale_claim)
+    };
+    let agent = holder().await?;
+    let result = crate::tools::worker_read(
+        &app.services,
+        &store::AgentId::new(&agent),
+        run,
+        &request.name,
+        &request.args,
+    )
+    .await
+    .ok_or_else(|| {
+        Refusal::bad_request("invalid_read", "Pass a worker read tool and its arguments.")
+    })?;
+    if holder().await? != agent {
+        return Err(stale_claim());
+    }
+    Ok(Json(result))
 }
 
 async fn end(

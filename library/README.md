@@ -12,9 +12,9 @@
 
 ## How assets load today
 
-- **Base rules.** Prepended by `lina-core` to the fixed leading prompt of conversation and goal sessions. Worker runs do not receive them today: the node builds the worker brief from the task, its guidance and the work kit (#163 moves workers onto a `lina-engine` bundle).
+- **Base rules.** Prepended by `lina-core` to the fixed leading prompt of conversation and goal sessions. The core supplies a separate short prompt and brief for a LINA Worker.
 - **Playbooks.** Today the core lists skills by agent role for conversations and supplies the library index to goal sessions. The [routing design](../docs/core/talk.md#two-axis-request-routing-and-kind-labels) uses the same playbook parts for all agents. On routed conversation turns only, `talk` combines the work target with the execution method and attaches the matching parts to the turn. The fixed prompt stays unchanged.
-- **Work kits (worker runs).** A work kit is assigned to a worker run from `library/skills/` by task kind (#538). No agent role rule applies to it, and `disable-model-invocation` is ignored on work-kit skills.
+- **Work kits (worker runs).** The core selects one version of a kit from `library/skills/` by task kind. The node writes the skill folders outside the checkout. The lead and subagents get the paths in the prompt and use `read` for the bodies. They use `lina_recall` and `lina_open` under the same run claim. See [Worker package](../docs/core/nodes.md#worker-package).
 - **Tools.** Ask the owner with `clarify` in conversation; in a worker run, blocking questions or unapproved approval-floor actions stop with `result: blocked`. Open sibling skills with `skill_view` (or a local path inside a run), track steps with `checklist`, and search transcripts with `search`/`open`.
 - **Subagents.** Subagent findings are data only; `lina-core` enforces limits and judges completion.
 - **Format and links.** Quote YAML `description`, match `name` to the folder name, and keep `## Workflow` calls acyclic (`## Rules` mentions are non-blocking).

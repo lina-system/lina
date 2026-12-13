@@ -54,7 +54,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
-async fn search(
+pub(super) async fn search(
     store: &Store,
     embed: &Embedding,
     agent: &AgentId,

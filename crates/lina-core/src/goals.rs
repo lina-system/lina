@@ -28,6 +28,7 @@ pub mod run_skills;
 pub(crate) mod session;
 mod todo;
 pub mod verify;
+pub mod worker;
 
 pub(crate) use goal::goal_link;
 pub(crate) use read::no_node;

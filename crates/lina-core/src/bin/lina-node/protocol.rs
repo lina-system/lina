@@ -62,6 +62,7 @@ pub struct Given {
     pub task: Uuid,
     pub tool: Option<String>,
     pub brief: String,
+    pub worker: Option<lina_core::goals::worker::Worker>,
     pub repo: Option<String>,
     pub base: Option<String>,
     #[serde(default)]
@@ -247,6 +248,19 @@ impl Core {
             .req(Method::POST, url)
             .timeout(POLL_TIMEOUT)
             .json(&body);
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn worker_read(
+        &self,
+        held: Held,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/read", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim":held.claim,"name":name,"args":args}));
         Ok(check_status(req, false).await?.json().await?)
     }
 

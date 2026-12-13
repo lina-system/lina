@@ -36,7 +36,7 @@ impl<T: Into<String>> From<T> for Words {
 }
 
 /// Whether a tool's schema is in every model request (`Essential`) or the model finds it by search first (`Discoverable`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[rustfmt::skip]
 pub enum ToolLoadMode { Essential, Discoverable }
@@ -68,7 +68,7 @@ impl ToolPackage {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
@@ -205,7 +205,7 @@ pub struct Subagents {
 }
 
 /// An agent `task` offers by name; its prompt is the role text of the subagent's block.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub name: String,
     pub description: String,

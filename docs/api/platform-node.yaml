@@ -12,6 +12,18 @@ paths:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/read:
+    post:
+      operationId: nodeWorkerRead
+      description: Only the node that holds the live claim can read as the goal's agent. Stop the run on a stale claim.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorkerRead'}}}}
+      responses:
+        '200': {description: Search hits or one page of text, content: {application/json: {schema: {type: object}}}}
+        '400': {description: Invalid read tool or arguments}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: The node no longer holds this claim, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
   /runs/{run}/end:
     post:
       operationId: nodeEnd
@@ -94,12 +106,67 @@ components:
         task: {type: string, format: uuid}
         tool: {type: string}
         brief: {type: string}
+        worker: {$ref: '#/components/schemas/Worker'}
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
         skills: {nullable: true, allOf: [{$ref: '#/components/schemas/Skills'}]}
         secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
+    Worker:
+      type: object
+      required: [system_prompt, brief, tools, kit]
+      properties:
+        system_prompt: {type: string}
+        brief: {type: string}
+        tools:
+          type: array
+          items:
+            type: object
+            required: [name, description, parameters, load_mode]
+            properties:
+              name: {type: string, enum: [lina_recall, lina_open]}
+              description: {type: string}
+              parameters: {type: object}
+              load_mode: {type: string, enum: [essential, discoverable]}
+        kit: {$ref: '#/components/schemas/Skills'}
+        agents:
+          type: array
+          default: []
+          items:
+            type: object
+            required: [name, description, prompt]
+            properties:
+              name: {type: string}
+              description: {type: string}
+              prompt: {type: string}
+    WorkerRead:
+      type: object
+      additionalProperties: false
+      required: [claim, name, args]
+      properties:
+        claim: {type: string, format: uuid}
+        name: {type: string}
+        args: {type: object}
+      oneOf:
+        - properties:
+            name: {type: string, enum: [lina_recall]}
+            args:
+              type: object
+              additionalProperties: false
+              required: [query]
+              properties:
+                query: {type: string, minLength: 1}
+                limit: {type: integer, minimum: 1, maximum: 50}
+        - properties:
+            name: {type: string, enum: [lina_open]}
+            args:
+              type: object
+              additionalProperties: false
+              required: [ref]
+              properties:
+                ref: {type: string, minLength: 1, description: A search hit reference}
+                at: {type: integer, minimum: 0}
     Skills:
       type: object
       required: [version, skills]

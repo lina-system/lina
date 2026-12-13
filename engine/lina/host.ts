@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@oh-my-pi/pi-ai";
 import { sendsImageInputOnWire } from "@oh-my-pi/pi-ai/providers/vision-guard";
+import { getBundledModel, getBundledProviders } from "@oh-my-pi/pi-catalog/models";
 import { extractRetryHint, logger, prompt } from "@oh-my-pi/pi-utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
@@ -85,7 +86,15 @@ export class Engine {
 		setCommandConfigValuesEnabled(false);
 		setReadPathVariantsEnabled(false);
 		const index = open.models.findIndex(spec => spec.id === open.model);
+		const worker = open.tools.some(tool => tool.name === "lina_recall");
+		if (worker) {
+			const bundled = loadBundledAgents();
+			const clash = open.agents.find(agent => bundled.some(other => other.name === agent.name));
+			if (clash) throw new FrameError("malformed", `A bundled agent already uses the name "${clash.name}".`);
+		}
+		const patch = worker && getBundledProviders().some(provider => getBundledModel(provider, open.model)?.applyPatchToolType === "freeform");
 		const settings = Settings.isolated({
+			"edit.modelVariants": patch ? { [open.model]: "apply_patch" } : {},
 			"extensionHandlers.toolCallTimeoutMs": NO_HANDLER_TIMEOUT_MS, "retry.enabled": false, "retry.maxHttpAttempts": 1,
 			"launch.enabled": false, "task.workerThreads": 0, "task.isolation.enabled": false, "read.recoverMissingPath": false,
 			"async.enabled": false, "bash.autoBackground.enabled": false, "bash.remindBackground": false, "compaction.enabled": false,
