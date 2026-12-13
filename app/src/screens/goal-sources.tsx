@@ -59,8 +59,9 @@ function Preview({ goal, link }: { goal: string; link: Link }) {
   </>;
 }
 
-export function GoalSourceLinks({ goal, lookup }: { goal: string; lookup?: Lookup }) {
+export function GoalSourceLinks({ goal, lookup, results }: { goal: string; lookup?: Lookup; results?: string }) {
   const { store } = useApp(), [links, setLinks] = useState<Link[]>([]);
+  const desk = store.get("desk");
   useEffect(() => {
     const abort = new AbortController();
     setLinks([]);
@@ -68,7 +69,7 @@ export function GoalSourceLinks({ goal, lookup }: { goal: string; lookup?: Looku
       if (!abort.signal.aborted && result.kind === "data" && result.data.goal === goal) setLinks(result.data.sources);
     });
     return () => abort.abort();
-  }, [store, goal, lookup]);
+  }, [store, goal, lookup, results, desk]);
   if (store.denied) return null;
   return <>{links.map((link) => {
     const files = link.files.filter((file) => file.path.startsWith(`${goal}/`) && (!lookup || (file.repo === lookup.repo && file.path === lookup.path &&

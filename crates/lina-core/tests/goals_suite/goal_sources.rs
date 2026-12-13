@@ -101,6 +101,54 @@ async fn work(d: &Desk, instruction: Uuid, worker: &str) -> (TaskId, RunId, Clai
 }
 
 #[tokio::test]
+async fn code_outputs_stay_visible_without_a_desk_commit_in_items_and_outcomes() {
+    let d = Desk::open("goal_source_code", &["inbox", "spring"], Some("spring")).await;
+    d.s1("inbox", PATH, FIRST.as_bytes(), "Saved source");
+    let source = selection(&d).await;
+    grant(&d, "alpha", &source).await;
+    let instruction = Uuid::new_v4();
+    assert_eq!(send(&d, d.goal, instruction, &source).await, StatusCode::OK);
+    let mut code = new_task("Check the change", &[]);
+    code.kind = goals::TaskKind::Code {
+        repo: "spring".into(),
+        base: None,
+    };
+    let tasks = [code, new_task("Write the notes", &[])];
+    let ids =
+        sh! { &d.s, |tx| goals::plan_change_in(tx, d.goal, &tasks, &[], Some(instruction)).await };
+    for &task in &ids {
+        let run = queue(&d.s, task, None).await.unwrap();
+        ex! { &d.s, "INSERT INTO goals.artifacts (run_id, name, sha256, bytes)
+        SELECT $1, name, '\\x00', 1 FROM unnest(ARRAY['RESULT.md', 'checks.txt']) name", run.0 };
+        d.verified(task, run).await;
+    }
+    let finished = d.get("/goals/items?final=true").await;
+    for (task, expected) in [(ids[0], json!(["checks.txt"])), (ids[1], json!([]))] {
+        let detail = d.get(&format!("/goals/items/{}", task.0)).await;
+        let row = finished["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == task.0.to_string())
+            .unwrap();
+        for item in [&detail, row] {
+            assert_eq!(item["task"]["runs"][0]["artifacts"], expected);
+        }
+    }
+    let history = d.get(&format!("/goals/items/{}/talk", d.goal.0)).await;
+    let message = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap();
+    assert_eq!(
+        message["outcome"]["results"],
+        json!([{"n": 1, "title": "Check the change", "files": ["checks.txt"]}])
+    );
+}
+
+#[tokio::test]
 async fn one_instruction_survives_a_refused_push_and_links_only_the_committed_revision() {
     let d = Desk::open(
         "goal_source_retry",
@@ -233,8 +281,11 @@ async fn one_instruction_survives_a_refused_push_and_links_only_the_committed_re
     }
     let failures: i64 = q1! { &d.s, "SELECT sum(passes)::bigint FROM goals.commit_failures WHERE run_id = $1", run.0 };
     assert!(failures >= 3);
+    let cursor: i64 = q1! { &d.s, "SELECT max(seq) FROM public.events" };
     fs::remove_file(hook).unwrap();
     forge::drive(&d.s, &d.core.home, &git).await;
+    let events = crate::events_after(&d.s, cursor).await;
+    assert!(events.contains(&("goals".into(), "run".into(), run.0.to_string())));
     let saved = links(&d, d.goal, None).await;
     let files = &saved[0]["files"];
     assert_eq!(files.as_array().unwrap().len(), 2);

@@ -47,6 +47,7 @@ pub use acts::{
     AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
     act_key,
 };
+pub(crate) use artifact::artifacts_committed;
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,

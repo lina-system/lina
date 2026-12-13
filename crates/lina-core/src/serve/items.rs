@@ -241,6 +241,9 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         .shared(async |tx| goals::items(tx, &filter).await)
         .await?;
     for_the_person(&app, &mut items).await?;
+    super::receipt::attach(&app.services.store, &mut items)
+        .await
+        .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!({"items": items})))
 }
 
@@ -253,6 +256,9 @@ async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -
         .await?
         .ok_or_else(unknown_item)?;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    super::receipt::attach(&app.services.store, std::slice::from_mut(&mut item))
+        .await
+        .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!(item)))
 }
 

@@ -198,7 +198,7 @@ const LINKS: &str = "SELECT m.turn_id, m.native -> 'desk_source', t.task_id, r.r
         m.native -> 'sent_sources' ->> r.run_id::text, r.result
     FROM talk.messages m LEFT JOIN goals.tasks t ON t.added_turn = m.turn_id AND t.goal_id = $3
     LEFT JOIN goals.runs r ON r.task_id = t.task_id AND r.state IN ('proven', 'accepted')
-    LEFT JOIN goals.artifacts a ON a.run_id = r.run_id AND a.commit IS NOT NULL AND a.repo IS NOT NULL
+    LEFT JOIN goals.artifacts a ON a.run_id = r.run_id AND a.name <> 'RESULT.md' AND a.commit IS NOT NULL AND a.repo IS NOT NULL
     WHERE m.agent_id = $1 AND m.conversation_id = $2 AND m.role = 'user' AND m.speaker = 'owner'
       AND m.native ? 'desk_source' AND ($4::uuid IS NULL OR m.turn_id = $4)
     ORDER BY m.message_id, t.n, r.attempt, a.name";

@@ -19,7 +19,6 @@ import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp, useDism
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
 import { SendButton } from "./comments";
 import { StoryBoxes } from "./item-detail";
-import { GoalSourceLinks } from "./goal-sources";
 import { CardResults } from "./results";
 
 export const Header = ({ title, line, children }: { title: ComponentChildren; line?: string | null; children?: ComponentChildren }) =>
@@ -146,7 +145,6 @@ function GoalBody({ item }: { item: GoalItem }) {
   return (
     <article class="detail" data-testid="screen-goal">
       <Header title={<GoalTitle key={item.id} item={item} shown={itemHead(model, item)} />}><ErrorLine line={actions.error(titleKey(item.id))?.line} /><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}</Header>
-      <GoalSourceLinks key={item.id} goal={item.id} />
       <CardResults item={item} />
       <StoryBoxes id={item.id} />
       {WORK_ONLY ? null : <GoalViews goal={item.id} />}
