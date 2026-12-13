@@ -206,7 +206,7 @@ BEGIN
 END $$;
 
 -- A revert switches the visible set of existing lines. No markdown can create a source or change a grade.
--- A replaced line returns only when the last line of its replacement chain is ended or leaves with this revert,
+-- A replaced line returns only when the last line of its replacement chain is ended, deleted, or leaves with this revert,
 -- so a published removal of that last line cannot strand it and an unpublished successor is never shown beside it.
 -- A restored line settles its contest: a partner this page publishes ends, and any other partner returns to current.
 CREATE FUNCTION memory.accept_refinement(page bigint, body text) RETURNS void
@@ -299,11 +299,13 @@ BEGIN
                 AND (l.grade <> 'external' OR l.confirmed)
                 AND (l.state IN ('current', 'ended', 'contested')
                     OR (l.state = 'replaced' AND EXISTS (
-                        SELECT FROM successor JOIN memory.lines tail ON tail.line_id = successor.line_id
-                        WHERE successor.origin = l.line_id AND tail.page_slug = page_key AND tail.agent_id = '*'
-                            AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
-                                AND tail.line_id = ANY(prior)
-                                AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))
+                        SELECT FROM successor LEFT JOIN memory.lines tail ON tail.line_id = successor.line_id
+                        WHERE successor.origin = l.line_id
+                            AND (successor.line_id IS NULL
+                                OR (tail.page_slug = page_key AND tail.agent_id = '*'
+                                    AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
+                                        AND tail.line_id = ANY(prior)
+                                        AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))))
                 AND NOT memory.shared_line_forgotten(id)
                 AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = id)
                     OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = id))
@@ -330,19 +332,23 @@ BEGIN
                 AND (a.state IN ('current', 'ended', 'contested')
                     OR (a.state = 'replaced' AND a.agent_id = '*' AND NOT a.in_file AND a.grade <> 'owner'
                         AND EXISTS (
-                            SELECT FROM successor JOIN memory.lines tail ON tail.line_id = successor.line_id
-                            WHERE successor.origin = a.line_id AND tail.page_slug = page_key AND tail.agent_id = '*'
-                                AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
-                                    AND tail.line_id = ANY(prior)
-                                    AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))
+                            SELECT FROM successor LEFT JOIN memory.lines tail ON tail.line_id = successor.line_id
+                            WHERE successor.origin = a.line_id
+                                AND (successor.line_id IS NULL
+                                    OR (tail.page_slug = page_key AND tail.agent_id = '*'
+                                        AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
+                                            AND tail.line_id = ANY(prior)
+                                            AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))))
                 AND (b.state IN ('current', 'ended', 'contested')
                     OR (b.state = 'replaced' AND b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'
                         AND EXISTS (
-                            SELECT FROM successor JOIN memory.lines tail ON tail.line_id = successor.line_id
-                            WHERE successor.origin = b.line_id AND tail.page_slug = page_key AND tail.agent_id = '*'
-                                AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
-                                    AND tail.line_id = ANY(prior)
-                                    AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))
+                            SELECT FROM successor LEFT JOIN memory.lines tail ON tail.line_id = successor.line_id
+                            WHERE successor.origin = b.line_id
+                                AND (successor.line_id IS NULL
+                                    OR (tail.page_slug = page_key AND tail.agent_id = '*'
+                                        AND (tail.state = 'ended' OR (tail.state IN ('current', 'contested')
+                                            AND tail.line_id = ANY(prior)
+                                            AND NOT tail.line_id = ANY(target.lines || target.contested_left || target.contested_right))))))))
                 AND (NOT (a.in_file OR a.grade = 'owner') OR a.state IN ('current', 'contested'))
                 AND (NOT (b.in_file OR b.grade = 'owner') OR b.state IN ('current', 'contested'))
                 AND (a.grade <> 'external' OR a.confirmed)

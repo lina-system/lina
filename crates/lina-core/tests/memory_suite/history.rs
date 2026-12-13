@@ -2194,3 +2194,78 @@ async fn clearing_a_pre_upgrade_summary_after_publishing_a_new_fact_is_independe
         assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
     }
 }
+
+#[tokio::test]
+async fn reverting_to_a_predecessor_after_its_successor_is_deleted_restores_the_predecessor_and_summary()
+ {
+    let db = db_init("brain_deleted_successor", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Original fact source', 's1', now()),
+        ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Replacement source', 's2', now());");
+    let root = tmp_dir("brain-deleted-successor");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+
+    let first = refine(&s, "Plums in August", "August fruit summary").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let first_pub = forge.head(BRAIN).await.unwrap().unwrap();
+
+    let second = replace(&s, first, "Peaches in September").await;
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.set_compiled('person:owner', 'September fruit summary')", &[])
+            .await?;
+        Ok(())
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+    let second_pub = forge.head(BRAIN).await.unwrap().unwrap();
+    assert_ne!(second_pub, first_pub);
+
+    ex!(c, "DELETE FROM talk.messages WHERE uid = 'a:update'");
+    assert_eq!(cnt!(c, "memory.lines WHERE line_id = $1", second), 0);
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = $1 AND state = 'replaced' AND replaced_by IS NULL",
+            first
+        ),
+        1
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    let third_pub = forge.head(BRAIN).await.unwrap().unwrap();
+    assert_ne!(third_pub, second_pub);
+
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "checkout", &first_pub, "--", "."]);
+    git(&["-C", "work", "commit", "-m", "Restore original snapshot"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let restored_head = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current' AND replaced_by IS NULL",
+                first
+            ),
+            1
+        );
+        assert_eq!(cnt!(c, "memory.lines WHERE line_id = $1", second), 0);
+        let summary: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(summary, "August fruit summary");
+        assert_eq!(
+            forge.head(BRAIN).await.unwrap().as_ref(),
+            Some(&restored_head)
+        );
+    }
+    let found: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Plums'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert_eq!(found, [format!("line:{first}")]);
+}
