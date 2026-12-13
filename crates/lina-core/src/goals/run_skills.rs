@@ -51,6 +51,8 @@ pub enum GatherError {
     Missing(String),
     #[error("the skill {0} is not one the agent's role may start")]
     Role(String),
+    #[error("the skill {0} is for a machine's human user and is never given to a run")]
+    Withheld(String),
     #[error("the core's skills folder holds more than one skill {0}")]
     Ambiguous(String),
     #[error("the core's skills folder was not read: {0}")]
@@ -74,6 +76,10 @@ impl Folder {
             version: version(&all),
             all,
         })
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.all.keys().map(String::as_str)
     }
 
     pub(crate) fn requirements(

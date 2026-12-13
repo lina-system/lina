@@ -9,7 +9,7 @@ Ship a release of this repo in one deliberate command: check a pending change ag
 User-invoked only (shipping is a deliberate human decision, so running it decides the local release commit). Calls `sip` if installed, applies commit-economy directly, never calls other user-invoked skills, and asks only before the public tag/push.
 1. **Check checklist.** Audit pending diff against root `AGENTS.md`'s Shipping section (except bump and `sip`, handled in steps 2-3); stop and report any gap.
 2. **Classify bump.** New skill = minor; fix/docs-only = patch; removed skill without replacement = major. For existing-skill changes, classify by kind (bugfix + its plumbing = patch; new user-reachable capability = minor) and state which case applies.
-3. **Taste-test.** Run `skill_view` `"sip"` and apply findings (skip and note if absent); an item it leaves to the person waits for the step 8 confirmation, and one approved there is committed before the tag.
+3. **Taste-test.** Run the **sip** skill and apply findings (skip and note if absent); an item it leaves to the person waits for the step 8 confirmation, and one approved there is committed before the tag.
 4. **Bump** `package.json` version per step 2.
 5. **Draft commit message.** One bullet per durable change, folding supporting edits in; omit what diff/version already prove; no co-author tag except closing `Co-authored-by` for a carried/squashed human contributor; match local log or use subject + single-line `-` bullets; rewrite rather than append. If existing commits need cleanup, tell the person to run `/re0-git` (never call it).
 6. **Commit locally.** Commit the bump with that message, and name in the report the bump, its case, the commit and the one before it, which is its undo.
