@@ -96,7 +96,7 @@ A node polls the core every few seconds (5 by default). Each poll carries two se
 
 | Field | Meaning |
 | --- | --- |
-| `avail_memory_mib` | Memory the OS reports as available, minus the host reserve, minus the reserves of higher roles and the extra reserve, minus `unrealized_memory_mib`. Never below 0. |
+| `avail_memory_mib` | The smaller of two bounds, never below 0. The budget bound is physical memory minus the host reserve, the reserves of higher roles, the extra reserve and the `W` of every build run on the node. The live bound is the memory the OS reports as available, minus the host reserve and `unrealized_memory_mib`. |
 | `avail_cpus` | CPUs left for build runs, minus the parallelism `P` of every run already on the node. Never below 0. |
 | `free_gpus` | Indexes of physical GPUs that no run holds. |
 | `pressure` | `ok`, `backpressure` or `drain`. See [Pressure, eviction and requeue](#pressure-eviction-and-requeue). |
@@ -183,7 +183,7 @@ Evidence, from one installation (2026-12-14):
 
 The core's services come first. The build capacity is not a switch. It moves with the services' load.
 
-- **Service reserve.** `R_svc` is 1.25 times the p99 of the services' memory over the last 7 days, read from their own control groups. The node subtracts it before it reports `avail_memory_mib`.
+- **Service reserve.** `R_svc` is 1.25 times the p99 of the services' memory over the last 7 days, read from their own control groups. It comes off the budget bound of `avail_memory_mib`, not the live bound. The OS's available memory already excludes what the services use now, so subtracting `R_svc` there would count that memory twice.
 - **Admission follows pressure.** The node reports `backpressure` while the core's request latency is over its target, available memory is under its floor, or pressure on the services is over its threshold. It reports `drain` when a signal stays over its higher threshold, and the newest batch run goes back to the queue.
 - **Whole cores for the services.** The services get whole physical cores of their own (both hardware threads of each), sized from their CPU use. Build runs are pinned to the other cores and sit in one parent control group with a memory limit equal to the build capacity, so a build that grows is killed before a service is.
 
