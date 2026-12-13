@@ -551,7 +551,7 @@ impl Lexer<'_> {
                             "export" => {
                                 let at = self.skip(self.i)?;
                                 if matches!(self.s.get(at), Some(b'*' | b'{')) {
-                                    self.from_clause(at)?;
+                                    self.clause_source(at)?;
                                 }
                             }
                             _ => {}
@@ -600,14 +600,14 @@ impl Lexer<'_> {
                 let end = self.string(at)?;
                 self.specifier(at, end);
             }
-            Some(_) => self.from_clause(at)?,
+            Some(_) => self.clause_source(at)?,
             None => {}
         }
         Some(())
     }
 
     /// The `from "..."` that ends an import or export clause starting at `at`, if it has one.
-    fn from_clause(&mut self, mut at: usize) -> Option<()> {
+    fn clause_source(&mut self, mut at: usize) -> Option<()> {
         for _ in 0..256 {
             at = self.skip(at)?;
             match self.s.get(at) {
@@ -825,7 +825,7 @@ mod tests {
         (out, asked)
     }
 
-    /// The carried modules of a page by key, decoded.
+    /// The carried modules of a page by key, decoded; the page's own entries name no `data:` URL and are left out.
     fn modules(html: &str) -> HashMap<String, String> {
         let start =
             html.find("<script type=\"importmap\">").unwrap() + "<script type=\"importmap\">".len();
@@ -835,13 +835,12 @@ mod tests {
             .as_object()
             .unwrap()
             .iter()
-            .map(|(k, v)| {
-                let data = v.as_str().unwrap();
-                let b64 = data.split_once(";base64,").unwrap().1;
-                (
+            .filter_map(|(k, v)| {
+                let b64 = v.as_str()?.strip_prefix("data:")?.split_once(";base64,")?.1;
+                Some((
                     k.clone(),
                     String::from_utf8(STANDARD.decode(b64).unwrap()).unwrap(),
-                )
+                ))
             })
             .collect()
     }
