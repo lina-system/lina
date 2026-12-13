@@ -1,56 +1,56 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
-import { Agent, type AgentTool } from "@oh-my-pi/pi-agent-core";
-import { resolveThresholdTokens, shouldCompact } from "@oh-my-pi/pi-agent-core/compaction";
-import type { Model } from "@oh-my-pi/pi-ai";
-import { createMockModel, type MockResponse, type MockResponseSource } from "@oh-my-pi/pi-ai/providers/mock";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import type { EffectiveExtensionRoots } from "@oh-my-pi/pi-coding-agent/capability/types";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionRunner, PreparedExtension } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
-import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
-import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, type SubagentLifecyclePayload } from "@oh-my-pi/pi-coding-agent/task/types";
+import { type } from "@lina-engine/schema";
+import { Agent, type AgentTool } from "@lina-engine/agent-core";
+import { resolveThresholdTokens, shouldCompact } from "@lina-engine/agent-core/compaction";
+import type { Model } from "@lina-engine/ai";
+import { createMockModel, type MockResponse, type MockResponseSource } from "@lina-engine/ai/providers/mock";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import type { EffectiveExtensionRoots } from "@lina-engine/coding-agent/capability/types";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { parseModelPattern } from "@lina-engine/coding-agent/config/model-resolver";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ExtensionRunner, PreparedExtension } from "@lina-engine/coding-agent/extensibility/extensions";
+import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
+import type { IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
+import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, type SubagentLifecyclePayload } from "@lina-engine/coding-agent/task/types";
 import {
 	AgentLifecycleManager,
 	type PersistedSubagentReviverFactory,
-} from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
-import { type AgentRef, AgentRegistry, type RegisterInput } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { registerPersistedSubagents } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
-import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
-import * as sdkModule from "@oh-my-pi/pi-coding-agent/sdk";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { cfgCompaction } from "@oh-my-pi/pi-coding-agent/session/context-settings";
-import { type CustomMessage, convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { ModelMentionRegistry } from "@oh-my-pi/pi-coding-agent/session/model-mentions";
+} from "@lina-engine/coding-agent/registry/agent-lifecycle";
+import { type AgentRef, AgentRegistry, type RegisterInput } from "@lina-engine/coding-agent/registry/agent-registry";
+import { registerPersistedSubagents } from "@lina-engine/coding-agent/registry/persisted-agents";
+import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@lina-engine/coding-agent/sdk";
+import * as sdkModule from "@lina-engine/coding-agent/sdk";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { cfgCompaction } from "@lina-engine/coding-agent/session/context-settings";
+import { type CustomMessage, convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { ModelMentionRegistry } from "@lina-engine/coding-agent/session/model-mentions";
 import {
 	findRetryFallbackCandidates,
 	getRetryFallbackChains,
 	type RetryFallbackResolutionContext,
 	resolveRetryFallbackChainKey,
-} from "@oh-my-pi/pi-coding-agent/session/retry-fallback-chains";
-import type { SessionEntryBase, SessionInitEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
-import * as executorModule from "@oh-my-pi/pi-coding-agent/task/executor";
-import { buildWakeRelayBody } from "@oh-my-pi/pi-coding-agent/task/executor";
-import { PerCallModelError, PerCallModelUnavailableError } from "@oh-my-pi/pi-coding-agent/task/model-approval";
-import { createPersistedSubagentReviverFactory } from "@oh-my-pi/pi-coding-agent/task/persisted-revive";
-import { cfgTaskMaxEffort } from "@oh-my-pi/pi-coding-agent/task/settings";
-import type { SingleResult } from "@oh-my-pi/pi-coding-agent/task/task-details";
-import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/retry-fallback-chains";
+import type { SessionEntryBase, SessionInitEntry } from "@lina-engine/coding-agent/session/session-entries";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { FileSessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
+import * as executorModule from "@lina-engine/coding-agent/task/executor";
+import { buildWakeRelayBody } from "@lina-engine/coding-agent/task/executor";
+import { PerCallModelError, PerCallModelUnavailableError } from "@lina-engine/coding-agent/task/model-approval";
+import { createPersistedSubagentReviverFactory } from "@lina-engine/coding-agent/task/persisted-revive";
+import { cfgTaskMaxEffort } from "@lina-engine/coding-agent/task/settings";
+import type { SingleResult } from "@lina-engine/coding-agent/task/task-details";
+import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
+import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
+import type { ConfiguredThinkingLevel } from "@lina-engine/coding-agent/utils/render-utils";
+import { TempDir } from "@lina-engine/utils";
 import { createAssistantMessage } from "../helpers/agent-session-setup";
 import { localSession } from "../helpers/local-session";
 import { createSessionDefaults } from "../helpers/session-defaults";

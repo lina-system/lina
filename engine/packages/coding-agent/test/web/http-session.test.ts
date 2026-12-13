@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai";
-import { HttpSession } from "@oh-my-pi/pi-coding-agent/web/http-session";
+import type { FetchImpl } from "@lina-engine/ai";
+import { HttpSession } from "@lina-engine/coding-agent/web/http-session";
 
 function serve(handler: (request: Request) => Response | Promise<Response>): Bun.Server<undefined> {
 	return Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });

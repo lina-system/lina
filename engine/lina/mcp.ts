@@ -1,5 +1,5 @@
 /** Session-scoped MCP server lifecycle and original response capture (docs/core/engine.md). */
-import type { TSchema } from "@oh-my-pi/pi-ai";
+import type { TSchema } from "@lina-engine/ai";
 import type { CustomTool } from "../packages/coding-agent/src/extensibility/custom-tools/types";
 import { disposeLocalMcpHost, setMcpSpawn } from "../packages/coding-agent/src/mcp/host/local";
 import { MCPManager } from "../packages/coding-agent/src/mcp/manager";

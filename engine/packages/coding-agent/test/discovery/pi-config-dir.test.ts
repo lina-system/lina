@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import * as os from "node:os";
 import * as path from "node:path";
-import { getConfigDirs } from "@oh-my-pi/pi-coding-agent/config";
-import { resolveClaudePaths } from "@oh-my-pi/pi-coding-agent/config/claude-paths";
-import { __resetDirsFromEnvForTests } from "@oh-my-pi/pi-utils";
+import { getConfigDirs } from "@lina-engine/coding-agent/config";
+import { resolveClaudePaths } from "@lina-engine/coding-agent/config/claude-paths";
+import { __resetDirsFromEnvForTests } from "@lina-engine/utils";
 import { restoreEnvValue } from "../helpers/settings-test-state";
 
 const ENV_KEYS = ["PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "OMP_PROFILE", "PI_PROFILE", "CLAUDE_CONFIG_DIR"];

@@ -5,13 +5,13 @@
  * breaks or the user aborts after the handoff.
  */
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { agentLoop } from "@oh-my-pi/pi-agent-core/agent-loop";
-import type { AgentMessage, AgentTool } from "@oh-my-pi/pi-agent-core/types";
-import type { FetchImpl, Model } from "@oh-my-pi/pi-ai";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { type } from "@lina-engine/schema";
+import { agentLoop } from "@lina-engine/agent-core/agent-loop";
+import type { AgentMessage, AgentTool } from "@lina-engine/agent-core/types";
+import type { FetchImpl, Model } from "@lina-engine/ai";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { buildModel } from "@lina-engine/catalog/build";
 import { createUserMessage } from "./helpers";
 import { llmMessages } from "./helpers/uagent1";
 

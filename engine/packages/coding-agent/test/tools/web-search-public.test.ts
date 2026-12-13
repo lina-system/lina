@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, type Mock, spyOn } from "bun:test";
 import * as dns from "node:dns";
-import type { FetchImpl } from "@oh-my-pi/pi-ai";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/providers/base";
-import { searchPublicWeb } from "@oh-my-pi/pi-coding-agent/web/search/providers/public";
-import { SearchProviderError } from "@oh-my-pi/pi-coding-agent/web/search/types";
+import type { FetchImpl } from "@lina-engine/ai";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import type { SearchParams } from "@lina-engine/coding-agent/web/search/providers/base";
+import { searchPublicWeb } from "@lina-engine/coding-agent/web/search/providers/public";
+import { SearchProviderError } from "@lina-engine/coding-agent/web/search/types";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 
 const authStorage = createInMemoryAuthStorage();

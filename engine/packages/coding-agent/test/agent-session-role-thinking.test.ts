@@ -1,21 +1,21 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { Agent, type StreamFn } from "@oh-my-pi/pi-agent-core";
-import { Effort, type Model } from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import * as autoThinkingClassifier from "@oh-my-pi/pi-coding-agent/auto-thinking/classifier";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SKILL_PROMPT_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { cfgDefaultThinkingLevel } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { AUTO_THINKING, resolveProvisionalAutoLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { Agent, type StreamFn } from "@lina-engine/agent-core";
+import { Effort, type Model } from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { buildModel } from "@lina-engine/catalog/build";
+import { THINKING_EFFORTS } from "@lina-engine/catalog/effort";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import * as autoThinkingClassifier from "@lina-engine/coding-agent/auto-thinking/classifier";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { SKILL_PROMPT_MESSAGE_TYPE } from "@lina-engine/coding-agent/session/messages";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { cfgDefaultThinkingLevel } from "@lina-engine/coding-agent/session/settings";
+import { AUTO_THINKING, resolveProvisionalAutoLevel } from "@lina-engine/coding-agent/thinking/levels";
+import { TempDir } from "@lina-engine/utils";
 import { createAssistantMessage } from "./helpers/agent-session-setup";
 
 describe("AgentSession role model thinking behavior", () => {

@@ -6,8 +6,8 @@ import { describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createModelManager } from "@oh-my-pi/pi-catalog/model-manager";
-import { syntheticModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
+import { createModelManager } from "@lina-engine/catalog/model-manager";
+import { syntheticModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
 
 const payload = (id: string) => ({
 	data: [{ id, name: id, input_modalities: ["text"], context_length: 128000, max_output_length: 8192 }],

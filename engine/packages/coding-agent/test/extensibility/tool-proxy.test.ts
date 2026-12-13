@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { isArkSchema } from "@oh-my-pi/pi-ai/utils/schema";
+import { type } from "@lina-engine/schema";
+import { isArkSchema } from "@lina-engine/ai/utils/schema";
 import { applyToolProxy } from "../../src/extensibility/tool-proxy";
 
 class DemoTool {

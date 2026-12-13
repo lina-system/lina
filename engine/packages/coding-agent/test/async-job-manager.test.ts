@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, test, vi } from "bun:test";
 import { scheduler } from "node:timers/promises";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
+import type { ImageContent } from "@lina-engine/ai";
 import {
 	AsyncJobError,
 	AsyncJobManager,
 	type AsyncJobManagerOptions,
-} from "@oh-my-pi/pi-coding-agent/async/job-manager";
-import { buildAsyncResultBatchMessage } from "@oh-my-pi/pi-coding-agent/session/async-job-delivery";
-import { YieldQueue, yieldQueueStaleMessage } from "@oh-my-pi/pi-coding-agent/session/yield-queue";
-import { logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/async/job-manager";
+import { buildAsyncResultBatchMessage } from "@lina-engine/coding-agent/session/async-job-delivery";
+import { YieldQueue, yieldQueueStaleMessage } from "@lina-engine/coding-agent/session/yield-queue";
+import { logger } from "@lina-engine/utils";
 
 async function waitForCondition(predicate: () => boolean): Promise<void> {
 	const deadline = Date.now() + 2_000;

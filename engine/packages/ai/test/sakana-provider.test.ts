@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { resolveOpenAIRequestSetup } from "@oh-my-pi/pi-ai/providers/openai-shared";
+import { resolveOpenAIRequestSetup } from "@lina-engine/ai/providers/openai-shared";
 import { withEnv } from "./helpers";
 
 const gateway = "https://gateway.sakana.test";

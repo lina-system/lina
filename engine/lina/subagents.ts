@@ -1,6 +1,6 @@
 /** The core's limits on the subagents of one turn, held before each of their model requests (lina#582). */
-import type { Agent, AgentMessage, AgentPreModelCallStop } from "@oh-my-pi/pi-agent-core";
-import { prompt } from "@oh-my-pi/pi-utils";
+import type { Agent, AgentMessage, AgentPreModelCallStop } from "@lina-engine/agent-core";
+import { prompt } from "@lina-engine/utils";
 import type { SubagentLimits } from "./frames";
 import subagentStopped from "./subagent-stopped.md" with { type: "text" };
 
