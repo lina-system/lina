@@ -133,8 +133,10 @@ async fn briefing_layout_empty_and_marked_files() {
             "## You and the person\n{cal}\n\n- Rowan calls Alpha Al. (2026-11-24, line:{nick})"
         );
         let first = &m.requests()[0];
+        let others = "The other LINA agents, with the id the tools take for each:\n- beta, id beta";
         assert!(
-            sys(first) == [&base(), OPENING, rules, &person, &rel, WHO, PERSONA].join("\n\n")
+            sys(first)
+                == [&base(), OPENING, rules, &person, &rel, WHO, others, PERSONA].join("\n\n")
                 && !sys(first).contains(['{', '}'])
         );
         lacks! { &first.body.to_string(); "owes a stranger" };
