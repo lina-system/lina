@@ -187,10 +187,15 @@ pub enum SetError {
 /// Whether the roster holds this agent. Asked in the agent's own scope, where the row of an agent is visible.
 pub async fn known(store: &Store, agent: &AgentId) -> Result<bool, StoreError> {
     store
-        .scoped(agent, async |tx| {
-            Ok(tx.query_one(KNOWN, &[&agent.as_str()]).await?.get(0))
-        })
+        .scoped(agent, async |tx| known_in_scope(tx, agent).await)
         .await
+}
+
+pub(crate) async fn known_in_scope(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<bool, StoreError> {
+    Ok(tx.query_one(KNOWN, &[&agent.as_str()]).await?.get(0))
 }
 
 pub struct Committed {
