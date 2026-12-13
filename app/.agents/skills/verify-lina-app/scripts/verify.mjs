@@ -778,7 +778,7 @@ const drivers = {
     const QUERY = "&chats=demo&cards=demo&reports=demo";
     const side = () => page.getByTestId("side-panel");
     const panel = () => page.getByTestId("talk-panel");
-    const card = () => page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리" });
+    const card = () => page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리", exact: true });
     const hash = () => new URL(page.url()).hash;
     const openChat = async () => {
       await openApp(page, "#/talk/ag-1", QUERY);
@@ -1870,7 +1870,7 @@ const drivers = {
       return `answer ${record.todo.answer.slice(0, 12)}…; ${look.text}`;
     });
     await step("tap a goal's title: its detail opens in the agent's sidebar, and the browser's back closes it", async () => {
-      await card("G7").getByRole("button", { name: "가족 사진첩 정리" }).click();
+      await card("G7").getByRole("button", { name: "가족 사진첩 정리", exact: true }).click();
       await page.waitForFunction(() => location.hash === "#/talk/ag-1/items/G7");
       await page.getByTestId("side-panel").getByTestId("side-title").filter({ hasText: "목표" }).waitFor();
       await page.goBack();
