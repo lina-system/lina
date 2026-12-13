@@ -177,6 +177,19 @@ test('a claim with no evidence is unverified and the report does not pass', asyn
   assert.deepEqual(verdicts(out), { rain: 'verified', hunch: 'unverified' });
 });
 
+test('ids are labels: __proto__ and constructor work like any other', async () => {
+  const { code, out } = await run({
+    sources: [source('__proto__', '/report.html'), source('constructor', '/notes.txt')],
+    claims: [
+      { id: '__proto__', evidence: [{ ...RAIN, source: '__proto__' }] },
+      { id: 'constructor', value: '1240', calc: { expr: 'constructor', digits: 0 }, evidence: [{ ...RAIN, source: 'constructor', quote: 'counted 412 wells', value: '412', name: 'constructor' }] },
+    ],
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(out.claims.map((c) => [c.id, c.verdict]), [['__proto__', 'verified'], ['constructor', 'failed']]);
+  assert.deepEqual(out.claims[1].calc, { claimed: 1240, computed: 412, matches: false });
+});
+
 test('the same file gives the same result twice', async () => {
   const body = { sources: [source('report', '/moved'), source('notes', '/notes.txt')], claims: [{ id: 'rain', evidence: [RAIN] }] };
   const [one, two] = [await run(body), await run(body)];
@@ -199,6 +212,8 @@ test('dates follow the source record: a local publication day, an inclusive peri
     'a read time without its offset': { read_at: '2026-12-10T09:30:00' },
     'no read time': { read_at: undefined },
     'the site address as the title': { title: SITE },
+    'a read time on a day that does not exist': { read_at: '2026-02-30T09:30:00Z' },
+    'an address given as a list': { url: [`${SITE}/report.html`] },
   };
   for (const [name, extra] of Object.entries(cases)) {
     const read = reader();
@@ -216,6 +231,9 @@ test('evidence that cannot be checked as written is refused before any address i
     'a calculation over a name no evidence has': { calc: { expr: 'now * 2', digits: 0 }, value: '2480', evidence: [{ ...RAIN, value: '1,240', name: 'then' }] },
     'a calculation that is not arithmetic': { calc: { expr: 'now; process.exit()', digits: 0 }, value: '1', evidence: [{ ...RAIN, value: '1,240', name: 'now' }] },
     'no claim at all': null,
+    'evidence written as null': { evidence: null },
+    'a calculation that divides by zero': { calc: { expr: 'now / (before - before)', digits: 0 }, value: '1', evidence: RISE },
+    'a calculation past the largest number': { calc: { expr: 'now * 1' + '0'.repeat(400), digits: 0 }, value: '1', evidence: RISE },
     'a calculation over a value that is not a number': { calc: { expr: 'now', digits: 0 }, value: '1', evidence: [{ ...RAIN, name: 'now', value: 'mm' }] },
   };
   for (const [name, evidence] of Object.entries(cases)) {

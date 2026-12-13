@@ -43,8 +43,8 @@ function parse(raw) {
     const where = `sources[${i}]`;
     if (typeof s?.id !== 'string' || !s.id) return fail(where, 'needs an "id"');
     if (sources.has(s.id)) return fail(where, `the id "${s.id}" is used twice`);
-    let url;
-    try { url = new URL(s.url); } catch { return fail(s.id, 'needs a "url" that parses'); }
+    if (typeof s.url !== 'string' || !URL.canParse(s.url)) return fail(s.id, 'needs a "url" that parses');
+    const url = new URL(s.url);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return fail(s.id, 'the url must be http or https');
     const title = typeof s.title === 'string' ? s.title.trim() : '';
     if (!title) fail(s.id, 'needs a "title", the name of the document');
@@ -61,7 +61,8 @@ function parse(raw) {
       if (!validDate(start) || !validDate(end)) fail(s.id, 'the period ends are dates YYYY-MM-DD');
       else if (start > end) fail(s.id, '"period_start" is after "period_end"');
     }
-    if (typeof s.read_at !== 'string' || !TIMESTAMP.test(s.read_at) || Number.isNaN(Date.parse(s.read_at))) {
+    // Date.parse rolls 2026-02-30 over to March, so the day is checked on its own.
+    if (typeof s.read_at !== 'string' || !TIMESTAMP.test(s.read_at) || !validDate(s.read_at.slice(0, 10)) || Number.isNaN(Date.parse(s.read_at))) {
       fail(s.id, '"read_at" is a timestamp with its offset, such as 2026-12-10T09:30:00+09:00');
     }
     sources.set(s.id, { id: s.id, url: url.href });
@@ -74,7 +75,7 @@ function parse(raw) {
     const where = c.id;
     if (claimIds.has(where)) return fail(`claims[${i}]`, `the id "${where}" is used twice`);
     claimIds.add(c.id);
-    const evidence = c.evidence ?? [];
+    const evidence = c.evidence === undefined ? [] : c.evidence;
     if (!Array.isArray(evidence)) return fail(where, '"evidence" is a list');
     const names = new Map();
     const items = evidence.map((e, j) => {
@@ -99,9 +100,15 @@ function parse(raw) {
       if (claimed === null) fail(where, 'a claim with "calc" needs a "value", the number it states');
       if (!Number.isInteger(digits) || digits < 0 || digits > 12) fail(where, '"calc.digits" is the decimal places the value is stated to');
       for (const [name, n] of names) if (n === null) fail(where, `the value named "${name}" is not a number`);
-      let tree = null;
-      try { tree = parseExpression(String(expr ?? ''), new Set(names.keys())); } catch (err) { fail(where, `"calc.expr": ${err.message}`); }
-      calc = { tree, digits, claimed, vars: names };
+      let computed = null;
+      try {
+        if (typeof expr !== 'string') throw new Error('is the arithmetic as text');
+        computed = evaluate(parseExpression(expr, new Set(names.keys())), names);
+      } catch (err) {
+        fail(where, `"calc.expr": ${err.message}`);
+      }
+      if (computed !== null && !Number.isFinite(computed)) fail(where, '"calc.expr" gives no finite number, such as a division by zero');
+      calc = { computed, digits, claimed };
     }
     claims.push({ id: c.id, evidence: items, calc });
   });
@@ -202,9 +209,8 @@ async function check(input, read) {
     });
     const out = { id: c.id, verdict: 'verified', evidence };
     if (c.calc) {
-      const computed = evaluate(c.calc.tree, c.calc.vars);
-      const matches = Math.abs(computed - c.calc.claimed) <= 0.5 * 10 ** -c.calc.digits + 1e-9;
-      out.calc = { claimed: c.calc.claimed, computed: Number.isFinite(computed) ? computed : null, matches };
+      const { claimed, computed, digits } = c.calc;
+      out.calc = { claimed, computed, matches: Math.abs(computed - claimed) <= 0.5 * 10 ** -digits + 1e-9 };
     }
     if (!evidence.length) out.verdict = 'unverified';
     else if (evidence.some((e) => !e.found) || out.calc?.matches === false) out.verdict = 'failed';
