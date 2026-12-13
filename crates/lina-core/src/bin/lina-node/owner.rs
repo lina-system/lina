@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,7 @@ pub enum OwnerError {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Container,
@@ -224,6 +224,36 @@ impl Ledger {
             entries.push(entry);
         }
         Ok(entries)
+    }
+
+    /// Rewrites the ledger in place under its file lock, keeping only entries for which `keep` returns true.
+    pub fn retain(&self, mut keep: impl FnMut(&LedgerEntry) -> bool) -> io::Result<()> {
+        let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        file.lock()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        let mut out = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry: LedgerEntry = serde_json::from_str(line)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if keep(&entry) {
+                out.extend_from_slice(line.as_bytes());
+                out.push(b'\n');
+            }
+        }
+        file.seek(SeekFrom::Start(0))?;
+        file.set_len(0)?;
+        file.write_all(&out)?;
+        file.sync_all()?;
+        let _ = file.unlock();
+        Ok(())
     }
 }
 
@@ -527,7 +557,17 @@ impl Runtime {
         owner: &Owner,
         spec: &ObjectSpec,
     ) -> Result<LedgerEntry, OwnerError> {
-        self.create_object_with_hook(ledger, owner, spec, |_| Ok(()))
+        self.create_object_with_hook_and_env(ledger, owner, spec, &[], |_| Ok(()))
+    }
+
+    pub fn create_object_with_env(
+        &self,
+        ledger: &Ledger,
+        owner: &Owner,
+        spec: &ObjectSpec,
+        env: &[(String, String)],
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.create_object_with_hook_and_env(ledger, owner, spec, env, |_| Ok(()))
     }
 
     pub fn create_object_with_hook(
@@ -535,6 +575,17 @@ impl Runtime {
         ledger: &Ledger,
         owner: &Owner,
         spec: &ObjectSpec,
+        after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.create_object_with_hook_and_env(ledger, owner, spec, &[], after_ledger)
+    }
+
+    pub fn create_object_with_hook_and_env(
+        &self,
+        ledger: &Ledger,
+        owner: &Owner,
+        spec: &ObjectSpec,
+        env: &[(String, String)],
         after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
     ) -> Result<LedgerEntry, OwnerError> {
         let (kind, id, mut argv) = spec.build_args(owner)?;
@@ -560,15 +611,16 @@ impl Runtime {
         crash_seam(kind.crash_stage());
         after_ledger(&entry)?;
 
-        let output = Command::new(&self.binary)
-            .args(&argv)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|source| OwnerError::Create {
-                kind,
-                id: id.clone(),
-                source,
-            })?;
+        let mut cmd = Command::new(&self.binary);
+        cmd.args(&argv).stdin(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let output = cmd.output().map_err(|source| OwnerError::Create {
+            kind,
+            id: id.clone(),
+            source,
+        })?;
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             return Err(OwnerError::Runtime {

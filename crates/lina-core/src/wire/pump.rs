@@ -103,6 +103,9 @@ pub struct Launch {
     pub home: PathBuf,
     pub tmp: Option<PathBuf>,
     worker: bool,
+    /// When true, `program` is a container runtime client attaching to a pre-created container slot
+    /// that already carries the worker's isolation, environment, mounts, and resource limits.
+    pub contained: bool,
     pub(super) variables: Vec<(&'static str, String)>,
     /// Confine engine commands to `tmp` and `/dev/null` via Landlock. A worker's commands are held to its work
     /// folder, and the worker engine itself to its work, home and scratch folders (see [`start`]).
@@ -120,6 +123,7 @@ impl Launch {
             home,
             tmp: None,
             worker: false,
+            contained: false,
             variables: Vec::new(),
             held: false,
             start_time: HELLO_LIMIT,
@@ -134,6 +138,16 @@ impl Launch {
             worker: true,
             held: true,
             ..Self::new(program, dir, home)
+        }
+    }
+
+    pub fn contained(runtime: PathBuf, args: Vec<OsString>, dir: PathBuf, home: PathBuf) -> Self {
+        Self {
+            args,
+            worker: true,
+            contained: true,
+            held: false,
+            ..Self::new(runtime, dir, home)
         }
     }
 }
@@ -228,7 +242,10 @@ pub fn start(
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    if launch.worker {
+    if launch.contained {
+        // Container runtime client inherits host environment (e.g. DOCKER_HOST, XDG_RUNTIME_DIR);
+        // the container itself carries the isolated worker environment and resource limits.
+    } else if launch.worker {
         isolate(&mut cmd, &launch.home);
         cmd.envs(launch.variables.iter().map(|(key, value)| (*key, value)));
     } else {
@@ -270,7 +287,7 @@ pub fn start(
     } else {
         None
     };
-    if launch.worker {
+    if launch.worker && !launch.contained {
         confine_engine(&mut cmd, &launch, grant.as_deref())?;
     }
     // Spawn under RUNNING lock so shutdown kills this engine or rejects the start.
@@ -326,7 +343,7 @@ fn granted(path: &str, launch: &Launch) -> io::Result<PathBuf> {
     let plain =
         path.len() > 1 && path.starts_with('/') && !path.split('/').any(|s| s == "." || s == "..");
     let path = PathBuf::from(path);
-    if !plain || !launch.worker || !launch.held || launch.tmp.is_none() {
+    if !plain || !launch.worker || (!launch.contained && (!launch.held || launch.tmp.is_none())) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "a path to write is for a held worker run, and must be absolute and have no . or .. part",
@@ -337,7 +354,7 @@ fn granted(path: &str, launch: &Launch) -> io::Result<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn command(launch: &Launch, grant: Option<&Path>) -> io::Result<Command> {
-    if launch.worker {
+    if launch.worker && !launch.contained {
         sandboxed(launch, grant)
     } else {
         Ok(Command::new(&launch.program))

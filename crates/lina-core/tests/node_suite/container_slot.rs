@@ -1,0 +1,722 @@
+//! Linux container slot isolation, one-sweep complete reclaim, and host-port-free container preview
+//! tests (docs/core/machines.md, docs/core/nodes.md, docs/core/preview.md, lina#1039).
+
+use std::collections::HashSet;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use lina_core::goals::{self, TaskKind};
+
+use super::lina_node::{self, Runner, Scratch};
+use super::owner::{EXPIRES_LABEL, GOAL_LABEL, Ledger, ObjectKind, RUN_LABEL, Runtime};
+use super::slot::{container_name, sweep_once, unix_now};
+use super::{Harness, LEASE, TaskOpts, eventually};
+
+fn write_executable(path: &Path, body: &str) {
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Stand-in OCI runtime that enforces `--label`, records create argv, executes the container's
+/// command on `start -a -i`, tracks its PID group, and kills + removes it on `rm -f`.
+fn fake_container_runtime(dir: &Path, state_dir: &Path, log_file: &Path) -> PathBuf {
+    fs::create_dir_all(state_dir).unwrap();
+    let bin = dir.join("fake-container-rt");
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+STATE="{state}"
+LOG="{log}"
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "Usage: fake-container-rt [OPTIONS]"
+    echo "  --label list   Set metadata labels"
+    exit 0
+  fi
+done
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  printf 'sha256:fake-slot-image\n'
+  exit 0
+fi
+printf '%s\n' "$*" >> "$LOG"
+cmd="${{1:-}}"
+shift || true
+case "$cmd" in
+  create)
+    name=""
+    run_id=""
+    expires="0"
+    workdir=""
+    env_file="$STATE/.env.$$"
+    : > "$env_file"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --name) name="$2"; shift 2 ;;
+        --workdir) workdir="$2"; shift 2 ;;
+        --label)
+          case "$2" in
+            {run_lbl}=*) run_id="${{2#{run_lbl}=}}" ;;
+            {exp_lbl}=*) expires="${{2#{exp_lbl}=}}" ;;
+          esac
+          shift 2 ;;
+        -e)
+          case "$2" in
+            *=*) printf '%s\n' "$2" >> "$env_file" ;;
+            *)
+              eval "val=\${{$2:-}}"
+              printf '%s=%s\n' "$2" "$val" >> "$env_file"
+              ;;
+          esac
+          shift 2 ;;
+        --memory|--cpus|--user|--gpus|--mount|--pull) shift 2 ;;
+        --pull=*|--init|--interactive|-i) shift ;;
+        --) shift; break ;;
+        -*) shift ;;
+        *)
+          # image argument; remaining args are the container command
+          shift
+          break
+          ;;
+      esac
+    done
+    printf '%s\t%s\t%s\n' "$name" "$run_id" "$expires" > "$STATE/$name.meta"
+    printf '%s\n' "$workdir" > "$STATE/$name.workdir"
+    mv "$env_file" "$STATE/$name.env"
+    : > "$STATE/$name.cmd"
+    for c in "$@"; do
+      printf '%s\n' "$c" >> "$STATE/$name.cmd"
+    done
+    ;;
+  start)
+    name=""
+    for a in "$@"; do
+      case "$a" in
+        -*) ;;
+        *) name="$a" ;;
+      esac
+    done
+    workdir=$(cat "$STATE/$name.workdir")
+    printf '%s\n' "$$" > "$STATE/$name.pid"
+    cd "$workdir"
+    while IFS= read -r kv; do
+      [ -n "$kv" ] || continue
+      k=${{kv%%=*}}
+      v=${{kv#*=}}
+      export "$k=$v"
+    done < "$STATE/$name.env"
+    set --
+    while IFS= read -r arg; do
+      set -- "$@" "$arg"
+    done < "$STATE/$name.cmd"
+    exec "$@"
+    ;;
+  exec)
+    if [ "${{1:-}}" = "-i" ]; then
+      shift
+    fi
+    name="$1"
+    shift
+    if [ ! -f "$STATE/$name.meta" ]; then
+      exit 1
+    fi
+    exec "$@"
+    ;;
+  ps)
+    for f in "$STATE"/*.meta; do
+      [ -f "$f" ] || continue
+      cat "$f"
+    done
+    ;;
+  rm)
+    [ "${{1:-}}" = "-f" ] && shift
+    name="$1"
+    if [ -f "$STATE/$name.pid" ]; then
+      pid=$(cat "$STATE/$name.pid")
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+    rm -f "$STATE/$name.meta" "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd" "$STATE/$name.pid"
+    ;;
+  volume|network)
+    exit 0
+    ;;
+esac
+"#,
+        state = state_dir.display(),
+        log = log_file.display(),
+        run_lbl = RUN_LABEL,
+        exp_lbl = EXPIRES_LABEL,
+    );
+    write_executable(&bin, &script);
+    bin
+}
+
+#[tokio::test]
+async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_and_stop() {
+    let h = Harness::with_args("slot_contract", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("slot_contract_rt");
+    let state_dir = scratch.0.join("rt_state");
+    let log_file = scratch.0.join("rt.log");
+    let rt_bin = fake_container_runtime(&scratch.0, &state_dir, &log_file);
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+
+    let (_, token) = h.join("slot-box").await;
+    let _runner = h.runner(
+        "slot-node",
+        &token,
+        1,
+        &[
+            "--container-image",
+            "lina-slot:test",
+            "--container-runtime",
+            &rt_str,
+            "--slot-memory",
+            "4096",
+            "--slot-cpus",
+            "2",
+        ],
+    );
+
+    // 1. Normal exit: container gets owner labels, memory/CPU limits, no host port flags, and is removed.
+    let (goal1, _, run1) = h
+        .queue_one(
+            "Container normal exit",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: "printf 'result: done\\nstands: ok\\nnext: none\\n\\nDone.\\n' > RESULT.md",
+                ..Default::default()
+            },
+        )
+        .await;
+    let (cause, exit_code, result, _) = h.reaches(run1, "done").await;
+    assert_eq!(cause, "exit");
+    assert_eq!(exit_code, Some(0));
+    assert!(result.as_deref().unwrap_or_default().contains("Done."));
+
+    let node_dir = h.dir("slot-node");
+    let c1 = container_name(run1.0);
+    eventually(
+        "container and temp dir must be reclaimed after normal exit",
+        async || {
+            let meta_gone = !state_dir.join(format!("{c1}.meta")).exists();
+            let temp_gone = !node_dir.join("runs").join(run1.0.to_string()).exists();
+            (meta_gone && temp_gone).then_some(())
+        },
+    )
+    .await;
+
+    let log = fs::read_to_string(&log_file).unwrap();
+    let create_line = log
+        .lines()
+        .find(|l| l.starts_with("create ") && l.contains(&c1))
+        .expect("create invocation recorded");
+    assert!(create_line.contains("--init"), "{create_line}");
+    assert!(create_line.contains("--memory 4096m"), "{create_line}");
+    assert!(create_line.contains("--cpus 2"), "{create_line}");
+    assert!(
+        create_line.contains(&format!("--label {RUN_LABEL}={}", run1.0)),
+        "{create_line}"
+    );
+    assert!(
+        create_line.contains(&format!("--label {GOAL_LABEL}={}", goal1.0)),
+        "{create_line}"
+    );
+    assert!(
+        create_line.contains(&format!("--label {EXPIRES_LABEL}=")),
+        "{create_line}"
+    );
+    assert!(
+        !create_line.contains(" -p ") && !create_line.contains("--publish"),
+        "container slot must not publish host ports: {create_line}"
+    );
+
+    // 2. Stop interruption: stopping the goal removes the container and temp dir in one sweep.
+    let (goal2, _, run2) = h
+        .queue_one(
+            "Container stop",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: "sleep 60",
+                ..Default::default()
+            },
+        )
+        .await;
+    let c2 = container_name(run2.0);
+    eventually("second container started", async || {
+        state_dir.join(format!("{c2}.meta")).exists().then_some(())
+    })
+    .await;
+    h.shared(async |tx| goals::goal_stop(tx, goal2).await).await;
+    eventually("container and temp dir reclaimed after stop", async || {
+        let meta_gone = !state_dir.join(format!("{c2}.meta")).exists();
+        let temp_gone = !node_dir.join("runs").join(run2.0.to_string()).exists();
+        (meta_gone && temp_gone).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn container_slot_reclaims_after_node_sigkill_in_one_sweep() {
+    let h = Harness::with_args("slot_kill", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("slot_kill_rt");
+    let state_dir = scratch.0.join("rt_state");
+    let log_file = scratch.0.join("rt.log");
+    let rt_bin = fake_container_runtime(&scratch.0, &state_dir, &log_file);
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+
+    let node_dir = h.dir("kill-node");
+    let (_, token) = h.join("kill-box").await;
+    let bin = lina_node::stand_in(&scratch.0);
+    let mut runner = Runner::start(
+        &node_dir,
+        &h.core,
+        &token,
+        1,
+        &bin,
+        &[
+            "--container-image",
+            "lina-slot:test",
+            "--container-runtime",
+            &rt_str,
+            "--slot-memory",
+            "2048",
+            "--slot-cpus",
+            "1",
+        ],
+    );
+
+    let (_, _, run) = h
+        .queue_one(
+            "Node SIGKILL reclaim",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                brief: "sleep 60",
+                ..Default::default()
+            },
+        )
+        .await;
+    let cname = container_name(run.0);
+    eventually("container running before node SIGKILL", async || {
+        state_dir
+            .join(format!("{cname}.pid"))
+            .exists()
+            .then_some(())
+    })
+    .await;
+
+    // Force-kill lina-node while the container is running.
+    runner.kill();
+
+    assert!(
+        state_dir.join(format!("{cname}.meta")).exists(),
+        "container survives node SIGKILL until sweep"
+    );
+    assert!(
+        node_dir.join("runs").join(run.0.to_string()).exists(),
+        "per-run temp dir survives node SIGKILL until sweep"
+    );
+    let ledger = Ledger::in_folder(&node_dir);
+    assert!(
+        ledger
+            .read_all()
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == ObjectKind::Container && e.id == cname),
+        "ledger holds container entry across node SIGKILL"
+    );
+
+    // One sweep reclaims everything cleanly.
+    let runtime = Runtime::new(&rt_bin);
+    let report = sweep_once(&node_dir, Some(&runtime), &HashSet::new(), unix_now());
+    assert!(
+        report.errors.is_empty(),
+        "sweep errors: {:?}",
+        report.errors
+    );
+    assert!(report.removed_containers.contains(&cname));
+    assert!(!state_dir.join(format!("{cname}.meta")).exists());
+    assert!(!node_dir.join("runs").join(run.0.to_string()).exists());
+    assert!(ledger.read_all().unwrap().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+mod real_linux_container {
+    use std::process::Command;
+
+    use lina_core::goals::Needs;
+    use reqwest::StatusCode;
+    use reqwest::header::{COOKIE, SET_COOKIE};
+    use serde_json::Value;
+
+    use super::super::server;
+    use super::*;
+
+    fn find_real_runtime() -> Option<PathBuf> {
+        for name in ["docker", "podman"] {
+            let Ok(out) = Command::new(name).args(["info"]).output() else {
+                continue;
+            };
+            if out.status.success() {
+                return Some(PathBuf::from(name));
+            }
+        }
+        None
+    }
+
+    fn find_local_image(runtime: &Path) -> Option<String> {
+        let candidates: Vec<String> = std::env::var("LINA_SLOT_TEST_IMAGE")
+            .ok()
+            .into_iter()
+            .chain(
+                [
+                    "python:3.12-slim",
+                    "python:3.11-slim",
+                    "debian:bookworm-slim",
+                    "ubuntu:24.04",
+                    "alpine:3.20",
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+            .collect();
+        for image in candidates {
+            let ok = Command::new(runtime)
+                .args(["image", "inspect", &image])
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if ok {
+                return Some(image);
+            }
+        }
+        None
+    }
+
+    fn container_exists(runtime: &Path, name: &str) -> bool {
+        Command::new(runtime)
+            .args(["inspect", name])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    fn inspect_json(runtime: &Path, name: &str) -> Value {
+        let out = Command::new(runtime)
+            .args(["inspect", name])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "inspect {name} failed");
+        let arr: Value = serde_json::from_slice(&out.stdout).unwrap();
+        arr[0].clone()
+    }
+
+    fn has_python3_in_image(runtime: &Path, image: &str) -> bool {
+        Command::new(runtime)
+            .args(["run", "--rm", image, "/bin/sh", "-c", "command -v python3"])
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    /// Proves on a real Linux container runtime that:
+    /// 1. The run executes inside one container with `--memory`, `--cpus`, owner labels, and no host ports.
+    /// 2. Detached double-forked processes, a background DB helper, and an open listening server are all
+    ///    reclaimed in one sweep after (a) normal exit, (b) stop, and (c) node SIGKILL.
+    #[tokio::test]
+    async fn real_linux_container_slot_enforces_limits_and_reclaims_all_exit_modes_in_one_sweep() {
+        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
+        let Some(runtime) = find_real_runtime() else {
+            if require_real {
+                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
+            }
+            eprintln!("skipping real Linux container test: no docker/podman daemon available");
+            return;
+        };
+        let Some(image) = find_local_image(&runtime) else {
+            if require_real {
+                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available");
+            }
+            eprintln!("skipping real Linux container test: no local image available");
+            return;
+        };
+        let rt_str = runtime.to_string_lossy().into_owned();
+        let h = Harness::with_args("real_slot_reclaim", &["--lease", LEASE]).await;
+        let scratch = Scratch::new("real_slot_reclaim_bin");
+        let bin = lina_node::stand_in(&scratch.0);
+        let node_dir = h.dir("real-node");
+        let (_, token) = h.join("real-box").await;
+
+        let flags = [
+            "--container-image",
+            image.as_str(),
+            "--container-runtime",
+            rt_str.as_str(),
+            "--slot-memory",
+            "256",
+            "--slot-cpus",
+            "1",
+        ];
+
+        // Spawns a detached double-forked process, a fake background DB daemon, and a listening server.
+        let spawn_helpers = "( (setsid sleep 300 </dev/null >/dev/null 2>&1 &) & ); \
+            ( (setsid sh -c 'while true; do date >> /tmp/fake-db.log; sleep 5; done' </dev/null >/dev/null 2>&1 &) & ); \
+            if command -v python3 >/dev/null 2>&1; then \
+              ( (setsid python3 -m http.server 18080 --bind 127.0.0.1 </dev/null >/dev/null 2>&1 &) & ); \
+            fi";
+
+        let mut runner = Runner::start(&node_dir, &h.core, &token, 1, &bin, &flags);
+
+        // (a) Normal exit
+        let normal_brief = format!(
+            "{spawn_helpers}\nsleep 0.5\nprintf 'result: done\\nstands: ok\\nnext: none\\n\\nDone.\\n' > RESULT.md\n"
+        );
+        let (_, _, run_a) = h
+            .queue_one(
+                "Real normal exit",
+                TaskOpts {
+                    kind: TaskKind::Other { doer: None },
+                    brief: &normal_brief,
+                    ..Default::default()
+                },
+            )
+            .await;
+        let (cause, exit_code, _, _) = h.reaches(run_a, "done").await;
+        assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+        let ca = container_name(run_a.0);
+        eventually("container A removed after normal exit", async || {
+            (!container_exists(&runtime, &ca)
+                && !node_dir.join("runs").join(run_a.0.to_string()).exists())
+            .then_some(())
+        })
+        .await;
+
+        // (b) Stop interruption
+        let stop_brief = format!("{spawn_helpers}\nsleep 120\n");
+        let (goal_b, _, run_b) = h
+            .queue_one(
+                "Real stop",
+                TaskOpts {
+                    kind: TaskKind::Other { doer: None },
+                    brief: &stop_brief,
+                    ..Default::default()
+                },
+            )
+            .await;
+        let cb = container_name(run_b.0);
+        eventually("container B running", async || {
+            container_exists(&runtime, &cb).then_some(())
+        })
+        .await;
+
+        // Inspect live container B for limits, owner labels, and zero published host ports.
+        let info = inspect_json(&runtime, &cb);
+        assert_eq!(
+            info["HostConfig"]["Memory"].as_i64(),
+            Some(256 * 1024 * 1024)
+        );
+        assert_eq!(info["HostConfig"]["NanoCpus"].as_i64(), Some(1_000_000_000));
+        assert_eq!(
+            info["Config"]["Labels"][RUN_LABEL].as_str(),
+            Some(run_b.0.to_string().as_str())
+        );
+        assert_eq!(
+            info["Config"]["Labels"][GOAL_LABEL].as_str(),
+            Some(goal_b.0.to_string().as_str())
+        );
+        assert!(info["Config"]["Labels"][EXPIRES_LABEL].as_str().is_some());
+        let port_bindings = info["HostConfig"]["PortBindings"].as_object();
+        assert!(
+            port_bindings.is_none_or(|m| m.is_empty()),
+            "no host ports may be published: {:?}",
+            info["HostConfig"]["PortBindings"]
+        );
+
+        h.shared(async |tx| goals::goal_stop(tx, goal_b).await)
+            .await;
+        eventually("container B removed after stop", async || {
+            (!container_exists(&runtime, &cb)
+                && !node_dir.join("runs").join(run_b.0.to_string()).exists())
+            .then_some(())
+        })
+        .await;
+
+        // (c) Node SIGKILL + one sweep
+        let (_, _, run_c) = h
+            .queue_one(
+                "Real node SIGKILL",
+                TaskOpts {
+                    kind: TaskKind::Other { doer: None },
+                    brief: &stop_brief,
+                    ..Default::default()
+                },
+            )
+            .await;
+        let cc = container_name(run_c.0);
+        eventually("container C running before node SIGKILL", async || {
+            container_exists(&runtime, &cc).then_some(())
+        })
+        .await;
+        runner.kill();
+
+        assert!(
+            container_exists(&runtime, &cc),
+            "container C still exists right after node SIGKILL"
+        );
+        let rt = Runtime::new(&runtime);
+        let report = sweep_once(&node_dir, Some(&rt), &HashSet::new(), unix_now());
+        assert!(
+            report.errors.is_empty(),
+            "sweep errors: {:?}",
+            report.errors
+        );
+        assert!(report.removed_containers.contains(&cc));
+        assert!(
+            !container_exists(&runtime, &cc),
+            "container C and all processes inside it must be gone after one sweep"
+        );
+        assert!(!node_dir.join("runs").join(run_c.0.to_string()).exists());
+    }
+
+    /// Proves on a real Linux container runtime that preview traffic reaches the server inside the
+    /// container through `lina-node` while zero ports are opened on the host.
+    #[tokio::test]
+    async fn real_linux_container_slot_preview_serves_without_host_port() {
+        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
+        let Some(runtime) = find_real_runtime() else {
+            if require_real {
+                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
+            }
+            return;
+        };
+        let Some(image) =
+            find_local_image(&runtime).filter(|img| has_python3_in_image(&runtime, img))
+        else {
+            if require_real {
+                panic!(
+                    "LINA_SLOT_TEST_REQUIRE_REAL=1 but no local image with python3 is available"
+                );
+            }
+            eprintln!("skipping real Linux container preview test: no local image with python3");
+            return;
+        };
+        let rt_str = runtime.to_string_lossy().into_owned();
+        let h = Harness::with_args("real_slot_preview", &["--lease", LEASE]).await;
+        let scratch = Scratch::new("real_slot_preview_bin");
+        let bin = lina_node::stand_in(&scratch.0);
+        let node_dir = h.dir("preview-node");
+        let (_, token) = h.join("preview-box").await;
+
+        let brief = "mkdir -p \"site$LINA_PREVIEW_BASE\"\n\
+            echo '<p>hello container preview</p>' > \"site${LINA_PREVIEW_BASE}index.html\"\n\
+            python3 -m http.server \"$LINA_PREVIEW_PORT\" --bind 127.0.0.1 --directory site >/dev/null 2>&1 &\n\
+            until [ -e ../stop ]; do sleep 0.2; done\n\
+            printf 'result: done\\nstands: served\\nnext: none\\n\\nDone.\\n' > RESULT.md\n";
+
+        let (_, task, run) = h
+            .queue_one(
+                "Container preview",
+                TaskOpts {
+                    kind: TaskKind::Other { doer: None },
+                    brief,
+                    needs: Needs {
+                        preview: true,
+                        ..Needs::NONE
+                    },
+                    ..Default::default()
+                },
+            )
+            .await;
+
+        let _runner = Runner::start(
+            &node_dir,
+            &h.core,
+            &token,
+            1,
+            &bin,
+            &[
+                "--container-image",
+                &image,
+                "--container-runtime",
+                &rt_str,
+                "--slot-memory",
+                "256",
+                "--slot-cpus",
+                "1",
+            ],
+        );
+
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let base = lina_node::base(&h.core).to_owned();
+        let run_str = run.0.to_string();
+
+        eventually("node never offered container preview", async || {
+            let resp = client
+                .get(format!("{base}/api/lina/previews"))
+                .header("x-lina-token", server::TOKEN)
+                .send()
+                .await
+                .ok()?;
+            let body: Value = resp.json().await.ok()?;
+            body["previews"]
+                .as_array()?
+                .iter()
+                .any(|p| p["run"].as_str() == Some(&run_str))
+                .then_some(())
+        })
+        .await;
+
+        // Verify zero host port is opened for the container's preview port (18080).
+        let cname = container_name(run.0);
+        let info = inspect_json(&runtime, &cname);
+        assert!(
+            info["HostConfig"]["PortBindings"]
+                .as_object()
+                .is_none_or(|m| m.is_empty()),
+            "no host port may be published for container preview"
+        );
+        assert!(
+            std::net::TcpStream::connect(("127.0.0.1", 18080)).is_err(),
+            "host 127.0.0.1:18080 must not be open"
+        );
+
+        // Open preview address and fetch the page served inside the container.
+        let open_resp = client
+            .post(format!("{base}/api/lina/runs/{}/preview", run.0))
+            .header("x-lina-token", server::TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(open_resp.status(), StatusCode::OK);
+        let cookie = open_resp.headers()[SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split_once(';')
+            .unwrap()
+            .0
+            .to_owned();
+        let open_body: Value = open_resp.json().await.unwrap();
+        let address = open_body["address"].as_str().unwrap().to_owned();
+
+        let page = client
+            .get(format!("{base}{address}"))
+            .header(COOKIE, &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let html = page.text().await.unwrap();
+        assert!(html.contains("<p>hello container preview</p>"), "{html}");
+
+        // End the run and verify container removal.
+        fs::write(
+            node_dir.join("tasks").join(task.0.to_string()).join("stop"),
+            "",
+        )
+        .unwrap();
+        eventually("container preview run ended and removed", async || {
+            (h.run_state(run).await != "running" && !container_exists(&runtime, &cname))
+                .then_some(())
+        })
+        .await;
+    }
+}

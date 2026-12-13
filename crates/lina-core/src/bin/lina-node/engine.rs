@@ -1,6 +1,8 @@
 use std::env;
+use std::fs;
 use std::io;
-use std::path::Path;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::goals::activity::Number;
@@ -14,12 +16,13 @@ use rustix::process::Pid;
 use serde_json::Value;
 use tokio::time;
 
-use super::{Gate, LIMIT_WAIT_SECS, RunDirs, failed};
+use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::folder::Prepared;
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
+use crate::slot::{self, SlotContainer, SlotMount, SlotSpec};
 use crate::{secrets, skills};
 
 fn verdict(server: Option<&str>) -> Verdict {
@@ -40,6 +43,7 @@ fn now() -> Stamp {
 
 pub(super) struct Session {
     worker: Worker,
+    slot: Option<SlotContainer>,
     pub updates: Updates,
 }
 
@@ -138,37 +142,153 @@ impl Session {
             write: given.write.clone(),
             ended_lines: 0,
         };
-        let mut variables = preview::variables(port, given.run);
-        if dirs
-            .temp
-            .install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?
-        {
-            let mut paths = vec![dirs.temp.bin.clone()];
-            paths.extend(env::split_paths(WORKER_PATH));
-            if let Ok(joined) = env::join_paths(paths)
-                && let Some(path) = joined.to_str()
-            {
-                variables.push(("PATH", path.to_owned()));
+        let (worker, slot) = if let Some(container_cfg) = dirs.container {
+            let run_dir = folder.root.join(given.run.to_string());
+            let engine_home = run_dir.join("home");
+            if !run_dir.exists() {
+                fs::DirBuilder::new().mode(0o700).create(&run_dir)?;
             }
-        }
-        if let Some(tmp) = dirs.temp.tmp.to_str() {
-            variables.push(("TEMP", tmp.to_owned()));
-            variables.push(("TMP", tmp.to_owned()));
-        }
-        if let Some(gpu) = given.gpu {
-            variables.push(("CUDA_DEVICE_ORDER", "PCI_BUS_ID".into()));
-            variables.push(("CUDA_VISIBLE_DEVICES", gpu.to_string()));
-        }
-        let worker = Worker::start_with_env(
-            program,
-            &folder.root,
-            open,
-            start,
-            variables,
-            Some(&dirs.temp.tmp),
-        )?;
+            if !engine_home.exists() {
+                fs::create_dir(&engine_home)?;
+            }
+            let allowed = given
+                .write
+                .as_deref()
+                .map(Path::new)
+                .map(allowed_target)
+                .transpose()?;
+            let (cmd_bin, bin_mount) = slot::container_binary(program);
+            let mut mounts = vec![
+                SlotMount {
+                    source: folder.root.clone(),
+                    target: folder.root.clone(),
+                    readonly: false,
+                },
+                SlotMount {
+                    source: dirs.temp.tmp.clone(),
+                    target: dirs.temp.tmp.clone(),
+                    readonly: false,
+                },
+            ];
+            let [_, files] = folder.shared();
+            if files.exists() {
+                mounts.push(SlotMount {
+                    source: files.clone(),
+                    target: files,
+                    readonly: true,
+                });
+            }
+            if let Some(allowed) = allowed {
+                mounts.push(SlotMount {
+                    source: allowed.clone(),
+                    target: allowed,
+                    readonly: false,
+                });
+            }
+            if let Some(m) = bin_mount {
+                mounts.push(m);
+            }
+            if let Some(m) = slot::node_binary_mount() {
+                mounts.push(m);
+            }
+            let mut container_env = vec![
+                (
+                    "HOME".to_owned(),
+                    engine_home.to_string_lossy().into_owned(),
+                ),
+                (
+                    "LINA_ENGINE_HOME".to_owned(),
+                    engine_home.to_string_lossy().into_owned(),
+                ),
+                (
+                    "LINA_ENGINE_NATIVES_DIR".to_owned(),
+                    engine_home.join("natives").to_string_lossy().into_owned(),
+                ),
+                (
+                    "TMPDIR".to_owned(),
+                    dirs.temp.tmp.to_string_lossy().into_owned(),
+                ),
+                (
+                    "TEMP".to_owned(),
+                    dirs.temp.tmp.to_string_lossy().into_owned(),
+                ),
+                (
+                    "TMP".to_owned(),
+                    dirs.temp.tmp.to_string_lossy().into_owned(),
+                ),
+            ];
+            for (k, v) in preview::variables(port, given.run) {
+                container_env.push((k.to_owned(), v));
+            }
+            if let Some(gpu) = given.gpu {
+                container_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
+                container_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
+            }
+            let spec = SlotSpec {
+                name: slot::container_name(given.run),
+                image: container_cfg.image.clone(),
+                memory_mib: container_cfg.memory_mib,
+                cpus: container_cfg.cpus,
+                workdir: folder.work.clone(),
+                mounts,
+                env: container_env,
+                secret_env: Vec::new(),
+                gpu: given.gpu,
+                user: Some(slot::current_uid_gid()),
+                command: vec![cmd_bin, "lina".to_owned()],
+            };
+            let node_root = dirs.node_root.to_path_buf();
+            let cfg = container_cfg.clone();
+            let owner = dirs.owner.clone();
+            let slot = tokio::task::spawn_blocking(move || {
+                SlotContainer::create(&node_root, &cfg, &owner, &spec)
+            })
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
+            let worker = Worker::start_contained(
+                &slot.runtime().binary,
+                slot.start_args(),
+                &folder.root,
+                open,
+                start,
+            )?;
+            (worker, Some(slot))
+        } else {
+            let mut variables = preview::variables(port, given.run);
+            if dirs
+                .temp
+                .install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?
+            {
+                let mut paths = vec![dirs.temp.bin.clone()];
+                paths.extend(env::split_paths(WORKER_PATH));
+                if let Ok(joined) = env::join_paths(paths)
+                    && let Some(path) = joined.to_str()
+                {
+                    variables.push(("PATH", path.to_owned()));
+                }
+            }
+            if let Some(tmp) = dirs.temp.tmp.to_str() {
+                variables.push(("TEMP", tmp.to_owned()));
+                variables.push(("TMP", tmp.to_owned()));
+            }
+            if let Some(gpu) = given.gpu {
+                variables.push(("CUDA_DEVICE_ORDER", "PCI_BUS_ID".into()));
+                variables.push(("CUDA_VISIBLE_DEVICES", gpu.to_string()));
+            }
+            let worker = Worker::start_with_env(
+                program,
+                &folder.root,
+                open,
+                start,
+                variables,
+                Some(&dirs.temp.tmp),
+            )?;
+            (worker, None)
+        };
         Ok(Self {
             worker,
+            slot,
             updates: Updates {
                 reducer,
                 outbox: Outbox::default(),
@@ -184,6 +304,18 @@ impl Session {
             .and_then(Pid::from_raw)
     }
 
+    pub fn container_info(&self) -> Option<(PathBuf, String)> {
+        self.slot
+            .as_ref()
+            .map(|s| (s.runtime().binary.clone(), s.name().to_owned()))
+    }
+
+    pub async fn remove_slot(&self) {
+        if let Some(slot) = &self.slot {
+            slot.remove_async().await;
+        }
+    }
+
     /// What the engine sends while it stops still counts: a request it breaks off reports its usage, which goes to
     /// the activity here and to the journal in `Worker::next`, for [`Session::flush`] to post.
     pub async fn stop(&mut self) {
@@ -191,6 +323,7 @@ impl Session {
         while let Ok(Frame::Event(event)) = self.worker.next().await {
             self.updates.reducer.event(&event, now());
         }
+        self.remove_slot().await;
     }
 
     /// Posts the usage receipts the journal still holds, while the claim holds the run.
