@@ -168,12 +168,14 @@ async fn asked_tonight(db: &Database, core: &Core, m: &Magpie) -> Vec<String> {
 }
 
 /// Asks alpha to open the shared page and search the word only the batch's compiled truth holds, and returns the
-/// opened text and whether the search hit the shared page.
-async fn open_and_search(core: &Core, m: &Magpie, turns: &Turns) -> (String, bool) {
+/// opened text and whether the search hit the shared page. Each `round` gives its calls ids of their own, since a
+/// result is looked up by its call id in the whole conversation.
+async fn open_and_search(core: &Core, m: &Magpie, turns: &Turns, round: &str) -> (String, bool) {
+    let (open_id, search_id) = (format!("call_open_{round}"), format!("call_search_{round}"));
     turns.lock().unwrap().extend(rs! {
         rcalls! {
-            "call_open" => open {"ref": format!("page:{SHARED}")};
-            "call_search" => search {"query": ONLY_WRITTEN};
+            &open_id => open {"ref": format!("page:{SHARED}")};
+            &search_id => search {"query": ONLY_WRITTEN};
         },
         says("Done."),
     });
@@ -181,10 +183,10 @@ async fn open_and_search(core: &Core, m: &Magpie, turns: &Turns) -> (String, boo
     let sent = m.requests();
     let with = sent
         .iter()
-        .rfind(|r| results(&r.body).iter().any(|(c, _)| c == "call_open"))
+        .rfind(|r| results(&r.body).iter().any(|(c, _)| *c == open_id))
         .expect("the request with the tool results");
-    let opened = vs(&result_of(&with.body, "call_open"), "text").to_owned();
-    let found = result_of(&with.body, "call_search")["hits"]
+    let opened = vs(&result_of(&with.body, &open_id), "text").to_owned();
+    let found = result_of(&with.body, &search_id)["hits"]
         .as_array()
         .unwrap()
         .iter()
@@ -250,7 +252,7 @@ async fn marked_file_holds_the_compiled_truth_and_replaced_lines_stay_out() {
         let vector = "INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
             SELECT 'page', page_id, '*', 'm', 1024, ('[1' || repeat(',0', 1023) || ']')::vector FROM memory.pages WHERE slug = $1";
         db_exec(&db, vector, &[&SHARED]).await;
-        let (opened, found) = open_and_search(&core, &m, &turns).await;
+        let (opened, found) = open_and_search(&core, &m, &turns, "unmarked").await;
         assert!(opened.starts_with(WRITTEN) && found, "{opened:?}");
         let events = shared_events(&db).await.len();
 
@@ -262,7 +264,7 @@ async fn marked_file_holds_the_compiled_truth_and_replaced_lines_stay_out() {
         let cleared = shared_events(&db).await;
         assert_eq!(cleared.len(), events + 1);
         assert_eq!(cleared[events], (WRITTEN.to_owned(), String::new()));
-        let (opened, found) = open_and_search(&core, &m, &turns).await;
+        let (opened, found) = open_and_search(&core, &m, &turns, "marked").await;
         has! { &opened; NEW, ADDED };
         lacks! { &opened; ONLY_WRITTEN };
         assert!(!found);
