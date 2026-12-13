@@ -238,6 +238,7 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         conversation,
         finished: (query(&uri, "final").as_deref() == Some("true")).then_some(limit),
         hold: app.hold,
+        desk: app.services.forge.is_some(),
     };
     let mut items = app
         .shared(async |tx| goals::items(tx, &filter).await)
@@ -252,7 +253,9 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
     let mut item = app
-        .shared(async |tx| goals::item(tx, id, app.hold).await)
+        .shared(async |tx| {
+            goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await
+        })
         .await?
         .ok_or_else(unknown_item)?;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;

@@ -104,6 +104,7 @@ pub(crate) enum Admission {
     UnknownAgent,
     /// The message tries again one this conversation does not hold as the person's.
     UnknownRetry,
+    UnavailableGoal,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -491,9 +492,22 @@ pub(crate) async fn admit(
                 }
                 None => None,
             };
-            // Settle open questions before locking the conversation (goals mutations take the events lock first).
-            let went = todo::heard(tx, conversation, target.item, input.words()).await?;
             let mut native = pointing(target.item);
+            if let Some(source) = &input.source {
+                // Take the goal writers' lock before checking the destination. A source instruction never answers a card.
+                tx.execute(crate::events::LOCK, &[]).await?;
+                let Some(destination) = goal::of_conversation(tx, conversation).await? else {
+                    return Ok(Admission::UnavailableGoal);
+                };
+                if destination.state != "open" || destination.agent != *agent || Some(destination.id.0) != target.item {
+                    return Ok(Admission::UnavailableGoal);
+                }
+                native.get_or_insert_with(|| json!({}))["desk_source"] = json!(source);
+                let turn = goal::admit_words(tx, &destination, &row, id, input, native).await?;
+                insert_note(tx, &turn, "The person attached a saved Desk source. Workers on tasks added this turn receive it separately if allowed. Do not assume they used it.", json!({"note": {"source_attached": true}})).await?;
+                return Ok(Admission::Admitted(turn));
+            }
+            let went = todo::heard(tx, conversation, target.item, input.words()).await?;
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }

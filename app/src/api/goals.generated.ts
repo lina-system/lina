@@ -364,6 +364,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Owner device only. Look up an instruction from the goal, or match a Desk lookup by goal, run, repo, path and commit. A missing revision never resolves to a different file. Only a read of one instruction includes the masked text. A withdrawn source has no origin, text or evidence. */
+        get: operations["getGoalSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/{id}/take-over": {
         parameters: {
             query?: never;
@@ -808,6 +825,39 @@ export interface components {
             /** Format: uuid */
             task_id: string | null;
             title: string;
+        };
+        GoalSources: {
+            /** Format: uuid */
+            goal: string;
+            sources: {
+                files: {
+                    commit: string;
+                    /**
+                     * @description Attached to the instruction, sent in the worker brief, or cited by that worker for this file. A citation is a claim to check against the saved file.
+                     * @enum {string}
+                     */
+                    evidence?: "attached" | "sent" | "cited";
+                    path: string;
+                    repo: string;
+                    /** Format: uuid */
+                    run: string;
+                    /** Format: uuid */
+                    task: string;
+                    /** @description Git blob at this exact commit. */
+                    version: string;
+                }[];
+                /**
+                 * Format: uuid
+                 * @description The client id of the accepted goal message.
+                 */
+                instruction: string;
+                origin?: {
+                    commit: string;
+                    file: components["schemas"]["DeskFileRef"];
+                    version: string;
+                };
+                text?: string;
+            }[];
         };
         Item: components["schemas"]["GoalItem"] | components["schemas"]["TaskItem"] | components["schemas"]["TodoItem"];
         Items: {
@@ -2070,6 +2120,33 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getGoalSources: {
+        parameters: {
+            query?: {
+                instruction?: string;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalSources"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

@@ -40,7 +40,7 @@ pub(crate) fn no_node() -> &'static str {
 }
 
 macro_rules! item_select {
-    ($hold:literal) => {
+    ($hold:literal, $desk:literal) => {
         concat!(
             "SELECT json_build_object(
             'id', i.item_id, 'kind', i.kind, 'title', i.title, 'state', i.state, 'detail', i.detail,
@@ -92,7 +92,7 @@ macro_rules! item_select {
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'pull_request', r.pull_request, 'branch_n', r.branch_n, 'head', r.head,
                                 'artifacts', ",
-            super::artifact::output_names!(),
+            super::artifact::output_names!($desk),
             ") ORDER BY r.attempt)
                         FROM goals.runs r LEFT JOIN public.nodes m USING (node_id)
                         WHERE r.task_id = t.task_id), '[]'))
@@ -198,7 +198,7 @@ fn filled(sql: &str) -> String {
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$4"),
+        item_select!("$4", "$5"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -206,13 +206,13 @@ static ITEMS: LazyLock<String> = LazyLock::new(|| {
 });
 static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$5"),
+        item_select!("$5", "$6"),
         item_filter!(),
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
     ))
 });
 static ITEM: LazyLock<String> =
-    LazyLock::new(|| filled(concat!(item_select!("$2"), " WHERE i.item_id = $1")));
+    LazyLock::new(|| filled(concat!(item_select!("$2", "$3"), " WHERE i.item_id = $1")));
 const AGENT_SERVED: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
@@ -443,6 +443,7 @@ fn take_str(object: &mut Value, key: &str) -> Option<String> {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Filter<'a> {
     pub on_person: bool,
+    pub desk: bool,
     pub agent: Option<&'a AgentId>,
     pub conversation: Option<Uuid>,
     pub finished: Option<i64>,
@@ -526,6 +527,7 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.conversation,
                     &limit,
                     &hold,
+                    &filter.desk,
                 ],
             )
             .await?
@@ -533,7 +535,13 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
         None => {
             tx.query(
                 ITEMS.as_str(),
-                &[&filter.on_person, &agent, &filter.conversation, &hold],
+                &[
+                    &filter.on_person,
+                    &agent,
+                    &filter.conversation,
+                    &hold,
+                    &filter.desk,
+                ],
             )
             .await?
         }
@@ -552,7 +560,17 @@ pub async fn item(
     id: Uuid,
     hold: Duration,
 ) -> Result<Option<Item>, StoreError> {
-    let Some(row) = query_opt_col(tx, ITEM.as_str(), &[&id, &hold.as_secs_f64()]).await? else {
+    item_for_board(tx, id, hold, false).await
+}
+
+pub(crate) async fn item_for_board(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    hold: Duration,
+    desk: bool,
+) -> Result<Option<Item>, StoreError> {
+    let Some(row) = query_opt_col(tx, ITEM.as_str(), &[&id, &hold.as_secs_f64(), &desk]).await?
+    else {
         return Ok(None);
     };
     Ok(read_rows(tx, vec![row]).await?.pop())

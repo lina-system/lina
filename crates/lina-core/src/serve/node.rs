@@ -639,6 +639,10 @@ async fn poll(
         },
         None => None,
     };
+    let mut run = run;
+    if let Some(given) = &mut run {
+        super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
+    }
     Ok(Json(Answer {
         run,
         stop,

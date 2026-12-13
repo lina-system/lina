@@ -16,6 +16,7 @@ import { type CardQuote, ItemCard } from "../ui/card";
 import { PanelIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
+import { GoalSourcePicker } from "./goal-sources";
 import { setTalkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
@@ -498,8 +499,8 @@ export interface Sent {
   /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
   request?: TalkRequest;
 }
-interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached, goal?: string): void; }
-interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached; readonly goal?: string } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
+interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(error: string, message: string, attached: Attached, goal?: TalkTarget): void; }
+interface Outbox { readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: { readonly line: string; readonly message: string; readonly attached: Attached; readonly goal?: TalkTarget } | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
@@ -800,6 +801,7 @@ function TargetLine({ agent, target }: { agent: string; target: TalkTarget }) {
     <p class="talk-target" data-testid="talk-target">
       <span class="talk-target-label">{W.sendTo}</span>
       <span class="talk-target-name one-line">{name}</span>
+      <GoalSourcePicker agent={agent} target={target} />
       <button type="button" class="talk-target-clear" aria-label={W.clearTalkTarget} onClick={() => setTalkTarget(store, agent, null)}><TalkSvg d="M6 6l12 12M18 6L6 18" /></button>
     </p>
   );
@@ -860,7 +862,7 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
 
   useEffect(() => {
     const boxNow = outbox(store.source, agent);
-    const open: TalkWindow = { redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0), refused: (line, msg, kept, goal) => { setError(line); if (!typed.current.trim() && !hasAttached(held.current)) { setText(msg); setAttached(kept); if (goal) setTalkTarget(store, agent, { kind: "goal", id: goal }); } } };
+    const open: TalkWindow = { redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0), refused: (line, msg, kept, goal) => { setError(line); if (!typed.current.trim() && !hasAttached(held.current)) { setText(msg); setAttached(kept); if (goal) setTalkTarget(store, agent, goal); } } };
     boxNow.window = open; tellRows(); opened.current += 1;
     if (boxNow.refusal) { open.refused(boxNow.refusal.line, boxNow.refusal.message, boxNow.refusal.attached, boxNow.refusal.goal); boxNow.refusal = null; }
     if (boxNow.turns.some((t) => t.state === "failed" && !t.told)) {
@@ -893,8 +895,9 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
       // through the chat open now, or kept in the outbox for the next one when the chat was left meanwhile.
       const outboxNow = outbox(store.source, agent), line = talkError(result);
       outboxNow.goalSends = outboxNow.goalSends.filter((each) => each !== sent);
-      if (outboxNow.window) outboxNow.window.refused(line, sent.message, sent.attached, sent.goal);
-      else outboxNow.refusal = { line, message: sent.message, attached: sent.attached, goal: sent.goal };
+      const goal: TalkTarget = { kind: "goal", id: sent.goal, ...(sent.request.goal_source ? { source: { kind: "failed" } } : {}) };
+      if (outboxNow.window) outboxNow.window.refused(line, sent.message, sent.attached, goal);
+      else outboxNow.refusal = { line, message: sent.message, attached: sent.attached, goal };
       redrawGoals(); return;
     }
     sent.state = "sent"; redrawGoals();
@@ -904,9 +907,10 @@ export function AgentTalk({ agent, card }: { agent: string; card?: string }) {
   };
   const sendToGoal = (to: TalkTarget) => {
     const message = text.trim(), sentAttached = attached;
+    if (to.source && (to.source.kind !== "ready" || !message)) return;
     if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
     showComplete(); setError(null); setText(""); setAttached(NO_ATTACHED); setAfterThis(false); setTalkTarget(store, agent, null);
-    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId() }, state: "sending", at: Date.now() / 1000, after: goalBox.last };
+    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId(), ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last };
     goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
     return deliverToGoal(sent);

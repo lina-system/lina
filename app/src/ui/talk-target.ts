@@ -1,11 +1,12 @@
 import { useEffect, useState } from "preact/hooks";
+import type { TalkRequest } from "../api/client";
 import type { Store } from "../data/store";
 
 // What the chat's one write field sends its next message to, besides the agent itself (lina#800). Only the person's
 // quote of a goal's card in the chat sets it: nothing the chat shows, the goal open in the panel, a source quoted into
 // the field or a new question, moves it. One target
 // at a time, for one message; a refused send keeps it, and nothing turns it into another target.
-export type TalkTarget = { readonly kind: "goal"; readonly id: string };
+export type TalkTarget = { readonly kind: "goal"; readonly id: string; readonly source?: { kind: "reading" | "failed" } | { kind: "ready"; selection: NonNullable<TalkRequest["goal_source"]> } };
 
 type Targets = { readonly by: Map<string, TalkTarget>; readonly heard: Set<() => void> };
 const stores = new WeakMap<Store, Targets>();

@@ -68,6 +68,7 @@ const MEDIA_TYPES: &[(&str, &str)] = &[
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
+        .route("/goals/items/{id}/sources", get(super::goal_sources::list))
         .route("/desk/accept", post(accept))
         .route("/desk/diff", get(diff))
         .route("/desk/file", get(file).put(save))
@@ -524,13 +525,16 @@ async fn accept(State(app): AppState, _device: Device, body: Bytes) -> JsonRes {
 }
 
 async fn looked_up(app: &App, repo: String, path: String) -> JsonRes {
-    let touches = match run_file(&path) {
+    let mut touches = match run_file(&path) {
         Some((goal, name)) => {
             app.shared(async |tx| goals::artifact_lookup(tx, &repo, goal, name).await)
                 .await?
         }
         None => Vec::new(),
     };
+    if app.services.forge.is_some() {
+        touches.retain(|touch| touch.commit.is_some());
+    }
     let artifacts: Vec<Value> = touches
         .iter()
         .map(|t| {
