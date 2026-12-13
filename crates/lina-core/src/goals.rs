@@ -15,6 +15,7 @@ macro_rules! str_enum {
 
 pub mod activity;
 mod artifact;
+pub(crate) mod attempts;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
@@ -53,7 +54,7 @@ pub use goal::{
     goal_area_by_person, goal_area_kept, goal_done, goal_done_by_person, goal_folders, goal_open,
     goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
-pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change};
+pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in};
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
@@ -62,7 +63,7 @@ pub use run::{
     Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, WithSkills, run_cancel_silent,
     run_check, run_claim, run_claim_without_skills, run_end, run_lost, run_note, run_notes_hand,
     run_queue, run_renew, run_take, run_unjoined, run_unstarted, run_verdict, run_waits,
-    runs_running, runs_with_skills, task_needs_set,
+    runs_recover_quiet, runs_running, runs_with_skills, task_needs_set,
 };
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Reopened, Revision, Same,

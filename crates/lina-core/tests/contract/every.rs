@@ -342,6 +342,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "GET /usage" => to("/usage?range=30d"), to("/usage?range=year");
         "platform" "GET /models/state" => to("/models/state");
         "platform" "GET /settings/models" => to("/settings/models");
+        "platform" "GET /settings/models/uses" => to("/settings/models/uses");
+        "platform" "PATCH /settings/models/uses" => with("/settings/models/uses", json!({"goal": null})).on_newest(), with("/settings/models/uses", json!({"goal": null}));
         "platform" "PATCH /settings" => with("/settings", runner.clone()).on_newest(), with("/settings", runner);
         "platform" "POST /settings/rollback" => to("/settings/rollback").on_newest(), to("/settings/rollback");
         "permissions" "GET /pairings" => to("/pairings");

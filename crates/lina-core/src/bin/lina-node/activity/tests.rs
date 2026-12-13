@@ -677,7 +677,7 @@ fn a_batch_fits_the_http_body_limit_even_with_multibyte_text() {
         r.event(
             &Event::Piece {
                 answer: n.to_string(),
-                text: "字 ".repeat(16000),
+                text: "\u{5b57} ".repeat(16000),
             },
             at(base, 0),
         );

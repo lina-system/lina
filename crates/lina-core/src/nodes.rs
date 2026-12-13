@@ -3,7 +3,7 @@
 //! `public.nodes` and `public.node_asks`, and reaches a domain only through that domain's code. Which node a run goes
 //! to is goals' dispatch (`goals::run_claim`).
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -273,6 +273,18 @@ pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> 
         .flat_map(|r| [r.get::<_, String>(0), r.get::<_, String>(1)])
         .filter(|n| !n.is_empty())
         .collect())
+}
+
+pub(crate) async fn last_polls(
+    tx: &Transaction<'_>,
+) -> Result<(Vec<Uuid>, Vec<Option<SystemTime>>), StoreError> {
+    let sql = "SELECT node_id, seen_at FROM public.nodes";
+    Ok(tx
+        .query(sql, &[])
+        .await?
+        .iter()
+        .map(|r| (r.get::<_, Uuid>(0), r.get::<_, Option<SystemTime>>(1)))
+        .unzip())
 }
 
 pub async fn machine_seen(

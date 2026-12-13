@@ -74,7 +74,9 @@ macro_rules! undelivered {
 }
 
 const SAID: &str = concat!(
-    "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid) WHERE ",
+    // A message told again keeps each turn it was told to before in `tried` (crate::talk::attempts).
+    "WITH told AS (UPDATE talk.messages SET native = native || jsonb_build_object('told', $4::uuid)
+        || CASE WHEN native ? 'told' THEN jsonb_build_object('tried', coalesce(native -> 'tried', '[]') || jsonb_build_array(native -> 'told')) ELSE '{}' END WHERE ",
     undelivered!("'failed', 'interrupted'"),
     " RETURNING message_id, content, turn_id) SELECT told.message_id, told.content,
         (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ? 'forwarded'
@@ -328,7 +330,9 @@ async fn wake_turn(
     digest_uid: Option<String>,
     why: &str,
 ) -> Result<(Turn, String), StoreError> {
-    let turn = talk::queue_turn(tx, &goal.agent, row, goal.conversation, id).await?;
+    let choice = crate::settings::goal_model(tx).await?;
+    let turn =
+        talk::queue_turn_with_model(tx, &goal.agent, row, goal.conversation, id, choice).await?;
     let digest = digest(tx, goal, turn.id).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");

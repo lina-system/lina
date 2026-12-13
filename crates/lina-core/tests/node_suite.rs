@@ -9,6 +9,8 @@ mod support;
 
 #[path = "node_suite/activity.rs"]
 mod activity;
+#[path = "node_suite/built_in_store.rs"]
+mod built_in_store;
 #[path = "node_suite/button.rs"]
 mod button;
 #[cfg(target_os = "linux")]

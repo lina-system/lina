@@ -16,7 +16,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
-use crate::model::{Magpie, Message, ModelError, Purpose, Request};
+use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
 use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
@@ -437,17 +437,14 @@ impl Compare<'_> {
     }
 
     async fn ask<T: DeserializeOwned>(&self, system: &str, message: &Value) -> Result<T, String> {
-        let messages = [Message::User {
-            content: message.to_string(),
-            parts: Vec::new(),
-        }];
+        let input = message.to_string();
         let request = Request {
             purpose: Purpose::Comparison,
             model: &self.set.compare.model,
             effort: &self.set.compare.reasoning_effort,
             conversation: &self.session,
             system,
-            messages: &messages,
+            input: &input,
         };
         for _ in 0..2 {
             let reply = self
@@ -1051,7 +1048,7 @@ async fn ask(
     for _ in 0..=ANSWERS {
         let owner = Input::from_words(input::Client::Terminal, words);
         let Admission::Admitted(admitted) =
-            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner)
+            talk::admit(&services.store, agent, target, Uuid::new_v4(), &owner, None)
                 .await
                 .map_err(store::stored)?
         else {
