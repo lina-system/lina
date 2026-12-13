@@ -273,6 +273,46 @@ async fn reverting_the_published_removal_of_a_contested_fact_restores_it_over_it
         fact
     );
     assert_eq!(events, ["added", "contested", "added"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let redo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let pairs: Vec<(i64, i64)> = rows!(
+            c,
+            "SELECT line_id, contested_with FROM memory.lines WHERE page_slug = 'person:owner'
+                AND state = 'contested' ORDER BY line_id"
+            => |r| (r.get(0), r.get(1))
+        );
+        assert_eq!(
+            pairs,
+            [(fact, rival), (rival, fact)],
+            "replaying the recorded removal restores both contested lines and their partner link"
+        );
+        let compiled: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(compiled, "Unsure");
+        let indexed_head: String = q1!(
+            c,
+            "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'"
+        );
+        assert_eq!(indexed_head, redo);
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&redo));
+    }
+    let found_fact: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Apricots'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    let found_rival: Vec<String> = srows!(
+        &s,
+        "a",
+        "SELECT ref FROM memory.search(ARRAY['Chestnuts'], NULL, NULL, 10) WHERE kind = 'line'"
+    );
+    assert_eq!(found_fact, [format!("line:{fact}")]);
+    assert_eq!(found_rival, [format!("line:{rival}")]);
 }
 
 #[tokio::test]

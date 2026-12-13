@@ -15,6 +15,8 @@ CREATE TABLE memory.refinement_versions (
     revision bigint NOT NULL,
     digest text NOT NULL,
     lines bigint[] NOT NULL,
+    contested_left bigint[] NOT NULL DEFAULT '{}',
+    contested_right bigint[] NOT NULL DEFAULT '{}',
     summary_chars integer NOT NULL,
     PRIMARY KEY (page_id, digest)
 );
@@ -70,14 +72,31 @@ CREATE TRIGGER track_compilation AFTER UPDATE OF compiled_truth ON memory.pages 
 CREATE FUNCTION memory.prepare_refinement(page bigint, version text, ids bigint[], chars integer, revision bigint)
     RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    INSERT INTO memory.refinement_versions (page_id, revision, digest, lines, summary_chars)
-    SELECT page, revision, version, ids, chars FROM memory.refinement_heads h
+    INSERT INTO memory.refinement_versions (page_id, revision, digest, lines, contested_left, contested_right, summary_chars)
+    SELECT page, revision, version, ids, coalesce(c.lefts, '{}'), coalesce(c.rights, '{}'), chars
+    FROM memory.refinement_heads h
+    JOIN memory.pages p ON p.page_id = h.page_id AND p.agent_id = '*'
+    LEFT JOIN LATERAL (
+        SELECT array_agg(a.line_id ORDER BY a.line_id) AS lefts,
+            array_agg(b.line_id ORDER BY a.line_id) AS rights
+        FROM memory.lines a
+        JOIN memory.lines b ON b.line_id = a.contested_with
+        WHERE a.page_slug = p.slug AND b.page_slug = p.slug
+            AND a.state = 'contested' AND b.state = 'contested'
+            AND a.contested_with = b.line_id AND b.contested_with = a.line_id
+            AND a.line_id < b.line_id
+            AND ((a.agent_id = '*' AND NOT a.in_file AND a.grade <> 'owner')
+                OR (b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'))
+    ) c ON true
     WHERE h.page_id = page AND h.generation = revision AND ids <@ h.tracked
         AND (chars = 0 OR memory.refinement_can_compile(page))
         AND NOT EXISTS (SELECT FROM memory.lines l WHERE l.line_id = ANY(ids)
                         AND (l.in_file OR l.grade = 'owner' OR (l.grade = 'external' AND NOT l.confirmed)))
         AND NOT EXISTS (SELECT FROM unnest(ids) AS id WHERE memory.shared_line_forgotten(id))
-    ON CONFLICT (page_id, digest) DO UPDATE SET revision = excluded.revision;
+    ON CONFLICT (page_id, digest) DO UPDATE SET
+        revision = excluded.revision,
+        contested_left = excluded.contested_left,
+        contested_right = excluded.contested_right;
     RETURN FOUND;
 END $$;
 
@@ -100,6 +119,8 @@ BEGIN
     IF NOT FOUND THEN RETURN; END IF;
     IF body IS NULL THEN
         target.lines := '{}';
+        target.contested_left := '{}';
+        target.contested_right := '{}';
         target.summary_chars := 0;
     ELSE
         SELECT * INTO target FROM memory.refinement_versions WHERE page_id = page AND digest = version;
@@ -138,17 +159,38 @@ BEGIN
     ) THEN
         RETURN;
     END IF;
+    IF EXISTS (
+        SELECT FROM unnest(target.contested_left, target.contested_right) AS pair(left_id, right_id)
+        WHERE NOT EXISTS (
+            SELECT FROM memory.lines a JOIN memory.lines b ON b.line_id = pair.right_id
+            WHERE a.line_id = pair.left_id AND a.page_slug = page_key AND b.page_slug = page_key
+                AND a.state IN ('current', 'ended', 'contested') AND b.state IN ('current', 'ended', 'contested')
+                AND (NOT (a.in_file OR a.grade = 'owner') OR a.state IN ('current', 'contested'))
+                AND (NOT (b.in_file OR b.grade = 'owner') OR b.state IN ('current', 'contested'))
+                AND NOT memory.shared_line_forgotten(a.line_id) AND NOT memory.shared_line_forgotten(b.line_id)
+                AND (a.in_file OR EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = a.line_id)
+                    OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = a.line_id))
+                AND (b.in_file OR EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = b.line_id)
+                    OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = b.line_id))
+        )
+    ) THEN
+        RETURN;
+    END IF;
     WITH ended AS (
         UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forge_revert', contested_with = NULL
         WHERE page_slug = page_key AND agent_id = '*' AND NOT in_file AND grade <> 'owner'
             AND NOT line_id = ANY(target.lines)
+            AND NOT line_id = ANY(target.contested_left)
+            AND NOT line_id = ANY(target.contested_right)
             AND ((state = 'current' AND line_id = ANY(prior))
                 OR (state = 'contested' AND contested_with = ANY(target.lines)))
         RETURNING line_id
     ) INSERT INTO memory.line_events (line_id, kind, reason) SELECT line_id, 'ended', 'forge_revert' FROM ended;
     UPDATE memory.lines SET state = 'current', contested_with = NULL
-    WHERE page_slug = page_key AND state = 'contested' AND contested_with = ANY(target.lines)
-        AND NOT line_id = ANY(target.lines);
+    WHERE page_slug = page_key AND state = 'contested'
+        AND ((contested_with = ANY(target.lines) AND NOT line_id = ANY(target.lines))
+            OR (contested_with = ANY(target.contested_left || target.contested_right)
+                AND NOT line_id = ANY(target.contested_left || target.contested_right)));
     WITH restored AS (
         UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL, replaced_by = NULL,
             contested_with = NULL
@@ -156,6 +198,21 @@ BEGIN
             AND line_id = ANY(target.lines) AND state <> 'current'
         RETURNING line_id
     ) INSERT INTO memory.line_events (line_id, kind) SELECT line_id, 'added' FROM restored;
+    WITH pairs AS (
+        SELECT left_id AS line_id, right_id AS partner
+        FROM unnest(target.contested_left, target.contested_right) AS p(left_id, right_id)
+        UNION ALL
+        SELECT right_id AS line_id, left_id AS partner
+        FROM unnest(target.contested_left, target.contested_right) AS p(left_id, right_id)
+    ), contested_restored AS (
+        UPDATE memory.lines l
+        SET state = 'contested', ended_at = NULL, end_reason = NULL, replaced_by = NULL,
+            contested_with = p.partner
+        FROM pairs p
+        WHERE l.line_id = p.line_id AND l.page_slug = page_key
+            AND (l.state <> 'contested' OR l.contested_with IS DISTINCT FROM p.partner)
+        RETURNING l.line_id
+    ) INSERT INTO memory.line_events (line_id, kind) SELECT line_id, 'contested' FROM contested_restored;
     IF h.compiled AND memory.refinement_can_compile(page) THEN
         PERFORM memory.set_compiled(page_key, coalesce(left(body, target.summary_chars), ''));
     END IF;
