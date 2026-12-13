@@ -297,6 +297,7 @@ pub(crate) async fn outcome(
     tx: &Transaction<'_>,
     agent: &AgentId,
     message: i64,
+    desk: bool,
 ) -> Result<Option<Value>, StoreError> {
     let readers = tx.query(READERS, &[&agent.as_str(), &message]).await?;
     let mut found = None;
@@ -329,7 +330,7 @@ pub(crate) async fn outcome(
         decided += s.changes.decided.len();
         uncertain |= !s.unknown.is_empty();
     }
-    let results = goal_attempts::results(tx, goal, &turns).await?;
+    let results = goal_attempts::results(tx, goal, &turns, desk).await?;
     Ok(Some(json!({
         "goal": goal,
         "attempts": attempts,

@@ -54,6 +54,7 @@ pub use goal::{
     goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in};
+pub(crate) use read::item_for_board;
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,

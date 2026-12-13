@@ -14,10 +14,10 @@ const DROPPED: &str =
     "SELECT n FROM goals.tasks WHERE goal_id = $1 AND dropped_turn = $2 ORDER BY n";
 const DECIDED: &str = "SELECT coalesce(sentence, data::text) FROM goals.decisions WHERE goal_id = $1 AND turn_id = $2 ORDER BY decision_id";
 /// A task those turns added whose newest run was verified and keeps files.
-const RESULTS: &str = "SELECT t.n, t.title, ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name)
+const RESULTS: &str = "SELECT t.n, t.title, ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id AND (NOT $3 OR a.commit IS NOT NULL) ORDER BY a.name)
     FROM goals.tasks t CROSS JOIN LATERAL (SELECT run_id, state FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r
     WHERE t.goal_id = $1 AND t.added_turn = ANY($2) AND r.state IN ('proven', 'accepted')
-        AND EXISTS (SELECT FROM goals.artifacts a WHERE a.run_id = r.run_id)
+        AND EXISTS (SELECT FROM goals.artifacts a WHERE a.run_id = r.run_id AND (NOT $3 OR a.commit IS NOT NULL))
     ORDER BY t.n";
 
 /// The plan changes one turn saved in a goal.
@@ -63,9 +63,10 @@ pub(crate) async fn results(
     tx: &Transaction<'_>,
     goal: Uuid,
     turns: &[Uuid],
+    desk: bool,
 ) -> Result<Vec<Value>, StoreError> {
     Ok(tx
-        .query(RESULTS, &[&goal, &turns])
+        .query(RESULTS, &[&goal, &turns, &desk])
         .await?
         .iter()
         .map(|r| json!({"n": r.get::<_, i32>(0), "title": r.get::<_, String>(1), "files": r.get::<_, Vec<String>>(2)}))

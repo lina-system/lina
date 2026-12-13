@@ -20,7 +20,6 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::frames::Found;
 use crate::talk::point::{Pointer, PointerKind};
 use crate::talk::references::Kind;
-use crate::talk::running::Running;
 use crate::tools::Tools;
 
 /// The history's rows of the conversation `$2`, whose rows the core writes with `session_id` = the conversation: the
@@ -290,7 +289,7 @@ pub async fn history(services: &Services, agent: &AgentId) -> Result<Option<Hist
             let (session_id, messages, reply) = match conversation {
                 Some(id) => {
                     let (mut messages, reply) =
-                        shown(transaction, agent, id, &tools, &services.running).await?;
+                        shown(transaction, agent, id, &tools, services).await?;
                     with_goal_lines(transaction, agent, &mut messages).await?;
                     (Some(id.to_string()), messages, reply)
                 }
@@ -320,7 +319,7 @@ pub async fn history_of(
         .store
         .scoped(agent, async |transaction| {
             let (messages, reply) =
-                shown(transaction, agent, conversation, &tools, &services.running).await?;
+                shown(transaction, agent, conversation, &tools, services).await?;
             Ok(History {
                 agent: agent.as_str().to_owned(),
                 session_id: Some(conversation.to_string()),
@@ -340,8 +339,9 @@ async fn shown(
     agent: &AgentId,
     conversation: Uuid,
     tools: &Tools,
-    running: &Running,
+    services: &Services,
 ) -> Result<(Vec<Entry>, Option<Vec<Draft>>), StoreError> {
+    let running = &services.running;
     let session = conversation.to_string();
     let mut streamed = running.said(conversation);
     let mut messages = entries(transaction, agent, Some(&session)).await?;
@@ -357,7 +357,14 @@ async fn shown(
         reply = draft(transaction, &session, &messages, streamed).await?;
     }
     with_tools(transaction, agent, &session, tools, &mut messages).await?;
-    with_outcomes(transaction, agent, conversation, &mut messages).await?;
+    with_outcomes(
+        transaction,
+        agent,
+        conversation,
+        &mut messages,
+        services.forge.is_some(),
+    )
+    .await?;
     Ok((messages, reply))
 }
 
@@ -368,6 +375,7 @@ async fn with_outcomes(
     agent: &AgentId,
     conversation: Uuid,
     messages: &mut [Entry],
+    desk: bool,
 ) -> Result<(), StoreError> {
     let of_goal = goals::session::of_conversation(transaction, conversation)
         .await?
@@ -381,7 +389,7 @@ async fn with_outcomes(
             .as_ref()
             .is_some_and(|p| p.kind == PointerKind::Item);
         if of_goal || points {
-            entry.outcome = attempts::outcome(transaction, agent, entry.message_id).await?;
+            entry.outcome = attempts::outcome(transaction, agent, entry.message_id, desk).await?;
         }
     }
     Ok(())

@@ -16,6 +16,9 @@ use crate::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support::Database;
 use crate::{api_get, api_req, db_init, git_cmd, new_task, open_goal, plan, queue, store, tmp_dir};
 
+#[path = "goal_sources.rs"]
+mod goal_sources;
+
 const SOMEONE: (&str, &str) = ("Someone", "someone@example.com");
 const CORE: (&str, &str) = ("LINA", "lina@localhost");
 

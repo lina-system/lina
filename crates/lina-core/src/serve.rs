@@ -7,6 +7,7 @@ mod decisions;
 mod desk;
 mod devices;
 mod gate;
+mod goal_sources;
 mod items;
 mod large_files;
 mod magpie;

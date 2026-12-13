@@ -5,6 +5,7 @@ import type { Lookup } from "./desk-versions";
 import type { AccessCan, AccessRead, AccessWrite } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
 
+export type GoalSources = components["schemas"]["GoalSources"];
 export type DeskSearch = components["schemas"]["DeskSearch"];
 
 export type ReadResult<T> =
@@ -55,6 +56,7 @@ export interface Source {
   reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;
+  goalSources(goal: string, instruction?: string, signal?: AbortSignal): Promise<ReadResult<GoalSources>>;
   deskLookup(repo: string, path: string, signal?: AbortSignal): Promise<ReadResult<Lookup>>;
   deskSearch(q: string, signal?: AbortSignal): Promise<ReadResult<DeskSearch>>;
   deskFile(repo: string, path: string): Promise<DeskFile>;
