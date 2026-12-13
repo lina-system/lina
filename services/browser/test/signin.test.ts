@@ -11,21 +11,24 @@ import { type Browser, chromium } from "playwright-core";
 import { Run } from "../src/run.ts";
 
 const PASSWORD = "correct-horse-battery";
+const QUOTED = 'pa"ss\\word-123';
 const VAULT: Record<string, object> = {
   shop: { id: "shop", username: "ada", password: PASSWORD },
+  quoted: { id: "quoted", username: "ada", password: QUOTED },
   bank: { id: "bank", username: "ada", password: "never-typed", totp: "JBSWY3DPEHPK3PXP" },
 };
 
 // The signed-in page prints the password back, as a careless site would, so a leak would show in a snapshot.
 const LOGIN = `<title>shop</title><form id="f"><label>Username <input name="u"></label><label>Password <input name="p" type="password"></label>
   <button>Sign in</button></form><script>
-  f.onsubmit = (e) => { e.preventDefault(); document.cookie = "session=abc; path=/"; document.body.innerHTML = "<h1>Welcome " + f.u.value + "</h1><p>password was " + f.p.value + "</p>"; };</script>`;
+  f.onsubmit = (e) => { e.preventDefault(); document.cookie = "session=abc-session-9f2e; path=/"; document.title = f.p.value; document.body.innerHTML = "<h1>Welcome " + f.u.value + "</h1><p>password was " + f.p.value + "</p>"; };</script>`;
 
 describe("sign_in and profile", () => {
   let browser: Browser;
   let server: http.Server;
   let base: string;
   let runDir: string;
+  const sent: string[] = [];
 
   before(async () => {
     browser = await chromium.launch({ chromiumSandbox: true });
@@ -35,6 +38,7 @@ describe("sign_in and profile", () => {
         const value = VAULT[item];
         return res.writeHead(value ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(value ?? { error: `no item ${item}` }));
       }
+      if (req.url === "/me") sent.push(req.headers.cookie ?? "");
       if (req.url === "/me") return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ cookie: req.headers.cookie ?? "" }));
       res.writeHead(200, { "content-type": "text/html" }).end(LOGIN);
     });
@@ -70,6 +74,17 @@ describe("sign_in and profile", () => {
     await run.release();
   });
 
+  it("masks a password with quotes and backslashes where a result renders it as JSON", async () => {
+    const run = await Run.create("quoted", start(), browser);
+    await run.call({ action: "open", url: base });
+    await run.call({ action: "sign_in", item: "quoted" });
+    const tabs = await run.call({ action: "tabs" });
+    const escaped = JSON.stringify(QUOTED).slice(1, -1);
+    assert.ok(!tabs.text.includes(escaped), tabs.text);
+    assert.match(tabs.text, /"title":"\[secret\]"/);
+    await run.release();
+  });
+
   it("refuses an item with a one-time code and registers nothing", async () => {
     const run = await Run.create("totp", start(), browser);
     await run.call({ action: "open", url: base });
@@ -82,8 +97,10 @@ describe("sign_in and profile", () => {
     const run = await Run.create("profile", start(), browser);
     await run.call({ action: "open", url: base });
     await run.call({ action: "sign_in", item: "shop" });
-    assert.deepEqual((await run.call({ action: "request", url: `${base}/me` })).value, {
-      status: 200, url: `${base}/me`, contentType: "application/json", body: JSON.stringify({ cookie: "session=abc" }),
+    const me = await run.call({ action: "request", url: `${base}/me` });
+    assert.equal(sent.at(-1), "session=abc-session-9f2e");
+    assert.deepEqual(me.value, {
+      status: 200, url: `${base}/me`, contentType: "application/json", body: JSON.stringify({ cookie: "session=[cookie]" }),
     });
 
     assert.equal((await run.call({ action: "profile", name: "guest" })).text, "profile guest");
@@ -94,7 +111,8 @@ describe("sign_in and profile", () => {
     assert.deepEqual(tabs.map((t) => t.profile), ["default", "guest"]);
 
     await run.call({ action: "profile", name: "default" });
-    assert.match(((await run.call({ action: "request", url: `${base}/me` })).value as { body: string }).body, /session=abc/);
+    await run.call({ action: "request", url: `${base}/me` });
+    assert.equal(sent.at(-1), "session=abc-session-9f2e");
     await run.release();
   });
 });

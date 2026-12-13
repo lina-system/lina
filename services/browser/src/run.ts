@@ -297,7 +297,8 @@ export class Run {
         return { kind: "result", text: JSON.stringify(files), value: files };
       }
       case "request": {
-        const response = await request(this.#profiles.get(this.#profile)!.request, call);
+        const context = this.#profiles.get(this.#profile)!;
+        const response = await request(context.request, () => context.cookies(), call);
         return { kind: "result", text: JSON.stringify(response), value: response };
       }
     }
@@ -310,7 +311,11 @@ export class Run {
     const item = (await response.json()) as VaultItem & { error?: string };
     if (!response.ok) throw new ToolError(item.error ?? `vault item ${name} answered ${response.status}`);
     if (item.totp) throw new ToolError(`vault item ${name} needs a one-time code: one-time codes are not served yet (#169)`);
-    if (item.password !== "") this.#secrets.add(item.password);
+    if (item.password !== "") {
+      this.#secrets.add(item.password);
+      // A result rendered as JSON shows the escaped form of a password with quotes or backslashes.
+      this.#secrets.add(JSON.stringify(item.password).slice(1, -1));
+    }
     const page = this.#tab().page;
     await page.getByLabel(/user|e-?mail/i).fill(item.username);
     const password = page.getByLabel("Password");
