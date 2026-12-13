@@ -71,7 +71,8 @@ function sidePath(side: SideItem): { path: string; query: Record<string, string>
 export function href(route: Route): string {
   switch (route.name) {
     case "home": return "#/";
-    case "setting": return `#/settings/${segs(...route.page.split("/"))}`;
+    // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
+    case "setting": return route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;

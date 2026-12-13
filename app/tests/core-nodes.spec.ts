@@ -174,6 +174,15 @@ test("the name and the keeper change from the node's page", async ({ page }, inf
 
   await startAction(page, "node-keeper-edit", "keeper");
   await shot(page, info, "keeper");
+  // On a short screen the sheet stays inside it and every agent can still be scrolled to and chosen.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: size.width, height: 160 });
+  const box = (await actionSheet(page).boundingBox())!;
+  expect([box.y >= 0, box.y + box.height <= 160]).toEqual([true, true]);
+  for (const radio of await actionSheet(page).getByRole("radio").all()) { await radio.scrollIntoViewIfNeeded(); await expect(radio).toBeInViewport(); }
+  await expect(page.getByTestId("node-close")).toBeInViewport();
+  await shot(page, info, "keeper-short");
+  await page.setViewportSize(size);
   const answered = call(page, "PATCH", `/nodes/${renamed}`);
   const agents = (await (await page.request.get("/api/lina/agents", { headers: { "X-Lina-Token": token! } })).json()) as { agents: { id: string; name: string }[] };
   const second = agents.agents.find((a) => a.id === SECOND)!.name;

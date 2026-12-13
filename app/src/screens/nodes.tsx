@@ -122,7 +122,7 @@ function ActionSheet({ kind, node, onClose, onRenewed }: { kind: ActionKind; nod
             <button type="button" class="settings-sheet-button" disabled={!typed || typed === node.name || busy} onClick={rename} data-testid="node-save">{W.save}</button>
           </>
         ) : kind === "keeper" ? (
-          <ul class="rows" aria-label={W.nodeKeeper}>
+          <ul class="rows settings-sheet-list" aria-label={W.nodeKeeper}>
             {agents.map((agent) => <ChoiceRow key={agent.id} title={agent.name} chosen={agent.id === node.keeper} disabled={busy} onChoose={() => void send((s) => s.updateNode(node.name, { keeper: agent.id }), onClose)} />)}
           </ul>
         ) : (

@@ -122,6 +122,18 @@ describe("change a node from its page", () => {
     expect([view.getAllByTestId("node-name"), view.container.querySelector(".detail-title")?.textContent]).toEqual([[expect.anything()], "모래톱/둘"]);
   });
 
+  test.each(["모래톱/", "/둘//셋"])("a new name %s keeps its slashes in the address, the page and the list's link", async (name) => {
+    const { view } = await openNode("솔방울");
+    fireEvent.click(view.getByTestId("node-rename"));
+    typeName(view, name);
+    fireEvent.click(view.getByTestId("node-save"));
+    await waitFor(() => expect(window.location.hash).toBe(device(name)));
+    await waitFor(() => expect(view.container.querySelector(".detail-title")?.textContent).toBe(name));
+    expect(view.getByTestId("node-name").textContent).toContain(name);
+    await act(async () => { window.location.hash = "#/nodes"; });
+    await waitFor(() => expect(view.getAllByTestId("node-row").flatMap((r) => [...r.querySelectorAll("a")].map((a) => a.getAttribute("href")))).toContain(device(name)));
+  });
+
   test("Escape closes a sheet over the node's page and leaves the page open", async () => {
     const { view } = await openNode("솔방울");
     fireEvent.click(view.getByTestId("node-remove"));
