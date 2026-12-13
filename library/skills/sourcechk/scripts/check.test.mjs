@@ -186,6 +186,20 @@ test('the page is the text a browser shows: quoted attributes, comments and CDAT
   assert.equal(await found('<p>See &constructor; and &toString; here</p>', 'See &constructor; and &toString; here', 'here'), true);
   assert.equal(await found('<p>See &constructor; here</p>', 'native code', 'native code'), false);
   assert.equal(await found('<script_note>x</script_note><p>Rainfall in 2024 was 1,240 mm</p>', 'Rainfall in 2024 was 1,240 mm', '1,240 mm'), true);
+  // Inline formatting and comments leave their neighbors touching; any other tag keeps text apart.
+  assert.equal(await found('<p>Revenue was <strong>1,240</strong>.5 million.</p>', 'Revenue was 1,240.5 million.', '1,240.5 million'), true);
+  assert.equal(await found('<p>Revenue was <a href="x"><em>1,2</em></a><!-- note -->40 mm</p>', 'Revenue was 1,240 mm', '1,240 mm'), true);
+  assert.equal(await found('<table><tr><td>Revenue was 1</td><td>240</td></tr></table>', 'Revenue was 1240', '1240'), false);
+  assert.equal(await found('<p>Revenue was 10<sup>3</sup> units</p>', 'Revenue was 103 units', '103'), false);
+  assert.equal(await found('<p>Revenue was 1<br>240</p>', 'Revenue was 1240', '1240'), false);
+  // A stray end tag opens nothing: the text after it is still the page.
+  assert.equal(await found('<p>Notes</p></script><p>Rainfall in 2024 was 1,240 mm</p>', 'Rainfall in 2024 was 1,240 mm', '1,240 mm'), true);
+  // Named entities are the HTML 4 set, case-sensitive; the page shows the character, not its name.
+  const money = '<p>Revenue was &pound;1,240 million in 2023&ndash;2024.</p>';
+  assert.equal(await found(money, 'Revenue was \u00a31,240 million in 2023\u20132024.', '\u00a31,240 million'), true);
+  assert.equal(await found(money, 'Revenue was &pound;1,240', '&pound;1,240'), false);
+  assert.equal(await found('<p>&Delta; and &delta;, &AMP; &frac14;</p>', '\u0394 and \u03b4, & \u00bc', '\u0394'), true);
+  assert.equal(await found('<p>&Delta; and &delta;</p>', '\u03b4 and \u03b4', '\u03b4'), false);
 });
 
 test('a source that does not open fails the claims resting on it', async () => {

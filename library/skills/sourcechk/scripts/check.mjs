@@ -14,7 +14,37 @@ const NAME = /^[A-Za-z_]\w*$/;
 const TEXT_TYPES = /^(text\/(plain|markdown|csv)|application\/json)$/;
 const HTML_TYPES = /^(text\/html|application\/xhtml\+xml)$/;
 // Maps, not objects: a name read from the page must never reach Object.prototype (&constructor;, <constructor>).
-const ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"], ['nbsp', '\u00a0']]);
+// The HTML 4 named entities with apos and the uppercase AMP, LT, GT, QUOT, COPY and REG, as name:hex code point.
+// Names are case-sensitive (Delta is not delta); a name not here stays as written.
+const ENTITIES = new Map([
+  'quot:22 QUOT:22 amp:26 AMP:26 apos:27 lt:3c LT:3c gt:3e GT:3e nbsp:a0 iexcl:a1 cent:a2 pound:a3 curren:a4',
+  'yen:a5 brvbar:a6 sect:a7 uml:a8 copy:a9 COPY:a9 ordf:aa laquo:ab not:ac shy:ad reg:ae REG:ae macr:af deg:b0',
+  'plusmn:b1 sup2:b2 sup3:b3 acute:b4 micro:b5 para:b6 middot:b7 cedil:b8 sup1:b9 ordm:ba raquo:bb frac14:bc',
+  'frac12:bd frac34:be iquest:bf Agrave:c0 Aacute:c1 Acirc:c2 Atilde:c3 Auml:c4 Aring:c5 AElig:c6 Ccedil:c7',
+  'Egrave:c8 Eacute:c9 Ecirc:ca Euml:cb Igrave:cc Iacute:cd Icirc:ce Iuml:cf ETH:d0 Ntilde:d1 Ograve:d2',
+  'Oacute:d3 Ocirc:d4 Otilde:d5 Ouml:d6 times:d7 Oslash:d8 Ugrave:d9 Uacute:da Ucirc:db Uuml:dc Yacute:dd',
+  'THORN:de szlig:df agrave:e0 aacute:e1 acirc:e2 atilde:e3 auml:e4 aring:e5 aelig:e6 ccedil:e7 egrave:e8',
+  'eacute:e9 ecirc:ea euml:eb igrave:ec iacute:ed icirc:ee iuml:ef eth:f0 ntilde:f1 ograve:f2 oacute:f3',
+  'ocirc:f4 otilde:f5 ouml:f6 divide:f7 oslash:f8 ugrave:f9 uacute:fa ucirc:fb uuml:fc yacute:fd thorn:fe',
+  'yuml:ff OElig:152 oelig:153 Scaron:160 scaron:161 Yuml:178 fnof:192 circ:2c6 tilde:2dc Alpha:391 Beta:392',
+  'Gamma:393 Delta:394 Epsilon:395 Zeta:396 Eta:397 Theta:398 Iota:399 Kappa:39a Lambda:39b Mu:39c Nu:39d',
+  'Xi:39e Omicron:39f Pi:3a0 Rho:3a1 Sigma:3a3 Tau:3a4 Upsilon:3a5 Phi:3a6 Chi:3a7 Psi:3a8 Omega:3a9 alpha:3b1',
+  'beta:3b2 gamma:3b3 delta:3b4 epsilon:3b5 zeta:3b6 eta:3b7 theta:3b8 iota:3b9 kappa:3ba lambda:3bb mu:3bc',
+  'nu:3bd xi:3be omicron:3bf pi:3c0 rho:3c1 sigmaf:3c2 sigma:3c3 tau:3c4 upsilon:3c5 phi:3c6 chi:3c7 psi:3c8',
+  'omega:3c9 thetasym:3d1 upsih:3d2 piv:3d6 ensp:2002 emsp:2003 thinsp:2009 zwnj:200c zwj:200d lrm:200e',
+  'rlm:200f ndash:2013 mdash:2014 lsquo:2018 rsquo:2019 sbquo:201a ldquo:201c rdquo:201d bdquo:201e dagger:2020',
+  'Dagger:2021 bull:2022 hellip:2026 permil:2030 prime:2032 Prime:2033 lsaquo:2039 rsaquo:203a oline:203e',
+  'frasl:2044 euro:20ac image:2111 weierp:2118 real:211c trade:2122 alefsym:2135 larr:2190 uarr:2191 rarr:2192',
+  'darr:2193 harr:2194 crarr:21b5 lArr:21d0 uArr:21d1 rArr:21d2 dArr:21d3 hArr:21d4 forall:2200 part:2202',
+  'exist:2203 empty:2205 nabla:2207 isin:2208 notin:2209 ni:220b prod:220f sum:2211 minus:2212 lowast:2217',
+  'radic:221a prop:221d infin:221e ang:2220 and:2227 or:2228 cap:2229 cup:222a int:222b there4:2234 sim:223c',
+  'cong:2245 asymp:2248 ne:2260 equiv:2261 le:2264 ge:2265 sub:2282 sup:2283 nsub:2284 sube:2286 supe:2287',
+  'oplus:2295 otimes:2297 perp:22a5 sdot:22c5 lceil:2308 rceil:2309 lfloor:230a rfloor:230b lang:2329 rang:232a',
+  'loz:25ca spades:2660 clubs:2663 hearts:2665 diams:2666',
+].join(' ').split(' ').map((pair) => {
+  const [name, hex] = pair.split(':');
+  return [name, String.fromCodePoint(parseInt(hex, 16))];
+}));
 
 const normalize = (text) => text.normalize('NFKC').replace(/\s+/g, ' ').trim();
 
@@ -205,10 +235,15 @@ function evaluate(node, vars) {
   return fraction(a.num * b.den, a.den * b.num);
 }
 
-// The page text, read left to right once, as a browser shows it. A comment or CDATA section is skipped to its end, a
-// tag to its closing > outside quotes, and the inside of a script or style to its end tag. Each runs to the end of the
-// page when its end is missing. A < that starts no tag is text. Entities are decoded last, so they never form a tag.
+// The page text, read left to right once, as a browser shows it. A comment is dropped and a CDATA section becomes a
+// space, each to its end; a tag runs to its closing > outside quotes, and the inside of a script or style to its end
+// tag. Each runs to the end of the page when its end is missing. A < that starts no tag is text. Entities are decoded
+// last, so they never form a tag.
 const RAW = new Map([['script', /<\/script\s*>/gi], ['style', /<\/style\s*>/gi]]);
+// Formatting that stays inside a line of text: dropping these tags leaves their neighbors touching, as on the page.
+// Every other tag, sub and sup included, becomes a space, which can only keep text apart, never join it wrongly.
+const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'bdo', 'cite', 'code', 'data', 'del', 'dfn', 'em', 'i', 'ins', 'kbd',
+  'mark', 'q', 's', 'samp', 'small', 'span', 'strong', 'time', 'u', 'var']);
 function decode(html) {
   // Positions are taken on `html` itself: lowercasing can change a string's length (U+0130 becomes two characters).
   const past = (end, from) => {
@@ -225,7 +260,6 @@ function decode(html) {
     }
     text += html.slice(at, lt);
     if (html.startsWith('<!--', lt)) {
-      text += ' ';
       at = past('-->', lt + 4);
       continue;
     }
@@ -247,17 +281,19 @@ function decode(html) {
       } else if (ch === '"' || ch === "'") quote = ch;
       else if (ch === '>') break;
     }
-    text += ' ';
+    const closing = html[lt + 1] === '/';
+    const name = /^\/?([^\s/>]*)/.exec(html.slice(lt + 1, end))[1].toLowerCase();
+    text += INLINE.has(name) ? '' : ' ';
     at = end + 1;
-    const raw = RAW.get(/^[^\s/>]*/.exec(html.slice(lt + 1, end))[0].toLowerCase());
+    const raw = closing ? undefined : RAW.get(name);
     if (raw && end < html.length) {
       raw.lastIndex = at;
       const close = raw.exec(html);
       at = close ? close.index + close[0].length : html.length;
     }
   }
-  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, ref) => {
-    if (ref[0] !== '#') return ENTITIES.get(ref.toLowerCase()) ?? whole;
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[A-Za-z][A-Za-z0-9]*);/gi, (whole, ref) => {
+    if (ref[0] !== '#') return ENTITIES.get(ref) ?? whole;
     const code = ref[1] === 'x' || ref[1] === 'X' ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
     return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
   });
