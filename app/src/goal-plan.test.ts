@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 import type { Run, TaskItem } from "./api/client";
 import { buildModel, goalState, itemLine } from "./model";
 import { goalSteps } from "./model/goal-plan";
-import { makeGoal, makeRun, makeTask } from "./test/helpers";
+import { makeGoal, makeRun, makeTask, makeTodo } from "./test/helpers";
 
 const goal = makeGoal();
 const task = (n: number, state: TaskItem["state"], after: number[] = [], runs: Run[] = []) =>
@@ -23,6 +23,16 @@ test("the latest attempt affects only its own step even when titles are identica
     task(3, "waiting"), task(4, "running", [], [makeRun({ state: "queued" })]), task(5, "running", [], [makeRun({ state: "checking" })])];
   expect(goalSteps(goal, items).map(({ state, reason }) => [state, reason])).toEqual([
     ["stopped", "cancelled"], ["in_progress", null], ["waiting", null], ["planned", "queued"], ["in_progress", "verifying"],
+  ]);
+});
+
+test.each(["cancelled", "rejected"] as const)("a %s attempt stops only the step without an open request", (state) => {
+  const runs = [makeRun({ state, attempt: 2 }), makeRun({ state: "accepted" })];
+  const items = [task(1, "waiting", [], runs), { ...task(2, "waiting", [], runs), detail: ["Choose a format"] },
+    task(3, "waiting", [], runs), makeTodo({ goal_id: goal.id, task_id: "k3" }),
+    task(4, "waiting", [], [makeRun({ state: "accepted" })]), task(5, "done", [], runs)];
+  expect(goalSteps(goal, items).map((step) => [step.state, step.reason])).toEqual([
+    ["stopped", state], ["waiting", null], ["waiting", null], ["waiting", null], ["done", null],
   ]);
 });
 

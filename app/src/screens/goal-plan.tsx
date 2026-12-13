@@ -8,9 +8,7 @@ import "./goal-plan.css";
 
 function Step({ step }: { step: GoalStep }) {
   const { item, state, reason, depth } = step;
-  const files = item.task.runs.flatMap(({ run, artifacts }) => artifacts
-    .filter((name) => name.split("/").filter((part) => part && part !== ".").join("/") !== "RESULT.md")
-    .map((path) => ({ run, path })));
+  const files = item.task.runs.flatMap(({ run, artifacts }) => artifacts.map((path) => ({ run, path })));
   return (
     <li data-testid="row" style={{ paddingInlineStart: `${Math.min(depth, 4) * 12}px` }}>
       <Link class="plan-step" href={href({ name: "item", id: item.id })}>
@@ -27,10 +25,11 @@ function Step({ step }: { step: GoalStep }) {
 
 export function GoalPlan({ item }: { item: GoalItem }) {
   const { store } = useApp();
+  if (store.denied) return null;
   const key = item.conversation_id ? conversationItems(item.conversation_id) : undefined;
   const records = key ? store.get("items", key)?.items : store.get("items") && store.listed();
   const steps = goalSteps(item, records ?? []);
-  const current = steps.filter((step) => step.state === "in_progress");
+  const current = steps.filter((step) => step.state === "in_progress" && step.reason !== "unchecked");
   const decisions = openTodos(records ?? []).filter((todo) => todo.goal_id === item.id);
   const reports = store.get("reports", item.id)?.reports ?? [];
   return (

@@ -6,8 +6,8 @@ export interface GoalStep extends ReturnType<typeof readingOf> {
   readonly depth: number;
 }
 
-function stepReading(item: TaskItem) {
-  if (item.state === "running") {
+function stepReading(item: TaskItem, hasRequest: boolean) {
+  if (!hasRequest && !item.on_person && (item.state === "running" || (item.state === "waiting" && item.detail.length === 0))) {
     const last = latestRun(item);
     if (last?.state === "cancelled" || last?.state === "rejected") return { state: "stopped", reason: last.state } as const;
   }
@@ -16,6 +16,7 @@ function stepReading(item: TaskItem) {
 
 export function goalSteps(goal: GoalItem, items: readonly Item[]): GoalStep[] {
   const tasks = items.filter((item): item is TaskItem => item.kind === "task" && item.goal_id === goal.id && (item.state !== "dropped" || item.task.runs.length > 0));
+  const requests = new Set(items.filter((item) => item.kind === "todo" && item.goal_id === goal.id && item.state === "waiting").map((item) => item.task_id));
   const pending = new Map(tasks.sort((a, b) => a.task.n - b.task.n).map((item) => [item.task.n, item]));
   const depths = new Map<number, number>(), steps: GoalStep[] = [];
   while (pending.size) {
@@ -24,7 +25,7 @@ export function goalSteps(goal: GoalItem, items: readonly Item[]): GoalStep[] {
     const depth = item.task.after.reduce((max, n) => Math.max(max, (depths.get(n) ?? -1) + 1), 0);
     depths.set(item.task.n, depth);
     pending.delete(item.task.n);
-    steps.push({ item, depth, ...stepReading(item) });
+    steps.push({ item, depth, ...stepReading(item, requests.has(item.id)) });
   }
   return steps;
 }
