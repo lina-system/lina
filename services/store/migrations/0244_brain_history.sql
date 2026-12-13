@@ -1,0 +1,124 @@
+-- Keep only references and digests here. Source text and its access rules stay with the original rows.
+-- Rollback: remove the three triggers, their function, accept_refinement, prepare_refinement,
+-- and then the refinement_versions and refinement_heads tables. No existing page needs conversion.
+CREATE TABLE memory.refinement_heads (
+    page_id bigint PRIMARY KEY REFERENCES memory.pages(page_id) ON DELETE CASCADE,
+    tracked bigint[] NOT NULL DEFAULT '{}',
+    compiled boolean NOT NULL DEFAULT false,
+    generation bigint NOT NULL DEFAULT 1,
+    saved bigint NOT NULL DEFAULT 0,
+    digest text
+);
+CREATE TABLE memory.refinement_versions (
+    page_id bigint NOT NULL,
+    revision bigint NOT NULL,
+    digest text NOT NULL,
+    lines bigint[] NOT NULL,
+    summary_chars integer NOT NULL,
+    PRIMARY KEY (page_id, digest)
+);
+REVOKE ALL ON memory.refinement_heads, memory.refinement_versions FROM lina_app;
+GRANT SELECT ON memory.refinement_heads, memory.refinement_versions TO lina_app;
+
+CREATE FUNCTION memory.track_refinement() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'pages' THEN
+        INSERT INTO memory.refinement_heads AS h (page_id, compiled) VALUES (NEW.page_id, true)
+        ON CONFLICT (page_id) DO UPDATE SET compiled = true, generation = h.generation + 1;
+    ELSIF TG_OP = 'INSERT' THEN
+        INSERT INTO memory.refinement_heads AS h (page_id, tracked)
+        SELECT p.page_id, ARRAY[NEW.line_id] FROM memory.pages p
+        WHERE p.slug = NEW.page_slug AND p.agent_id = '*'
+        ON CONFLICT (page_id) DO UPDATE SET tracked = h.tracked || excluded.tracked, generation = h.generation + 1;
+    ELSE
+        UPDATE memory.refinement_heads h SET generation = h.generation + 1,
+            tracked = CASE WHEN TG_OP = 'DELETE' THEN array_remove(h.tracked, OLD.line_id) ELSE h.tracked END
+        FROM memory.pages p WHERE p.slug = OLD.page_slug AND p.page_id = h.page_id AND OLD.line_id = ANY(h.tracked);
+        IF FOUND AND TG_OP = 'DELETE' THEN
+            PERFORM memory.stale_compiled(OLD.page_slug);
+        END IF;
+    END IF;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER track_new_refinement AFTER INSERT ON memory.lines FOR EACH ROW
+    WHEN (NEW.agent_id = '*' AND NOT NEW.in_file AND NEW.grade <> 'owner' AND NEW.page_slug IS NOT NULL)
+    EXECUTE FUNCTION memory.track_refinement();
+CREATE TRIGGER track_changed_refinement AFTER DELETE OR UPDATE OF state, grade, confirmed_by ON memory.lines
+    FOR EACH ROW WHEN (OLD.agent_id = '*' AND NOT OLD.in_file AND OLD.page_slug IS NOT NULL)
+    EXECUTE FUNCTION memory.track_refinement();
+CREATE TRIGGER track_compilation AFTER UPDATE OF compiled_truth ON memory.pages FOR EACH ROW
+    WHEN (NEW.agent_id = '*' AND NEW.path IS NULL AND OLD.compiled_truth IS DISTINCT FROM NEW.compiled_truth)
+    EXECUTE FUNCTION memory.track_refinement();
+
+CREATE FUNCTION memory.prepare_refinement(page bigint, version text, ids bigint[], chars integer, revision bigint)
+    RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO memory.refinement_versions (page_id, revision, digest, lines, summary_chars)
+    SELECT page, revision, version, ids, chars FROM memory.refinement_heads h
+    WHERE h.page_id = page AND h.generation = revision AND ids <@ h.tracked
+        AND NOT EXISTS (SELECT FROM memory.line_sources s JOIN talk.messages m USING (message_id)
+                        WHERE s.line_id = ANY(ids) AND m.forgotten_at IS NOT NULL)
+    ON CONFLICT (page_id, digest) DO UPDATE SET revision = excluded.revision;
+    RETURN FOUND;
+END $$;
+
+-- A revert switches the visible set of existing lines. No markdown can create a source or change a grade.
+CREATE FUNCTION memory.accept_refinement(page bigint, body text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    h memory.refinement_heads;
+    target memory.refinement_versions;
+    prior bigint[];
+    version text := encode(sha256(convert_to(body, 'UTF8')), 'hex');
+    page_key text;
+BEGIN
+    SELECT p.slug INTO page_key FROM memory.pages p WHERE p.page_id = page AND p.agent_id = '*' FOR UPDATE;
+    IF NOT FOUND THEN RETURN; END IF;
+    SELECT * INTO h FROM memory.refinement_heads WHERE page_id = page FOR UPDATE;
+    IF NOT FOUND THEN RETURN; END IF;
+    IF body IS NULL THEN
+        target.lines := '{}';
+        target.summary_chars := 0;
+    ELSE
+        SELECT * INTO target FROM memory.refinement_versions WHERE page_id = page AND digest = version;
+        IF NOT FOUND THEN RETURN; END IF;
+    END IF;
+    IF target.revision > h.saved THEN
+        UPDATE memory.refinement_heads SET digest = version, saved = target.revision WHERE page_id = page;
+        RETURN;
+    END IF;
+    IF h.digest IS NOT DISTINCT FROM version THEN RETURN; END IF;
+    SELECT lines INTO prior FROM memory.refinement_versions WHERE page_id = page AND digest = h.digest;
+    IF EXISTS (SELECT FROM unnest(target.lines) AS id WHERE NOT EXISTS (
+        SELECT FROM memory.lines l WHERE l.line_id = id AND l.page_slug = page_key
+            AND l.agent_id = '*' AND l.grade <> 'owner' AND NOT l.in_file
+            AND (l.state = 'current' OR l.end_reason = 'forge_revert' OR l.state = 'replaced' AND l.replaced_by = ANY(prior))
+            AND NOT EXISTS (SELECT FROM memory.line_sources s JOIN talk.messages m USING (message_id)
+                            WHERE s.line_id = id AND m.forgotten_at IS NOT NULL)
+            AND (EXISTS (SELECT FROM memory.line_sources s WHERE s.line_id = id)
+                OR EXISTS (SELECT FROM memory.line_channel_sources s WHERE s.line_id = id)))) THEN
+        RETURN;
+    END IF;
+    WITH ended AS (
+        UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forge_revert'
+        WHERE page_slug = page_key AND agent_id = '*' AND NOT in_file AND grade <> 'owner'
+            AND line_id = ANY(prior) AND NOT line_id = ANY(target.lines) AND state = 'current'
+        RETURNING line_id
+    ) INSERT INTO memory.line_events (line_id, kind, reason) SELECT line_id, 'ended', 'forge_revert' FROM ended;
+    WITH restored AS (
+        UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL, replaced_by = NULL
+        WHERE page_slug = page_key AND agent_id = '*' AND NOT in_file AND grade <> 'owner'
+            AND line_id = ANY(target.lines) AND state <> 'current'
+        RETURNING line_id
+    ) INSERT INTO memory.line_events (line_id, kind) SELECT line_id, 'added' FROM restored;
+    IF h.compiled AND EXISTS (SELECT FROM memory.pages p WHERE p.page_id = page AND p.path IS NULL) THEN
+        PERFORM memory.set_compiled(page_key, coalesce(left(body, target.summary_chars), ''));
+    END IF;
+    UPDATE memory.refinement_heads SET digest = version,
+        saved = CASE WHEN h.saved = h.generation THEN generation ELSE h.saved END WHERE page_id = page;
+END $$;
+REVOKE ALL ON FUNCTION memory.track_refinement(), memory.prepare_refinement(bigint, text, bigint[], integer, bigint),
+    memory.accept_refinement(bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.prepare_refinement(bigint, text, bigint[], integer, bigint),
+    memory.accept_refinement(bigint, text) TO lina_app;

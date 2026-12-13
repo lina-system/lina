@@ -1,0 +1,153 @@
+//! The Forge owns the visible versions. Only the store can resolve their original lines and sources.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+use sha2::{Digest as _, Sha256};
+
+use super::IndexError;
+use crate::forge::{Author, BRAIN, ForgeError, Git};
+use crate::permissions::redact;
+use crate::store::{Store, StoreError, Transaction};
+
+const PENDING: &str = "SELECT h.page_id, h.generation, h.digest, p.title,
+    CASE WHEN h.compiled AND p.path IS NULL THEN p.compiled_truth ELSE '' END,
+    array_agg(l.line_id ORDER BY l.line_id) FILTER (WHERE l.line_id IS NOT NULL),
+    array_agg(concat(l.at, ' | ', l.grade, ' | line:', l.line_id, ' | ', l.text) ORDER BY l.line_id)
+        FILTER (WHERE l.line_id IS NOT NULL)
+    FROM memory.refinement_heads h JOIN memory.pages p USING (page_id)
+    LEFT JOIN memory.lines l ON l.page_slug = p.slug AND l.line_id = ANY(h.tracked)
+        AND l.agent_id = '*' AND NOT l.in_file AND l.grade <> 'owner' AND l.state = 'current'
+    WHERE h.saved <> h.generation AND p.agent_id = '*'
+    GROUP BY h.page_id, p.slug";
+const ACCEPT: &str = "SELECT memory.accept_refinement($1, $2)";
+
+fn path(page: i64) -> String {
+    format!("Refinements/{page}.md")
+}
+
+fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(super) struct Revision {
+    page: i64,
+    body: Option<String>,
+}
+
+/// Separate recorded versions before assigning slugs. A file the owner already has at the same path stays a page.
+pub(super) async fn split(
+    tx: &Transaction<'_>,
+    files: &mut Vec<(String, Vec<u8>)>,
+) -> Result<Vec<Revision>, StoreError> {
+    let mut recorded = HashMap::new();
+    for row in tx
+        .query(
+            "SELECT DISTINCT v.page_id, h.digest FROM memory.refinement_versions v
+             LEFT JOIN memory.refinement_heads h USING (page_id)",
+            &[],
+        )
+        .await?
+    {
+        let id = row.get(0);
+        recorded.insert(path(id), (id, row.get::<_, Option<String>>(1)));
+    }
+    let mut versions = Vec::new();
+    files.retain(|(name, bytes)| {
+        let Some((page, current)) = recorded.remove(name) else {
+            return true;
+        };
+        if current.as_deref() != Some(digest(bytes).as_str())
+            && let Ok(body) = std::str::from_utf8(bytes)
+            && redact::stored(body) == body
+        {
+            versions.push(Revision {
+                page,
+                body: Some(body.to_owned()),
+            });
+        }
+        false
+    });
+    versions.extend(
+        recorded
+            .into_values()
+            .filter_map(|(page, current)| current.map(|_| Revision { page, body: None })),
+    );
+    Ok(versions)
+}
+
+pub(super) async fn apply(tx: &Transaction<'_>, versions: Vec<Revision>) -> Result<(), StoreError> {
+    for revision in versions {
+        tx.execute(ACCEPT, &[&revision.page, &revision.body])
+            .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn publish(
+    store: &Store,
+    forge: &Git,
+    head: Option<&str>,
+) -> Result<(), IndexError> {
+    let pending = store
+        .shared(async |tx| Ok(tx.query(PENDING, &[]).await?))
+        .await?;
+    for row in pending {
+        let page = row.get::<_, i64>(0);
+        let generation = row.get::<_, i64>(1);
+        let before: Option<&str> = row.get(2);
+        let ids = row.get::<_, Option<Vec<i64>>>(5).unwrap_or_default();
+        let mut body = redact::stored(row.get(4));
+        if before.is_none() && ids.is_empty() && body.is_empty() {
+            continue;
+        }
+        let name = path(page);
+        let was = match head {
+            None => None,
+            Some(head) => match forge.read_version(BRAIN, Some(head), &name).await {
+                Ok((bytes, oid)) if Some(digest(&bytes)).as_deref() == before => Some(oid),
+                Err(ForgeError::Missing) if before.is_none() => None,
+                Ok(_) | Err(ForgeError::Missing) => continue,
+                Err(error) => return Err(error.into()),
+            },
+        };
+        let chars = body.chars().count() as i32;
+        write!(body, "\n\n---\n\n## {}\n", redact::stored(row.get(3))).unwrap();
+        for line in row.get::<_, Option<Vec<String>>>(6).unwrap_or_default() {
+            writeln!(body, "- {}", redact::stored(&line).replace('\n', "\n  ")).unwrap();
+        }
+        let version = digest(body.as_bytes());
+        // Save the receipt before pushing so a restart after a successful push can recognize the file.
+        let ready = store
+            .shared(async |tx| {
+                Ok(tx
+                    .query_one(
+                        "SELECT memory.prepare_refinement($1, $2, $3, $4, $5)",
+                        &[&page, &version, &ids, &chars, &generation],
+                    )
+                    .await?
+                    .get::<_, bool>(0))
+            })
+            .await?;
+        if !ready {
+            continue;
+        }
+        forge
+            .replace(
+                BRAIN,
+                &name,
+                body.as_bytes().to_owned(),
+                was.as_deref(),
+                &Author::core(),
+                "Update shared Brain knowledge",
+            )
+            .await?;
+        store
+            .shared(async |tx| {
+                tx.execute(ACCEPT, &[&page, &body]).await?;
+                Ok(())
+            })
+            .await?;
+    }
+    Ok(())
+}

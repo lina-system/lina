@@ -1,0 +1,295 @@
+use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
+use lina_core::memory::pages;
+use lina_core::store::Store;
+
+use crate::{db_init, git_cfg, owner, store, tmp_dir};
+
+async fn refine(s: &Store, text: &str, summary: &str) -> i64 {
+    sc! { s, "a", |tx| {
+        let id = tx.query_one("SELECT memory.add_line(memory.person_page('owner', false), NULL, current_date, $1, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:source'))", &[&text]).await?.get(0);
+        tx.execute("SELECT memory.set_compiled('person:owner', $1)", &[&summary]).await?;
+        Ok(id)
+    } }
+}
+
+#[tokio::test]
+async fn reverting_a_refinement_restores_search_and_compiled_truth_without_touching_owner_text() {
+    let db = db_init("brain_history", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-history");
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    git(&["init", "--bare", "--initial-branch=main", "brain.git"]);
+    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    let original = b"Handwritten.\r\n---\r\n## Timeline\r\n- Original fact\r\n";
+    let base = forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("Notes.md".into(), original.to_vec())]),
+            &Author::core(),
+            "Notes",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    ex!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now())"
+    );
+    ex!(c, "SELECT memory.person_page('owner', false)");
+    ex!(
+        c,
+        "INSERT INTO memory.lines (page_slug, at, grade, text) VALUES ('person:owner', current_date, 'owner', 'Protected entry')"
+    );
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.add_line(memory.person_page('owner', true), NULL, current_date, 'Hidden detail', ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:source'))", &[]).await?;
+        Ok(())
+    } };
+    let first = refine(&s, "Apricots in May", "First summary").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let one = forge.head(BRAIN).await.unwrap().unwrap();
+    assert_ne!(base, one);
+    let second = refine(&s, "Blueberries in June", "Second summary").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let two = forge.head(BRAIN).await.unwrap().unwrap();
+    assert_ne!(one, two);
+    let files = forge.files(BRAIN, &two, ".md").await.unwrap();
+    assert_eq!(files.len(), 2);
+    let (path, bytes) = files.iter().find(|(p, _)| p != "Notes.md").unwrap();
+    let body = std::str::from_utf8(bytes).unwrap();
+    for visible in ["Apricots in May", "Blueberries in June", "Second summary"] {
+        assert!(body.contains(visible));
+    }
+    for private in ["Protected entry", "Private source", "Hidden detail"] {
+        assert!(!body.contains(private));
+    }
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", &two]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let back = forge.head(BRAIN).await.unwrap().unwrap();
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&back));
+        let summary: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(summary, "First summary");
+        let found: Vec<String> = srows! { &s, "a", "SELECT ref FROM memory.search(ARRAY['blueberries','apricots'], NULL, NULL, 20) WHERE kind='line'" };
+        assert_eq!(found, [format!("line:{first}")]);
+        assert_eq!(cnt!(c, "memory.line_sources WHERE line_id = $1", first), 1);
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'current'",
+                second
+            ),
+            0
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE grade='owner' AND text IN ('Protected entry','Original fact') AND state='current'"
+            ),
+            2
+        );
+        assert_eq!(forge.read(BRAIN, None, "Notes.md").await.unwrap(), original);
+    }
+    git(&["-C", "work", "revert", "--no-edit", &one]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE grade='agent' AND agent_id='*' AND state='current'"
+        ),
+        0
+    );
+    assert_eq!(
+        cnt!(c, "memory.lines WHERE grade='owner' AND state='current'"),
+        2
+    );
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE slug='person:owner' AND compiled_truth=''"
+        ),
+        1
+    );
+    ex!(c, "DELETE FROM talk.messages WHERE uid='a:source'");
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[(path.clone(), bytes.clone())]),
+            &Author::core(),
+            "Restore old version",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(cnt!(c, "memory.lines WHERE grade='agent'"), 0);
+    assert_eq!(
+        cnt!(c, "memory.pages WHERE compiled_truth LIKE '%summary%'"),
+        0
+    );
+}
+
+#[tokio::test]
+async fn an_owner_edit_between_read_and_publish_wins_the_race() {
+    use lina_core::forge::ForgeError;
+    use lina_core::memory::pages::IndexError;
+    use std::time::Duration;
+
+    let db = db_init("brain_race", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-race");
+    git_cfg(
+        &root,
+        &[],
+        &["init", "--bare", "--initial-branch=main", "brain.git"],
+    );
+    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    ex!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now())"
+    );
+    refine(&s, "Contract 500, password=sampleonly", "New plan").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let head = forge.head(BRAIN).await.unwrap().unwrap();
+    let (path, initial) = forge
+        .files(BRAIN, &head, ".md")
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    let body = String::from_utf8(initial).unwrap();
+    assert!(body.contains("Contract 500"));
+    assert!(!body.contains("sampleonly"));
+    refine(&s, "Pears in July", "Third summary").await;
+    let held = forge.lock().await;
+    let edited = b"Owner annotation\n";
+    let save = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while cnt!(c, "memory.refinement_versions") < 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let saved = forge
+            .commit_held(
+                &held,
+                BRAIN,
+                Change::Write(&[(path.clone(), edited.to_vec())]),
+                &Author::core(),
+                "Annotate",
+            )
+            .await
+            .unwrap();
+        drop(held);
+        saved
+    };
+    let (attempt, saved) = tokio::join!(pages::sync(&s, &forge), save);
+    assert!(matches!(
+        attempt,
+        Err(IndexError::Forge(ForgeError::Stale(_)))
+    ));
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(forge.read(BRAIN, None, &path).await.unwrap(), edited);
+    assert_eq!(forge.head(BRAIN).await.unwrap(), Some(saved));
+}
+
+#[tokio::test]
+async fn upgrading_does_not_publish_existing_knowledge_or_change_its_sources() {
+    let (db, c) = crate::migrate::store_below("0244").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now());
+        INSERT INTO memory.lines (page_slug, at, grade, text) VALUES ('person:owner', current_date, 'agent', 'Existing knowledge');
+        INSERT INTO memory.line_sources (line_id, message_id) SELECT line_id, message_id FROM memory.lines CROSS JOIN talk.messages WHERE uid = 'a:source';");
+    let snapshot = "SELECT jsonb_build_array(to_jsonb(p), to_jsonb(l), to_jsonb(s))::text FROM memory.pages p JOIN memory.lines l ON l.page_slug=p.slug JOIN memory.line_sources s USING (line_id) WHERE p.slug='person:owner'";
+    let before: String = q1!(c, snapshot);
+    db.migrate("lina");
+    let after: String = q1!(c, snapshot);
+    assert_eq!(before, after);
+    assert_eq!(cnt!(c, "memory.refinement_heads"), 0);
+}
+
+#[tokio::test]
+async fn withdrawing_one_line_keeps_its_source_and_the_other_line_on_replay() {
+    let db = db_init("brain_one_line", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-one-line");
+    git_cfg(
+        &root,
+        &[],
+        &["init", "--bare", "--initial-branch=main", "brain.git"],
+    );
+    let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), &root);
+    let conversation = crate::open_conv(&c, "a", "app").await;
+    ex!(
+        c,
+        "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort) VALUES (gen_random_uuid(), $1, 'a', 'complete', 'test', 'medium')",
+        conversation
+    );
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, scope, content, content_sha256, ts) SELECT 'a:source','agent','a',turn_id,'user','owner','agent','Private source','x',now() FROM talk.turns;
+        INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, content, content_sha256) SELECT 'a:reply','agent','a',turn_id,'assistant','Private reply','y' FROM talk.turns;");
+    let source = "SELECT jsonb_agg(jsonb_build_array(to_jsonb(m),t.turn_id,c.conversation_id) ORDER BY m.message_id)::text FROM talk.messages m JOIN talk.turns t ON t.turn_id=m.turn_id JOIN talk.conversations c ON c.conversation_id=t.conversation_id";
+    let before: String = q1!(c, source);
+    let kept = refine(&s, "Blueberries in June", "Summer fruit").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let first = forge.head(BRAIN).await.unwrap().unwrap();
+    let safe = forge.files(BRAIN, &first, ".md").await.unwrap();
+    let withdrawn = refine(&s, "Orchards in May", "Orchards").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let two = forge.head(BRAIN).await.unwrap().unwrap();
+    let mixed = forge.files(BRAIN, &two, ".md").await.unwrap();
+    assert_eq!(mixed.len(), 1);
+    assert!(
+        std::str::from_utf8(&mixed[0].1)
+            .unwrap()
+            .contains("Orchards")
+    );
+    // Simulate the store withdrawing just this line and detaching its affected head.
+    ex!(
+        c,
+        "UPDATE memory.refinement_heads h SET digest=NULL FROM memory.refinement_versions v WHERE v.page_id=h.page_id AND v.digest=h.digest AND $1=ANY(v.lines)",
+        withdrawn
+    );
+    ex!(c, "DELETE FROM memory.lines WHERE line_id=$1", withdrawn);
+    for change in [Change::Remove(&mixed), Change::Write(&mixed)] {
+        forge
+            .commit(BRAIN, change, &Author::core(), "Restore a version")
+            .await
+            .unwrap();
+        pages::sync(&s, &forge).await.unwrap();
+        pages::sync(&s, &forge).await.unwrap();
+        let after: String = q1!(c, source);
+        assert_eq!(after, before);
+        assert_eq!(forge.files(BRAIN, &first, ".md").await.unwrap(), safe);
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id=$1 OR text LIKE '%Orchards%'",
+                withdrawn
+            ),
+            0
+        );
+        assert_eq!(
+            cnt!(c, "memory.pages WHERE compiled_truth LIKE '%Orchards%'"),
+            0
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines JOIN memory.line_sources USING (line_id) WHERE line_id=$1 AND state='current'",
+                kept
+            ),
+            1
+        );
+        let hits: Vec<String> = srows! { &s, "a", "SELECT ref FROM memory.search(ARRAY['blueberries','orchards'], NULL, NULL, 20) WHERE kind='line'" };
+        assert_eq!(hits, [format!("line:{kept}")]);
+    }
+}
