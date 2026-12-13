@@ -58,6 +58,13 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/StaleClaim'}
         '500': {$ref: '#/components/responses/StoreError'}
+  /probes/{probe}/end:
+    post:
+      operationId: nodeProbeEnd
+      description: Reports the probe the poll answer gave this node. A pass dates the node's proof; a failure clears it. 409 stale_probe once the probe timed out or is not this node's.
+      parameters: [{name: probe, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ProbeReport'}}}}
+      responses: {'204': {}, '400': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/activity:
     post:
       operationId: nodeActivity
@@ -152,7 +159,22 @@ components:
     PollAnswer:
       type: object
       required: [run, stop, notes, lease]
-      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}}}}, lease: {type: number}}
+      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
+    Probe:
+      type: object
+      description: One check the owner asked of this node, given once and omitted otherwise. Check the version of each tool in tools, then write, read back and remove a file under probes/<probe>/ in the node folder, and report within the lease.
+      required: [probe, tools]
+      properties:
+        probe: {type: string, format: uuid}
+        tools: {type: array, items: {type: string}}
+    ProbeReport:
+      type: object
+      additionalProperties: false
+      required: [passed, reason, elapsed_ms]
+      properties:
+        passed: {type: boolean}
+        reason: {type: string, nullable: true, pattern: '^[a-z0-9_:.-]{1,64}$', description: 'Null exactly when passed. missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout.'}
+        elapsed_ms: {type: integer, minimum: 0, maximum: 4294967295}
     Given:
       type: object
       required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu, branch, branch_pushed, branch_at]

@@ -441,11 +441,12 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
 
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
-const PLATFORM_TABLES: [&str; 9] = [
+const PLATFORM_TABLES: [&str; 10] = [
     "events",
     "fires",
     "model_calls",
     "node_asks",
+    "node_probes",
     "nodes",
     "push_subscriptions",
     "pushes",
@@ -470,6 +471,23 @@ async fn a_store_migrated_from_empty_keeps_the_shared_platform_tables_in_public(
 
 fn restore_dump(store: &support::Unmigrated) {
     store.sh(r#"dump=$(mktemp) && pg_dump --format=custom --file "$dump" lina && dropdb --force lina && pg_restore --create --exit-on-error --dbname postgres "$dump" && rm "$dump""#);
+}
+
+/// Each row cut to the columns of `like`'s rows: a later migration may add a column, but never change a kept one.
+fn kept_columns(like: &[Value], rows: Vec<Value>) -> Vec<Value> {
+    let keys: Vec<&String> = like
+        .first()
+        .and_then(Value::as_object)
+        .map(|row| row.keys().collect())
+        .unwrap_or_default();
+    rows.into_iter()
+        .map(|mut row| {
+            if let Some(row) = row.as_object_mut() {
+                row.retain(|key, _| keys.contains(&key));
+            }
+            row
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -498,7 +516,7 @@ async fn active_node_names_survive_migration_replay_and_dump_restore() {
     batch! { c, &sql };
     store.migrate("lina");
     let migrated: Vec<Value> = rows! { c, nodes };
-    eq! { migrated, expected };
+    eq! { kept_columns(&expected, migrated), expected };
     let insert =
         "INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), $1, 'alpha')";
     eq! { ex!(c, insert, "desk"), 1 };
@@ -582,10 +600,14 @@ const PLATFORM_ROWS: &str = "
     INSERT INTO goals.fires (routine_id, slot, turn_id)
         SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
 
-/// Each scheduler and node table in `schema`: its rows, the digest of its rows, its constraints, indexes and grants.
-async fn platform_tables(c: &Client, schema: &str) -> Vec<String> {
+const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
+
+/// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
+/// per table, as the tables had them before the move; a later migration may add one), its constraints, indexes and
+/// grants.
+async fn platform_tables(c: &Client, schema: &str, columns: &[String]) -> Vec<String> {
     let mut tables = Vec::new();
-    for table in ["fires", "node_asks", "nodes", "routines"] {
+    for (table, columns) in MOVED.into_iter().zip(columns) {
         let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
                 (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname)
                     FROM pg_constraint WHERE conrelid = c.oid
@@ -595,7 +617,7 @@ async fn platform_tables(c: &Client, schema: &str) -> Vec<String> {
                 c.relacl::text, 'row security ' || c.relrowsecurity)
             FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table };
         let rows: String = q1! { c, &format!("SELECT count(*) || ' rows ' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '')
-        FROM {schema}.{table} AS t") };
+        FROM (SELECT {columns} FROM {schema}.{table}) AS t") };
         tables.push(format!("{shape} | {rows}"));
     }
     tables
@@ -613,7 +635,11 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
     let old_key: String = q1! { c, "SELECT pg_get_constraintdef(oid) FROM pg_constraint
     WHERE conrelid = 'goals.nodes'::regclass AND conname = 'nodes_name_key' AND contype = 'u'" };
     eq! { old_key, "UNIQUE (name)" };
-    let before = platform_tables(&c, "goals").await;
+    let columns: Vec<String> = rows! { c, "SELECT string_agg(column_name::text, ', ' ORDER BY ordinal_position)
+    FROM information_schema.columns WHERE table_schema = 'goals' AND table_name = ANY ($1) GROUP BY table_name
+    ORDER BY table_name", MOVED.map(str::to_owned).to_vec() };
+    eq! { columns.len(), MOVED.len() };
+    let before = platform_tables(&c, "goals", &columns).await;
     let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("platform_migration");
     fs::create_dir_all(&reports).unwrap();
     let (taken, compared) = (reports.join("before.json"), reports.join("after.json"));
@@ -632,7 +658,7 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
         WHERE indrelid = 'public.nodes'::regclass AND indexrelid = 'public.nodes_name_key'::regclass
           AND indisunique AND indisvalid AND indnkeyatts = 1 AND pg_get_indexdef(indexrelid, 1, false) = 'name'" };
     eq! { predicate, "(removed_at IS NULL)" };
-    eq! { platform_tables(&c, "public").await, before };
+    eq! { platform_tables(&c, "public", &columns).await, before };
     let left: i64 = q1! { c, "SELECT count(*) FROM pg_class WHERE relnamespace = 'goals'::regnamespace
     AND relname IN ('nodes', 'node_asks', 'routines', 'fires')" };
     eq! { left, 0 };
