@@ -228,6 +228,19 @@ pub struct Item {
 }
 
 impl Item {
+    pub(crate) fn goal_mut(&mut self) -> Option<(String, Uuid, &mut Value)> {
+        if self.row["kind"] != "goal" {
+            return None;
+        }
+        let agent = self.row["agent"].as_str().expect("goal agent").to_owned();
+        let id = self.row["id"]
+            .as_str()
+            .expect("goal id")
+            .parse()
+            .expect("goal UUID");
+        Some((agent, id, &mut self.row["goal"]))
+    }
+
     fn endable(&self) -> bool {
         self.row
             .pointer("/todo/endable")

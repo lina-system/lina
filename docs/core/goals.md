@@ -4,6 +4,18 @@
 
 Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, shared across agents without agent RLS; see [docs/api/goals.yaml](../api/goals.yaml) and [docs/api/platform.yaml](../api/platform.yaml)). Every committed state change appends an event to `public.events`.
 
+## Model cost per goal
+
+Run `lina-core goal receipt <goal-id>` with `LINA_STORE_DSN` set to the application connection string. The command prints the same JSON object as `goal.receipt` in `GET /goals/items` and `GET /goals/items/{id}`.
+
+The receipt sums `public.model_calls` for every run of the goal and every turn in its conversation. Each call counts once, including summaries and subagent calls. A linked goal has its own receipt. Paid tools and budget estimates are separate.
+
+- `tokens` includes calls without a price. The receipt uses `total_tokens` first. Otherwise, it adds the reported input and output. `prompt_tokens` already includes cache reads and writes. Only when both totals are absent does the receipt add reported cache counts separately. A missing breakdown leaves the split unknown.
+- `cost` sums the prices reported in `usage.cost`. A total is `null` when no call reports that measure. An explicit zero stays zero.
+- When `at_least` is true, read the cost as a lower bound. For example, if one run costs 2 and a second has no price, the goal cost is at least 2.
+- `missing_price` lists runs or turns with an unpriced call. `missing_sessions` lists those with no call record. Both lists use run IDs or turn IDs.
+- `failed_calls` counts failed requests. `missing_tokens` lists runs or turns with incomplete token counts on a successful call. If a call names missing counters in `usage.missing_tokens`, the receipt lists its run or turn ID even when it has a partial total. An input count of zero still contributes zero if the output is unknown.
+
 ## Goal sessions and the driver loop
 
 A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}.rs`) that plans tasks, reviews outcomes, and writes reports without executing work directly. Each goal wake opens an empty `lina-engine` session with a fresh `[LINA goal]` status digest (`goal_stand`, decisions, tasks/runs, proven node tools, open/answered to-dos, recent owner chat context, and `Why you are woken`).
