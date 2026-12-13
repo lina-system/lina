@@ -42,9 +42,9 @@ pub enum Ground {
 
 /// The ground for `item` from the person's words on the goal, newest first, and when the item was last archived or
 /// deleted through LINA. Only the latest words that name the item count.
-pub fn ground(
+pub fn ground<'a>(
     item: &str,
-    words: impl IntoIterator<Item = Words<'_>>,
+    words: impl IntoIterator<Item = Words<'a>>,
     withdrawn: Option<SystemTime>,
 ) -> Ground {
     let latest = words
