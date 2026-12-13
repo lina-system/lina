@@ -1,8 +1,8 @@
 // #19456: quota reports need the durable row ID for the session that actually consumed quota.
 import { afterEach, expect, it } from "bun:test";
-import { AuthStorage, type StoredAuthCredential } from "@oh-my-pi/pi-ai/auth-storage";
-import type { UsageProvider, UsageReport } from "@oh-my-pi/pi-ai/usage";
-import { claudeUsageProvider } from "@oh-my-pi/pi-ai/usage/claude";
+import { AuthStorage, type StoredAuthCredential } from "@lina-engine/ai/auth-storage";
+import type { UsageProvider, UsageReport } from "@lina-engine/ai/usage";
+import { claudeUsageProvider } from "@lina-engine/ai/usage/claude";
 import { withEnv } from "./helpers";
 import { oauthCredential, seededAuthStore } from "./helpers/uai1";
 

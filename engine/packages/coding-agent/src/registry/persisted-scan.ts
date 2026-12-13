@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage } from "@lina-engine/ai";
 import { resolveExplicitModelRole } from "../config/model-resolver";
 
 const ADVISOR_TRANSCRIPT_FILENAME = "__advisor.jsonl";

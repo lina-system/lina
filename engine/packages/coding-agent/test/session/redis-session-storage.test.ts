@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "bun:test";
-import { RedisSessionStorage } from "@oh-my-pi/pi-coding-agent/session/redis-session-storage";
-import { serializeTitleSlot } from "@oh-my-pi/pi-coding-agent/session/session-title-slot";
+import { RedisSessionStorage } from "@lina-engine/coding-agent/session/redis-session-storage";
+import { serializeTitleSlot } from "@lina-engine/coding-agent/session/session-title-slot";
 import { createFakeRedis, type FakeRedis } from "../helpers/session-dirs-2";
 
 const fileKey = (path: string) => `omp:sessions:file:${path}`;

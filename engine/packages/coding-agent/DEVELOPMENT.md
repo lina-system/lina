@@ -1,4 +1,4 @@
-# Developing `@oh-my-pi/pi-coding-agent`
+# Developing `@lina-engine/coding-agent`
 
 This package is the `omp` CLI. This file is a **developer's map**: where things live
 in `src/`, how to run the local loops, and — for each subsystem — which document in
@@ -45,7 +45,7 @@ before real socket listeners are started. Bun's mocked clock can defer
 `server.listen` callbacks, leaving registry publication and teardown waiting.
 
 Tests that call `setAgentDir()` or `setProfile()` must save the whole resolver
-state with `__saveDirsForTests()` from `@oh-my-pi/pi-utils` and call the function
+state with `__saveDirsForTests()` from `@lina-engine/utils` and call the function
 it returns afterwards. Restoring `PI_CODING_AGENT_DIR`, `OMP_PROFILE` and
 `PI_PROFILE` and then calling `__resetDirsFromEnvForTests()` is not enough there:
 it activates an `OMP_PROFILE` that was only in the environment, and it loses a

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as vm from "node:vm";
-import { parseHTML } from "@oh-my-pi/pi-utils/dom";
+import { parseHTML } from "@lina-engine/utils/dom";
 import { startCallbackFlow } from "./helpers/uai2";
 
 /**

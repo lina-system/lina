@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import type { AssistantMessage, Context, FetchImpl, Model, ProviderSessionState } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import { type OpenAICompletionsOptions, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { type OpenAIResponsesOptions, streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import type { AssistantMessage, Context, FetchImpl, Model, ProviderSessionState } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import type { ModelSpec } from "@lina-engine/catalog/types";
 import { type Body, bodyFetch, chatSse, jsonResponse, responsesSse } from "./helpers/tai12";
 
 const testContext: Context = { messages: [{ role: "user", content: "hello", timestamp: 0 }] };

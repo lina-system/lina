@@ -66,8 +66,8 @@ import type {
 	UsageLimit,
 	UsageReport,
 	UsageResetCreditDetail,
-} from "@oh-my-pi/pi-ai";
-import { matchesUsageAccount } from "@oh-my-pi/pi-ai/auth/usage-report";
+} from "@lina-engine/ai";
+import { matchesUsageAccount } from "@lina-engine/ai/auth/usage-report";
 import type { ResetAutoRedeemMode, ResetWindow, ResetWindowModes } from "./settings";
 
 function reportMatchesActiveAccount(

@@ -1,4 +1,4 @@
-import { $flag } from "@oh-my-pi/pi-utils";
+import { $flag } from "@lina-engine/utils";
 import type { Model, ProviderSessionState } from "../types";
 import type {
 	OpenAIResponsesChainState,

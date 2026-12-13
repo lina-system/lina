@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import * as path from "node:path";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { getSupportedEfforts } from "@oh-my-pi/pi-catalog/model-thinking";
-import { getBundledModel, getBundledModels } from "@oh-my-pi/pi-catalog/models";
-import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
-import { openaiModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { Api, ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
+import { getSupportedEfforts } from "@lina-engine/catalog/model-thinking";
+import { getBundledModel, getBundledModels } from "@lina-engine/catalog/models";
+import { seedModels } from "@lina-engine/catalog/compat/providers";
+import { openaiModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import type { Api, ModelSpec } from "@lina-engine/catalog/types";
 import { applyGeneratedModelPolicies } from "../scripts/generated-policies";
 import { listFetch, withTempDir } from "./helpers/ucatalog2";
 

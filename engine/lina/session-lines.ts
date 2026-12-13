@@ -1,6 +1,6 @@
 /** In-memory session storage that mirrors every `.jsonl` append or rewrite to core frames. */
-import { BLOB_PREFIX } from "@oh-my-pi/pi-ai/utils/blob-ref";
-import { getBlobsDir } from "@oh-my-pi/pi-utils";
+import { BLOB_PREFIX } from "@lina-engine/ai/utils/blob-ref";
+import { getBlobsDir } from "@lina-engine/utils";
 import { BlobStore } from "../packages/coding-agent/src/session/blob-store";
 import type { FileEntry } from "../packages/coding-agent/src/session/session-entries";
 import { resolveBlobRefsInEntriesSync } from "../packages/coding-agent/src/session/session-loader";

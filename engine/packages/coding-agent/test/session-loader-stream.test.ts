@@ -2,9 +2,9 @@ import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { FileEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import * as sessionLoader from "@oh-my-pi/pi-coding-agent/session/session-loader";
-import { serializeTitleSlot } from "@oh-my-pi/pi-coding-agent/session/session-title-slot";
+import type { FileEntry } from "@lina-engine/coding-agent/session/session-entries";
+import * as sessionLoader from "@lina-engine/coding-agent/session/session-loader";
+import { serializeTitleSlot } from "@lina-engine/coding-agent/session/session-title-slot";
 
 // Parity contract for the ≥8MiB streaming loader: it must produce the SAME entries + titleSlot as
 // parseSessionContent on identical content. loadEntriesFromFileStream works on any file size (8MiB is only

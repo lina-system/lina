@@ -1,32 +1,32 @@
 import { describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { orderedSettings } from "@oh-my-pi/pi-coding-agent/config/all-settings";
-import { cfgModelRoles } from "@oh-my-pi/pi-coding-agent/config/model-settings";
-import { all, bindEffects, combine, effect, lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgEditFuzzyMatch, cfgEditModelVariants } from "@oh-my-pi/pi-coding-agent/edit/settings";
+import { orderedSettings } from "@lina-engine/coding-agent/config/all-settings";
+import { cfgModelRoles } from "@lina-engine/coding-agent/config/model-settings";
+import { all, bindEffects, combine, effect, lookup } from "@lina-engine/coding-agent/config/registry";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgEditFuzzyMatch, cfgEditModelVariants } from "@lina-engine/coding-agent/edit/settings";
 import {
 	type BashPatternApproval,
 	cfgBashInterceptorPatterns,
 	cfgBashPatterns,
 	DEFAULT_BASH_INTERCEPTOR_RULES,
-} from "@oh-my-pi/pi-coding-agent/exec/settings";
-import { cfgSteeringMode } from "@oh-my-pi/pi-coding-agent/session/settings";
+} from "@lina-engine/coding-agent/exec/settings";
+import { cfgSteeringMode } from "@lina-engine/coding-agent/session/settings";
 import {
 	cfgProvidersMaxInFlightRequests,
 	cfgTemperature,
 	cfgTopK,
 	cfgTopP,
-} from "@oh-my-pi/pi-coding-agent/session/settings";
-import { cfgTaskMaxConcurrency } from "@oh-my-pi/pi-coding-agent/task/settings";
+} from "@lina-engine/coding-agent/session/settings";
+import { cfgTaskMaxConcurrency } from "@lina-engine/coding-agent/task/settings";
 import {
 	cfgToolInterceptorRules,
 	cfgToolsIntentTracing,
 	DEFAULT_TOOL_INTERCEPTOR_RULES,
-} from "@oh-my-pi/pi-coding-agent/tools/settings";
-import { cfgSearxngBasicPassword, cfgSearxngEndpoint } from "@oh-my-pi/pi-coding-agent/web/settings";
-import { logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/tools/settings";
+import { cfgSearxngBasicPassword, cfgSearxngEndpoint } from "@lina-engine/coding-agent/web/settings";
+import { logger } from "@lina-engine/utils";
 import { useSettingsSandbox, writeYaml } from "../helpers/tcodingagen35-settings";
 
 const tick = () => Promise.resolve();
