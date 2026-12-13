@@ -54,7 +54,7 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
 function itemsBody(rows: readonly Item[], id?: string): Routes["items"] {
   if (id === undefined) return { items: rows.filter((r) => !closedItem(r)) };
   const scoped = agentFinalOf(id);
-  if (scoped) return { items: rows.filter((r) => closedItem(r) && !r.on_person && (r.doer ?? r.agent) === scoped).sort((a, b) => b.since - a.since).slice(0, FINAL_LIMIT) };
+  if (scoped) return { items: rows.filter((r) => r.kind === "goal" && closedItem(r) && !r.on_person && (r.doer ?? r.agent) === scoped).sort((a, b) => b.since - a.since).slice(0, FINAL_LIMIT) };
   if (id.startsWith("conversation:")) return { items: rows.filter((r) => r.conversation_id === id.slice("conversation:".length)) };
   return { items: rows.filter(closedItem).sort((a, b) => b.since - a.since).slice(0, Number(id.split(":")[1])) };
 }

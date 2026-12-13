@@ -104,7 +104,7 @@ export function routePath(name: RouteName, id?: string): string {
   if (name === "items") {
     if (id === undefined) return ITEMS_PATH;
     const scoped = agentFinalOf(id);
-    if (scoped) return `${ITEMS_PATH}?agent=${encodeURIComponent(scoped)}&final=true&limit=${FINAL_LIMIT}`;
+    if (scoped) return `${ITEMS_PATH}?agent=${encodeURIComponent(scoped)}&final=true&kind=goal&limit=${FINAL_LIMIT}`;
     const [filter, value] = id.split(":");
     return filter === "conversation" ? `${ITEMS_PATH}?conversation=${encodeURIComponent(value)}`
       : filter === "final" ? `${ITEMS_PATH}?final=true&limit=${encodeURIComponent(value ?? String(FINAL_LIMIT))}` : ITEMS_PATH;
