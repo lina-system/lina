@@ -40,6 +40,8 @@ macro_rules! ne {
     };
 }
 
+#[path = "goals_suite/acts.rs"]
+mod acts;
 #[path = "goals_suite/cors.rs"]
 mod cors;
 #[path = "goals_suite/decisions.rs"]
@@ -58,6 +60,8 @@ mod node_failing;
 mod node_invite;
 #[path = "goals_suite/pairing.rs"]
 mod pairing;
+#[path = "goals_suite/progress.rs"]
+mod progress;
 #[path = "goals_suite/push.rs"]
 mod push;
 #[path = "goals_suite/routine.rs"]

@@ -13,6 +13,7 @@ macro_rules! str_enum {
     };
 }
 
+mod acts;
 mod artifact;
 pub(crate) mod attempts;
 pub mod drift;
@@ -22,6 +23,7 @@ mod goal;
 pub(crate) mod guidance;
 pub mod node_tools;
 mod plan;
+mod pull_request;
 mod read;
 pub mod recovery;
 mod run;
@@ -43,12 +45,16 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{StoreError, Transaction};
 
+pub use acts::{
+    AGAIN, Begun, NewAct, Outcome, Reported, Seen, Standing, Unknown, WAS_DONE, act_begin, act_end,
+    act_key,
+};
 pub use artifact::{
     AREA_REPOS, AfterRow, Artifact, Commit, Touch, area_repos, areas, artifact, artifact_accept,
     artifact_add, artifact_blob_used, artifact_claim_holds, artifact_kept, artifact_lookup,
     artifacts_after, result_keepers,
 };
-pub use drive::{go_ahead, show_held};
+pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
 pub use goal::{
     AreaSet, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add, goal_area,
@@ -56,6 +62,10 @@ pub use goal::{
     goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, line_set, valid_area,
 };
 pub use plan::{Needs, NewTask, TaskKind, TaskNeeds, plan_change, plan_change_in};
+pub use pull_request::{
+    Checked, CodeRun, Opened, PullRequest, Review, Reviewer, RunCheck, RunHead, code_checking,
+    pull_request, pull_request_link, pull_request_record, run_branch,
+};
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
@@ -91,6 +101,7 @@ str_enum!(enum Kind [Clone, Copy] {
     Task => "task",
     Run => "run",
     Todo => "todo",
+    Act => "act",
 });
 
 type Params<'a> = &'a [&'a (dyn ToSql + Sync)];

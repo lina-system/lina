@@ -44,6 +44,15 @@ Before a retry, the core reads the installed skills and their dependencies again
 
 The core compares the new attempt with the last failed attempt of that task in the same transaction that queues it. A person's answer and new core check evidence change the brief. Rewording the agent's verdict alone changes nothing. A match leaves one open card asking what should change. A note sent to the running worker stays on its run and skips this check.
 
+## What a goal's card reads behind its face
+
+A goal item (`GET /goals/items`, `crates/lina-core/src/goals/read.rs`) keeps its own `since`, the time of the record's last change, and carries in `goal` what the history behind the card shows. None of it is on the card's face.
+
+- **`since`.** When the goal was made.
+- **`workers`.** The run of each task that is running, else the goal's last run, as `{kit, model, node}`. Every worker is a `lina-engine` run, so a worker is told apart by these three, not by a tool. `node` is the node's name. `model` is the one model the run's chat calls in `public.model_calls` name, summaries left out; calls of several models, or summaries only, leave it null rather than a guess. The calls are rows of the goal's agent: the goals record's own read never names the ledger, and the owner's item routes read each agent's runs in that agent's own scope, as `/usage/agents` does, so no other agent's calls and no call of no agent count. `kit` is null while the record keeps no kit per run.
+- **`nowLine`.** The goal's stored `line` while the goal reads `running`, `waiting` or `stuck`. Otherwise it is null. The agent can write this line, and the core can record a worker failure or a request to change the retry conditions. The card shows the stored text unchanged.
+- **`flag`.** Null unless something is wrong; the first that holds of `limit` (an open `limit:<goal>` to-do), `stopped` (the goal stopped, or a planned task's last run was rejected or cancelled while no to-do of it is open and the drive does not take it up again), `stuck`, `overdue` (the goal's due day, or that of an open to-do of it, is before the person's own date: the date in the time zone of their LINA agent, UTC when none is set, as the to-do hold rule reads it; the owner's item routes set it, since the store's session date is not the person's) and `check_left` (a planned task's last run is `unverified`). A done goal has none. Time without news never sets it: a run that goes on for hours without a change leaves it null.
+
 ## How the watcher checks area decisions
 
 When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages.
@@ -88,13 +97,34 @@ Never answered from the record: a `todo_open` the agent marks as another decisio
 - **Linked goals (agent delegation).** Planning a non-`code` task with `agent` atomically opens a linked `goals.goals` row (`task_id`) owned by that agent, posts its card in the taking agent's conversation, sets the parent goal `waiting`, propagates `done`/`stopped` back on commit, and stops linked goals when the parent stops.
 - **Completion notice.** When a non-linked goal reaches `done` (or non-owner `stopped` within 24h), the core queues one conversation summary turn linking verified Desk files and reports. A core with a Forge queues it only once every proven or accepted run of the goal has its files committed to the Desk, so the turn never points at a file the Desk lacks; while a commit keeps failing the end is held and the `desk_failing` notice ([storage.md](storage.md)) says the files are not saved yet. An end held past the 24h is told within 24h of the commit that saved its last file (`goals.artifacts.committed_at`), whether a commit failed first or the core was stopped. A core without a Forge has no Desk to wait for and queues the turn at once.
 
+## Outward acts (`goals.acts`)
+
+`crates/lina-core/src/goals/acts.rs` keeps one row for each act a run declares before it sends, publishes, orders, posts or submits something outside (lina#165), so a later run of the task repeats none of it. A row belongs to a task and a key. The key is the sha256 of the act's kind and content with object keys in order (`goals::act_key`), so the same act of a later run has the same key. The record stores the kind, a summary and the result, never the content. `run_id` names the run that began the act last. The summary and the result pass `redact::stored` first.
+
+| State | Meaning | `act_begin` of the same key answers |
+| --- | --- | --- |
+| `started` | A running run declared the act and has not reported it. | `outcome_unknown` |
+| `done` | The act took effect. | `done` with the stored result. The run does not act. |
+| `failed` | The act did not happen. | A new attempt: Permissions is asked again. |
+| `outcome_unknown` | Nobody knows whether the act took effect. | `outcome_unknown`. The run does not act and ends as blocked. |
+
+- **`act_begin`** runs under the run's claim. A claim that does not hold the run declares nothing. An act the record holds as `done`, `started` or `outcome_unknown` is answered from the record, and Permissions is not asked. A new act, or one that `failed`, is put to Permissions with its key in the same transaction (lina#572, lina#607). `go` writes `started`. `wait` names the to-do the approval waits on and writes nothing. An approval is spent only in the transaction that writes `started`, and a spent approval lets no second attempt through.
+- **`act_end`** reports a started act of the run: `done` when it took effect, `failed` when it did not happen, and `outcome_unknown` when the run cannot tell. A call that timed out or was cut off may have arrived, so the run's word that an act failed is not proof that nothing went out.
+- **A run that leaves `running`** turns each act it left `started` into `outcome_unknown` in the same transaction. Every way out does so: the run's end, a lapsed lease, a silent node, a run that could not start, a usage-limit wait and a stopped goal.
+- **`drive::acts_settle`** runs in every pass. It reads each unknown outcome once (`read_at`) without repeating the act. Proof that the act took effect sets `done`. Proof that it did not happen sets `failed`. A reading that is unavailable, inconclusive or contradictory leaves `outcome_unknown`, and no run does the act again. The core has no place to read an outcome today, since its forge client speaks git alone, so every reading is unavailable.
+- **An unknown outcome on the approval floor** opens one to-do for the person with `once_key` `act:<act_id>`. The to-do offers `it was done` and `do it again` and carries no recommendation. `it was done` sets `done`. `do it again` sets `failed`, and the next attempt passes Permissions again. Any other answer leaves the outcome unknown, and the next pass asks again. A second pass, also after a restart, opens no second to-do while one is open.
+- **An unknown outcome off the floor** asks nobody. What the core settled or left unknown without asking is one `permissions.decisions` row of the kind `act` ([permissions.md](permissions.md#decision-rows)).
+- **Events.** Every write of a row appends one `goals` event of the kind `act` with the act's id.
+
+No route calls `act_begin` yet. The host tool `lina_act`, the draft on the approval card and the progress file are tracked in #165 with #163, #111 and #572.
+
 ## Run verification (`RESULT.md`)
 
 `verify::drive` (`crates/lina-core/src/goals/verify.rs`) verifies `checking` runs at startup, on `POST /api/lina/node/runs/{run}/end`, and every 10s via guarded `run_check` transitions:
 
 - **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, and `needs`; followed by a blank line and notes.
 - **`result: blocked`** marks the run `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
-- **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
+- **`TaskKind::Code`.** `blocked` transitions here. When the task's repository is an area repository of the core's Forge, the run is verified through its pull request on every commit pass ([storage.md](storage.md#current-storage-layout)): the check hooks run on the pushed commit and are kept with the run, then no readable `RESULT.md`, a non-`"exit"` ending or a non-zero exit code -> `unverified`; otherwise a failed check hook -> `rejected` (`required check red: <name>`); all check hooks passing -> `unverified` (`<end>: the pushed branch passed its checks and needs review`), for the goal session's `verify`. A run whose reported head is not a full lowercase commit id, and a code run in any other repository, stays `checking`.
 - **`TaskKind::Other`.** The core requires a clean exit with code zero and a readable `RESULT.md` that says `done`. A file named in `artifacts` but missing from the uploads makes the run `rejected`. For automatic verification, store a JSON object such as `{"nonempty_files":["vendors.csv"]}` in the task's `done_when` string. The list must contain at least one file. The report must name each required file, and each must have an upload of more than zero bytes for this run. A pass marks the run `proven` and the task `done` together. Other conditions, including free text and additional JSON fields, require the goal session to review the `unverified` run. A report with no files also requires review.
 - **Goal completion.** `goal_set` can end a goal only when every task is done or dropped and every run has a verdict. At least one completed task must have a `proven` or `accepted` run. A delegated task counts through its completed linked goal. The person can still end a goal without a verified result.
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
