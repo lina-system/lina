@@ -80,7 +80,9 @@ Paths below are relative to `/api/lina/node` for nodes and `/api/lina` for the a
 
 The node hands in files to the core. Only the core commits [verified run results](goals.md), including their pointers. A [node](nodes.md) can reuse its task clone and fetched files within `--disk` (50 GiB by default). It drops the oldest unused downloads first, then the oldest idle task folders. Active tasks and their linked files stay in use.
 
-A disconnected node can finish locally and submit when it reconnects during the hold. After the lease expires, the core waits for the longer of `--hold` (default 1,800 seconds) and the time from the run's start to lease expiry. It caps that wait at 12 hours before another eligible node can take over. On reassignment the old run shows `lost` in its history. Its late upload gets `409 stale_claim`. Only the replacement run can supply the result.
+A disconnected node can finish locally and submit when it reconnects during the hold. The core [recovers the run](nodes.md#long-runs-and-stops) once more than `--hold` seconds (default 1,800) have passed since both the last poll and lease expiry. If the node keeps polling but omits the claim, the wait after lease expiry is the longer of `--hold` and the time from claim to lease expiry, capped at 12 hours.
+
+In either case, the old run shows `lost` in its history after reassignment. The core rejects late uploads and results with `409 stale_claim` and sends `stop` on the next poll that includes the old claim. Only the replacement run can supply the result.
 
 The daily sweep protects reachable Forge pointers, pending runs, and message pointers from `talk.stored_files()`. If only rejected or cancelled runs refer to an object, deletion waits seven days after both the last modification and the last such run's end. An abandoned upload with no references becomes eligible seven days after its last modification. Incomplete reference lists block deletion in the affected bucket. Incomplete Forge scans also block staging cleanup.
 
