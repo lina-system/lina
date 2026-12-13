@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 // Runs one command on a rented GPU and releases the rental however the command ends.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  existsSync, linkSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { constants } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const usage = `Usage: node lease.mjs --config <config.json> --record <rental.json> -- <command...>
        node lease.mjs --config <config.json> --record <rental.json> --release-only
 Exit codes: 0 done, the command's own code when it fails, 2 the spend gate did not start the call,
-3 a rental is not confirmed released, a requested rental has no lease id, or a process the command started
-outlived SIGKILL (the rental is still released), 124 over the approved minutes,
+3 a rental is not confirmed released, a requested rental has no lease id, a process the command started
+outlived SIGKILL (the rental is still released), or another run holds the record's lock, 124 over the approved minutes,
 143 stopped, 1 usage or rental error.`;
 
 const GRACE_MS = 10_000;
@@ -32,9 +36,82 @@ function readRecord(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return { leases: [] }; throw e; }
 }
 
+// Only the run holding the record's lock writes it; the temporary name carries the run's token all the same.
+const token = randomUUID();
+
 function writeRecord(path, record) {
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(record, null, 2)}\n`);
-  renameSync(`${path}.tmp`, path);
+  const tmp = `${path}.${token}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`);
+  renameSync(tmp, path);
+}
+
+// A process state that can still run: neither a zombie (Z) nor dead (X, x).
+const runs = state => !/^[ZXx]/.test(state);
+
+// Whether `pid` can still run. A zombie cannot, and where nothing reaps orphans it stays, so it counts as gone.
+// When its state cannot be read, it counts as running.
+function pidRunning(pid) {
+  try { process.kill(pid, 0); } catch (error) { if (error.code === 'ESRCH') return false; }
+  if (existsSync('/proc/self/stat')) {
+    let stat;
+    try { stat = readFileSync(`/proc/${pid}/stat`, 'utf8'); } catch { return existsSync(`/proc/${pid}`); }
+    return runs(stat.slice(stat.lastIndexOf(')') + 2));
+  }
+  const ps = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' });
+  if (ps.error || ps.status === null) return true;
+  const state = ps.stdout.trim();
+  return state !== '' && runs(state);
+}
+
+// Creates the lock file `path` holding this run's pid and token, whole or not at all: the content is written to a
+// file of its own first and linked into place, so no reader ever sees a half-written lock. False when it exists.
+function link(path) {
+  const tmp = `${path}.${process.pid}.${token}.tmp`;
+  writeFileSync(tmp, JSON.stringify({ pid: process.pid, token, started_at: new Date().toISOString() }));
+  try { linkSync(tmp, path); return true; } catch (error) { if (error.code === 'EEXIST') return false; throw error; } finally { rmSync(tmp, { force: true }); }
+}
+
+// The lock in `path`: null when there is none, 'unknown' when the file is not a lock this script wrote.
+function readLock(path) {
+  try {
+    const lock = JSON.parse(readFileSync(path, 'utf8'));
+    return Number.isSafeInteger(lock?.pid) && lock.pid > 0 && typeof lock.token === 'string' ? lock : 'unknown';
+  } catch (error) { return error.code === 'ENOENT' ? null : 'unknown'; }
+}
+
+function unlinkMine(path) {
+  if (readLock(path)?.token === token) unlinkSync(path);
+}
+
+// Takes the lock `path`, or says why not. A lock whose holder cannot run any more (killed, or a zombie nothing
+// reaps) is taken over, under a second lock so two runs taking over the same stale lock cannot remove each other's.
+function lock(path) {
+  const recover = `${path}.recover`;
+  for (let tries = 0; tries < 5; tries++) {
+    if (link(path)) return null;
+    const held = readLock(path);
+    if (held === null) continue;
+    if (held === 'unknown') return `${path} is not a lock this script wrote; remove it once no run uses the record`;
+    if (pidRunning(held.pid)) return `another run (pid ${held.pid}) holds the lock of the rental record`;
+    if (!link(recover)) {
+      const other = readLock(recover);
+      if (other === 'unknown') return `${recover} is not a lock this script wrote; remove it once no run uses the record`;
+      if (other !== null && pidRunning(other.pid)) return `another run (pid ${other.pid}) is taking over the record's stale lock`;
+      // A run killed while taking over left it: move it out of the way and remove it only if it is still that one.
+      if (other !== null) {
+        const moved = `${recover}.${token}.stale`;
+        try { renameSync(recover, moved); } catch { continue; }
+        if (readLock(moved)?.token === other.token) unlinkSync(moved);
+        else try { linkSync(moved, recover); } catch { /* a newer one took its place */ } finally { rmSync(moved, { force: true }); }
+      }
+      continue;
+    }
+    try {
+      if (readLock(path)?.token === held.token) unlinkSync(path);
+      if (link(path)) return null;
+    } finally { unlinkMine(recover); }
+  }
+  return `the lock of the rental record kept changing hands; try again`;
 }
 
 function call(argv, input, lease) {
@@ -155,15 +232,27 @@ async function main(argv) {
     return 1;
   }
   const config = readConfig(values.config);
-  const recordPath = values.record;
-  const record = readRecord(recordPath);
-  if (!(await sweep(config, recordPath, record))) return 3;
-  if (values['release-only']) return 0;
+  // One lock per record, whichever path names it: the folder is resolved through links.
+  const recordPath = join(realpathSync(dirname(resolve(values.record))), basename(values.record));
+  const lockPath = `${recordPath}.lock`;
+  const refused = lock(lockPath);
+  if (refused !== null) {
+    console.error(`lease: ${refused}`);
+    return 3;
+  }
+  try {
+    return await locked(config, recordPath, values['release-only'], positionals);
+  } finally {
+    unlinkMine(lockPath);
+  }
+}
 
+async function locked(config, recordPath, releaseOnly, positionals) {
   let stopping = null;
   let child = null;
   let ending = null;
   const endChild = () => (ending ??= child.pid === undefined ? Promise.resolve(true) : endGroup(child.pid));
+  // A signal never cuts a sweep or a release short: the run stops at the next step and frees the lock.
   const onSignal = signal => {
     stopping ??= signal;
     if (child) endChild();
@@ -171,6 +260,11 @@ async function main(argv) {
   process.on('SIGTERM', onSignal);
   process.on('SIGINT', onSignal);
   process.on('SIGHUP', onSignal);
+
+  const record = readRecord(recordPath);
+  if (!(await sweep(config, recordPath, record))) return 3;
+  if (stopping !== null) return 143;
+  if (releaseOnly) return 0;
 
   const units = Math.ceil(config.max_minutes);
   const ask = parsed(await call(config.gate, { phase: 'ask', tool: config.tool, units }));

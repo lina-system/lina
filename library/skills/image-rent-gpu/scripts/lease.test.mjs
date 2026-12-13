@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,13 +19,15 @@ function setup(t, { maxMinutes = 5, env = {} } = {}) {
     gate: [process.execPath, join(here, 'mock-gate.test-helper.mjs')],
     tool: 'gpu.rent', gpu: { memory_gb: 24 }, max_minutes: maxMinutes,
   }));
-  const files = { config, record: join(dir, 'rental.json'), ledger: join(dir, 'ledger.json'), gateLog: join(dir, 'gate.jsonl'), pid: join(dir, 'child.pid') };
+  const files = { dir, config, record: join(dir, 'rental.json'), ledger: join(dir, 'ledger.json'), gateLog: join(dir, 'gate.jsonl'), pid: join(dir, 'child.pid') };
   const childEnv = { ...process.env, MOCK_LEDGER: files.ledger, MOCK_GATE_LOG: files.gateLog, PID_FILE: files.pid, ...env };
-  const run = (...args) => {
-    const proc = spawn(process.execPath, [LEASE, '--config', config, '--record', files.record, ...args], { env: childEnv, stdio: ['ignore', 'ignore', 'pipe'] });
+  // runWith names the record another way: a path relative to `cwd`, or through a link.
+  const runWith = ({ record = files.record, cwd } = {}, ...args) => {
+    const proc = spawn(process.execPath, [LEASE, '--config', config, '--record', record, ...args], { cwd, env: childEnv, stdio: ['ignore', 'ignore', 'pipe'] });
     proc.done = new Promise(resolve => proc.on('exit', code => resolve(code)));
     return proc;
   };
+  const run = (...args) => runWith({}, ...args);
   const read = path => JSON.parse(readFileSync(path, 'utf8'));
   const ledger = () => (existsSync(files.ledger) ? read(files.ledger).leases : {});
   const record = () => read(files.record);
@@ -36,7 +38,7 @@ function setup(t, { maxMinutes = 5, env = {} } = {}) {
     if (childPid() > 0) try { process.kill(childPid(), 'SIGKILL'); } catch { /* already gone */ }
     rmSync(dir, { recursive: true, force: true });
   });
-  return { files, run, ledger, record, gateLog, childPid, env: childEnv };
+  return { files, run, runWith, ledger, record, gateLog, childPid, env: childEnv };
 }
 
 const active = ledger => Object.values(ledger).filter(l => l.state !== 'released');
@@ -327,4 +329,72 @@ test('a group that still runs after SIGKILL does not hold the rental: it is rele
   assert.ok(seconds >= 15 && seconds < 40, `took ${seconds}s`);
   assert.deepEqual(Object.values(s.ledger()).map(l => l.state), ['released']);
   assert.deepEqual(s.record().leases.map(l => [l.state, l.settle, l.left_running]), [['released', 'Settled', true]]);
+});
+
+test('a run holding the record keeps it: another run on the same record, however it names it, touches nothing and ends with 3', async t => {
+  const s = setup(t);
+  const go = join(s.files.dir, 'go');
+  const waitForGo = `const fs = require('fs'); fs.writeFileSync(process.env.PID_FILE, String(process.pid));
+    const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(go)})) clearInterval(wait); }, 20);`;
+  const first = s.run('--', process.execPath, '-e', waitForGo);
+  await until(() => s.childPid() > 0);
+  const before = readFileSync(s.files.record, 'utf8');
+  const linked = join(tmpdir(), `lease-link-${process.pid}-${Date.now()}`);
+  symlinkSync(s.files.dir, linked);
+  t.after(() => rmSync(linked, { force: true }));
+
+  assert.equal(await s.runWith({ cwd: s.files.dir, record: 'rental.json' }, '--', process.execPath, '-e', '').done, 3);
+  assert.equal(await s.runWith({ record: join(linked, 'rental.json') }, '--release-only').done, 3);
+  assert.equal(await s.runWith({ record: `${s.files.dir}/./rental.json` }, '--release-only').done, 3);
+  assert.equal(readFileSync(s.files.record, 'utf8'), before);
+  assert.deepEqual(Object.values(s.ledger()).map(l => l.state), ['active']);
+  assert.deepEqual(s.gateLog().map(r => r.phase), ['ask']);
+
+  writeFileSync(go, '');
+  assert.equal(await first.done, 0);
+  assert.deepEqual(s.record().leases.map(l => [l.state, l.end, l.settle]), [['released', 'done', 'Settled']]);
+  assert.equal(existsSync(`${s.files.record}.lock`), false);
+});
+
+test('a lock a killed run left is taken over once: concurrent recoveries release and settle its rental once and leave no lock', async t => {
+  const s = setup(t);
+  await killedRun(s);
+  const lockFile = `${s.files.record}.lock`;
+  assert.equal(existsSync(lockFile), true);
+
+  const codes = await Promise.all([s.run('--release-only').done, s.run('--release-only').done]);
+  assert.ok(codes.includes(0) && codes.every(c => c === 0 || c === 3), `exit codes ${codes}`);
+  assert.deepEqual(active(s.ledger()), []);
+  assert.deepEqual(s.record().leases.map(l => [l.state, l.settle]), [['released', 'Settled']]);
+  assert.equal(settles(s).length, 1);
+  assert.deepEqual(readdirSync(s.files.dir).filter(f => f.startsWith('rental.json.')), []);
+
+  assert.equal(await s.run('--', process.execPath, '-e', '').done, 0);
+  assert.equal(Object.keys(s.ledger()).length, 2);
+});
+
+test('a lock whose holder is a zombie nothing reaps counts as stale and is taken over', async t => {
+  const s = setup(t);
+  const pidsFile = join(s.files.dir, 'held.pids');
+  const helper = spawnSync('python3', ['-I', join(here, 'group.test-helper.py'), 'zombie', pidsFile], {
+    detached: true, stdio: 'ignore', env: { ...process.env, PID_FILE: join(s.files.dir, 'helper.pid') },
+  });
+  assert.equal(helper.status, 0);
+  const [keeper, zombie] = readFileSync(pidsFile, 'utf8').split(' ').map(Number);
+  t.after(() => { try { process.kill(-keeper, 'SIGKILL'); } catch { /* already gone */ } });
+  assert.match(spawnSync('ps', ['-o', 'stat=', '-p', String(zombie)], { encoding: 'utf8' }).stdout.trim(), /^Z/);
+  writeFileSync(`${s.files.record}.lock`, JSON.stringify({ pid: zombie, token: 'held-by-a-zombie', started_at: '2026-01-01T00:00:00.000Z' }));
+
+  assert.equal(await s.run('--', process.execPath, '-e', '').done, 0);
+  assert.equal(existsSync(`${s.files.record}.lock`), false);
+  assert.deepEqual(s.record().leases.map(l => l.state), ['released']);
+});
+
+test('a file where the lock goes that is not a lock blocks every run and is left as it is', async t => {
+  const s = setup(t);
+  writeFileSync(`${s.files.record}.lock`, 'not a lock');
+  assert.equal(await s.run('--', process.execPath, '-e', '').done, 3);
+  assert.equal(await s.run('--release-only').done, 3);
+  assert.equal(readFileSync(`${s.files.record}.lock`, 'utf8'), 'not a lock');
+  assert.deepEqual(s.ledger(), {});
 });
