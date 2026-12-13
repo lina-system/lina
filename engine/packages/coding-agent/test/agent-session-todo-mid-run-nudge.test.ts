@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { Agent, type AsideBoundary, type AsideMessage } from "@oh-my-pi/pi-agent-core";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { CustomMessage } from "@oh-my-pi/pi-coding-agent/session/messages";
-import type { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgTodoMidRunNudges } from "@oh-my-pi/pi-coding-agent/tools/settings";
+import { Agent, type AsideBoundary, type AsideMessage } from "@lina-engine/agent-core";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import type { CustomMessage } from "@lina-engine/coding-agent/session/messages";
+import type { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgTodoMidRunNudges } from "@lina-engine/coding-agent/tools/settings";
 import { createTodoSession, disposeTestSessions, emitTextStop, emitToolRoundTrip } from "./helpers/t-agent-session-7";
 
 /**

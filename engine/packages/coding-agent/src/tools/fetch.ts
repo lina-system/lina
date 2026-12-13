@@ -5,12 +5,12 @@ import type { Database } from "bun:sqlite";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { getEnvApiKey, type ImageContent, type TextContent } from "@oh-my-pi/pi-ai";
-import { resolveApiKeyOnce } from "@oh-my-pi/pi-ai/auth-retry";
-import { resolveXaiBaseUrl, XAI_DEFAULT_BASE_URL } from "@oh-my-pi/pi-ai/providers/xai-base-url";
-import { notebookToEditableText, type ReaderRemoteBackend } from "@oh-my-pi/pi-natives";
-import { $env, errorMessage, formatBytes, USER_AGENT } from "@oh-my-pi/pi-utils";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { getEnvApiKey, type ImageContent, type TextContent } from "@lina-engine/ai";
+import { resolveApiKeyOnce } from "@lina-engine/ai/auth-retry";
+import { resolveXaiBaseUrl, XAI_DEFAULT_BASE_URL } from "@lina-engine/ai/providers/xai-base-url";
+import { notebookToEditableText, type ReaderRemoteBackend } from "@lina-engine/natives";
+import { $env, errorMessage, formatBytes, USER_AGENT } from "@lina-engine/utils";
 import {
 	type ArchiveFormat,
 	formatArchiveEntryLines,
@@ -18,7 +18,7 @@ import {
 	openArchive,
 	parseArchivePathCandidates,
 	sniffArchiveFormat,
-} from "@oh-my-pi/pi-utils/ar";
+} from "@lina-engine/utils/ar";
 import { cfgOffline } from "../config/auxiliary-model-policy";
 import type { Settings } from "../config/settings";
 import type { ToolSession } from "../sdk";

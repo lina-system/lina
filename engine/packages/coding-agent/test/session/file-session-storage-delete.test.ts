@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import * as path from "node:path";
-import { FileSessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { FileSessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { TempDir } from "@lina-engine/utils";
 
 it("deleteSessionWithArtifacts removes the session's own .bak siblings so the picker cannot resurrect it (#11499)", async () => {
 	await using dir = await TempDir.create("omp-delete-bak-");

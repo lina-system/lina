@@ -8,8 +8,8 @@ import {
 	endpointRootUrl,
 	readEndpointTypeDetection,
 	writeEndpointTypeDetection,
-} from "@oh-my-pi/pi-catalog/compat/endpoint-detection";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/compat/endpoint-detection";
+import { TempDir } from "@lina-engine/utils";
 import { compileEndpointTypes } from "../scripts/compat-compiler/compile-providers";
 
 const BASE = "http://127.0.0.1:8000/v1";

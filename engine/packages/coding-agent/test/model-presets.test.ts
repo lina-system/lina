@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Agent } from "@oh-my-pi/pi-agent-core";
-import { Effort, type Model } from "@oh-my-pi/pi-ai";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { Agent } from "@lina-engine/agent-core";
+import { Effort, type Model } from "@lina-engine/ai";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import {
 	acquireModelRoleMutation,
 	applyModelPreset,
@@ -16,21 +16,21 @@ import {
 	modelPresetSavedMessage,
 	modelPresetShadowOwner,
 	saveModelPreset,
-} from "@oh-my-pi/pi-coding-agent/config/model-presets";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+} from "@lina-engine/coding-agent/config/model-presets";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
 import {
 	formatModelString,
 	formatModelStringWithRouting,
 	resolveModelScope,
-} from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { cfgModelPresets, type ModelPreset } from "@oh-my-pi/pi-coding-agent/config/model-settings";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AgentSessionConfig } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { cfgDefaultThinkingLevel } from "@oh-my-pi/pi-coding-agent/session/settings";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/config/model-resolver";
+import { cfgModelPresets, type ModelPreset } from "@lina-engine/coding-agent/config/model-settings";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import type { AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session-types";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { cfgDefaultThinkingLevel } from "@lina-engine/coding-agent/session/settings";
+import { TempDir } from "@lina-engine/utils";
 
 const SONNET = "anthropic/claude-sonnet-4-5";
 const SONNET_46 = "anthropic/claude-sonnet-4-6";

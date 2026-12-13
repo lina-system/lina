@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { convertToLlm, normalizeCustomMessagePayload } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { buildSessionContext } from "@oh-my-pi/pi-coding-agent/session/session-context";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { convertToLlm, normalizeCustomMessagePayload } from "@lina-engine/coding-agent/session/messages";
+import { buildSessionContext } from "@lina-engine/coding-agent/session/session-context";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 
 describe("bare custom_message recovery", () => {
 	it("drops poisoned custom messages and legacy bare entries", () => {

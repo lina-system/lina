@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { convertAnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import type { AssistantMessage, Message } from "@oh-my-pi/pi-ai/types";
+import { convertAnthropicMessages } from "@lina-engine/ai/providers/anthropic";
+import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+import type { AssistantMessage, Message } from "@lina-engine/ai/types";
 import { assistantMessage, testModel } from "./helpers/uai2";
 
 const model = testModel("anthropic-messages", "anthropic", "claude-3-5-sonnet-20241022", {

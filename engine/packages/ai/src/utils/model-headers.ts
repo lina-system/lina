@@ -1,4 +1,4 @@
-import { untilAborted } from "@oh-my-pi/pi-utils";
+import { untilAborted } from "@lina-engine/utils";
 import type { Api, Model } from "../types";
 
 /**
