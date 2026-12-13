@@ -26,7 +26,7 @@ describe("a run", () => {
   let run: Run;
 
   before(async () => {
-    browser = await chromium.launch({ chromiumSandbox: process.env.BROWSER_HOST_UNSAFE_NO_SANDBOX !== "1" });
+    browser = await chromium.launch({ chromiumSandbox: true });
     server = http.createServer((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<title>t</title>${PAGES[req.url!] ?? ""}`));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
