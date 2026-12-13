@@ -197,7 +197,8 @@ const RECOVERED: &str = "SELECT successor.run_id
       AND prior.claim IS NULL AND prior.lease_until IS NULL AND prior.node_id IS NOT NULL
       AND successor.state IN ('queued', 'running') AND successor.started_by = 'rule'
       AND EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id AND d.origin = 'default' AND d.todo_id IS NULL
-          AND d.data @> jsonb_build_object('kind', 'node_quiet', 'choice', 'requeue',
+          AND d.data->>'kind' IN ('node_quiet', 'node_revoked')
+          AND d.data @> jsonb_build_object('choice', 'requeue',
               'node_id', prior.node_id, 'task_id', prior.task_id, 'run_id', prior.run_id, 'next_run_id', successor.run_id))";
 const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         floor(extract(epoch FROM $1::timestamptz - n.seen_at))::bigint AS quiet_seconds
@@ -206,6 +207,9 @@ const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goa
     WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND r.lease_until < $1 - make_interval(secs => $2)
       AND n.seen_at < $1 - make_interval(secs => $2) FOR UPDATE OF r";
+const REVOKED: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id
+    FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    WHERE r.state = 'running' AND r.node_id = $1 FOR UPDATE OF r";
 const SILENT: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'running' AND r.node_id IS NOT NULL
@@ -966,16 +970,42 @@ pub async fn runs_recover_quiet(
     Ok(())
 }
 
+pub(crate) async fn runs_recover_revoked(
+    tx: &Transaction<'_>,
+    node: MachineId,
+) -> Result<usize, StoreError> {
+    let rows = tx.query(REVOKED, &[&node.0]).await?;
+    for row in &rows {
+        recover_node_run(tx, row, None).await?;
+    }
+    Ok(rows.len())
+}
+
 async fn recover_quiet(tx: &Transaction<'_>, row: &Row) -> Result<Option<RunId>, StoreError> {
+    recover_node_run(tx, row, Some(row.get("quiet_seconds"))).await
+}
+
+async fn recover_node_run(
+    tx: &Transaction<'_>,
+    row: &Row,
+    quiet_seconds: Option<i64>,
+) -> Result<Option<RunId>, StoreError> {
     let lost = lapsed(row);
     let Some(next) = cancel_and_queue(tx, &lost).await? else {
         return Ok(None);
     };
-    let data = json!({
-        "kind": "node_quiet", "choice": "requeue", "node_id": row.get::<_, Uuid>("node_id"),
+    let mut data = json!({
+        "choice": "requeue", "node_id": row.get::<_, Uuid>("node_id"),
         "task_id": lost.task.0, "run_id": lost.run.0, "next_run_id": next.0,
-        "quiet_seconds": row.get::<_, i64>("quiet_seconds"),
     });
+    let why = if let Some(seconds) = quiet_seconds {
+        data["kind"] = json!("node_quiet");
+        data["quiet_seconds"] = json!(seconds);
+        "The node stopped polling and its lease expired."
+    } else {
+        data["kind"] = json!("node_revoked");
+        "The owner revoked the node's token."
+    };
     decision_add(
         tx,
         GoalId(row.get("goal_id")),
@@ -985,7 +1015,7 @@ async fn recover_quiet(tx: &Transaction<'_>, row: &Row) -> Result<Option<RunId>,
             tier: None,
             todo: None,
             message: None,
-            why: Some("The node stopped polling and its lease expired."),
+            why: Some(why),
             turn: None,
         },
     )

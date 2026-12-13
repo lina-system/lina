@@ -102,6 +102,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     name: "checker".into(),
                     description: "Checks one claim against the notes.".into(),
                     prompt: "You check one claim.".into(),
+                    route: None,
                 }],
             },
         },

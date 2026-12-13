@@ -575,6 +575,14 @@ impl FromRef<Arc<App>> for Store {
     }
 }
 
+fn bearer(headers: &HeaderMap) -> Result<&str, Refusal> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .ok_or_else(unauthorized)
+}
+
 impl<S: Send + Sync> FromRequestParts<S> for Machine
 where
     Store: FromRef<S>,
@@ -582,12 +590,7 @@ where
     type Rejection = Refusal;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Refusal> {
-        let token = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .ok_or_else(unauthorized)?;
+        let token = bearer(&parts.headers)?;
         let machine = Store::from_ref(state)
             .shared(async |tx| nodes::machine_by_token(tx, token).await)
             .await
@@ -618,10 +621,15 @@ async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
 async fn poll(
     State(app): AppState,
     Machine(machine): Machine,
+    headers: HeaderMap,
     Json(poll): Json<Poll>,
 ) -> JsonRes<Answer> {
+    let token = bearer(&headers)?;
     let (stop, notes, run) = app
         .shared(async |tx| {
+            if !nodes::poll_authorized(tx, machine, token).await? {
+                return Ok(None);
+            }
             // machine_tools reads tools as the set that was working, before this poll replaces it.
             nodes::machine_tools(tx, machine, &poll.failing).await?;
             nodes::machine_seen(tx, machine, &poll.tools, &poll.facts).await?;
@@ -666,9 +674,10 @@ async fn poll(
                 Some(claimed) => give(tx, &app.services.home, folder.as_ref(), claimed).await?,
                 None => None,
             };
-            Ok((stop, notes, run))
+            Ok(Some((stop, notes, run)))
         })
-        .await?;
+        .await?
+        .ok_or_else(unauthorized)?;
     let run = match run {
         Some((given, entries)) => match fill(&app, given).await? {
             Some(given) => handed(&app, given, &entries).await?,

@@ -12,10 +12,11 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use crate::goals::drive::LIMITS;
-use crate::goals::run_result::RunResult;
-use crate::goals::{self, GoalId, TaskId, fit};
+use crate::goals::run_result::{self, RunResult};
+use crate::goals::{self, GoalId, RunId, TaskId, fit};
 use crate::memory::briefing;
 use crate::prompt;
+use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
@@ -791,16 +792,12 @@ fn plan(rows: &[Row]) -> (Vec<fit::Item>, Vec<fit::Item>) {
             continue;
         };
         let (n, attempt): (i32, i32) = (row.get(0), row.get(5));
-        let label = format!("Task {n}, run {attempt}:");
+        let run = RunId(row.get(14));
+        let at: SystemTime = row.get(18);
+        let origin = format!("Task {n}, run {attempt}");
+        let whole = run_result::quote(run, at, &origin, result);
         let short = fit::clip(&gist(result).unwrap_or_default());
-        let mut whole = label.clone();
-        for text in result.lines() {
-            let _ = write!(whole, "\n     {text}");
-        }
-        results.push((
-            row.get::<_, SystemTime>(18),
-            (whole, format!("{label} {short}")),
-        ));
+        results.push((at, (whole, quoted::run_line(run.0, &origin, &short))));
     }
     results.sort_by_key(|(at, _)| *at);
     (tasks, results.into_iter().map(|(_, item)| item).collect())

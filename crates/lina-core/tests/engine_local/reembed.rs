@@ -115,7 +115,7 @@ async fn say(core: &Core, text: &str) {
         .unwrap();
 }
 
-async fn search(core: &Core, engine: &StandIn, id: &str) {
+async fn search(core: &Core, engine: &StandIn, id: &str, expected: [&str; 2]) {
     engine.next(&[
         json!({"type":"tool_call", "id":id, "call":id, "tool":"search", "arguments":{"query":"orchard"}}),
         json!({"type":"wait", "for":"tool_result"}),
@@ -133,7 +133,7 @@ async fn search(core: &Core, engine: &StandIn, id: &str) {
         .filter(|r| r.starts_with("msg:fruit-"))
         .collect();
     refs.sort_unstable();
-    assert_eq!(refs, ["msg:fruit-1", "msg:fruit-2"]);
+    assert_eq!(refs, expected, "{id}: {result}");
 }
 
 async fn orchard(db: &Database) -> Client {
@@ -194,6 +194,14 @@ async fn a_refused_model_does_not_stop_indexing_after_a_switch_without_restart()
 async fn search_stays_on_the_previous_model_until_the_last_indexed_row_switches() {
     let db = support::database("search_transition");
     let owner = orchard(&db).await;
+    owner.batch_execute("WITH added AS (
+        INSERT INTO talk.messages (uid, source, agent_id, role, scope, speaker, content, content_sha256, ts)
+        SELECT 'fruit-' || i, 'agent', 'alpha', 'user', 'agent', 'owner', 'apple ' || i, 'x', now() FROM generate_series(3,4) i
+        RETURNING message_id, agent_id)
+        INSERT INTO memory.embeddings(kind, item_id, agent_id, model, dim, embedding)
+        SELECT 'msg', message_id, agent_id, 'previous', 1024, ('[0,1' || repeat(',0',1022) || ']')::vector
+        FROM added").await.unwrap();
+    let previous_hits = ["msg:fruit-1", "msg:fruit-2"];
     let gateway = Magpie::start(vec![]);
     gateway.embeddings(|text| {
         let mut vector = vec![0.0; 1024];
@@ -202,7 +210,7 @@ async fn search_stays_on_the_previous_model_until_the_last_indexed_row_switches(
     });
     let before = StandIn::new("reembed", "before");
     let mut original = launch(&db, &gateway, &before, "previous");
-    search(&original, &before, "before").await;
+    search(&original, &before, "before", previous_hits).await;
     assert!(
         !original
             .stop_reading()
@@ -214,7 +222,7 @@ async fn search_stays_on_the_previous_model_until_the_last_indexed_row_switches(
         JOIN talk.messages m ON m.message_id = e.item_id WHERE e.kind = 'msg' AND m.uid = 'fruit-1'").await.unwrap();
     let engine = StandIn::new("reembed", "transition");
     let mut core = launch(&db, &gateway, &engine, "next");
-    search(&core, &engine, "during").await;
+    search(&core, &engine, "during", previous_hits).await;
     assert_eq!(count(&owner, "next").await, 1);
     let output = reembed(&db, &gateway);
     assert!(
@@ -222,7 +230,11 @@ async fn search_stays_on_the_previous_model_until_the_last_indexed_row_switches(
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    search(&core, &engine, "after").await;
+    let matches = "SELECT count(*) FROM memory.embeddings e JOIN talk.messages m ON m.message_id = e.item_id
+        WHERE e.kind = 'msg' AND e.model = 'next' AND m.uid IN ('fruit-1', 'fruit-2', 'fruit-3', 'fruit-4')
+          AND (e.embedding <=> ('[1' || repeat(',0',1023) || ']')::vector) < 1";
+    assert_eq!(scalar::<i64>(&owner, matches, &[]).await, 4);
+    search(&core, &engine, "after", ["msg:fruit-3", "msg:fruit-4"]).await;
     assert_eq!(
         core.stop_reading()
             .iter()
