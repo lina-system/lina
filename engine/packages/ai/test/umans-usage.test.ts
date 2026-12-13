@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
+import type { FetchImpl } from "@lina-engine/ai/types";
 import { umansUsageProvider } from "../src/usage/umans";
 
 const RESETS_AT = "2026-08-06T21:52:21.202174+00:00";

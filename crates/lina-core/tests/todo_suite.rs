@@ -231,6 +231,8 @@ fn new_task(title: &str, tool: Option<&str>, secrets: Vec<secrets::Entry>) -> Ne
         after: vec![],
         needs: TaskNeeds::default(),
         secrets,
+        proof: Vec::new(),
+        outward: Vec::new(),
     }
 }
 fn new_todo<'a>(
@@ -304,10 +306,11 @@ async fn serve_core(
         cors: None,
         engine: server::engine(),
         forge: None,
+        forge_sync: None,
         goal_driver: gd,
         hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
         home,
-        large_files: None,
         lease: Duration::from_secs(90),
         model,
         owner,
@@ -315,6 +318,7 @@ async fn serve_core(
         secrets,
         spool: None,
         store,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
@@ -688,7 +692,7 @@ fn task_fields(req: &Request) -> Value {
 #[tokio::test]
 async fn a_planned_task_keeps_what_it_is_for_apart_from_its_check() {
     let (db, s) = store("purpose_kept").await;
-    let t = json!({"title": "Pick a shop", "purpose": PURPOSE, "done_when": CHECK, "kind": "other", "brief": "Name one shop."});
+    let t = json!({"title": "Pick a shop", "purpose": PURPOSE, "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."});
     let plan_r = call("call_plan", "plan", json!({"add": [t]}));
     let (po, pl) = (purpose_open(), text("The goal is open."));
     let rep = vec![
@@ -719,8 +723,8 @@ async fn a_planned_task_keeps_what_it_is_for_apart_from_its_check() {
 #[tokio::test]
 async fn plan_refuses_a_task_with_no_purpose() {
     let (db, s) = store("purpose_refused").await;
-    let omit = json!({"add": [{"title": "Pick a shop", "done_when": CHECK, "kind": "other", "brief": "Name one shop."}]});
-    let blank = json!({"add": [{"title": "Pick a shop", "purpose": "   ", "done_when": CHECK, "kind": "other", "brief": "Name one shop."}]});
+    let omit = json!({"add": [{"title": "Pick a shop", "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."}]});
+    let blank = json!({"add": [{"title": "Pick a shop", "purpose": "   ", "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."}]});
     let (c1, c2) = (
         call("call_omit", "plan", omit),
         call("call_blank", "plan", blank),
@@ -753,7 +757,7 @@ async fn plan_refuses_a_task_with_no_purpose() {
 #[tokio::test]
 async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
     let (db, s) = store("subagent_refused").await;
-    let task = |title: &str| json!({"title": title, "purpose": PURPOSE, "done_when": CHECK, "kind": "other", "brief": "Name one vendor."});
+    let task = |title: &str| json!({"title": title, "purpose": PURPOSE, "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one vendor."});
     let mut look = task("Look up one vendor");
     look["tool"] = json!("subagent");
     let args = json!({"add": [task("Pick a shop"), look], "line": "I look the vendors up."});
@@ -829,7 +833,7 @@ async fn a_planned_task_carries_the_needs_of_its_tool_s_row() {
     fs::write(skill.join("SKILL.md"), md).unwrap();
     let tk = |title: &str, skills: &[&str], needs: Value| {
         json!({
-            "title": title, "purpose": "A clip to show", "done_when": "RESULT.md names clip.md",
+            "title": title, "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}],
             "kind": "other", "brief": "Render one.", "tool": GPU_TOOL, "skills": skills, "needs": needs,
         })
     };
@@ -1043,7 +1047,7 @@ fn secret_plan(task: Value) -> (&'static str, Reply) {
 fn secret_task(tool: Option<&str>, secrets: Value) -> Value {
     let mut t = json!({
         "title": "Sign in", "purpose": "Sign in to the service.",
-        "done_when": "RESULT.md says signed in", "kind": "other",
+        "done_when": "RESULT.md says signed in", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other",
         "brief": "Sign in to the service.", "secrets": secrets,
     });
     if let Some(tool) = tool {
@@ -1201,24 +1205,31 @@ async fn planning_secrets_requires_vault_and_valid_items() {
 }
 
 #[tokio::test]
-async fn claims_deliver_secrets_or_fail_unverified_when_unreadable() {
+async fn claims_deliver_secrets_in_variables_or_fail_unverified_when_unreadable_or_asked_as_a_file()
+{
     let fields: &[(&str, &str)] = &[("password", MAIL_PW), ("key", "-----a-key-----")];
     let env = ClaimEnv::start("task_secrets_claim", &[("mail", fields)]).await;
-    let q = vec![mail_pw(), entry("mail", "key", "MAIL_KEY_FILE", true)];
-    let run_id = env.queued(q).await;
+    let run_id = env.queued(vec![mail_pw()]).await;
 
     let given = env.poll().await;
     assert!(given["run"] == json!(run_id.0));
-    let (pw64, key64) = (STANDARD.encode(MAIL_PW), STANDARD.encode("-----a-key-----"));
-    let want = json!([
-        {"item": "mail", "env": "MAIL_PASSWORD", "file": false, "value": pw64},
-        {"item": "mail", "env": "MAIL_KEY_FILE", "file": true, "value": key64},
-    ]);
+    let pw64 = STANDARD.encode(MAIL_PW);
+    // `file` stays in the answer, false, for nodes that require it (#843).
+    let want = json!([{"item": "mail", "env": "MAIL_PASSWORD", "file": false, "value": pw64}]);
     assert!(given["secrets"] == want);
     let u = env.uses().await;
     let item = &u[0].2;
     let r = run_id.0;
-    assert!(!item.is_empty() && u == [use_row(item, "password", r), use_row(item, "key", r)]);
+    assert!(!item.is_empty() && u == [use_row(item, "password", r)]);
+
+    let asks_a_file = env
+        .queued(vec![mail_pw(), entry("mail", "key", "MAIL_KEY_FILE", true)])
+        .await;
+    assert!(env.poll().await == Value::Null);
+    let (state, cause, ..) = env.run(asks_a_file).await;
+    let refused = "secrets: \"mail\" is asked for as a file in MAIL_KEY_FILE, and a run is given values only in variables; it did not start";
+    assert!((state.as_str(), cause.as_deref()) == ("unverified", Some(refused)));
+    assert!(env.uses().await == u);
 
     let it: &[(&str, &[(&str, &str)])] = &[
         ("mail", &[("password", MAIL_PW)]),
@@ -1237,6 +1248,66 @@ async fn claims_deliver_secrets_or_fail_unverified_when_unreadable() {
         assert!((state.as_str(), cause.as_deref()) == ("unverified", Some(exp)));
     }
     assert!(e2.uses().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_part_that_asks_for_a_file_ends_unstarted_once_and_its_session_reads_why() {
+    let (db, s) = store("task_secrets_file_session").await;
+    let (goal, _, _) = open_goal(&s, "Sign in", "do it", &[]).await;
+    let v = vault(&[("mail", &[("password", MAIL_PW), ("key", "-----a-key-----")])]).await;
+    let mail = json!([
+        {"item": "mail", "field": "password", "env": "MAIL_PASSWORD"},
+        {"item": "mail", "field": "key", "env": "MAIL_KEY_FILE", "file": true},
+    ]);
+    let replies = vec![
+        secret_plan(secret_task(None, mail)),
+        ("goal", text("Task 1 is planned.")),
+        (
+            "goal",
+            next_call(
+                "verify",
+                json!({"task": 1, "verdict": "reject", "note": "It asks for the key as a file."}),
+            ),
+        ),
+        ("goal", text("Task 1 needs the key in a variable.")),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let token = box_machine(&s).await;
+    let core = serve_core("task_secrets_file_session", &db, &m, Some(v), true).await;
+    wait_goal(&m, 2).await;
+    let runs = async || -> Vec<(Uuid, String, Option<String>)> {
+        let sql = "SELECT r.run_id, r.state, r.cause FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1";
+        q_all(&s, sql, &[&goal.0], |r: &Row| {
+            (r.get(0), r.get(1), r.get(2))
+        })
+        .await
+    };
+    until("a queued run", async || runs().await.len() == 1).await;
+    assert!(poll(&core, &token).await == Value::Null);
+
+    let refused = "secrets: \"mail\" is asked for as a file in MAIL_KEY_FILE, and a run is given values only in variables; it did not start";
+    wait_goal(&m, 3).await;
+    let told = asked(&m, "goal")[2].body.to_string();
+    assert!(told.contains(&refused.replace('"', "\\\"")), "{told}");
+    // The session rejects the run; nothing queues the task again, and no later poll hands it out.
+    wait_goal(&m, 4).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(poll(&core, &token).await == Value::Null);
+    let ran = runs().await;
+    let rejected = Some("It asks for the key as a file.");
+    assert!(
+        ran.len() == 1 && ran[0].1 == "rejected" && ran[0].2.as_deref() == rejected,
+        "{ran:?}"
+    );
+    // Each later wake of the session still counts the one run: none was queued again.
+    let later = asked(&m, "goal").split_off(4);
+    assert!(
+        !later.is_empty()
+            && later
+                .iter()
+                .all(|r| r.body.to_string().contains("Limits used: 1 of 40 runs"))
+    );
+    assert!(uses(&s).await.is_empty());
 }
 
 #[tokio::test]
@@ -1346,7 +1417,7 @@ fn says(words: &str) -> (&'static str, Reply) {
 }
 fn plans() -> (&'static str, Reply) {
     let task = json!({"title": "Sand the legs", "purpose": "Sand the legs", "kind": "other",
-        "done_when": "RESULT.md names notes.md", "brief": "Sand the legs, and upload notes.md."});
+        "done_when": "RESULT.md names notes.md", "proof": [{"kind": "file", "what": "the file the result names"}], "brief": "Sand the legs, and upload notes.md."});
     ("goal", call("call-plan", "plan", json!({"add": [task]})))
 }
 fn asks_on(task: i32, what: &str) -> (&'static str, Reply) {
@@ -1412,6 +1483,49 @@ fn held<'a>(g: Option<GoalId>, what: &'a str, opts: &'a [String]) -> NewTodo<'a>
         ..new_todo(g, None, what, opts)
     }
 }
+
+#[tokio::test]
+async fn a_held_judgement_can_go_ahead_before_it_is_shown() {
+    let (_db, s) = store("todo_shown_after_default").await;
+    shared(&s, async |tx| {
+        push::push_subscribe(tx, "https://push.example/phone", &[4; 65], &[7; 16], None).await
+    })
+    .await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let options = ["Oak".to_owned(), "Pine".to_owned()];
+    let what = "Which wood?";
+    let mut question = held(Some(goal), what, &options);
+    question.recommend = "Oak";
+    let id = insert_todo(&s, question).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, id, what, "Oak", true).await
+    })
+    .await;
+    for shown in [false, true] {
+        if shown {
+            assert!(shared(&s, async |tx| goals::todo_release(tx, id).await).await);
+        }
+        let single = shared(&s, async |tx| goals::item(tx, id.0, Duration::ZERO).await).await;
+        let item = serde_json::to_value(single.unwrap()).unwrap();
+        let parent = shared(&s, async |tx| goals::item(tx, goal.0, Duration::ZERO).await).await;
+        let row = serde_json::to_value(parent.unwrap()).unwrap();
+        let decision = &row["goal"]["decisions"][0];
+        assert_eq!(decision["origin"], "default");
+        if shown {
+            assert!(decision.get("held_todo").is_none());
+        } else {
+            assert_eq!(decision["held_todo"], id.0.to_string());
+        }
+        assert!(pushed(&s).await.is_empty());
+        assert_eq!(item["todo"]["shown"], shown);
+        assert_eq!(item["todo"]["went_ahead"], true);
+        assert_eq!(item["on_person"], false);
+        let list = shared(&s, async |tx| goals::items(tx, &Filter::default()).await).await;
+        let rows = serde_json::to_value(list).unwrap();
+        assert!(rows.as_array().unwrap().contains(&item));
+    }
+}
+
 async fn asked_count(s: &Store, count: i64) {
     until("the goal session did not ask", async || {
         let todos: i64 = scalar(s, "SELECT count(*) FROM goals.todos").await;
@@ -3010,4 +3124,79 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
     );
     assert_eq!(waiting().await, &all[2..]);
     assert_eq!(delivered().await, [], "the answer sends nothing more");
+}
+
+async fn talk_history(url: String) -> Vec<Value> {
+    let r = authed_req(Method::GET, url, None).await;
+    assert!(r.status() == StatusCode::OK);
+    r.json::<Value>().await.unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A message to one goal from the chat's write field (lina#793): the chat shows it as one line pointing at that goal,
+/// the goal's conversation holds it once, no turn of the chat starts, and it answers no question, the goal's own
+/// included, even in the words of one of its options.
+#[tokio::test]
+async fn a_message_to_a_goal_is_one_line_to_it_in_the_chat_and_answers_no_question() {
+    let (db, s) = store("goal_talk_line").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    // With the goal driver off the goal's question does not go ahead and wake the goal, so its one turn is the message.
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let wood = NewTodo {
+        why: "The build waits on it.",
+        recommend: "Oak",
+        judgement: true,
+        ..new_todo(Some(goal), None, "Which wood?", &woods)
+    };
+    insert_todo(&s, wood).await;
+    let day =
+        json!({"question": "Which day?", "choices": ["Pine", "Friday"], "recommend": "Friday"});
+    let rep = vec![
+        ("app", call("call-day", "clarify", day)),
+        ("app", text("I asked.")),
+        says("Noted."),
+    ];
+    let m = Magpie::keyed(session, rep);
+    let c = Core::start(&db, &m);
+    asked_count(&s, 1).await;
+    post_app(&c, "Book the build.").await;
+    asked_count(&s, 2).await;
+    let chat_turns = asked(&m, "app").len();
+    post_goal(&c, goal, "Pine").await;
+    asked_count(&s, 2).await;
+
+    let sql = "SELECT state, answer, ended_by FROM goals.todos WHERE what = $1";
+    for what in ["Which wood?", "Which day?"] {
+        let row = shared(&s, async |tx| Ok(tx.query_one(sql, &[&what]).await?)).await;
+        let got: (String, Option<String>, Option<String>) = (row.get(0), row.get(1), row.get(2));
+        assert_eq!(got, ("open".to_owned(), None, None), "{what}");
+    }
+    assert_eq!(
+        asked(&m, "app").len(),
+        chat_turns,
+        "a message to a goal starts no turn of the chat"
+    );
+    let chat = talk_history(format!("{}/alpha/talk", c.agents)).await;
+    let lines: Vec<&Value> = chat.iter().filter(|m| m["text"] == "Pine").collect();
+    assert_eq!(lines.len(), 1, "{chat:?}");
+    assert_eq!(
+        (&lines[0]["role"], &lines[0]["ref"]),
+        (
+            &json!("user"),
+            &json!({"kind": "item", "id": goal.0.to_string()})
+        ),
+        "{chat:?}"
+    );
+    assert!(
+        chat.iter().all(|m| m["content"] != "Noted."),
+        "the goal's reply stays in the goal: {chat:?}"
+    );
+    let on_goal = talk_history(format!("{}/goals/items/{}/talk", api(&c), goal.0)).await;
+    assert_eq!(
+        on_goal.iter().filter(|m| m["text"] == "Pine").count(),
+        1,
+        "{on_goal:?}"
+    );
 }

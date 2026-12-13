@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import * as compactionModule from "@oh-my-pi/pi-agent-core/compaction";
-import { AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import * as compactionModule from "@lina-engine/agent-core/compaction";
+import { AsyncJobManager } from "@lina-engine/coding-agent/async";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { assistantMessage, compactionResult, useSessionHarness, userMessage } from "./helpers/agent-session-8";
 
 /**

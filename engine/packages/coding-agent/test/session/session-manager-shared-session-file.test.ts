@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { readSessionHeaderId } from "@oh-my-pi/pi-coding-agent/session/session-loader";
-import { SessionManager, type SessionPersistenceNotice } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { FileSessionStorage, tryAcquireSessionLease } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { readSessionHeaderId } from "@lina-engine/coding-agent/session/session-loader";
+import { SessionManager, type SessionPersistenceNotice } from "@lina-engine/coding-agent/session/session-manager";
+import { FileSessionStorage, tryAcquireSessionLease } from "@lina-engine/coding-agent/session/session-storage";
+import { TempDir } from "@lina-engine/utils";
 
 const SESSION_MANAGER_MODULE = path.join(import.meta.dir, "../../src/session/session-manager.ts");
 

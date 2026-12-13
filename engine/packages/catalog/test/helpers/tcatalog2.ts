@@ -2,7 +2,7 @@ import { vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { Api, FetchImpl, ModelSpec, Provider } from "@oh-my-pi/pi-catalog/types";
+import type { Api, FetchImpl, ModelSpec, Provider } from "@lina-engine/catalog/types";
 
 /** A zero-cost spec with neutral limits; `overrides` supply what the test is about. */
 export function modelSpec<TApi extends Api>(

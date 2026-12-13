@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, setSystemTime } from "bun:
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { recoverOrphanedBackups } from "@oh-my-pi/pi-coding-agent/session/session-listing";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { FileSessionStorage, MemorySessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { recoverOrphanedBackups } from "@lina-engine/coding-agent/session/session-listing";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { FileSessionStorage, MemorySessionStorage } from "@lina-engine/coding-agent/session/session-storage";
 
 const fsError = (code: string, message: string) => Object.assign(new Error(message), { code });
 const isTempReplace = (source: string, target: string) => source.includes(".tmp") && target.endsWith(".jsonl");

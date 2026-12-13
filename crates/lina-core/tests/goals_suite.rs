@@ -40,6 +40,10 @@ macro_rules! ne {
     };
 }
 
+#[path = "goals_suite/acts.rs"]
+mod acts;
+#[path = "goals_suite/branch.rs"]
+mod branch;
 #[path = "goals_suite/cors.rs"]
 mod cors;
 #[path = "goals_suite/decisions.rs"]
@@ -58,18 +62,26 @@ mod node_failing;
 mod node_invite;
 #[path = "goals_suite/pairing.rs"]
 mod pairing;
+#[path = "goals_suite/progress.rs"]
+mod progress;
 #[path = "goals_suite/push.rs"]
 mod push;
+#[path = "goals_suite/receipt.rs"]
+mod receipt;
 #[path = "goals_suite/routine.rs"]
 mod routine;
 #[path = "goals_suite/run_note.rs"]
 mod run_note;
 #[path = "goals_suite/settings.rs"]
 mod settings;
+#[path = "goals_suite/spend.rs"]
+mod spend;
 #[path = "goals_suite/todo.rs"]
 mod todo;
 #[path = "goals_suite/usage_agents.rs"]
 mod usage_agents;
+#[path = "goals_suite/views.rs"]
+mod views;
 
 #[allow(dead_code)]
 mod helpers {
@@ -150,6 +162,8 @@ mod helpers {
             after: after.to_vec(),
             needs: Default::default(),
             secrets: vec![],
+            proof: Vec::new(),
+            outward: Vec::new(),
         }
     }
     pub fn new_todo<'a>(goal: Option<GoalId>, task: Option<TaskId>, what: &'a str) -> NewTodo<'a> {
@@ -193,7 +207,15 @@ mod helpers {
         sh! { s, |tx| cg::plan_change(tx, goal, tasks, &[]).await }
     }
     pub async fn queue(s: &Store, task: TaskId, tool: Option<&str>) -> Option<RunId> {
-        sh! { s, |tx| cg::run_queue(tx, task, NewRun { brief: "go", started_by: StartedBy::Plan, tool }).await }
+        queue_with_brief(s, task, tool, "go").await
+    }
+    pub async fn queue_with_brief(
+        s: &Store,
+        task: TaskId,
+        tool: Option<&str>,
+        brief: &str,
+    ) -> Option<RunId> {
+        sh! { s, |tx| cg::run_queue(tx, task, NewRun { brief, started_by: StartedBy::Plan, tool }).await }
     }
     pub async fn open_todo(s: &Store, agent: &str, new: NewTodo<'_>) -> Option<TodoId> {
         sh! { s, |tx| cg::todo_open(tx, &AgentId::new(agent), new).await }

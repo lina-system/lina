@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseCodeStatus } from "@oh-my-pi/pi-natives";
+import { parseCodeStatus } from "@lina-engine/natives";
 import { computeRepairRegion, repairParseRegression } from "./auto-repair";
 
 const PATH = "/repo/src/sample.ts";

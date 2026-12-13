@@ -5,7 +5,7 @@ description: "Turn a finished, failed, or disappointing work cycle into portable
 Pull a work cycle's durable lessons into the docs the next pass starts from.
 
 ## Goal
-Extract durable lessons without defending the artifact, recording what worked, what misled the build, and which gate the next pass must clear (neither a changelog nor a therapy note). Trigger immediately on finished/failed/disappointing runs, QA/demos, user corrections/repeated requests, missing defaults, abandoned attempts, and always before a v0 restart. Climb each lesson to the widest valid class, search siblings, and falsify prescriptions before landing. Calls `detool`, `crossthink`, `elon`, `scopechk` (recording fallbacks/absent `skill_view` as `manual: <skill>`), plus inline `macrothink` boundary-shift and `hate` load-bearing-assumption checks, and [the failure taxonomies reference](references/failure-taxonomies.md).
+Extract durable lessons without defending the artifact, recording what worked, what misled the build, and which gate the next pass must clear (neither a changelog nor a therapy note). Trigger immediately on finished/failed/disappointing runs, QA/demos, user corrections/repeated requests, missing defaults, abandoned attempts, and always before a v0 restart. Climb each lesson to the widest valid class, search siblings, and falsify prescriptions before landing. Calls `detool`, `crossthink`, `elon`, `scopechk` (recording a fallback or an absent skill as `manual: <skill>`), plus inline `macrothink` boundary-shift and `hate` load-bearing-assumption checks, and [the failure taxonomies reference](references/failure-taxonomies.md).
 
 ## Workflow
 1. Read the objective, artifact, QA evidence, complaints, and planning notes.

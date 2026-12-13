@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, spyOn, vi } from "bun:test";
-import * as runtimeIdentity from "@oh-my-pi/pi-coding-agent/session/runtime-identity";
-import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import * as runtimeIdentity from "@lina-engine/coding-agent/session/runtime-identity";
+import type { SessionEntry } from "@lina-engine/coding-agent/session/session-entries";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { TempDir } from "@lina-engine/utils";
 
 const BUILD_A: runtimeIdentity.RuntimeIdentity = { version: "1.0.0", commit: "a".repeat(40), branch: "will/a" };
 const BUILD_B: runtimeIdentity.RuntimeIdentity = { ...BUILD_A, diff: "beef" };

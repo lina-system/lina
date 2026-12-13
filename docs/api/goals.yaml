@@ -17,12 +17,60 @@ paths:
       operationId: getItem
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/IfNoneMatch'}]
       responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/sources:
+    get:
+      operationId: getGoalSources
+      description: 'Owner device only. Look up an instruction from the goal, or match a Desk lookup by goal, run, repo, path and commit. A missing revision never resolves to a different file. Only a read of one instruction includes the masked text. A withdrawn source has no origin, text or evidence.'
+      parameters: [{$ref: '#/components/parameters/Id'}, {name: instruction, in: query, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/GoalSources'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/budget:
+    post:
+      operationId: proposeBudget
+      description: An owner device can request one spending card. Only an explicit answer on that card grants a budget. Amounts use millionths of the owner's currency.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [kind, estimate]
+                  properties:
+                    kind: {type: string, enum: [goal]}
+                    budget: {type: integer, format: int64, minimum: 1, default: 50000000}
+                    estimate: {type: integer, format: int64, minimum: 0}
+                - type: object
+                  additionalProperties: false
+                  required: [kind, service, monthly]
+                  properties:
+                    kind: {type: string, enum: [standing]}
+                    service: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'}
+                    monthly: {type: integer, format: int64, minimum: 0}
+                - type: object
+                  additionalProperties: false
+                  required: [kind, day, month, margin_percent]
+                  properties:
+                    kind: {type: string, enum: [caps]}
+                    day: {type: integer, format: int64, minimum: 0}
+                    month: {type: integer, format: int64, minimum: 0}
+                    margin_percent: {type: integer, format: int32, minimum: 0}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '404': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
+      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`."
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/done:
     post:
       operationId: markGoalDone
@@ -45,11 +93,41 @@ paths:
       operationId: reopenItem
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/take-over:
+    post:
+      operationId: takeOverBranch
+      description: 'The person takes a code task''s branch over (lina#600): its live run is cancelled, and while the person holds the branch no run is queued for the task and no run may push to it. Every take-over gives the person a new branch name, so no earlier run can write to it. 409 branch_not_held when the task has no repository, is not planned, or the person holds it already.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/hand-back:
+    post:
+      operationId: handBackBranch
+      description: 'The person hands a branch they hold back at head, the commit they pushed it at (lina#600): one new run is queued, started by the person. The branch stays theirs until that run finds it on origin at exactly head; at any other commit the run ends and they hand it back again. 400 invalid_head unless head is 40 or 64 lowercase hex digits; 409 branch_not_held when the person does not hold it, a run of the task is still live, the task is no longer planned or its goal not open, or the goal''s agent has no model to run with.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [head], properties: {head: {type: string, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /runs/{run}/cancel:
     post:
-      operationId: cancelSilentRun
-      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      operationId: cancelRun
+      description: Stop a running task on the next node poll. The stop does not start another attempt, even when the node is silent.
+      parameters:
+        - {name: run, in: path, required: true, schema: {type: string, format: uuid}}
+        - name: retry_silent
+          in: query
+          description: Recover a node silent past the hold period by queuing a replacement attempt. Refuse recovery while the node is active.
+          schema: {type: boolean, default: false}
       responses: {'204': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /previews:
+    get:
+      operationId: listPreviews
+      description: 'The runs whose web result a node offers now (lina#601).'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Previews'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /runs/{run}/preview:
+    post:
+      operationId: openRunPreview
+      description: 'Gives the one short-lived address of the run''s preview. An earlier address of the run closes. `404` when no node offers the run''s preview.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PreviewAddress'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /reports:
     servers: [{url: /api/lina}]
     get:
@@ -74,6 +152,23 @@ paths:
         '500': {$ref: '#/components/responses/ErrorResponse'}
         '502': {$ref: '#/components/responses/ErrorResponse'}
         '503': {$ref: '#/components/responses/ErrorResponse'}
+  /desk/views:
+    get:
+      operationId: listDeskViews
+      description: 'Every view the Desk holds (lina#26). A view is a definition file an agent made from the toolkit; what is entered lives in its sources.'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskViews'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /desk/view:
+    get:
+      operationId: getDeskView
+      description: 'The newest definition of a view, each source as the caller may read it now, and what the caller may do now. The id stays when the folder of the view moves between repositories.'
+      parameters: [{name: id, in: query, required: true, schema: {type: string, pattern: '^view_[0-9a-f]{12}$'}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownView'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /desk/view/edit:
+    post:
+      operationId: editDeskView
+      description: 'One change to one records source of a view, written only while the source is still at `base`. `400 invalid_edit` is a value its field does not take or a record the source does not hold. `403` is `not_owner_device`, or `not_allowed` when the caller may not edit that source now. `409` is `conflict` (the source changed: `current` holds it as it is now and `attempted` the change, both untouched) or `source_missing` (the file of the source is gone, and nothing is written until the owning agent binds it again). `422 unsupported` is a source or an action the definition does not offer. The same `request_id` sent again returns the first answer and writes nothing more.'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DeskViewEdit'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskViewSaved'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/UnknownView'}, '409': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskViewConflict'}}}}, '422': {$ref: '#/components/responses/UnsupportedInView'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
   /desk/tree:
     get: {operationId: getDeskTree, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskTree'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}}
   /desk/file:
@@ -154,6 +249,18 @@ paths:
       operationId: searchDesk
       parameters: [{name: q, in: query, required: true, schema: {type: string, minLength: 1}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DeskSearch'}}}}, '400': {$ref: '#/components/responses/ForgeError'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
+  /forge/pulls/{id}:
+    get:
+      operationId: getPullRequest
+      description: 'A pull request the core opened for a code run''s pushed branch, with the core''s checks of each run''s head and the verdicts on them. The id is the one at the end of a run''s pull_request path; anything that is not the id of a pull request is 404 unknown_pull_request.'
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PullRequest'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownPullRequest'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /forge/repos/{repo}/branches:
+    get:
+      operationId: getForgeBranches
+      description: 'The branches of a Desk repository on the forge (the inbox, an area or the brain) and the commit at the tip of each.'
+      parameters: [{name: repo, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ForgeBranches'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '404': {$ref: '#/components/responses/UnknownRepo'}, '500': {$ref: '#/components/responses/StoreError'}, '502': {$ref: '#/components/responses/ForgeError'}}
 components:
   parameters:
     Id: {name: id, in: path, required: true, schema: {type: string}}
@@ -177,9 +284,127 @@ components:
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     UnknownRepoOrFile: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    UnknownPullRequest: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     UnknownRepo: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    UnknownView: {description: 'No view has this id, or the caller may not know of it: the two are not told apart.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    UnsupportedInView: {description: 'The definition offers no such source or action.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string}, expires_at: {type: integer}}}
+    DeskFileRef: {type: object, additionalProperties: false, required: [repo, path], properties: {repo: {type: string}, path: {type: string}}}
+    ViewDefinition:
+      description: 'A view (lina#26), version 1. It names components, sources and actions of the toolkit alone, and holds no access rule: access is asked from Permissions on every open and write.'
+      type: object
+      additionalProperties: false
+      required: [lina_view, id, title, owner, goal, sources, layout, actions]
+      properties:
+        lina_view: {type: integer, enum: [1]}
+        id: {type: string, pattern: '^view_[0-9a-f]{12}$'}
+        title: {type: string}
+        owner: {type: string, description: 'The agent that made the view. It alone revises the definition.'}
+        goal: {type: string, format: uuid, nullable: true}
+        sources: {type: object, additionalProperties: {$ref: '#/components/schemas/ViewSource'}}
+        layout: {type: array, items: {$ref: '#/components/schemas/ViewComponent'}}
+        actions: {type: object, description: 'For each records source, the changes the view offers. A single source takes set alone.', additionalProperties: {type: array, items: {type: string, enum: [add, set, remove]}}}
+    ViewSource:
+      oneOf: [{$ref: '#/components/schemas/ViewRecords'}, {$ref: '#/components/schemas/ViewFiles'}]
+      discriminator: {propertyName: kind, mapping: {records: '#/components/schemas/ViewRecords', files: '#/components/schemas/ViewFiles'}}
+    ViewRecords:
+      description: 'One Desk file that holds a JSON list of records, each with an id. With `single`, exactly the one record `one`: a choice is kept there as one value, so it is replaced in one write.'
+      type: object
+      additionalProperties: false
+      required: [kind, file, fields]
+      properties:
+        kind: {type: string, enum: [records]}
+        file: {$ref: '#/components/schemas/DeskFileRef'}
+        single: {type: boolean}
+        fields: {type: object, additionalProperties: {$ref: '#/components/schemas/ViewField'}}
+    ViewFiles:
+      description: 'Files the Desk already holds, read only. An item keeps its id when its file is bound again.'
+      type: object
+      additionalProperties: false
+      required: [kind, files]
+      properties:
+        kind: {type: string, enum: [files]}
+        files: {type: array, items: {type: object, additionalProperties: false, required: [id, repo, path], properties: {id: {type: string}, repo: {type: string}, path: {type: string}}}}
+    ViewField:
+      description: 'The one declaration of a field, which every write is checked against. `choice` stores the value of an option and shows its label. `item` is the id of one item of the files source `of`, `items` a list of such ids. A label of the field itself belongs to the layout.'
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: {type: string, enum: [text, number, date, bool, choice, item, items]}
+        options: {type: array, items: {type: object, additionalProperties: false, required: [value, label], properties: {value: {type: string}, label: {type: string}}}}
+        of: {type: string}
+    ViewLabel: {type: object, additionalProperties: false, required: [key, label], properties: {key: {type: string}, label: {type: string}}}
+    ViewComponent:
+      description: 'A component of the toolkit. Its id stays when components are moved. The optional label is the name a person tells it by when two would look alike, such as a preview and a choice over the same files.'
+      oneOf: [{$ref: '#/components/schemas/ViewCollection'}, {$ref: '#/components/schemas/ViewInput'}, {$ref: '#/components/schemas/ViewChoice'}, {$ref: '#/components/schemas/ViewPreview'}, {$ref: '#/components/schemas/ViewMemo'}, {$ref: '#/components/schemas/ViewStatus'}]
+      discriminator: {propertyName: kind, mapping: {collection: '#/components/schemas/ViewCollection', input: '#/components/schemas/ViewInput', choice: '#/components/schemas/ViewChoice', preview: '#/components/schemas/ViewPreview', memo: '#/components/schemas/ViewMemo', status: '#/components/schemas/ViewStatus'}}
+    ViewCollection: {type: object, additionalProperties: false, required: [id, kind, source, fields, hide], properties: {id: {type: string}, label: {type: string}, kind: {type: string, enum: [collection]}, source: {type: string}, fields: {type: array, items: {$ref: '#/components/schemas/ViewLabel'}}, hide: {type: array, items: {type: string}}}}
+    ViewInput: {type: object, additionalProperties: false, required: [id, kind, source, fields], properties: {id: {type: string}, label: {type: string}, kind: {type: string, enum: [input]}, source: {type: string}, fields: {type: array, items: {$ref: '#/components/schemas/ViewLabel'}}}}
+    ViewChoice: {description: 'Picks among the items of the files source `of` and keeps the pick in the field `key` of the single source `source`: an `item` field when `one` is true, an `items` field otherwise.', type: object, additionalProperties: false, required: [id, kind, of, one, source, key], properties: {id: {type: string}, label: {type: string}, kind: {type: string, enum: [choice]}, of: {type: string}, one: {type: boolean}, source: {type: string}, key: {type: string}}}
+    ViewPreview: {type: object, additionalProperties: false, required: [id, kind, of, labels], properties: {id: {type: string}, label: {type: string}, kind: {type: string, enum: [preview]}, of: {type: string}, labels: {type: string, enum: [shown, hidden]}}}
+    ViewMemo: {description: 'Notes on the items of the files source `of`, kept as records of `source` that name the item by its id.', type: object, additionalProperties: false, required: [id, kind, of, source, fields], properties: {id: {type: string}, label: {type: string}, kind: {type: string, enum: [memo]}, of: {type: string}, source: {type: string}, fields: {type: array, items: {$ref: '#/components/schemas/ViewLabel'}}}}
+    ViewStatus: {description: 'Shows and sets the choice field `key` of `source`; with `filter` it narrows the collection whose id is `of`.', type: object, additionalProperties: false, required: [id, kind, of, source, key, filter], properties: {id: {type: string}, label: {type: string}, kind: {type: string, enum: [status]}, of: {type: string}, source: {type: string}, key: {type: string}, filter: {type: boolean}}}
+    ViewRecord: {type: object, required: [id], properties: {id: {type: string}}, additionalProperties: true}
+    ViewShown:
+      description: 'A source as the caller may read it now. `denied` and `missing` carry no data. A records source has `version` and `records`; a files source has `files`, where `version` is null for a file that is gone or that the caller may not read.'
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: {type: string, enum: [ok, denied, missing]}
+        version: {type: string}
+        records: {type: array, items: {$ref: '#/components/schemas/ViewRecord'}}
+        files: {type: array, items: {type: object, additionalProperties: false, required: [id, repo, path, version], properties: {id: {type: string}, repo: {type: string}, path: {type: string}, version: {type: string, nullable: true}}}}
+    DeskView:
+      type: object
+      additionalProperties: false
+      required: [definition, version, at, sources, can]
+      properties:
+        definition: {$ref: '#/components/schemas/ViewDefinition'}
+        version: {type: string, description: 'The version of the definition.'}
+        at: {$ref: '#/components/schemas/DeskFileRef'}
+        sources: {type: object, additionalProperties: {$ref: '#/components/schemas/ViewShown'}}
+        can:
+          description: 'What this caller may do now, as Permissions answers at the time of the call. A source the caller may not read is absent. A device that is not the owner''s is offered `read` alone, since `POST /desk/view/edit` refuses it.'
+          type: object
+          additionalProperties: false
+          required: [revise, sources]
+          properties:
+            revise: {type: boolean}
+            sources: {type: object, additionalProperties: {type: array, items: {type: string, enum: [read, add, set, remove]}}}
+    DeskViews: {type: object, additionalProperties: false, required: [views], properties: {views: {type: array, items: {type: object, additionalProperties: false, required: [id, title, owner, goal, repo, path, version], properties: {id: {type: string}, title: {type: string}, owner: {type: string}, goal: {type: string, format: uuid, nullable: true}, repo: {type: string}, path: {type: string}, version: {type: string}}}}}}
+    ViewChange:
+      description: 'Exactly one of add, set and remove.'
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      maxProperties: 1
+      properties:
+        add: {type: object, additionalProperties: false, required: [values], properties: {values: {type: object, additionalProperties: true}}}
+        set: {type: object, additionalProperties: false, required: [record, values], properties: {record: {type: string}, values: {type: object, additionalProperties: true}}}
+        remove: {type: object, additionalProperties: false, required: [record], properties: {record: {type: string}}}
+    DeskViewEdit:
+      type: object
+      additionalProperties: false
+      required: [id, source, base, request_id, change]
+      properties:
+        id: {type: string}
+        source: {type: string}
+        base: {type: string, description: 'The version of the source the screen was showing. It names the file as well as its content, so an edit from a screen that showed another file is a conflict and never reaches this one: after a rebinding of the source, or after the file was removed and made again at its path, also with the same bytes.'}
+        request_id: {type: string, description: 'Made once for the edit by the client.'}
+        change: {$ref: '#/components/schemas/ViewChange'}
+    DeskViewSaved: {type: object, additionalProperties: false, required: [version, record], properties: {version: {type: string}, record: {allOf: [{$ref: '#/components/schemas/ViewRecord'}], nullable: true, description: 'The record as saved; null after a removal.'}}}
+    DeskViewConflict:
+      type: object
+      additionalProperties: false
+      required: [error, source]
+      properties:
+        error: {type: object, required: [code, message], properties: {code: {type: string, enum: [conflict, source_missing]}, message: {type: string}}}
+        source: {type: string}
+        current: {type: object, additionalProperties: false, required: [version, records], properties: {version: {type: string}, records: {type: array, items: {$ref: '#/components/schemas/ViewRecord'}}}}
+        attempted: {$ref: '#/components/schemas/ViewChange'}
+    LargeFile: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string, description: 'GET the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store holds the file.'}, expires_at: {type: integer}}}
     CoreReportSummary:
       type: object
       additionalProperties: false
@@ -235,11 +460,24 @@ components:
         goal:
           type: object
           additionalProperties: false
-          required: [purpose, area, direction, decided, decisions, tasks_verified, tasks_planned, waits]
+          required: [purpose, area, direction, decided, decisions, tasks_verified, tasks_planned, waits, since, nowLine, workers, flag]
           properties:
             purpose: { type: string, nullable: true }
             area: { type: string, nullable: true }
             direction: { type: string }
+            receipt:
+              type: object
+              description: Model calls on goal reads. Missing entries name a run ID or a goal turn ID. A null total means no call reported that measure.
+              additionalProperties: false
+              required: [tokens, cost, at_least, failed_calls, missing_price, missing_tokens, missing_sessions]
+              properties:
+                tokens: { type: integer, format: int64, nullable: true }
+                cost: { type: number, nullable: true }
+                at_least: { type: boolean, description: The reported cost is a lower bound because a price or session is missing. }
+                failed_calls: { type: integer, format: int64 }
+                missing_price: { type: array, items: { type: string, format: uuid } }
+                missing_tokens: { type: array, description: Runs or turns with incomplete token counts on a successful request., items: { type: string, format: uuid } }
+                missing_sessions: { type: array, items: { type: string, format: uuid } }
             decided: { type: array, items: { type: string } }
             decisions:
               type: array
@@ -259,17 +497,56 @@ components:
                       fields: { type: array, items: { type: string } }
                       vault: { type: string }
                       restorable: { type: boolean }
+                  held_todo: { type: string, format: uuid, description: 'The original question has not been shown. Reveal this entry only when the person opens it.' }
                   origin: { type: string, enum: [person, agent, default] }
                   tier: { type: integer, nullable: true, enum: [1, 2, 3, null] }
             tasks_verified: { type: integer, nullable: true }
             tasks_planned: { type: integer, nullable: true }
+            spend:
+              description: The goal's approved budget, present once one exists. Amounts are decimal strings in display units; reserved counts unsettled calls and left is what remains after the reservation.
+              type: object
+              nullable: true
+              additionalProperties: false
+              required: [budget, used, left, reserved, results]
+              properties:
+                budget: { type: string }
+                used: { type: string }
+                left: { type: string }
+                reserved: { type: string }
+                results:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [label, url]
+                    properties: { label: { type: string }, url: { type: string, format: uri, pattern: '^https://' } }
             waits:
               type: array
               items:
                 type: object
                 additionalProperties: false
                 required: [kind]
-                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string } }
+                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, owner, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string } }
+            # The history behind the card reads these (lina#59); the card's face shows none of them. The item's own
+            # `since` is the time of its last change; this one is when the goal was made.
+            since: { type: integer, description: 'When the goal was made, in seconds since the epoch.' }
+            nowLine:
+              type: string
+              nullable: true
+              description: 'The line the goal''s agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own.'
+            workers:
+              type: array
+              description: 'The run of each task that is running, or else the goal''s last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run''s chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is null while the record keeps no kit per run.'
+              items:
+                type: object
+                additionalProperties: false
+                required: [kit, model, node]
+                properties: { kit: { type: string, nullable: true }, model: { type: string, nullable: true }, node: { type: string, nullable: true } }
+            flag:
+              type: string
+              nullable: true
+              enum: [limit, stopped, stuck, overdue, check_left, null]
+              description: 'Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task''s last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person''s own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.'
     TaskItem:
       type: object
       additionalProperties: false
@@ -289,7 +566,7 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
+        task: {type: object, additionalProperties: false, required: [n, purpose, done_when, after, branch_holder, owner_branch, runs], properties: {n: {type: integer}, purpose: {type: string, nullable: true}, done_when: {type: string}, after: {type: array, items: {type: integer}}, branch_holder: {type: string, enum: [run, owner]}, owner_branch: {$ref: '#/components/schemas/OwnerBranch'}, runs: {type: array, items: {$ref: '#/components/schemas/Run'}}}}
     TodoItem:
       type: object
       additionalProperties: false
@@ -309,14 +586,40 @@ components:
         task_id: {type: string, format: uuid, nullable: true}
         conversation_id: {type: string, format: uuid, nullable: true}
         due: {type: string, format: date, nullable: true}
-        todo: {type: object, additionalProperties: false, required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, went_ahead, endable], properties: {options: {type: array, items: {type: string}}, recommend: {type: string}, reason: {type: string}, material: {type: string}, answer: {type: string, nullable: true}, note: {type: string, nullable: true}, answered_by: {type: string, nullable: true, enum: [person, agent, core, null]}, answer_source: {type: string, nullable: true, enum: [this_turn, earlier, evidence, null]}, opened_by: {type: string, enum: [person, agent]}, judgement: {type: boolean}, went_ahead: {type: boolean, description: 'It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal''s session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts.'}, endable: {type: boolean}, decision: {type: integer, format: int64}, approval: {type: object, additionalProperties: false, required: [target, words], properties: {target: {type: string}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}}}
+        todo:
+          type: object
+          additionalProperties: false
+          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, shown, went_ahead, endable, assignedAgent, prepared]
+          properties:
+            options: {type: array, items: {type: string}}
+            recommend: {type: string}
+            reason: {type: string}
+            material: {type: string}
+            answer: {type: string, nullable: true}
+            note: {type: string, nullable: true}
+            answered_by: {type: string, nullable: true, enum: [person, agent, core, null]}
+            answer_source: {type: string, nullable: true, enum: [this_turn, earlier, evidence, null]}
+            opened_by: {type: string, enum: [person, agent]}
+            judgement: {type: boolean}
+            shown: {type: boolean, description: 'The core has shown this to-do to the person. A recommendation can take effect before this happens.'}
+            went_ahead: {type: boolean, description: 'It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal''s session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts.'}
+            endable: {type: boolean}
+            assignedAgent: {type: string, nullable: true}
+            prepared: {nullable: true, oneOf: [{$ref: '#/components/schemas/Prepared'}, {enum: [null]}]}
+            decision: {type: integer, format: int64}
+            approval: {type: object, additionalProperties: false, required: [target, words], properties: {target: {type: string}, code: {type: string}, data: {type: object, additionalProperties: true}, words: {$ref: '#/components/schemas/ApprovalWords'}}}
+    # What the agent assigned to a to-do prepared for the person (lina#60). `results` is where the file is: on the Desk once
+    # its commit is there, else the run's own file. It is null when the record names no file.
+    Prepared: {type: object, additionalProperties: false, required: [line, results, needs, by, at], properties: {line: {type: string}, results: {nullable: true, oneOf: [{$ref: '#/components/schemas/PreparedArtifact'}, {$ref: '#/components/schemas/PreparedDesk'}, {enum: [null]}]}, needs: {type: string, nullable: true}, by: {type: string}, at: {type: integer}}}
+    PreparedArtifact: {type: object, additionalProperties: false, required: [kind, run, name], properties: {kind: {type: string, enum: [artifact]}, run: {type: string, format: uuid}, name: {type: string}}}
+    PreparedDesk: {type: object, additionalProperties: false, required: [kind, repo, path], properties: {kind: {type: string, enum: [desk]}, repo: {type: string}, path: {type: string}}}
     # An approval in the owner's words (lina#323), made in one place in the core: the push, the item detail, the glasses,
     # the list of what waits on the owner and the chat show it alike. `text` is all of it on one line.
     ApprovalWords: {type: object, additionalProperties: false, required: [action, command, beside, text], properties: {action: {type: string}, about: {type: string}, command: {type: boolean}, beside: {type: array, items: {type: string}}, text: {type: string}}}
     Run:
       type: object
       additionalProperties: false
-      required: [run, attempt, state, no_node, silent_since, line, node, at, pull_request, artifacts]
+      required: [run, attempt, state, no_node, silent_since, line, node, at, pull_request, branch, artifacts]
       properties:
         run: {type: string, format: uuid}
         attempt: {type: integer}
@@ -326,8 +629,38 @@ components:
         line: {type: string, nullable: true}
         node: {type: string, nullable: true}
         at: {type: integer}
-        pull_request: {type: string, nullable: true}
+        pull_request: {type: string, nullable: true, pattern: '^/forge/pulls/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', description: 'A path under /api/lina to the run''s pull request on the forge; null when the run has none.'}
+        branch: {$ref: '#/components/schemas/RunBranch'}
         artifacts: {type: array, items: {type: string}}
+    # A code task's branch (lina#600), null for a task with no repository. repository is null when its text could carry
+    # a sign-in (a user or password in the URL, a query or a fragment) or is not one line; head is the commit the run
+    # last pushed. open_command, made by the core and copied as it is, opens head in a new worktree beside the person's
+    # clone with a detached HEAD; it names no address, and it is null while head or repository is null.
+    RunBranch:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [repository, name, head, open_command]
+      properties:
+        repository: {type: string, nullable: true}
+        name: {type: string}
+        head: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}
+        open_command: {type: string, nullable: true}
+    # The branch the person holds (lina#600), null while runs hold it. start is the last commit a run of the branch they
+    # took reported pushed, or the commit they handed it back at; unconfirmed is a commit the last run was let to push and
+    # never reported, which origin may hold. start_command, made by the core, makes the branch in a new folder beside the
+    # person's clone, at unconfirmed when the branch they took holds it on origin and at start otherwise, and writes
+    # nothing to the remote; it is null when neither is known or the repository cannot be shown.
+    OwnerBranch:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [name, start, unconfirmed, start_command]
+      properties:
+        name: {type: string}
+        start: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}
+        unconfirmed: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}
+        start_command: {type: string, nullable: true}
     Artifact:
       type: object
       additionalProperties: false
@@ -345,6 +678,36 @@ components:
     DeskDiff: {type: object, additionalProperties: false, required: [diff], properties: {diff: {type: string}}}
     DeskEntry: {type: object, additionalProperties: false, required: [path, kind, changed_at], properties: {path: {type: string}, kind: {type: string, enum: [folder, file]}, changed_at: {type: integer}, size: {type: integer}, changed_by: {$ref: '#/components/schemas/DeskAuthor'}, goal: {$ref: '#/components/schemas/DeskGoal'}}}
     DeskGoal: {type: object, additionalProperties: false, required: [id, title, started_at, state], properties: {id: {type: string, format: uuid}, title: {type: string}, started_at: {type: integer}, state: {type: string, enum: [open, done]}}}
+    GoalSources:
+      type: object
+      additionalProperties: false
+      required: [goal, sources]
+      properties:
+        goal: {type: string, format: uuid}
+        sources:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [instruction, files]
+            properties:
+              instruction: {type: string, format: uuid, description: 'The client id of the accepted goal message.'}
+              origin: {type: object, additionalProperties: false, required: [file, commit, version], properties: {file: {$ref: '#/components/schemas/DeskFileRef'}, commit: {type: string}, version: {type: string}}}
+              text: {type: string}
+              files:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [task, run, repo, path, commit, version]
+                  properties:
+                    task: {type: string, format: uuid}
+                    run: {type: string, format: uuid}
+                    repo: {type: string}
+                    path: {type: string}
+                    commit: {type: string}
+                    version: {type: string, description: 'Git blob at this exact commit.'}
+                    evidence: {type: string, enum: [attached, sent, cited], description: 'Attached to the instruction, sent in the worker brief, or cited by that worker for this file. A citation is a claim to check against the saved file.'}
     DeskHistory: {type: object, additionalProperties: false, required: [versions], properties: {versions: {type: array, items: {$ref: '#/components/schemas/DeskVersion'}}}}
     DeskHit: {type: object, additionalProperties: false, required: [repo, path, line, text], properties: {repo: {type: string}, path: {type: string}, line: {type: integer, nullable: true}, text: {type: string, nullable: true}}}
     DeskRepo: {type: object, additionalProperties: false, required: [repo, entries], properties: {repo: {type: string}, entries: {type: array, items: {$ref: '#/components/schemas/DeskEntry'}}}}
@@ -352,5 +715,18 @@ components:
     DeskSearch: {type: object, additionalProperties: false, required: [hits], properties: {hits: {type: array, maxItems: 200, items: {$ref: '#/components/schemas/DeskHit'}}}}
     DeskTree: {type: object, additionalProperties: false, required: [areas, inbox], properties: {areas: {type: array, items: {$ref: '#/components/schemas/DeskArea'}}, inbox: {$ref: '#/components/schemas/DeskRepo'}, brain: {$ref: '#/components/schemas/DeskRepo'}}}
     DeskVersion: {type: object, additionalProperties: false, required: [commit, at, author, message], properties: {commit: {type: string}, at: {type: integer}, author: {$ref: '#/components/schemas/DeskAuthor'}, message: {type: string}}}
+    CommitId: {type: string, pattern: '^[0-9a-f]{40}([0-9a-f]{24})?$', description: 'A full commit id, never an abbreviation.'}
+    PullRequest: {type: object, additionalProperties: false, required: [id, repo, branch, base, head, opened_at, runs, checks, reviews], description: 'The head is the newest head the pull request has had. Judge one run only by the checks and reviews whose run is that run: they name the head the run pushed.', properties: {id: {type: string, format: uuid}, repo: {type: string}, branch: {type: string}, base: {type: string}, head: {$ref: '#/components/schemas/CommitId'}, opened_at: {type: integer}, runs: {type: array, items: {$ref: '#/components/schemas/PullRequestRun'}}, checks: {type: array, items: {$ref: '#/components/schemas/PullRequestCheck'}}, reviews: {type: array, items: {$ref: '#/components/schemas/PullRequestReview'}}}}
+    PullRequestRun: {type: object, additionalProperties: false, required: [run, head], description: 'A run checked on this pull request and the commit it reported as the end of its branch, in the order the runs were recorded; a run that waits for a verdict is here and has no review yet.', properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}}}
+    PullRequestCheck: {type: object, additionalProperties: false, required: [run, name, head, passed, detail, at], description: 'One check of one run, as it ran on the head that run pushed; a result is never read for another run or another head. The detail is in the core''s own words and is null for a check that passed.', properties: {run: {type: string, format: uuid}, name: {type: string, enum: [pushed, changes, merges]}, head: {$ref: '#/components/schemas/CommitId'}, passed: {type: boolean}, detail: {type: string, nullable: true}, at: {type: integer}}}
+    PullRequestReview: {type: object, additionalProperties: false, required: [run, head, by, verdict, note, at], description: 'The verdict on one run, which names the head that run pushed.', properties: {run: {type: string, format: uuid}, head: {$ref: '#/components/schemas/CommitId'}, by: {$ref: '#/components/schemas/PullRequestReviewer'}, verdict: {type: string, enum: [approved, rejected]}, note: {type: string}, at: {type: integer}}}
+    PullRequestReviewer: {oneOf: [{type: object, additionalProperties: false, required: [kind], properties: {kind: {type: string, enum: [core]}}}, {type: object, additionalProperties: false, required: [kind, name], properties: {kind: {type: string, enum: [agent]}, name: {type: string}}}]}
+    ForgeBranches: {type: object, additionalProperties: false, required: [default, branches], properties: {default: {type: string, nullable: true}, branches: {type: array, items: {$ref: '#/components/schemas/ForgeBranch'}}}}
+    ForgeBranch: {type: object, additionalProperties: false, required: [name, head], properties: {name: {type: string}, head: {$ref: '#/components/schemas/CommitId'}}}
     LargeFileAsk: {type: object, required: [sha256, size], properties: {sha256: {type: string}, size: {type: integer, minimum: 0}}}
-    Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Upload: {type: object, additionalProperties: false, required: [url, headers, expires_at], properties: {url: {type: string, description: 'PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file.'}, headers: {type: object, additionalProperties: {type: string}}, expires_at: {type: integer}}}
+    Previews: {type: object, additionalProperties: false, required: [previews], properties: {previews: {type: array, items: {$ref: '#/components/schemas/Preview'}}}}
+    Preview: {type: object, additionalProperties: false, required: [run], properties: {run: {type: string, format: uuid}}}
+    # `address` is a path on the core's own origin, opened as it is; the cookie set beside it is the only secret. It answers for
+    # `expires_in` seconds, or until the run ends.
+    PreviewAddress: {type: object, additionalProperties: false, required: [address, expires_in], properties: {address: {type: string}, expires_in: {type: integer, minimum: 0}}}

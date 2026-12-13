@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, ImageContent, ProviderPayload } from "@oh-my-pi/pi-ai";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { getBlobsDir, TempDir } from "@oh-my-pi/pi-utils";
+import type { AgentMessage } from "@lina-engine/agent-core";
+import type { AssistantMessage, ImageContent, ProviderPayload } from "@lina-engine/ai";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { getBlobsDir, TempDir } from "@lina-engine/utils";
 
 function assistant(content: AssistantMessage["content"], overrides: Partial<AssistantMessage> = {}): AssistantMessage {
 	return {

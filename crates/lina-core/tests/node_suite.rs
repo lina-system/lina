@@ -2,11 +2,15 @@
 
 #[allow(dead_code)]
 mod lina_node;
+#[path = "../src/bin/lina-node/protocol.rs"]
+pub mod protocol;
 use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod server;
 mod support;
 
+#[path = "node_suite/built_in_store.rs"]
+mod built_in_store;
 #[path = "node_suite/button.rs"]
 mod button;
 #[cfg(target_os = "linux")]
@@ -16,6 +20,8 @@ mod gpu_proof;
 mod large_files;
 #[path = "node_suite/node.rs"]
 mod node;
+#[path = "node_suite/preview.rs"]
+mod preview;
 #[path = "node_suite/secrets.rs"]
 mod secrets;
 #[path = "node_suite/skills.rs"]
@@ -24,6 +30,10 @@ mod skills;
 mod staging;
 #[path = "node_suite/upkeep.rs"]
 mod upkeep;
+#[path = "node_suite/usage.rs"]
+mod usage;
+#[path = "node_suite/verify_code.rs"]
+mod verify_code;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -139,6 +149,8 @@ async fn queue_one(store: &Store, goal_title: &str, o: TaskOpts<'_>) -> (GoalId,
             after: o.after,
             needs: TaskNeeds::own(o.needs),
             secrets: o.secrets,
+            proof: Vec::new(),
+            outward: Vec::new(),
         };
         let task = goals::plan_change(tx, goal, &[nt], &[]).await?[0];
         let nr = NewRun {
@@ -543,6 +555,8 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
                     after: vec![],
                     needs: Default::default(),
                     secrets: vec![],
+                    proof: Vec::new(),
+                    outward: Vec::new(),
                 })
                 .collect();
             let mut runs = Vec::new();
@@ -675,7 +689,7 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
 // --- run_after ---
 
 const RESEARCH: &str = "printf 'Lund has 128000 people.\\n' > lund.md\nprintf 'result: done\\nstands: Lund is researched.\\nnext: Write the report.\\nartifacts: lund.md\\n' > RESULT.md\n";
-const REPORT: &str = "{ printf 'result: done\\nstands: The report is written.\\nnext: Send it.\\n\\n'; cat after/1/lund.md; } > RESULT.md\n";
+const REPORT: &str = "cp after/1/lund.md report.md\n{ printf 'result: done\\nstands: The report is written.\\nnext: Send it.\\nartifacts: report.md\\n\\n'; cat report.md; } > RESULT.md\n";
 
 struct Researched {
     h: Harness,
@@ -691,10 +705,10 @@ async fn researched(name: &str) -> Researched {
     let goal = h.goal("report").await;
     let tasks = h
         .shared(async |tx| {
-            let mk = |title: &str, brief: &str, after: Vec<i32>| NewTask {
+            let mk = |title: &str, brief: &str, file: &str, after: Vec<i32>| NewTask {
                 title: title.into(),
                 purpose: title.into(),
-                done_when: "it is written".into(),
+                done_when: json!({"nonempty_files": [file]}).to_string(),
                 kind: TaskKind::Other { doer: None },
                 brief: brief.into(),
                 skills: vec![],
@@ -702,13 +716,15 @@ async fn researched(name: &str) -> Researched {
                 after,
                 needs: Default::default(),
                 secrets: vec![],
+                proof: Vec::new(),
+                outward: Vec::new(),
             };
             goals::plan_change(
                 tx,
                 goal,
                 &[
-                    mk("Research Lund", RESEARCH, vec![]),
-                    mk("Write the report", REPORT, vec![1]),
+                    mk("Research Lund", RESEARCH, "lund.md", vec![]),
+                    mk("Write the report", REPORT, "report.md", vec![1]),
                 ],
                 &[],
             )

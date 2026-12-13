@@ -1,11 +1,11 @@
-import { resolveModelPolicy, resolveOpenAISamplingParameters } from "@oh-my-pi/pi-catalog/compat/resolve";
-import { isKimiCodeEndpoint } from "@oh-my-pi/pi-catalog/compat/kimi-code";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { resolveWireModelId } from "@oh-my-pi/pi-catalog/model-thinking";
-import { calculateCost } from "@oh-my-pi/pi-catalog/models";
-import type { ResolvedOpenAICompat } from "@oh-my-pi/pi-catalog/types";
-import { clinePassClientHeaders } from "@oh-my-pi/pi-catalog/wire/cline-pass";
-import { $env, isRecord, logger, parseStreamingJson, parseStreamingJsonThrottled } from "@oh-my-pi/pi-utils";
+import { resolveModelPolicy, resolveOpenAISamplingParameters } from "@lina-engine/catalog/compat/resolve";
+import { isKimiCodeEndpoint } from "@lina-engine/catalog/compat/kimi-code";
+import type { Effort } from "@lina-engine/catalog/effort";
+import { resolveWireModelId } from "@lina-engine/catalog/model-thinking";
+import { calculateCost } from "@lina-engine/catalog/models";
+import type { ResolvedOpenAICompat } from "@lina-engine/catalog/types";
+import { clinePassClientHeaders } from "@lina-engine/catalog/wire/cline-pass";
+import { $env, isRecord, logger, parseStreamingJson, parseStreamingJsonThrottled } from "@lina-engine/utils";
 import { isUnresolvedBlobRef, UNRESOLVED_BLOB_IMAGE_PLACEHOLDER } from "../utils/blob-ref";
 import { renderDemotedThinking } from "../dialect/demotion";
 import * as AIError from "../error";
@@ -154,6 +154,7 @@ import {
 	NON_VISION_IMAGE_PLACEHOLDER,
 } from "./vision-guard";
 import { createInitialAssistantMessage, failStream, finishStream } from "./assistant-stream";
+import { reportedCounts, tokenCount as count } from "./token-counts";
 
 export { applyOpenRouterRoutingVariant } from "./openai-shared";
 
@@ -2565,43 +2566,36 @@ export function parseChunkUsage(
 	const promptTokens = usageLike.prompt_tokens;
 	const cachedTokens = usageLike.cached_tokens;
 	const promptCacheHitTokens = usageLike.prompt_cache_hit_tokens;
-	const promptCacheMissTokens = usageLike.prompt_cache_miss_tokens;
 	const promptTokenCachedTokens = promptTokenDetails?.cached_tokens;
 	const cachedContentTokenCount = usageLike.cachedContentTokenCount;
 	const completionReasoningTokens = completionTokenDetails?.reasoning_tokens;
 	const cacheWriteTokens = promptTokenDetails?.cache_write_tokens;
-	const outputTokens = typeof completionTokens === "number" ? completionTokens : 0;
+	const outputTokens = count(completionTokens) ? completionTokens : 0;
 	// droid CLI parity: the Factory completions route can report prompt-cache
 	// hits only through the `fireworks-cached-prompt-tokens` response header
 	// when the body omits `cached_tokens` (the CLI's transport reads it as a
 	// fallback for exactly that case). Body fields win when present.
-	const bodyCachedTokens = firstPositiveNumber(
-		cachedTokens,
-		promptCacheHitTokens,
-		promptTokenCachedTokens,
-		cachedContentTokenCount,
-	);
+	const reads = [cachedTokens, promptCacheHitTokens, promptTokenCachedTokens, cachedContentTokenCount].filter(count);
 	const resolvedCachedTokens =
-		bodyCachedTokens > 0 ||
-		cachedTokens === 0 ||
-		promptCacheHitTokens === 0 ||
-		promptTokenCachedTokens === 0 ||
-		cachedContentTokenCount === 0
-			? bodyCachedTokens
-			: typeof cachedTokensHeader === "number" && cachedTokensHeader > 0
-				? cachedTokensHeader
-				: 0;
+		reads.length > 0 ? firstPositiveNumber(...reads) : count(cachedTokensHeader) ? cachedTokensHeader : 0;
 	const accounting = calculateOpenAIUsageAccounting({
-		promptTokens: typeof promptTokens === "number" ? promptTokens : 0,
+		promptTokens: count(promptTokens) ? promptTokens : 0,
 		outputTokens,
 		cachedTokens: resolvedCachedTokens,
-		reasoningTokens: typeof completionReasoningTokens === "number" ? completionReasoningTokens : 0,
-		cacheWriteOpenRouter: typeof cacheWriteTokens === "number" ? cacheWriteTokens : undefined,
-		cacheWriteDeepSeek: typeof promptCacheMissTokens === "number" ? promptCacheMissTokens : undefined,
-		hasDeepSeekCacheHitAndMiss: typeof promptCacheHitTokens === "number" && typeof promptCacheMissTokens === "number",
+		reasoningTokens: count(completionReasoningTokens) ? completionReasoningTokens : 0,
+		cacheWriteOpenRouter: count(cacheWriteTokens) ? cacheWriteTokens : undefined,
+		cacheWriteDeepSeek: undefined,
+		hasDeepSeekCacheHitAndMiss: false,
 	});
 	const usage: AssistantMessage["usage"] = {
 		...accounting,
+		...(count(promptTokens) && { promptTokens, totalTokens: promptTokens + outputTokens }),
+		...reportedCounts({
+			input: promptTokens,
+			output: completionTokens,
+			cache_read: reads[0] ?? cachedTokensHeader,
+			cache_write: cacheWriteTokens,
+		}),
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		...(premiumRequests !== undefined ? { premiumRequests } : {}),
 	};

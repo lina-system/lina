@@ -30,7 +30,7 @@ use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
-use crate::talk::failure::{Cause, Failure};
+use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
 use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
@@ -253,6 +253,7 @@ struct Setup {
     said: Words,
     model: String,
     effort: String,
+    subagent_models: BTreeMap<String, crate::settings::ModelChoice>,
     /// The folder the terminal starts in ([`folder`]).
     folder: PathBuf,
     window: i32,
@@ -316,7 +317,10 @@ pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
             )
         }
         Some((_, step, key)) => (args[*key].as_str().map(preview).unwrap_or_default(), *step),
-        None => (tools.preview(&call.name, &args), tools.step(&call.name)),
+        None => (
+            tools.preview(&call.name, &args),
+            tools.step(&call.name, &args),
+        ),
     };
     ToolCall {
         call_id: call.id.clone(),
@@ -729,10 +733,16 @@ async fn launch(
         .parse()
         .map_err(|e: UnknownEffort| fail(Cause::Store, format!("the turn's stored effort: {e}")))?;
     let window = u64::try_from(setup.window).unwrap_or(0);
+    let mut models = vec![services.model.engine_model(&setup.model, window, true)];
+    for choice in setup.subagent_models.values() {
+        if !models.iter().any(|m| m.id == choice.model) {
+            models.push(services.model.engine_model(&choice.model, window, true));
+        }
+    }
     let open = Open {
         system_prompt: setup.prompt.clone(),
-        tools: tools.engine_tools(),
-        models: vec![services.model.engine_model(&setup.model, window, true)],
+        tools: tools.engine_tools(setup.kind),
+        models,
         model: setup.model.clone(),
         effort,
         session: turn.conversation.to_string(),
@@ -741,7 +751,10 @@ async fn launch(
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
-        subagents: subagent::LIMITS,
+        subagents: frame::Subagents {
+            models: setup.subagent_models.clone(),
+            ..subagent::LIMITS
+        },
         agents: Vec::new(),
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
@@ -826,6 +839,9 @@ async fn setup(
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
     session::note(tx, turn, kind, &timezone).await?;
+    if kind == Kind::Goal {
+        super::attempts::note(tx, turn, &timezone).await?;
+    }
     let mut head = format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),
@@ -853,6 +869,7 @@ async fn setup(
         },
         model,
         effort,
+        subagent_models: crate::settings::subagent_models(tx).await?,
         folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
@@ -1342,7 +1359,12 @@ impl<'a> Conversing<'a, '_> {
         let res = self
             .turn
             .scoped(&self.services.store, async |tx| {
-                model::record(tx, purpose, &usage.model, &course).await
+                let choice = usage
+                    .reasoning_effort
+                    .as_deref()
+                    .zip(usage.selection.as_deref())
+                    .filter(|_| usage.subagent);
+                model::record(tx, purpose, &usage.model, &course, choice).await
             })
             .await;
         if let Err(error) = res {
@@ -1420,7 +1442,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 _ if heard && f.model_call => Cause::EndedEarly,
                 _ => Cause::Unreachable,
             };
-            Ended::Failed(fail(cause, f.message))
+            // With a status the message is the provider's own; without one it is the engine's word on the connection.
+            let text = match f.status {
+                Some(status) => failure::answered(status, cause, too_long(&f), &f.message),
+                None => f.message,
+            };
+            Ended::Failed(fail(cause, text))
         }
         (
             Course::Running,
@@ -1429,12 +1456,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
                 retry_after,
                 ..
             },
-        ) => Ended::Failed(fail(
-            Cause::Limit {
+        ) => {
+            let cause = Cause::Limit {
                 resets: retry_after.map(|w| SystemTime::now() + w),
-            },
-            message,
-        )),
+            };
+            Ended::Failed(fail(cause, failure::answered(429, cause, false, &message)))
+        }
     }
 }
 

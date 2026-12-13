@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
-use lina_core::large_files::{POINTER_LIMIT, Sha256};
+use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Body, Method, RequestBuilder, Response, StatusCode, Url};
@@ -72,6 +72,18 @@ pub struct Given {
     pub secrets: Vec<Handed>,
     #[serde(default)]
     pub gpu: Option<u32>,
+    /// The branch the run works on, `lina/<task id>` when the core names none (lina#600).
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// The branch was the person's: the run starts only from it on origin, as the person pushed it.
+    #[serde(default)]
+    pub branch_pushed: bool,
+    /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
+    #[serde(default)]
+    pub branch_at: Option<String>,
+    /// The task asked for a preview of its web result (docs/core/preview.md).
+    #[serde(default)]
+    pub preview: bool,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.
@@ -96,12 +108,7 @@ pub struct Leak {
     pub file: String,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Cause {
-    Exit,
-    Timeout,
-}
+pub use lina_core::goals::recovery::ReportCause as Cause;
 
 #[derive(Serialize)]
 pub struct Report {
@@ -115,6 +122,36 @@ pub struct Report {
     pub leak: Option<Leak>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+}
+
+/// One request of the owner's client for the run's preview (docs/core/preview.md).
+#[derive(Deserialize)]
+pub struct PreviewAsk {
+    pub ask: Uuid,
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    #[serde(deserialize_with = "decode_b64")]
+    pub body: Vec<u8>,
+}
+
+#[derive(Serialize)]
+pub struct PreviewAnswer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    #[serde(serialize_with = "encode_b64")]
+    pub body: Vec<u8>,
+}
+
+fn encode_b64<S: serde::Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&STANDARD.encode(bytes))
+}
+
+pub enum Next {
+    Ask(PreviewAsk),
+    Idle,
+    /// The claim no longer holds the run.
+    Stale,
 }
 
 #[derive(Deserialize)]
@@ -167,7 +204,6 @@ struct SignedUpload {
 }
 
 enum Asked {
-    Off,
     Recorded,
     Upload(SignedUpload),
 }
@@ -181,8 +217,12 @@ fn client() -> Result<reqwest::Client, reqwest::Error> {
     reqwest::Client::builder().timeout(CALL_TIMEOUT).build()
 }
 
+fn api_url(core: &str) -> String {
+    format!("{}/api/lina", core.trim_end_matches('/'))
+}
+
 fn base_url(core: &str) -> String {
-    format!("{}/api/lina/node", core.trim_end_matches('/'))
+    format!("{}/node", api_url(core))
 }
 
 async fn check_status(req: RequestBuilder, allow_4xx: bool) -> Result<Response, CallError> {
@@ -203,6 +243,7 @@ pub async fn join(core: &str, code: &str) -> Result<Joined, CallError> {
 
 pub struct Core {
     client: reqwest::Client,
+    api: String,
     base: String,
     token: String,
 }
@@ -211,6 +252,7 @@ impl Core {
     pub fn new(core: &str, token: String) -> Result<Self, reqwest::Error> {
         Ok(Self {
             client: client()?,
+            api: api_url(core),
             base: base_url(core),
             token,
         })
@@ -250,6 +292,29 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    pub async fn usage(
+        &self,
+        held: Held,
+        request: &lina_core::wire::worker::Request,
+    ) -> Result<(), CallError> {
+        #[derive(Serialize)]
+        struct Delivery<'a> {
+            claim: Uuid,
+            #[serde(flatten)]
+            request: &'a lina_core::wire::worker::Request,
+        }
+        let url = Url::parse(&format!("{}/runs/{}/usage", self.base, held.run))?;
+        let body = Delivery {
+            claim: held.claim,
+            request,
+        };
+        let response = check_status(self.req(Method::POST, url).json(&body), false).await?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
     /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
     pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
         #[derive(Serialize)]
@@ -265,6 +330,21 @@ impl Core {
         });
         check_status(req, true).await?;
         Ok(())
+    }
+
+    /// Whether the run may push `pushing` to its branch now; `head` is the commit origin's branch was at last
+    /// (lina#600).
+    pub async fn may_push(
+        &self,
+        held: Held,
+        head: Option<&str>,
+        pushing: Option<&str>,
+    ) -> Result<bool, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/push", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim": held.claim, "head": head, "pushing": pushing}));
+        Ok(check_status(req, true).await?.status().is_success())
     }
 
     pub async fn upload(&self, held: Held, name: &str, bytes: Vec<u8>) -> Result<(), CallError> {
@@ -284,16 +364,50 @@ impl Core {
         Ok(())
     }
 
-    pub async fn large_file_url(&self, sha256: Sha256) -> Result<Option<String>, CallError> {
-        let url = Url::parse(&format!("{}/large-files/{sha256}", self.base))?;
-        let resp = self.req(Method::GET, url).send().await?;
+    /// Offers the run's preview and waits for the next request of the owner's client.
+    pub async fn preview_next(&self, held: Held) -> Result<Next, CallError> {
+        let url = self.run_url(held, "preview", "next")?;
+        let resp = self
+            .req(Method::POST, url)
+            .header("x-lina-claim", held.claim.to_string())
+            .send()
+            .await?;
         match resp.status() {
-            StatusCode::OK => Ok(resp.json::<Value>().await?["url"]
-                .as_str()
-                .map(str::to_owned)),
-            StatusCode::SERVICE_UNAVAILABLE => Ok(None),
+            StatusCode::OK => Ok(Next::Ask(resp.json().await?)),
+            StatusCode::NO_CONTENT => Ok(Next::Idle),
+            StatusCode::CONFLICT => Ok(Next::Stale),
             status => Err(CallError::Status(status)),
         }
+    }
+
+    /// Sends what the run's server answered; a `404` means the owner's client no longer waits, which ends it too.
+    pub async fn preview_answer(
+        &self,
+        held: Held,
+        ask: Uuid,
+        answer: &PreviewAnswer,
+    ) -> Result<(), CallError> {
+        let url = self.run_url(held, "preview", &format!("answers/{ask}"))?;
+        let timeout = CALL_TIMEOUT + Duration::from_secs(answer.body.len() as u64 / SLOWEST_UPLOAD);
+        let req = self
+            .req(Method::POST, url)
+            .header("x-lina-claim", held.claim.to_string())
+            .timeout(timeout)
+            .json(answer);
+        check_status(req, true).await?;
+        Ok(())
+    }
+
+    pub async fn large_file_url(&self, sha256: Sha256) -> Result<Url, CallError> {
+        let url = Url::parse(&format!("{}/large-files/{sha256}", self.base))?;
+        let answer: Value = check_status(self.req(Method::GET, url), false)
+            .await?
+            .json()
+            .await?;
+        Ok(transfer_address(
+            &self.api,
+            answer["url"].as_str().unwrap_or_default(),
+        )?)
     }
 
     async fn ask_large(&self, held: Held, name: &str, ask: &Value) -> Result<Asked, CallError> {
@@ -303,7 +417,6 @@ impl Core {
             .header("x-lina-claim", held.claim.to_string());
         let resp = req.json(ask).send().await?;
         match resp.status() {
-            StatusCode::SERVICE_UNAVAILABLE => Ok(Asked::Off),
             StatusCode::NO_CONTENT => Ok(Asked::Recorded),
             StatusCode::ACCEPTED => Ok(Asked::Upload(resp.json().await?)),
             status => Err(CallError::Status(status)),
@@ -322,14 +435,13 @@ impl Core {
         let (sha256, size) = hash_file(path).await?;
         let ask = json!({"sha256": sha256.to_string(), "size": size});
         let upload = match self.ask_large(held, name, &ask).await? {
-            Asked::Off => return Ok(Large::ByCore),
             Asked::Recorded => return Ok(Large::Stored),
             Asked::Upload(upload) => upload,
         };
-        put_large(&upload, path, size).await?;
+        let to = transfer_address(&self.api, &upload.url).map_err(CallError::from)?;
+        put_large(to, &upload.headers, path, size).await?;
         match self.ask_large(held, name, &ask).await? {
             Asked::Recorded => Ok(Large::Stored),
-            Asked::Off => Err(CallError::Status(StatusCode::SERVICE_UNAVAILABLE).into()),
             Asked::Upload(_) => Err(CallError::Status(StatusCode::ACCEPTED).into()),
         }
     }
@@ -348,7 +460,12 @@ async fn hash_file(path: &Path) -> io::Result<(Sha256, u64)> {
     }
 }
 
-async fn put_large(upload: &SignedUpload, path: &Path, size: u64) -> Result<(), LargeError> {
+async fn put_large(
+    to: Url,
+    headers: &BTreeMap<String, String>,
+    path: &Path,
+    size: u64,
+) -> Result<(), LargeError> {
     let file = File::open(path).await?;
     let chunks = stream::try_unfold(file, |mut file| async move {
         let mut chunk = vec![0; CHUNK];
@@ -357,10 +474,10 @@ async fn put_large(upload: &SignedUpload, path: &Path, size: u64) -> Result<(), 
         Ok::<_, io::Error>((read > 0).then_some((chunk, file)))
     });
     let mut req = reqwest::Client::new()
-        .put(upload.url.as_str())
+        .put(to)
         .header(CONTENT_LENGTH, size)
         .body(Body::wrap_stream(chunks));
-    for (k, v) in &upload.headers {
+    for (k, v) in headers {
         req = req.header(k, v);
     }
     let resp = req.send().await.map_err(unreachable)?;

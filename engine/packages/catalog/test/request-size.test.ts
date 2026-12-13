@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+import { buildModel } from "@lina-engine/catalog/build";
 import {
 	resolveImageCountBudget,
 	resolveInlineImageByteBudget,
 	resolveRequestBodyByteLimit,
-} from "@oh-my-pi/pi-catalog/compat/request-size";
-import type { Api, Model } from "@oh-my-pi/pi-catalog/types";
-import { CODEX_BASE_URL } from "@oh-my-pi/pi-catalog/wire/codex";
+} from "@lina-engine/catalog/compat/request-size";
+import type { Api, Model } from "@lina-engine/catalog/types";
+import { CODEX_BASE_URL } from "@lina-engine/catalog/wire/codex";
 import { spec } from "./helpers/ucatalog2";
 
 const ANTHROPIC_API = "https://api.anthropic.com";
