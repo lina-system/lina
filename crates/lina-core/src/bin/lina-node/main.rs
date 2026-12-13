@@ -6,6 +6,7 @@ mod disk;
 mod drive;
 mod fetch;
 mod folder;
+pub mod owner;
 mod preview;
 mod probe;
 pub mod protocol;
@@ -662,6 +663,23 @@ async fn main() -> ExitCode {
     if args.as_deref() == Some(&["--version".to_owned()]) {
         println!("lina-node {}", lina_core::VERSION);
         return ExitCode::SUCCESS;
+    }
+    if let Some([cmd, endpoint, token, run_root, real_bin, rest @ ..]) = args.as_deref()
+        && cmd == "oci-wrap"
+    {
+        return match owner::exec_oci_wrap(
+            endpoint,
+            token,
+            Path::new(run_root),
+            Path::new(real_bin),
+            rest,
+        ) {
+            Ok(code) => ExitCode::from(code),
+            Err(error) => {
+                eprintln!("lina-node: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let result = match args.as_deref() {
         Some(args) => dispatch(args).await,

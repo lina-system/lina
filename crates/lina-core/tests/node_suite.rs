@@ -2,6 +2,8 @@
 
 #[allow(dead_code)]
 mod lina_node;
+#[path = "../src/bin/lina-node/owner.rs"]
+pub mod owner;
 #[path = "../src/bin/lina-node/protocol.rs"]
 pub mod protocol;
 use lina_mock_magpie as magpie;
@@ -28,6 +30,8 @@ mod live_forge;
 mod live_worker;
 #[path = "node_suite/node.rs"]
 mod node;
+#[path = "node_suite/owner_labels.rs"]
+mod owner_labels;
 #[path = "node_suite/preview.rs"]
 mod preview;
 #[path = "node_suite/routing.rs"]
@@ -627,7 +631,10 @@ async fn a_fresh_machine_joins_with_one_command_and_takes_its_first_run_within_a
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(names_in(&home), [".lina-node"]);
-    assert_eq!(names_in(&folder), ["state.json", "tasks"]);
+    assert_eq!(
+        names_in(&folder),
+        ["ledger.jsonl", "runs", "state.json", "tasks"]
+    );
 
     let (box_id, facts, tools, seen): (Uuid, Value, Value, bool) = h.shared(async |tx| {
         let r = tx.query_one("SELECT node_id, facts, tools, seen_at IS NOT NULL FROM public.nodes WHERE name = 'box'", &[]).await?;

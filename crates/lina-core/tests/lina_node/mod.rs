@@ -323,6 +323,7 @@ impl Runner {
             &serde_json::json!({"core": base, "token": token, "room": room}),
             bin,
             flags,
+            &[],
         )
     }
     pub fn start_unconfined(folder: &Path, core: &Core, token: &str, bin: &Path) -> Self {
@@ -331,9 +332,36 @@ impl Runner {
             &serde_json::json!({"core": base(core), "token": token, "room": 1, "unconfined": true}),
             bin,
             &[],
+            &[],
         )
     }
-    fn start_with(folder: &Path, state: &serde_json::Value, bin: &Path, flags: &[&str]) -> Self {
+    pub fn start_with_env(
+        folder: &Path,
+        base: &str,
+        token: &str,
+        room: u32,
+        bin: &Path,
+        flags: &[&str],
+        env_vars: &[(&str, &str)],
+    ) -> Self {
+        Self::start_with(
+            folder,
+            &serde_json::json!({"core": base, "token": token, "room": room}),
+            bin,
+            flags,
+            env_vars,
+        )
+    }
+    pub fn wait(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+    fn start_with(
+        folder: &Path,
+        state: &serde_json::Value,
+        bin: &Path,
+        flags: &[&str],
+        env_vars: &[(&str, &str)],
+    ) -> Self {
         fs::create_dir_all(folder).unwrap();
         fs::write(folder.join("state.json"), state.to_string()).unwrap();
         let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
@@ -346,6 +374,7 @@ impl Runner {
             .env("PATH", path)
             .env("HOME", home)
             .envs(GIT)
+            .envs(env_vars.iter().copied())
             .spawn()
             .unwrap();
         Self { child }

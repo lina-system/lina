@@ -107,6 +107,7 @@ struct Given {
     #[serde(skip_serializing_if = "Option::is_none")]
     activity_usage: Option<serde_json::Value>,
     task: Uuid,
+    goal: Uuid,
     tool: Option<String>,
     /// Stored brief plus kind rules, added here so the record keeps only what the session/driver wrote.
     brief: String,
@@ -289,6 +290,7 @@ async fn give(
             None
         },
         task: claimed.task.0,
+        goal: claimed.goal.0,
         tool: claimed.tool,
         brief,
         worker,

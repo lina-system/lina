@@ -1,3 +1,4 @@
+use std::env;
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -5,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use lina_core::goals::activity::Number;
 use lina_core::goals::run_result::RunResult;
 use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict};
-use lina_core::wire::pump::Report as Frame;
+use lina_core::wire::pump::{Report as Frame, WORKER_PATH};
 use lina_core::wire::session::{End, Event};
 use lina_core::wire::worker::{Journal, Start, Worker};
 use reqwest::StatusCode;
@@ -13,10 +14,10 @@ use rustix::process::Pid;
 use serde_json::Value;
 use tokio::time;
 
-use super::{Gate, LIMIT_WAIT_SECS, failed};
+use super::{Gate, LIMIT_WAIT_SECS, RunDirs, failed};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
-use crate::folder::{Folder, Prepared};
+use crate::folder::Prepared;
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
 use crate::{secrets, skills};
@@ -74,12 +75,13 @@ async fn record(core: &Core, held: Held, journal: &mut Journal) -> Result<(), Fa
 impl Session {
     pub async fn start(
         core: &Core,
-        folder: &Folder,
+        dirs: RunDirs<'_>,
         given: &mut Given,
         program: &Path,
         prepared: &Prepared,
         port: Option<&preview::Port>,
     ) -> io::Result<Self> {
+        let folder = dirs.folder;
         let reducer = Reducer::for_run(given);
         let package = given
             .worker
@@ -137,11 +139,34 @@ impl Session {
             ended_lines: 0,
         };
         let mut variables = preview::variables(port, given.run);
+        if dirs
+            .temp
+            .install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?
+        {
+            let mut paths = vec![dirs.temp.bin.clone()];
+            paths.extend(env::split_paths(WORKER_PATH));
+            if let Ok(joined) = env::join_paths(paths)
+                && let Some(path) = joined.to_str()
+            {
+                variables.push(("PATH", path.to_owned()));
+            }
+        }
+        if let Some(tmp) = dirs.temp.tmp.to_str() {
+            variables.push(("TEMP", tmp.to_owned()));
+            variables.push(("TMP", tmp.to_owned()));
+        }
         if let Some(gpu) = given.gpu {
             variables.push(("CUDA_DEVICE_ORDER", "PCI_BUS_ID".into()));
             variables.push(("CUDA_VISIBLE_DEVICES", gpu.to_string()));
         }
-        let worker = Worker::start_with_env(program, &folder.root, open, start, variables)?;
+        let worker = Worker::start_with_env(
+            program,
+            &folder.root,
+            open,
+            start,
+            variables,
+            Some(&dirs.temp.tmp),
+        )?;
         Ok(Self {
             worker,
             updates: Updates {

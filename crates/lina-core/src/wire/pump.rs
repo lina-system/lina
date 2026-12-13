@@ -63,7 +63,7 @@ pub fn isolate(cmd: &mut Command, home: &Path) {
         .env("PATH", WORKER_PATH);
 }
 
-const WORKER_PATH: &str = "/usr/bin:/bin";
+pub const WORKER_PATH: &str = "/usr/bin:/bin";
 const TAIL: usize = 4 << 10;
 
 #[derive(Default)]
