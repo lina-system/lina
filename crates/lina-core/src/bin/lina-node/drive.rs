@@ -641,16 +641,21 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
     }
 }
 
+struct RunDirs<'a> {
+    folder: &'a Folder,
+    temp: &'a RunTemp,
+}
+
 async fn start(
     core: &Core,
-    folder: &Folder,
-    run_temp: &RunTemp,
+    dirs: RunDirs<'_>,
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
     ties: Ties<'_>,
     port: Option<&preview::Port>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
+    let (folder, run_temp) = (dirs.folder, dirs.temp);
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool, disk).await?;
@@ -910,7 +915,18 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(core, &folder, &run_temp, &given, tool, limits.disk, ties, port.as_ref()) => match res {
+        res = start(
+            core,
+            RunDirs {
+                folder: &folder,
+                temp: &run_temp,
+            },
+            &given,
+            tool,
+            limits.disk,
+            ties,
+            port.as_ref(),
+        ) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
