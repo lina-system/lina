@@ -1,0 +1,101 @@
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::IntoResponse;
+use axum::routing::post;
+use axum::{Json, Router};
+use uuid::Uuid;
+
+use super::{App, AppState, Cause, KIND, Machine, Report, Res, recorded_cause, stale_claim};
+use crate::goals::check::Submission;
+use crate::goals::check::record::{self, Ended};
+use crate::goals::{self, Claim, End, RunId, Wait, verify};
+use crate::store;
+
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new()
+        .route("/runs/{run}/end", post(end))
+        .route("/runs/{run}/check", post(submit))
+}
+
+async fn end(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    Json(report): Json<Report>,
+) -> Res {
+    let (run, claim) = (RunId(run), Claim(report.claim));
+    let ended = app
+        .shared(async |tx| {
+            let skipped = if let Some(leak) = &report.leak {
+                let cause = format!(
+                    "secrets: the value of \"{}\" was in {}",
+                    leak.item, leak.file
+                );
+                goals::run_unstarted(tx, run, claim, &cause).await?
+            } else if report.cause == Cause::RoundLimit {
+                goals::run_round_limit(tx, run, claim).await?
+            } else if report.cause == Cause::NotHanded {
+                goals::run_not_handed(tx, run, claim).await?
+            } else if let Some(until) = report.limit_until.filter(|_| report.cause == Cause::Exit) {
+                let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
+                goals::run_waits(tx, run, claim, until, Wait::Limit).await?
+            } else {
+                let kind = tx
+                    .query_opt(KIND, &[&run.0])
+                    .await?
+                    .map(|r| r.get::<_, String>(0))
+                    .unwrap_or_default();
+                let stored = recorded_cause(&kind, &report);
+                let end = End {
+                    cause: &stored,
+                    exit_code: report.exit_code,
+                    result: report.result.as_deref(),
+                    head: report.head.as_deref(),
+                };
+                return record::end(tx, run, machine, claim, end, report.checks).await;
+            };
+            Ok(if skipped {
+                Ended::Skipped
+            } else {
+                Ended::Stale
+            })
+        })
+        .await?;
+    match ended {
+        Ended::Stale => return Err(stale_claim()),
+        Ended::Check(request) => return Ok(Json(request).into_response()),
+        Ended::Complete => {
+            tokio::spawn(async move {
+                if let Err(error) =
+                    verify::one(&app.services.store, run, app.services.forge.as_deref()).await
+                {
+                    store::report(&error);
+                }
+            });
+        }
+        Ended::Skipped => {}
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn submit(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    Json(result): Json<Submission>,
+) -> Res<StatusCode> {
+    let run = RunId(run);
+    if !app
+        .shared(async |tx| record::submit(tx, run, machine, &result).await)
+        .await?
+    {
+        return Err(stale_claim());
+    }
+    verify::one(&app.services.store, run, app.services.forge.as_deref())
+        .await
+        .map_err(super::Refusal::store)?;
+    Ok(StatusCode::NO_CONTENT)
+}

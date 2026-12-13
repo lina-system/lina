@@ -214,10 +214,14 @@ impl Ctx {
     }
 
     async fn code_task(&self, repo: &str, base: Option<&str>) -> TaskId {
+        self.code_with_condition(repo, base, "it is changed").await
+    }
+
+    async fn code_with_condition(&self, repo: &str, base: Option<&str>, condition: &str) -> TaskId {
         let task = NewTask {
             title: "Change it".into(),
             purpose: "Change it".into(),
-            done_when: "it is changed".into(),
+            done_when: condition.into(),
             proof: Vec::new(),
             outward: Vec::new(),
             kind: TaskKind::Code {
@@ -372,6 +376,37 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     assert_eq!(review.note, ACCEPTED);
     assert_eq!((review.run, review.head.as_str()), (run, head.as_str()));
     assert_eq!(c.count("pull_requests").await, 1);
+}
+
+#[tokio::test]
+async fn green_branch_checks_do_not_supply_a_missing_test_result() {
+    let mut c = Ctx::setup("typed_checks").await;
+    for (condition, missing) in [
+        (r#"{"forge_checks":["pushed","changes","merges"]}"#, false),
+        (r#"{"forge_checks":["pushed","tests"]}"#, true),
+    ] {
+        let task = c
+            .code_with_condition(&c.repo_url("album"), None, condition)
+            .await;
+        let branch = format!("lina/{}", task.0);
+        let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
+        let run = c.run_ended(task, &head, Some(RESULT)).await;
+        c.drive().await;
+        let seen = c.seen(run).await;
+        assert_eq!(seen.state, "unverified");
+        assert_eq!(
+            seen.cause.contains("no result for Forge check tests"),
+            missing
+        );
+        let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+        assert_eq!(pr.checks.len(), 3);
+        assert!(
+            pr.checks
+                .iter()
+                .all(|k| k.run == run && k.head == head && k.passed)
+        );
+        assert!(pr.reviews.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -637,7 +672,9 @@ async fn a_run_with_no_result_file_waits_for_a_verdict_and_keeps_the_checks_of_i
 #[tokio::test]
 async fn what_the_run_reported_comes_before_a_red_check_and_the_red_check_is_kept() {
     let mut c = Ctx::setup("unreported").await;
-    let task = c.code_task(&c.repo_url("album"), None).await;
+    let task = c
+        .code_with_condition(&c.repo_url("album"), None, r#"{"forge_checks":["pushed"]}"#)
+        .await;
     c.push_branch("origin/main", &format!("lina/{}", task.0), "b.txt", "two\n");
     let reported = "0123456789abcdef0123456789abcdef01234567";
     let run = c.run_ended(task, reported, None).await;

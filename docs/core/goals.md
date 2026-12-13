@@ -48,7 +48,7 @@ A task goes to its run by one handoff contract (lina#167, `crates/lina-core/src/
 | --- | --- | --- |
 | `kind` | The kind of work: `code` or `other`. | Required. |
 | `purpose` | What to reach, in the person's words. | Required, not blank. |
-| `done_when` | The condition a check can decide. | Required. Refused when blank or when it is an empty structure such as `{}`, `[""]` or `{"files": []}`. Its wording is not judged. |
+| `done_when` | A condition for review or one [typed check](#typed-checks) encoded as a JSON string. | Required. `plan` refuses blank or empty conditions, unknown check names, extra fields and more than one check in an object. |
 | `proof` | What the result must bring, as a numbered list of `{kind, what}` with kind `test`, `source`, `picture` or `file`. | Required, at least one item, each with a `what`. |
 | `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
 | `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
@@ -61,12 +61,34 @@ The worker answers each numbered proof with one `proof <number>: <evidence>` hea
 
 | Kind | Evidence | What the core checks |
 | --- | --- | --- |
-| `test` | `passed <count>, failed <count>, by <command>` | The shape, at least one passed, none failed, and a command that is not the unfilled `<...>` of the template. |
+| `test` | `passed <count>, failed <count>, by <command>` | At least one test passed, none failed, and the core observed that command pass for this run. Give the command as a JSON array if an argument contains spaces. |
 | `source` | `read <YYYY-MM-DD>, at <address> [<address> ...]` | A real date, and each address is an `http` or `https` address or a file the run uploaded. |
 | `picture` | The path of an uploaded file | The file was uploaded, is not empty, and ends in `png`, `jpg`, `jpeg`, `gif` or `webp`. |
 | `file` | The path of an uploaded file | The file was uploaded and is not empty. |
 
-`verify` with `accept` is refused while the run's result does not hold the proof its task named, and the refusal lists what is missing: a proof with no line, a proof given more than once, a line whose number the task does not name, and evidence that fails the check above. The check reads the stored result and the uploaded files and runs nothing. `reject` and `retry` are unchanged, and so is the core's own check of a `checking` run below. A task planned before the contract names no proof, and its runs are accepted as before.
+`verify` refuses `accept` if a proof is missing, repeated, numbered outside the task's list or unsupported by the evidence. A worker's test counts alone cannot prove a task or allow acceptance, even when all required files were uploaded. Tasks that predate the proof list keep their previous review path.
+
+### Typed checks
+
+The `done_when` string can hold one JSON object. For example, `{"nonempty_files":["vendors.csv"]}` requires the run to name and upload a nonempty `vendors.csv`.
+
+| Key | Value | What a match establishes |
+|---|---|---|
+| `nonempty_files` | A nonempty list of relative file names | The report names every file and each upload for this run contains at least one byte. |
+| `command` | `{"argv":["make","test"],"timeout_secs":60,"stdout":"passed"}` | The same argument list exited with zero and stdout matched the optional pattern. The time limit is a positive integer in seconds. Give the program and its arguments separately. `plan` rejects an empty list, `true` and shell wrappers. |
+| `file` | `{"path":"report.json","json":{"field":"total","value":5}}` | The relative path was read. Optional `sha256` requires a matching 64-digit hexadecimal digest. Optional `json` requires the named top-level field and an equal value. An absent field differs from `null`. |
+| `url` | `{"url":"https://example.org/status","status":200,"body":"ready"}` | A GET to that address returned the required HTTP status and matched the optional body pattern. |
+| `forge_checks` | `["pushed","changes","merges"]` | Each named check passed for the same run and full commit ID. These three checks leave the branch for review. They establish neither a repository test result nor permission to merge. |
+
+The core reads upload sizes and recorded Forge checks. A missing hook, including `tests`, leaves the run `unverified`. A failed required hook rejects the run under the [code verification rules](#run-verification-resultmd).
+
+After a clean exit and a readable `done` report, a node that still holds the task folder lock can request a check in its [end report](../api/platform-node.yaml). The core records one request when the run enters `checking`. A repeated end report under the same claim returns the pending request with its original deadline. The node collects the evidence once while it still holds the folder. If delivery fails it can resend the same observation. The core checks the node, run, request ID, hash of the condition and commit ID before accepting the first observation. A repeated identical observation is harmless. A changed one is refused.
+
+- `command` starts the program directly in the task folder with an empty environment except for `PATH=/usr/bin:/bin` and `TMPDIR`, a temp folder of its own that the node removes afterwards. The program changes files only in those two folders, cannot read the node's folder or the home, and cannot open a network connection. On Linux the node uses Landlock and seccomp: the program reads only those two folders and system folders such as `/usr` and `/etc`, and creating a socket fails. On macOS the node uses `sandbox-exec`. When the node cannot apply these limits, or its folder or the home lies inside a folder the program could read, the check does not run and the run stays `unverified`. The node stops the process group after at most 120 seconds or the requested limit, whichever is shorter. Standard output is limited to 64 KiB.
+- `file` reads a regular file of at most 4 MiB under the task folder. The node follows no symbolic links and creates no directories.
+- `url` uses a GET with a ten-second timeout, no proxy and no redirects. It reads at most 64 KiB of the first response body.
+
+The node sends the exit code, digest or HTTP status and the results of optional comparisons. The output, file and response body stay on the node. Patterns are regular expressions that must require some text. A nonzero check exit, missing file or mismatched value rejects the run. A missing tool, time limit, unsafe path, oversized result or unreachable address leaves it `unverified` with a reason. Older nodes receive the usual empty response. Without an observation, the core cannot prove a node check or accept `test` proof. A restart resumes verification from the saved observation. If the node loses the folder or the connection, the core stops waiting at the deadline and leaves the run for review.
 
 ## Run recovery
 
@@ -264,7 +286,7 @@ On upgrade, a queued run with cause `usage limit` keeps its existing reset time.
 - **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, `needs`, and one `proof <number>` line for each proof the task named ([Task handoff and proof](#task-handoff-and-proof)); followed by a blank line and notes.
 - **`result: blocked`** marks the run `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
 - **`TaskKind::Code`.** After five minutes in `checking`, the core rejects the run and records the actual wait in seconds. A stopped or timed-out worker and a missing or nonzero exit code cause rejection even if the report says `blocked`. The existing recovery rules handle authentication, permission and missing program errors. After a clean exit, a blocked run waits for the goal session. Other runs need a full lowercase SHA-1 or SHA-256 commit ID. The core rejects a missing or invalid ID. For a [Forge area repository](storage.md#current-storage-layout), the Forge records the pull request and checks for that run and commit before the decision. A run outside those repositories with a reported commit goes to the goal session as `unverified`. Core rejections use the existing follow-up limits.
-- **`TaskKind::Other`.** The core requires a clean exit with code zero and a readable `RESULT.md` that says `done`. A file named in `artifacts` but missing from the uploads makes the run `rejected`. For automatic verification, store a JSON object such as `{"nonempty_files":["vendors.csv"]}` in the task's `done_when` string. The list must contain at least one file. The report must name each required file, and each must have an upload of more than zero bytes for this run. A pass marks the run `proven` and the task `done` together. Other conditions, including free text and additional JSON fields, require the goal session to review the `unverified` run. A report with no files also requires review.
+- **`TaskKind::Other`.** The core requires a clean exit with code zero and a readable `RESULT.md` that says `done`. A file named in `artifacts` but missing from the uploads makes the run `rejected`. A successful upload, command, file or URL check marks the run `proven` and the task `done` together. When the task requires test proof, its report must also provide the requested evidence and name the command that passed. Code tasks still require branch review. Free text and unrecognized conditions already in storage go to the goal session for review.
 - **Goal completion.** `goal_set` can end a goal only when every task is done or dropped and every run has a verdict. At least one completed task must have a `proven` or `accepted` run. A delegated task counts through its completed linked goal. The person can still end a goal without a verified result.
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
 

@@ -9,6 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
+use lina_core::goals::check::{Request, Submission};
 use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
@@ -350,19 +351,35 @@ impl Core {
     }
 
     /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
-    pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
+    pub async fn end(
+        &self,
+        held: Held,
+        report: &Report,
+        checks: bool,
+    ) -> Result<Option<Request>, CallError> {
         #[derive(Serialize)]
         struct End<'a> {
             claim: Uuid,
+            checks: bool,
             #[serde(flatten)]
             report: &'a Report,
         }
         let url = Url::parse(&format!("{}/runs/{}/end", self.base, held.run))?;
         let req = self.req(Method::POST, url).json(&End {
             claim: held.claim,
+            checks,
             report,
         });
-        check_status(req, true).await?;
+        let response = check_status(req, true).await?;
+        if response.status() == StatusCode::OK && checks {
+            return Ok(Some(response.json().await?));
+        }
+        Ok(None)
+    }
+
+    pub async fn submit_check(&self, run: Uuid, result: &Submission) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/runs/{run}/check", self.base))?;
+        check_status(self.req(Method::POST, url).json(result), false).await?;
         Ok(())
     }
 
