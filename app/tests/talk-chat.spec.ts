@@ -293,7 +293,8 @@ test.describe("turn controls, approvals and secret writes", () => {
 // Quoting a goal's card in the chat points the chat's one write field at that goal for one message, and the chat keeps
 // the person's line with the goal's name, which opens the goal (lina#800).
 test("a message to one goal: its card quoted, sent once, kept as a line that opens the goal", async ({ page }, info) => {
-  await gotoSynthetic(page, "#/talk/ag-1");
+  // The to-do list scene puts the agent's open goals in its chat as cards.
+  await gotoSynthetic(page, "#/talk/ag-1", "&todos=list");
   await page.getByRole("button", { name: "릴리스 노트 정리 인용" }).click();
   await expect(page.getByRole("button", { name: "릴리스 노트 정리 인용" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리");

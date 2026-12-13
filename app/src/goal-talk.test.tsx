@@ -13,7 +13,7 @@ afterEach(async () => {
 
 // Quoting a goal's card in the chat points the chat's one write field at that goal for one message (lina#800). Nothing
 // else does: not the goal open in the panel, not a card elsewhere, not a new question. Quoting it again, or the mark
-// above the field, takes it back.
+// above the field, takes it back. The to-do list scene puts the agent's open goals in its chat as cards.
 const quoteOf = (title: string) => `${title} 인용`, clearTarget = "목표 지정 해제";
 
 async function chat(source: SyntheticSource, hash = "#/talk/ag-1") {
@@ -33,7 +33,7 @@ function send(talk: ReturnType<typeof within>, text: string) {
 
 describe("a message to one goal, by quoting its card in the chat", () => {
   test("quoted, the next message goes to that goal once, then the field writes to the agent again", async () => {
-    const source = new SyntheticSource();
+    const source = new SyntheticSource({ todoList: true });
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
     const { talk } = await chat(source);
     fireEvent.click(await quote(talk, "릴리스 노트 정리"));
@@ -55,7 +55,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 
   test("the quoted goal stays the target while another goal is running, and the one row above the field names only it", async () => {
-    const source = new SyntheticSource();
+    const source = new SyntheticSource({ todoList: true });
     source.scene.rows.find((row) => row.id === "G4")!.state = "running";
     const item = vi.spyOn(source, "talk");
     const { talk } = await chat(source);
@@ -71,7 +71,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 
   test("opening the goal beside the chat points nothing at it, and its detail offers no way to", async () => {
-    const source = new SyntheticSource();
+    const source = new SyntheticSource({ todoList: true });
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
     const { talk } = await chat(source, "#/talk/ag-1/items/G1");
     const side = within(await waitFor(() => screen.getByTestId("side-panel")));
@@ -84,7 +84,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 
   test("quoted again, or cleared, or left for another agent, the target is gone and the draft stays in the field", async () => {
-    const source = new SyntheticSource();
+    const source = new SyntheticSource({ todoList: true });
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
     const { talk } = await chat(source);
     fireEvent.click(await quote(talk, "릴리스 노트 정리"));
@@ -111,7 +111,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 
   test("a send nobody answered is tried again under the same id, to the same goal, and never to the agent", async () => {
-    const source = new SyntheticSource();
+    const source = new SyntheticSource({ todoList: true });
     const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
     const { talk } = await chat(source);
     fireEvent.click(await quote(talk, "릴리스 노트 정리"));
@@ -127,7 +127,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 
   test("the message stays in the chat as the person's line with the goal's name, which opens the goal; the goal's reply stays there", async () => {
-    const source = new SyntheticSource();
+    const source = new SyntheticSource({ todoList: true });
     const { view, talk } = await chat(source);
     fireEvent.click(await quote(talk, "릴리스 노트 정리"));
     send(talk, "깨지는 변경은 맨 위에 올려 주세요");
@@ -145,7 +145,7 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 
   test("only an open goal's card in the chat offers the quote: no question, no approval, no finished goal", async () => {
-    const source = new SyntheticSource();
+    const source = new SyntheticSource({ todoList: true });
     source.scene.rows.find((row) => row.id === "G4")!.state = "done";
     const { talk } = await chat(source);
     const quotes = await waitFor(() => { const all = talk.getAllByTestId("goal-quote"); expect(all.length).toBeGreaterThan(0); return all; });
