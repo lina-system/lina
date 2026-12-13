@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
 import { scheduler } from "node:timers/promises";
-import { type } from "@oh-my-pi/omptype";
-import { Agent, type AgentMessage, RESCUE_SHAKE_CONFIG, Tokenizer } from "@oh-my-pi/pi-agent-core";
-import * as compactionModule from "@oh-my-pi/pi-agent-core/compaction";
+import { type } from "@lina-engine/schema";
+import { Agent, type AgentMessage, RESCUE_SHAKE_CONFIG, Tokenizer } from "@lina-engine/agent-core";
+import * as compactionModule from "@lina-engine/agent-core/compaction";
 import type {
 	AssistantMessage,
 	ImageContent,
@@ -12,14 +12,14 @@ import type {
 	ToolResultMessage,
 	Usage,
 	UserMessage,
-} from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { buildResponsesInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentSession, type AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+} from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { buildResponsesInput } from "@lina-engine/ai/providers/openai-shared";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentSession, type AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
 import {
 	cfgCompactionDropUseless,
 	cfgCompactionKeepRecentTokens,
@@ -27,16 +27,16 @@ import {
 	cfgCompactionThresholdPercent,
 	cfgCompactionThresholdTokens,
 	cfgContextPromotionEnabled,
-} from "@oh-my-pi/pi-coding-agent/session/context-settings";
+} from "@lina-engine/coding-agent/session/context-settings";
 import {
 	convertToLlm,
 	INTERRUPTED_THINKING_MESSAGE_TYPE,
 	USER_INTERRUPT_LABEL,
-} from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { SessionStatsTracker } from "@oh-my-pi/pi-coding-agent/session/session-stats";
-import { formatShakeSummary } from "@oh-my-pi/pi-coding-agent/session/shake-types";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/messages";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { SessionStatsTracker } from "@lina-engine/coding-agent/session/session-stats";
+import { formatShakeSummary } from "@lina-engine/coding-agent/session/shake-types";
+import { TempDir } from "@lina-engine/utils";
 
 const usage: Usage = {
 	input: 16,

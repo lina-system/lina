@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "bun:test";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { type CreatedSession, stubTool, useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness();

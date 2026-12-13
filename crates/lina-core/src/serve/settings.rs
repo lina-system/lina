@@ -7,7 +7,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::IntoResponse;
-use axum::routing::{get, patch, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -15,7 +15,8 @@ use serde_json::{Map, Value, json};
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
 use crate::goals;
-use crate::settings::{self, SettingsEdit, SettingsRevision, SettingsWrite};
+use crate::model::Embed as _;
+use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
 use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
 
@@ -25,8 +26,12 @@ const BUILT_IN_RUNNER: &str = "claude";
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/agents/{agent}", patch(change_agent))
+        .route("/agents/{agent}", get(agent_settings).patch(change_agent))
         .route("/settings", get(current).patch(patch_settings))
+        .route(
+            "/settings/models/uses",
+            get(model_uses).patch(patch_model_uses),
+        )
         .route("/settings/history", get(history))
         .route("/settings/history/{rev}", get(one))
         .route("/settings/rollback", post(rollback))
@@ -106,6 +111,90 @@ async fn current(State(app): AppState, device: Option<Device>, headers: HeaderMa
         inner["person_picture"] = json!(true);
     }
     Ok(([(header::ETAG, etag)], Json(stamped(inner))).into_response())
+}
+
+async fn model_uses(State(app): AppState, device: Option<Device>) -> Res {
+    let revision = newest(&app).await?;
+    let person = app.shared(async |tx| goals::person(tx).await).await?;
+    let etag = revision.etag_with(&person, has_picture(&app).await);
+    let view = stamped(json!({
+        "writable": device.is_some(),
+        "uses": {
+            "goal": revision.settings["model_uses"]["goal"],
+            "subagent": revision.settings["model_uses"]["subagent"].as_object().cloned().unwrap_or_default(),
+            "embedding": {"model": app.services.embed.model()},
+        },
+    }));
+    Ok(([(header::ETAG, etag)], Json(view)).into_response())
+}
+
+async fn model_levels(app: &App) -> Levels {
+    app.services
+        .model
+        .read("/models")
+        .await
+        .map_or_else(|_| Levels::default(), |listing| Levels::read(&listing))
+}
+
+async fn patch_model_uses(
+    State(app): AppState,
+    device: Device,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Res {
+    let expect = if_match(&headers)?;
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_model_uses",
+            "send goal or subagent sizes S, M, L with a model and reasoning_effort or null",
+        )
+    };
+    let Json(entries) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| invalid())?;
+    let mut choices = Vec::new();
+    let mut collect = |path: String, value: &Value| {
+        if value.is_null() {
+            return Ok(());
+        }
+        if !value.is_object() {
+            return Err(invalid());
+        }
+        let choice: ModelChoice = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+        choices.push((path, choice));
+        Ok(())
+    };
+    if entries.is_empty() {
+        return Err(invalid());
+    }
+    for (key, value) in &entries {
+        match key.as_str() {
+            "goal" => collect(key.clone(), value)?,
+            "subagent" => {
+                let sizes = value
+                    .as_object()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(invalid)?;
+                for (size, choice) in sizes {
+                    if !matches!(size.as_str(), "S" | "M" | "L") {
+                        return Err(invalid());
+                    }
+                    collect(format!("subagent.{size}"), choice)?;
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    if !choices.is_empty() {
+        let levels = model_levels(&app).await;
+        for (path, choice) in choices {
+            levels
+                .check(&choice.model, &choice.reasoning_effort)
+                .map_err(|fault| {
+                    invalid_settings(&[(format!("{path}.{}", fault.field()), fault.to_string())])
+                })?;
+        }
+    }
+    let patch = Value::Object(entries);
+    write(&app, &expect, SettingsEdit::ModelUses(&patch), &device).await
 }
 
 fn if_match(headers: &HeaderMap) -> Result<String, Refusal> {
@@ -303,6 +392,19 @@ fn when_holds(when: &Value, labels: &[String], size: Option<&str>) -> bool {
     runner_ok && any_ok && size_ok
 }
 
+async fn agent_settings(
+    State(app): AppState,
+    Path(agent): Path<String>,
+    _device: Device,
+) -> JsonRes {
+    let id = AgentId::new(agent);
+    let view = app
+        .scoped(&id, async |tx| agent::settings_view(tx, &id).await)
+        .await?
+        .ok_or_else(|| Refusal::unknown_agent(&id))?;
+    Ok(Json(view))
+}
+
 fn invalid_agent(message: impl Into<String>) -> Refusal {
     Refusal::bad_request("invalid_agent", message)
 }
@@ -333,11 +435,7 @@ async fn change_agent(
         );
     }
     let levels = if settings.sets_model_or_effort() {
-        app.services
-            .model
-            .read("/models")
-            .await
-            .map_or_else(|_| Levels::default(), |listing| Levels::read(&listing))
+        model_levels(&app).await
     } else {
         Levels::default()
     };

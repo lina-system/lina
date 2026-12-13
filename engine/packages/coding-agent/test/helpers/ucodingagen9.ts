@@ -1,15 +1,15 @@
 import { vi } from "bun:test";
-import type { Model } from "@oh-my-pi/pi-ai";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import type { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { LoadExtensionsResult } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/types";
-import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@oh-my-pi/pi-coding-agent/sdk";
-import * as sdkModule from "@oh-my-pi/pi-coding-agent/sdk";
-import type { AgentSession, AgentSessionEvent, PromptOptions } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { type ExecutorOptions, runSubprocess } from "@oh-my-pi/pi-coding-agent/task/executor";
-import type { AgentDefinition } from "@oh-my-pi/pi-coding-agent/task/types";
-import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
+import type { Model } from "@lina-engine/ai";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import type { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { LoadExtensionsResult } from "@lina-engine/coding-agent/extensibility/extensions/types";
+import type { CreateAgentSessionOptions, CreateAgentSessionResult } from "@lina-engine/coding-agent/sdk";
+import * as sdkModule from "@lina-engine/coding-agent/sdk";
+import type { AgentSession, AgentSessionEvent, PromptOptions } from "@lina-engine/coding-agent/session/agent-session";
+import { type ExecutorOptions, runSubprocess } from "@lina-engine/coding-agent/task/executor";
+import type { AgentDefinition } from "@lina-engine/coding-agent/task/types";
+import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
 import { createSessionDefaults } from "./session-defaults";
 
 export const taskAgent: AgentDefinition = {

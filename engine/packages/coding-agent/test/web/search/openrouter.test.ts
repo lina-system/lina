@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { searchOpenRouterGrounded } from "@oh-my-pi/pi-coding-agent/web/search/providers/openrouter";
+import type { FetchImpl } from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { searchOpenRouterGrounded } from "@lina-engine/coding-agent/web/search/providers/openrouter";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
 
 const KEY = "selected-openrouter-key";

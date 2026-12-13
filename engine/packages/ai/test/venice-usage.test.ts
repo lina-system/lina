@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
 
-import { type } from "@oh-my-pi/omptype";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
-import { type UsageFetchParams, usageReportSchema } from "@oh-my-pi/pi-ai/usage";
-import { veniceUsageProvider } from "@oh-my-pi/pi-ai/usage/venice";
+import { type } from "@lina-engine/schema";
+import type { FetchImpl } from "@lina-engine/ai/types";
+import { type UsageFetchParams, usageReportSchema } from "@lina-engine/ai/usage";
+import { veniceUsageProvider } from "@lina-engine/ai/usage/venice";
 import { captureFetch, expectBearerProbe } from "./helpers/uai9";
 
 const RATE_LIMITS_FIXTURE = {

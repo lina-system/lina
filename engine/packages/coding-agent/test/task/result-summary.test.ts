@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
-import { ASYNC_INLINE_RESULT_MAX_CHARS } from "@oh-my-pi/pi-coding-agent/session/async-job-delivery";
-import { formatTaskResultSummary, INLINE_OUTPUT_CHARS } from "@oh-my-pi/pi-coding-agent/task/result-summary";
+import { ASYNC_INLINE_RESULT_MAX_CHARS } from "@lina-engine/coding-agent/session/async-job-delivery";
+import { formatTaskResultSummary, INLINE_OUTPUT_CHARS } from "@lina-engine/coding-agent/task/result-summary";
 import { taskResult } from "../helpers/Ucodingagen10";
 
 function settledResult(output: string) {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type ContextFile, contextFileCapability } from "@oh-my-pi/pi-coding-agent/capability/context-file";
+import { type ContextFile, contextFileCapability } from "@lina-engine/coding-agent/capability/context-file";
 
 function contextFile(path: string, level: ContextFile["level"], depth?: number): ContextFile {
 	return { path, level, depth, content: "x", _source: { provider: "test", providerName: "Test", path, level } };

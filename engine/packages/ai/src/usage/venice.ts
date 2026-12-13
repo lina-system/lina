@@ -1,5 +1,5 @@
-import { toNumber } from "@oh-my-pi/pi-catalog/utils";
-import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
+import { toNumber } from "@lina-engine/catalog/utils";
+import { isRecord } from "@lina-engine/utils/type-guards";
 import { ProviderHttpError } from "../error";
 import type {
 	UsageFetchContext,

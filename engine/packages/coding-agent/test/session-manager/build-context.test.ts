@@ -1,14 +1,14 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { defaultConvertToLlm } from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, Model } from "@oh-my-pi/pi-ai";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { convertToLlm, LIVE_DELEGATION_MESSAGE_TYPE } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { buildSessionContext, type SessionContext } from "@oh-my-pi/pi-coding-agent/session/session-context";
+import { defaultConvertToLlm } from "@lina-engine/agent-core/compaction";
+import type { AssistantMessage, Model } from "@lina-engine/ai";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { convertToLlm, LIVE_DELEGATION_MESSAGE_TYPE } from "@lina-engine/coding-agent/session/messages";
+import { buildSessionContext, type SessionContext } from "@lina-engine/coding-agent/session/session-context";
 import type {
 	CompactionEntry,
 	SessionEntry,
 	SessionMessageEntry,
-} from "@oh-my-pi/pi-coding-agent/session/session-entries";
+} from "@lina-engine/coding-agent/session/session-entries";
 
 const T = "2025-01-01T00:00:00Z";
 const usage = {

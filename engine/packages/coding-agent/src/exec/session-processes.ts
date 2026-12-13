@@ -20,7 +20,7 @@ import {
 	listProcessesWithEnvPrefix,
 	processInfo,
 	type TaggedProcess,
-} from "@oh-my-pi/pi-natives";
+} from "@lina-engine/natives";
 
 /** Environment variable naming the agent session whose bash tool call started a process. */
 export const BASH_SESSION_ENV = "OMP_BASH_SESSION";

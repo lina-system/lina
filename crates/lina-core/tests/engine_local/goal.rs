@@ -16,7 +16,7 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 13] = [
+const GOAL_TOOLS: [&str; 14] = [
     "goal_set",
     "notebook",
     "notice",
@@ -28,6 +28,7 @@ const GOAL_TOOLS: [&str; 13] = [
     "secrets",
     "todo_close",
     "todo_open",
+    "todo_prepare",
     "verify",
     "work_list",
 ];
@@ -137,6 +138,7 @@ fn arguments(tool: &str) -> Value {
         "secrets" => json!({"action": "list"}),
         "todo_close" => json!({"todo": "no-such-todo", "answer": "done", "source": "the notes"}),
         "todo_open" => json!({"what": "Name a budget", "why": "The vendors differ by price."}),
+        "todo_prepare" => json!({"todo": "no-such-todo", "line": "The vendors are listed."}),
         "verify" => json!({"task": 1, "verdict": "accept", "note": "Read the result."}),
         "work_list" => json!({}),
         other => panic!("no arguments for the goal tool {other}"),

@@ -1,6 +1,6 @@
 /** Anthropic on-demand compaction: prefix-only requests, signed replay and failure fallback. */
 import { afterEach, describe, expect, test, vi } from "bun:test";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { AgentMessage } from "@lina-engine/agent-core";
 import {
 	type CompactionPreparation,
 	compact,
@@ -16,9 +16,9 @@ import {
 	shouldUseAnthropicNativeCompaction,
 	shouldUseProviderNativeCompaction,
 	withAnthropicCompactionPreserveData,
-} from "@oh-my-pi/pi-agent-core/compaction";
-import * as ai from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
+} from "@lina-engine/agent-core/compaction";
+import * as ai from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
 import type {
 	AnthropicCompactionPayload,
 	AnthropicRequestControls,
@@ -27,11 +27,11 @@ import type {
 	Message,
 	Model,
 	SimpleStreamOptions,
-} from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
+} from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import type { ModelSpec } from "@lina-engine/catalog/types";
 import { createFileOps } from "../src/compaction/utils";
 import { createAssistantMessage } from "./helpers";
 

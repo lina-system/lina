@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
-import { CODEX_BASE_URL } from "@oh-my-pi/pi-catalog/wire/codex";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import { searchCodex } from "@oh-my-pi/pi-coding-agent/web/search/providers/codex";
+import type { FetchImpl } from "@lina-engine/ai/types";
+import { CODEX_BASE_URL } from "@lina-engine/catalog/wire/codex";
+import { buildModel } from "@lina-engine/catalog/build";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
+import { searchCodex } from "@lina-engine/coding-agent/web/search/providers/codex";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
 
 const sseEvents = [

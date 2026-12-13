@@ -1,15 +1,15 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai";
-import * as mcpClient from "@oh-my-pi/pi-coding-agent/mcp/client";
-import { disposeLocalMcpHost } from "@oh-my-pi/pi-coding-agent/mcp/host/local";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import * as oauthDiscovery from "@oh-my-pi/pi-coding-agent/mcp/oauth-discovery";
-import { type MCPStoredOAuthCredential, mcpOAuthCredentialId } from "@oh-my-pi/pi-coding-agent/mcp/oauth-flow";
-import { MCPOAuthCancelledError, reauthorizeMcpServer } from "@oh-my-pi/pi-coding-agent/mcp/oauth-reauth";
-import type { MCPTool } from "@oh-my-pi/pi-coding-agent/mcp/tool-bridge";
-import type { MCPAuthChallenge, MCPServerConfig } from "@oh-my-pi/pi-coding-agent/mcp/types";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/ai";
+import * as mcpClient from "@lina-engine/coding-agent/mcp/client";
+import { disposeLocalMcpHost } from "@lina-engine/coding-agent/mcp/host/local";
+import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import * as oauthDiscovery from "@lina-engine/coding-agent/mcp/oauth-discovery";
+import { type MCPStoredOAuthCredential, mcpOAuthCredentialId } from "@lina-engine/coding-agent/mcp/oauth-flow";
+import { MCPOAuthCancelledError, reauthorizeMcpServer } from "@lina-engine/coding-agent/mcp/oauth-reauth";
+import type { MCPTool } from "@lina-engine/coding-agent/mcp/tool-bridge";
+import type { MCPAuthChallenge, MCPServerConfig } from "@lina-engine/coding-agent/mcp/types";
+import { TempDir } from "@lina-engine/utils";
 
 const STEP_UP_CHALLENGE =
 	'Bearer error="insufficient_scope", scope="cabinet:write", resource_metadata="https://jug.example/.well-known/oauth-protected-resource/mcp"';

@@ -2,8 +2,8 @@
  * Extension runner - executes extensions and manages their lifecycle.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
-import { refreshShellConfigCache } from "@oh-my-pi/pi-utils/procmgr";
+import { isRecord, logger } from "@lina-engine/utils";
+import { refreshShellConfigCache } from "@lina-engine/utils/procmgr";
 import type { ModelRegistry } from "../../config/model-registry";
 import type { LocalProtocolOptions } from "../../internal-urls";
 import {
@@ -14,7 +14,7 @@ import {
 	type AgentToolUpdateCallback,
 	isNonBlankContext,
 	joinAdditionalContext,
-} from "@oh-my-pi/pi-agent-core";
+} from "@lina-engine/agent-core";
 import type {
 	AssistantMessage,
 	CredentialDisabledEvent,
@@ -23,13 +23,13 @@ import type {
 	Model,
 	ProviderResponseMetadata,
 	TextContent,
-} from "@oh-my-pi/pi-ai";
+} from "@lina-engine/ai";
 import {
 	clearContextHistoryIndex,
 	getContextHistoryIndex,
 	markPerCallContextMessage,
 	setContextHistoryIndex,
-} from "@oh-my-pi/pi-ai/utils/block-symbols";
+} from "@lina-engine/ai/utils/block-symbols";
 import type { ComposerShape, KeybindingsManager, KeyId } from "./render-types";
 import type { SendUserMessageOptions } from "../../session/agent-session";
 import { MAIN_AGENT_RULE_NAME } from "../../capability/rule";

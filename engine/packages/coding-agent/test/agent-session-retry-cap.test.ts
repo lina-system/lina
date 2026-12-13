@@ -2,8 +2,8 @@ import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
 import { scheduler } from "node:timers/promises";
-import { type } from "@oh-my-pi/omptype";
-import { Agent, type AgentOptions, type AgentTool } from "@oh-my-pi/pi-agent-core";
+import { type } from "@lina-engine/schema";
+import { Agent, type AgentOptions, type AgentTool } from "@lina-engine/agent-core";
 import type {
 	ApiKey,
 	AssistantMessage,
@@ -14,24 +14,24 @@ import type {
 	ThinkingContent,
 	ToolCall,
 	ToolResultMessage,
-} from "@oh-my-pi/pi-ai";
-import { unregisterCustomApis } from "@oh-my-pi/pi-ai/api-registry";
-import * as envApiKey from "@oh-my-pi/pi-ai/env-api-key";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { createMockModel, type MockModel, type MockResponse, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
-import * as aiStream from "@oh-my-pi/pi-ai/stream";
-import { opencodeGoUsageProvider } from "@oh-my-pi/pi-ai/usage/opencode-go";
-import { kCursorExecResolved, kStreamingPartialJson } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import type { Model } from "@oh-my-pi/pi-catalog/types";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AgentSessionConfig } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
-import { AuthStorage, SqliteAuthCredentialStore } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai";
+import { unregisterCustomApis } from "@lina-engine/ai/api-registry";
+import * as envApiKey from "@lina-engine/ai/env-api-key";
+import * as AIError from "@lina-engine/ai/error";
+import { createMockModel, type MockModel, type MockResponse, registerMockApi } from "@lina-engine/ai/providers/mock";
+import * as aiStream from "@lina-engine/ai/stream";
+import { opencodeGoUsageProvider } from "@lina-engine/ai/usage/opencode-go";
+import { kCursorExecResolved, kStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import type { Model } from "@lina-engine/catalog/types";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ExtensionRunner } from "@lina-engine/coding-agent/extensibility/extensions";
+import { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import type { AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session-types";
+import { AuthStorage, SqliteAuthCredentialStore } from "@lina-engine/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { TempDir } from "@lina-engine/utils";
 import { mockSchedulerWaitWithClock } from "./helpers/mock-scheduler-clock";
 import {
 	applied,
