@@ -31,7 +31,7 @@ pub const TEMP_SUBDIR: &str = "tmp";
 pub const BIN_SUBDIR: &str = "bin";
 
 const RESERVED_LABELS: [&str; 3] = [RUN_LABEL, GOAL_LABEL, EXPIRES_LABEL];
-const OCI_BINARIES: [&str; 2] = ["docker", "podman"];
+const OCI_BINARIES: [&str; 4] = ["docker", "podman", "docker-compose", "podman-compose"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum OwnerError {
@@ -798,6 +798,7 @@ fn record_via_ipc(
     }
 }
 
+#[derive(Debug)]
 struct ParsedOci {
     prefix_args: Vec<String>,
     spec: ObjectSpec,
@@ -816,7 +817,7 @@ pub fn exec_oci_wrap(
     let owner = RunTemp::read_owner(run_root).map_err(|e| OwnerError::Unlabelled {
         reason: format!("could not read owner file: {e}"),
     })?;
-    let Some(parsed) = parse_oci_create(args, &owner) else {
+    let Some(parsed) = parse_oci_create_for_bin(real_bin, args, &owner)? else {
         let status = Command::new(real_bin)
             .args(args)
             .status()
@@ -844,12 +845,27 @@ pub fn exec_oci_wrap(
     Ok(status_code(status))
 }
 
-fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
+fn is_compose_binary(bin: &Path) -> bool {
+    matches!(
+        bin.file_name().and_then(|n| n.to_str()),
+        Some("docker-compose" | "podman-compose")
+    )
+}
+
+fn parse_oci_create_for_bin(
+    real_bin: &Path,
+    args: &[String],
+    owner: &Owner,
+) -> Result<Option<ParsedOci>, OwnerError> {
+    if is_compose_binary(real_bin) {
+        return check_compose_args(args).map(|()| None);
+    }
+
     let mut idx = 0;
     while idx < args.len() && args[idx].starts_with('-') {
         let flag = args[idx].as_str();
         if matches!(flag, "-h" | "--help" | "-v" | "--version") {
-            return None;
+            return Ok(None);
         }
         idx += 1;
         if !flag.contains('=')
@@ -872,8 +888,38 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
     }
     let prefix = args[..idx].to_vec();
     let rest = &args[idx..];
-    let first = rest.first()?.as_str();
+    let Some(first) = rest.first().map(String::as_str) else {
+        return Ok(None);
+    };
     let second = rest.get(1).map(String::as_str);
+
+    if first == "compose" {
+        return check_compose_args(&rest[1..]).map(|()| None);
+    }
+
+    if let Some((unsupported_name, tail)) = match (first, second) {
+        ("buildx", Some("bake")) => Some(("buildx bake", &rest[2..])),
+        ("builder", Some("build")) => Some(("builder build", &rest[2..])),
+        ("pod", Some("create")) => Some(("pod create", &rest[2..])),
+        ("service", Some("create")) => Some(("service create", &rest[2..])),
+        ("stack", Some("deploy")) => Some(("stack deploy", &rest[2..])),
+        ("commit", _) => Some(("commit", &rest[1..])),
+        ("container", Some("commit")) => Some(("container commit", &rest[2..])),
+        ("import", _) => Some(("import", &rest[1..])),
+        ("image", Some("import")) => Some(("image import", &rest[2..])),
+        ("load", _) => Some(("load", &rest[1..])),
+        ("image", Some("load")) => Some(("image load", &rest[2..])),
+        _ => None,
+    } {
+        if has_help_flag(tail, true) {
+            return Ok(None);
+        }
+        return Err(OwnerError::Unlabelled {
+            reason: format!(
+                "{unsupported_name} creates objects without LINA owner labels; use direct create/run/build/volume/network commands"
+            ),
+        });
+    }
 
     let (cmd, tail) = match (first, second) {
         ("create", _) => ("create", &rest[1..]),
@@ -885,7 +931,7 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
         ("build", _) => ("build", &rest[1..]),
         ("image", Some("build")) => ("build", &rest[2..]),
         ("buildx", Some("build")) => ("buildx_build", &rest[2..]),
-        _ => return None,
+        _ => return Ok(None),
     };
     match cmd {
         "create" | "run" => {
@@ -894,44 +940,52 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             } else {
                 ContainerOp::Run
             };
-            let (name, cleaned) = parse_container_args(tail)?;
+            let Some((name, cleaned)) = parse_container_args(tail) else {
+                return Ok(None);
+            };
             let name =
                 name.unwrap_or_else(|| format!("lina-{}-{}", owner.run, Uuid::new_v4().simple()));
-            Some(ParsedOci {
+            Ok(Some(ParsedOci {
                 prefix_args: prefix,
                 spec: ObjectSpec::Container {
                     name,
                     op,
                     args: cleaned,
                 },
-            })
+            }))
         }
         "volume_create" => {
-            let (name, cleaned) = parse_volume_create_args(tail)?;
+            let Some((name, cleaned)) = parse_volume_create_args(tail) else {
+                return Ok(None);
+            };
             let name = name
                 .unwrap_or_else(|| format!("lina-vol-{}-{}", owner.run, Uuid::new_v4().simple()));
-            Some(ParsedOci {
+            Ok(Some(ParsedOci {
                 prefix_args: prefix,
                 spec: ObjectSpec::Volume {
                     name,
                     args: cleaned,
                 },
-            })
+            }))
         }
         "network_create" => {
-            let (name, cleaned) = parse_network_create_args(tail)?;
+            let Some((name, cleaned)) = parse_network_create_args(tail) else {
+                return Ok(None);
+            };
             let name = name
                 .unwrap_or_else(|| format!("lina-net-{}-{}", owner.run, Uuid::new_v4().simple()));
-            Some(ParsedOci {
+            Ok(Some(ParsedOci {
                 prefix_args: prefix,
                 spec: ObjectSpec::Network {
                     name,
                     args: cleaned,
                 },
-            })
+            }))
         }
         "build" | "buildx_build" => {
-            let (tag, context, cleaned) = parse_build_args(tail)?;
+            let Some((tag, context, cleaned)) = parse_build_args(tail) else {
+                return Ok(None);
+            };
             let tag = tag
                 .unwrap_or_else(|| format!("lina-img-{}:{}", owner.run, Uuid::new_v4().simple()));
             let context = PathBuf::from(context.unwrap_or_else(|| ".".to_owned()));
@@ -939,17 +993,77 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             if cmd == "buildx_build" {
                 prefix_args.push("buildx".to_owned());
             }
-            Some(ParsedOci {
+            Ok(Some(ParsedOci {
                 prefix_args,
                 spec: ObjectSpec::Image {
                     tag,
                     context,
                     args: cleaned,
                 },
-            })
+            }))
         }
-        _ => None,
+        _ => Ok(None),
     }
+}
+
+fn check_compose_args(args: &[String]) -> Result<(), OwnerError> {
+    let mut i = 0;
+    while i < args.len() && args[i].starts_with('-') {
+        let flag = args[i].as_str();
+        if matches!(flag, "-h" | "--help" | "-v" | "--version") {
+            return Ok(());
+        }
+        i += 1;
+        if !flag.contains('=')
+            && matches!(
+                flag,
+                "-f" | "--file"
+                    | "-p"
+                    | "--project-name"
+                    | "--project-directory"
+                    | "--env-file"
+                    | "--profile"
+                    | "--progress"
+                    | "--ansi"
+                    | "--parallel"
+                    | "-H"
+                    | "--host"
+                    | "-c"
+                    | "--context"
+                    | "--log-level"
+            )
+            && i < args.len()
+        {
+            i += 1;
+        }
+    }
+    let Some(sub) = args.get(i).map(String::as_str) else {
+        return Ok(());
+    };
+    let tail = &args[i + 1..];
+    if matches!(sub, "up" | "create" | "run" | "build") {
+        if has_help_flag(tail, sub != "run") {
+            return Ok(());
+        }
+        return Err(OwnerError::Unlabelled {
+            reason: format!(
+                "compose {sub} creates objects without LINA owner labels; use direct create/run/build/volume/network commands"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn has_help_flag(args: &[String], allow_short_h: bool) -> bool {
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--help" || (allow_short_h && arg == "-h") {
+            return true;
+        }
+    }
+    false
 }
 
 fn container_options_slice(args: &[String]) -> &[String] {
@@ -1341,6 +1455,10 @@ mod tests {
         items.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
+        parse_oci_create_for_bin(Path::new("docker"), args, owner).unwrap()
+    }
+
     #[test]
     fn run_short_h_sets_hostname_not_help() {
         let owner = test_owner();
@@ -1593,5 +1711,55 @@ mod tests {
             matches!(err, OwnerError::Unlabelled { .. }),
             "expected OwnerError::Unlabelled, got {err:?}"
         );
+    }
+
+    #[test]
+    fn unsupported_creation_commands_are_refused_while_reads_and_help_pass() {
+        let owner = test_owner();
+
+        for (bin, cmd) in [
+            ("docker", &["compose", "up"][..]),
+            ("docker", &["compose", "-f", "compose.yml", "create"][..]),
+            ("docker", &["compose", "run", "app"][..]),
+            ("docker", &["compose", "build"][..]),
+            ("/usr/bin/docker-compose", &["up"][..]),
+            ("/usr/bin/podman-compose", &["-f", "compose.yml", "up"][..]),
+            ("docker", &["buildx", "bake"][..]),
+            ("docker", &["commit", "c1", "img"][..]),
+            ("docker", &["builder", "build", "."][..]),
+            ("docker", &["pod", "create"][..]),
+            ("docker", &["service", "create", "alpine"][..]),
+            (
+                "docker",
+                &["stack", "deploy", "-c", "stack.yml", "demo"][..],
+            ),
+            ("docker", &["import", "rootfs.tar", "img"][..]),
+            ("docker", &["load", "-i", "img.tar"][..]),
+        ] {
+            let err = parse_oci_create_for_bin(Path::new(bin), &strs(cmd), &owner)
+                .expect_err("unsupported creation command must be refused");
+            assert!(
+                matches!(err, OwnerError::Unlabelled { .. }),
+                "expected OwnerError::Unlabelled for {bin} {cmd:?}, got {err:?}"
+            );
+        }
+
+        for (bin, cmd) in [
+            ("docker", &["compose", "ps"][..]),
+            ("docker", &["compose", "down"][..]),
+            ("docker", &["compose", "up", "--help"][..]),
+            ("/usr/bin/docker-compose", &["ps"][..]),
+            ("/usr/bin/docker-compose", &["down"][..]),
+            ("/usr/bin/docker-compose", &["up", "--help"][..]),
+            ("docker", &["buildx", "bake", "--help"][..]),
+            ("docker", &["commit", "--help"][..]),
+        ] {
+            let res = parse_oci_create_for_bin(Path::new(bin), &strs(cmd), &owner)
+                .expect("non-creation or help command must not fail");
+            assert!(
+                res.is_none(),
+                "expected pass-through None for {bin} {cmd:?}, got {res:?}"
+            );
+        }
     }
 }
