@@ -435,7 +435,7 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
 async fn branch_move(app: &App, id: &str, handed: Option<&str>) -> JsonRes<Item> {
     let unknown_task = || unknown("task");
     let id = parse_uuid(id, unknown_task)?;
-    let item = app
+    let mut item = app
         .shared(async |tx| {
             let moved = match handed {
                 Some(head) => goals::branch_hand_back(tx, TaskId(id), head).await?,
@@ -456,6 +456,7 @@ async fn branch_move(app: &App, id: &str, handed: Option<&str>) -> JsonRes<Item>
             })
         })
         .await??;
+    for_the_person(app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
 }
 

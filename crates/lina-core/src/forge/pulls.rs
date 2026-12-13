@@ -155,7 +155,7 @@ enum Unsettled {
 }
 
 async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result<(), Unsettled> {
-    let branch = goals::run_branch(run.task);
+    let branch = &run.branch;
     let listed = forge.branches(repo).await?;
     let base = run
         .base
@@ -163,7 +163,7 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
         .or_else(|| listed.default.clone())
         .ok_or(Unsettled::NoBase)?;
     // The checks run whatever the run reported, so a run that waits for a verdict has them to be judged by.
-    let (checks, red) = hooks(forge, repo, &listed, &branch, run, &base).await?;
+    let (checks, red) = hooks(forge, repo, &listed, branch, run, &base).await?;
     let report = run.result.as_deref().and_then(RunResult::parse);
     let found = match (verify::settled(&run.cause, run.exit_code, report), red) {
         (Err(found), _) => found,
@@ -175,7 +175,7 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
     };
     let opened = Opened {
         repo,
-        branch: &branch,
+        branch,
         base: &base,
     };
     store
