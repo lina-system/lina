@@ -100,14 +100,29 @@ async function sweep(config, recordPath, record) {
   return ok;
 }
 
-function stopGroup(child) {
-  return new Promise(resolve => {
-    if (child.exitCode !== null || child.signalCode !== null) return resolve();
-    const kill = signal => { try { process.kill(-child.pid, signal); } catch { /* the group is gone */ } };
-    const hard = setTimeout(() => kill('SIGKILL'), GRACE_MS);
-    child.once('exit', () => { clearTimeout(hard); resolve(); });
-    kill('SIGTERM');
-  });
+// Whether any process of the group `pgid` is left. Only ESRCH proves the group is gone.
+function groupAlive(pgid) {
+  try { process.kill(-pgid, 0); return true; } catch (error) { return error.code !== 'ESRCH'; }
+}
+
+async function groupGone(pgid, ms) {
+  const end = Date.now() + ms;
+  while (groupAlive(pgid)) {
+    if (Date.now() > end) return false;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return true;
+}
+
+// Ends every process the command started, not only its first one: a process that ignores SIGTERM is killed after
+// the grace time, and this returns only once the whole group is gone.
+async function endGroup(pgid) {
+  const kill = signal => { try { process.kill(-pgid, signal); } catch { /* the group is gone */ } };
+  if (!groupAlive(pgid)) return;
+  kill('SIGTERM');
+  if (await groupGone(pgid, GRACE_MS)) return;
+  kill('SIGKILL');
+  await groupGone(pgid, Infinity);
 }
 
 async function main(argv) {
@@ -126,9 +141,11 @@ async function main(argv) {
 
   let stopping = null;
   let child = null;
+  let ending = null;
+  const endChild = () => (ending ??= child.pid === undefined ? Promise.resolve() : endGroup(child.pid));
   const onSignal = signal => {
     stopping ??= signal;
-    if (child) stopGroup(child);
+    if (child) endChild();
   };
   process.on('SIGTERM', onSignal);
   process.on('SIGINT', onSignal);
@@ -146,13 +163,14 @@ async function main(argv) {
   const entry = { lease: null, state: 'requested', requested_at: new Date().toISOString(), call: ask.call ?? null };
   record.leases.push(entry);
   writeRecord(recordPath, record);
-  const answer = await call(config.rental.rent, { gpu: config.gpu });
-  const rented = parsed(answer);
+  const rented = parsed(await call(config.rental.rent, { gpu: config.gpu }));
   if (typeof rented?.lease !== 'string' || rented.lease === '') {
-    // Only a refused request proves nothing was rented; a success without a lease id stays requested.
-    if (answer.code !== 0) entry.state = 'not-rented';
+    // Only the service's own refusal proves nothing was rented. A rent command that failed, died or answered
+    // without a lease id may have rented anyway, so the request stays and blocks the next run until it is resolved.
+    const refused = rented?.refused === true;
+    if (refused) entry.state = 'not-rented';
     writeRecord(recordPath, record);
-    console.error(answer.code !== 0 ? 'lease: the rental service refused the rental' : 'lease: the rental service gave no lease id; check the service for a rental to release');
+    console.error(refused ? 'lease: the rental service refused the rental' : 'lease: the rental service gave no lease id; check the service for a rental to release');
     return 1;
   }
   Object.assign(entry, { lease: rented.lease, state: 'active', rented_at: new Date().toISOString() });
@@ -164,12 +182,14 @@ async function main(argv) {
     child = spawn(positionals[0], positionals.slice(1), {
       stdio: 'inherit', detached: true, env: { ...process.env, LEASE_ID: entry.lease },
     });
-    const overTime = setTimeout(() => { end = 'over-time'; stopGroup(child); }, config.max_minutes * 60_000);
+    const overTime = setTimeout(() => { end = 'over-time'; endChild(); }, config.max_minutes * 60_000);
     const exit = await new Promise(resolve => {
       child.on('error', () => resolve(127));
       child.on('exit', (c, signal) => resolve(c ?? 128 + constants.signals[signal]));
     });
     clearTimeout(overTime);
+    // The first process can exit while others it started still run; none may outlive the rental.
+    await endChild();
     if (stopping !== null) [end, code] = ['stopped', 143];
     else if (end === 'over-time') code = 124;
     else [end, code] = exit === 0 ? ['done', 0] : ['failed', exit];

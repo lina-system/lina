@@ -214,3 +214,68 @@ test('a settlement that fails is not marked done and the next run settles the sa
   assert.deepEqual(settles(s).map(r => r.call), ['call-1', 'call-1']);
   assert.equal(s.record().leases[0].settle, 'Settled');
 });
+
+test('a rent command that fails or dies without the service refusing leaves the request blocking every later run', async t => {
+  for (const [mode, rented] of [['crash', 1], ['fail', 0]]) {
+    const s = setup(t, { env: { MOCK_RENT: mode } });
+    assert.equal(await s.run('--', process.execPath, '-e', '').done, 1);
+    assert.deepEqual(s.record().leases.map(l => [l.lease, l.state]), [[null, 'requested']]);
+    delete s.env.MOCK_RENT;
+    assert.equal(await s.run('--release-only').done, 3);
+    assert.equal(await s.run('--', process.execPath, '-e', '').done, 3);
+    assert.equal(Object.keys(s.ledger()).length, rented, mode);
+    assert.deepEqual(s.gateLog().map(r => r.phase), ['ask'], mode);
+  }
+  const refused = setup(t, { env: { MOCK_RENT: 'refuse' } });
+  assert.equal(await refused.run('--', process.execPath, '-e', '').done, 1);
+  delete refused.env.MOCK_RENT;
+  assert.equal(await refused.run('--', process.execPath, '-e', '').done, 0);
+  assert.deepEqual(refused.record().leases.map(l => l.state), ['not-rented', 'released']);
+});
+
+// The command's first process starts one that ignores SIGTERM, writes both pids, and then either exits at once or
+// waits to be stopped and exits as soon as it gets SIGTERM.
+const leader = exitAtOnce => `
+  const fs = require('fs');
+  const { spawn } = require('child_process');
+  spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("fs").writeFileSync(process.env.GRANDCHILD_FILE, String(process.pid)); setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const started = () => { try { return fs.readFileSync(process.env.GRANDCHILD_FILE, 'utf8') !== ''; } catch { return false; } };
+  const wait = setInterval(() => {
+    if (!started()) return;
+    clearInterval(wait);
+    fs.writeFileSync(process.env.PID_FILE, String(process.pid));
+    ${exitAtOnce ? 'process.exit(0);' : 'process.on("SIGTERM", () => process.exit(0)); setInterval(() => {}, 1000);'}
+  }, 10);`;
+
+function withGrandchild(t) {
+  const s = setup(t);
+  const file = join(dirname(s.files.pid), 'grandchild.pid');
+  Object.assign(s.env, { GRANDCHILD_FILE: file, MOCK_WATCH_PID: file });
+  // Kept once read: the run folder, and the file with it, is gone by the time the cleanup runs.
+  let seen = 0;
+  const pid = () => {
+    if (seen === 0 && existsSync(file)) seen = Number(readFileSync(file, 'utf8'));
+    return seen;
+  };
+  t.after(() => { if (seen > 0) try { process.kill(seen, 'SIGKILL'); } catch { /* already gone */ } });
+  return { s, pid };
+}
+
+test('a stopped run kills a process its command started that ignores SIGTERM before it releases the rental', async t => {
+  const { s, pid } = withGrandchild(t);
+  const proc = s.run('--', process.execPath, '-e', leader(false));
+  await until(() => s.childPid() > 0 && pid() > 0);
+  proc.kill('SIGTERM');
+  assert.equal(await proc.done, 143);
+  assert.equal(alive(pid()), false);
+  assert.deepEqual(Object.values(s.ledger()).map(l => [l.state, l.watched_alive]), [['released', false]]);
+});
+
+test('a command whose first process exits leaves no process it started running past the rental', async t => {
+  const { s, pid } = withGrandchild(t);
+  const code = await s.run('--', process.execPath, '-e', leader(true)).done;
+  assert.ok(pid() > 0);
+  assert.equal(code, 0);
+  assert.equal(alive(pid()), false);
+  assert.deepEqual(Object.values(s.ledger()).map(l => [l.state, l.watched_alive]), [['released', false]]);
+});

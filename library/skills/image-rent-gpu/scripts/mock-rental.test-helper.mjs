@@ -2,7 +2,9 @@
 // Usage: node mock-rental.test-helper.mjs rent|release|status [lease]
 // MOCK_LEDGER the ledger file; MOCK_STUCK_RELEASES how many release calls do nothing;
 // MOCK_COST the cost in micro units a released lease reports, or "none" for a service that reports none;
-// MOCK_RENT "refuse" to exit 1 without renting, "garbled" to rent but answer without a lease id.
+// MOCK_RENT "refuse" to answer that nothing was rented, "fail" to exit 1 without renting or answering,
+// "crash" to rent and die before answering, "garbled" to rent but answer without a lease id;
+// MOCK_WATCH_PID a file holding a pid whose liveness each release records in the ledger.
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 
 const path = process.env.MOCK_LEDGER;
@@ -12,14 +14,25 @@ const [verb, id] = process.argv.slice(2);
 
 if (verb === 'rent') {
   const { gpu } = JSON.parse(readFileSync(0, 'utf8'));
-  if (process.env.MOCK_RENT === 'refuse') process.exit(1);
+  if (process.env.MOCK_RENT === 'refuse') {
+    console.log(JSON.stringify({ refused: true }));
+    process.exit(0);
+  }
+  if (process.env.MOCK_RENT === 'fail') process.exit(1);
   const lease = `lease-${ledger.next++}`;
   ledger.leases[lease] = { state: 'active', gpu };
   save();
+  if (process.env.MOCK_RENT === 'crash') process.kill(process.pid, 'SIGKILL');
   console.log(process.env.MOCK_RENT === 'garbled' ? 'ok' : JSON.stringify({ lease }));
 } else if (verb === 'release') {
   if (ledger.stuck < Number(process.env.MOCK_STUCK_RELEASES ?? 0)) ledger.stuck++;
-  else if (ledger.leases[id]) ledger.leases[id].state = 'released';
+  else if (ledger.leases[id]) {
+    ledger.leases[id].state = 'released';
+    if (process.env.MOCK_WATCH_PID) {
+      const pid = Number(readFileSync(process.env.MOCK_WATCH_PID, 'utf8'));
+      try { process.kill(pid, 0); ledger.leases[id].watched_alive = true; } catch { ledger.leases[id].watched_alive = false; }
+    }
+  }
   save();
 } else if (verb === 'status') {
   const state = ledger.leases[id]?.state ?? 'unknown';
