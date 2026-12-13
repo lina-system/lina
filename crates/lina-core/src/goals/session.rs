@@ -605,7 +605,7 @@ pub(crate) async fn words_holding(
             Some((*at, message, d.get(0), text.clone()))
         })
         .collect();
-    words.sort_unstable_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+    words.sort_unstable_by_key(|a| std::cmp::Reverse((a.0, a.1, a.2)));
     Ok(words
         .into_iter()
         .map(|(at, _, decision, text)| (decision, text, at))
