@@ -20,10 +20,18 @@ mod button;
 mod gpu_proof;
 #[path = "node_suite/large_files.rs"]
 mod large_files;
+#[cfg(feature = "engine")]
+#[path = "node_suite/live_forge.rs"]
+mod live_forge;
+#[cfg(feature = "engine")]
+#[path = "node_suite/live_worker.rs"]
+mod live_worker;
 #[path = "node_suite/node.rs"]
 mod node;
 #[path = "node_suite/preview.rs"]
 mod preview;
+#[path = "node_suite/routing.rs"]
+mod routing;
 #[path = "node_suite/secrets.rs"]
 mod secrets;
 #[path = "node_suite/skills.rs"]
@@ -36,6 +44,8 @@ mod upkeep;
 mod usage;
 #[path = "node_suite/verify_code.rs"]
 mod verify_code;
+#[path = "node_suite/worker_model.rs"]
+mod worker_model;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

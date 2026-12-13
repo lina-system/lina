@@ -1,0 +1,320 @@
+use std::io;
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use lina_core::goals::activity::Number;
+use lina_core::goals::run_result::RunResult;
+use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict};
+use lina_core::wire::pump::Report as Frame;
+use lina_core::wire::session::{End, Event};
+use lina_core::wire::worker::{Journal, Start, Worker};
+use reqwest::StatusCode;
+use rustix::process::Pid;
+use serde_json::Value;
+use tokio::time;
+
+use super::{Gate, LIMIT_WAIT_SECS, failed};
+use crate::PAUSE;
+use crate::activity::{Ended, Outbox, Reducer, Stamp};
+use crate::folder::{Folder, Prepared};
+use crate::preview;
+use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
+use crate::{secrets, skills};
+
+fn verdict(server: Option<&str>) -> Verdict {
+    match server {
+        None => Verdict::Allow,
+        Some(_) => Verdict::Block {
+            reason: "This server is not in the worker package.".into(),
+        },
+    }
+}
+
+fn now() -> Stamp {
+    Stamp {
+        at: Instant::now(),
+        unix: chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).timestamp(),
+    }
+}
+
+pub(super) struct Session {
+    worker: Worker,
+    pub updates: Updates,
+}
+
+pub(super) struct Updates {
+    reducer: Reducer,
+    outbox: Outbox,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Failure {
+    #[error("the run's claim expired")]
+    Stale,
+    #[error(transparent)]
+    Core(#[from] CallError),
+    #[error(transparent)]
+    Local(#[from] io::Error),
+    #[error("engine ended without a settled turn: {0}")]
+    Engine(&'static str),
+}
+
+async fn record(core: &Core, held: Held, journal: &mut Journal) -> Result<(), Failure> {
+    while let Some(request) = journal.pending() {
+        match core.usage(held, request).await {
+            Ok(()) => journal.recorded(request.request_id)?,
+            Err(CallError::Status(StatusCode::CONFLICT)) => return Err(Failure::Stale),
+            Err(e) if e.away() => time::sleep(PAUSE).await,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+impl Session {
+    pub async fn start(
+        core: &Core,
+        folder: &Folder,
+        given: &mut Given,
+        program: &Path,
+        prepared: &Prepared,
+        port: Option<&preview::Port>,
+    ) -> io::Result<Self> {
+        let reducer = Reducer::for_run(given);
+        let package = given
+            .worker
+            .take()
+            .ok_or_else(|| io::Error::other("missing worker package"))?;
+        let mut config = given
+            .engine
+            .take()
+            .ok_or_else(|| io::Error::other("missing worker models"))?;
+        let held = Held {
+            run: given.run,
+            claim: given.claim,
+        };
+        let start = if config.resume {
+            if !prepared.continued {
+                return Err(io::Error::other("the previous work folder is missing"));
+            }
+            let mut journal = Journal::recover_usage(&folder.root, given.run)?;
+            record(core, held, &mut journal)
+                .await
+                .map_err(io::Error::other)?;
+            Start::Resume
+        } else {
+            Start::First(&prepared.brief)
+        };
+        for model in &mut config.models {
+            model.base_url = core.model_url(held.run);
+            model.api_key = Some(held.claim.to_string());
+        }
+        let mut env = CommandEnv::default();
+        for secret in &given.secrets {
+            let value = std::str::from_utf8(&secret.value)
+                .map_err(|_| io::Error::other("a worker variable is not UTF-8"))?;
+            env.0.insert(secret.env.clone(), value.to_owned());
+        }
+        let open = Open {
+            system_prompt: skills::worker_prompt(
+                &folder.work,
+                prepared.checkout.is_some(),
+                &package,
+            )?,
+            tools: package.tools,
+            agents: package.agents,
+            models: config.models,
+            model: config.model,
+            effort: config.effort,
+            subagents: config.subagents,
+            session: held.run.to_string(),
+            mcp_servers: Vec::new(),
+            tool_limit: config.tool_limit,
+            round_limit: Some(lina_core::goals::ROUND_LIMIT),
+            result_max: lina_core::RESULT_MAX,
+            env,
+            write: given.write.clone(),
+            ended_lines: 0,
+        };
+        let mut variables = preview::variables(port, given.run);
+        if let Some(gpu) = given.gpu {
+            variables.push(("CUDA_DEVICE_ORDER", "PCI_BUS_ID".into()));
+            variables.push(("CUDA_VISIBLE_DEVICES", gpu.to_string()));
+        }
+        let worker = Worker::start_with_env(program, &folder.root, open, start, variables)?;
+        Ok(Self {
+            worker,
+            updates: Updates {
+                reducer,
+                outbox: Outbox::default(),
+            },
+        })
+    }
+
+    pub fn group(&self) -> Option<Pid> {
+        self.worker
+            .handle
+            .pid()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw)
+    }
+
+    pub async fn stop(&mut self) {
+        self.worker.handle.stop();
+        while let Ok(Frame::Event(_)) = self.worker.next().await {}
+    }
+
+    async fn read(&self, gate: Gate<'_>, call: Call) -> Result<(), Failure> {
+        let handle = &self.worker.handle;
+        if !matches!(call.tool.as_str(), "lina_recall" | "lina_open") {
+            handle.tool_result(call.id, "Unknown worker tool.", true, None);
+            return Ok(());
+        }
+        let args = Value::Object(call.arguments);
+        match gate.core.worker_read(gate.held, &call.tool, &args).await {
+            Ok(value) => {
+                let text = secrets::masked(gate.secrets, &value.to_string());
+                handle.tool_result(call.id, text, false, None);
+            }
+            Err(CallError::Status(StatusCode::CONFLICT)) => {
+                handle.tool_result(call.id, "The run's claim expired.", true, None);
+                return Err(Failure::Stale);
+            }
+            Err(_) => handle.tool_result(call.id, "The worker read failed.", true, None),
+        }
+        Ok(())
+    }
+
+    pub async fn run(&mut self, gate: Gate<'_>) -> Result<Report, Failure> {
+        let mut settled = None;
+        loop {
+            let due = self.updates.outbox.due(&self.updates.reducer);
+            if self.updates.reducer.full() || due.is_some_and(|at| at <= Instant::now()) {
+                self.updates.post(gate).await?;
+                continue;
+            }
+            let frame = tokio::select! {
+                frame = self.worker.next() => frame?,
+                () = async { if let Some(at) = due { time::sleep_until(at.into()).await; } }, if due.is_some() => continue,
+            };
+            let event = match frame {
+                Frame::Event(event) => event,
+                Frame::End(End::Closed) if settled.is_some() => break,
+                Frame::End(end) => return Err(Failure::Engine(end.name())),
+            };
+            self.updates.reducer.event(&event, now());
+            if let Some(item) = self.updates.reducer.leaked() {
+                return Ok(Report {
+                    leak: Some(Leak {
+                        item: item.to_owned(),
+                        file: "worker output".into(),
+                    }),
+                    ..failed(Cause::Exit)
+                });
+            }
+            match event {
+                Event::Usage(_) => record(gate.core, gate.held, &mut self.worker.journal).await?,
+                Event::ToolCall(call) => self.read(gate, call).await?,
+                Event::Ask(ask) => {
+                    self.worker
+                        .handle
+                        .verdict(ask.id, verdict(ask.server.as_deref()), None);
+                }
+                Event::Unasked(call) => {
+                    if let Some(id) = call.id {
+                        self.worker.handle.counted(id);
+                    }
+                }
+                Event::Settled { outcome, .. } => settled = Some(outcome),
+                _ => {}
+            }
+        }
+        let mut report = failed(Cause::Exit);
+        match settled {
+            Some(Outcome::Completed) => report.exit_code = Some(0),
+            Some(Outcome::RoundLimit) => report.cause = Cause::RoundLimit,
+            Some(Outcome::RateLimited {
+                retry_after,
+                model_call: true,
+                ..
+            }) => {
+                let wait = retry_after.unwrap_or(Duration::from_secs(LIMIT_WAIT_SECS as u64));
+                let at = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .saturating_add(wait);
+                report.limit_until = Some(i64::try_from(at.as_secs()).unwrap_or(i64::MAX));
+            }
+            Some(Outcome::Stopped) => report.cause = Cause::Stopped,
+            _ => report.exit_code = Some(1),
+        }
+        Ok(report)
+    }
+}
+
+impl Updates {
+    async fn post(&mut self, gate: Gate<'_>) -> Result<(), Failure> {
+        self.outbox.fill(&mut self.reducer, now());
+        while !self.outbox.batch().is_empty() {
+            match self.outbox.send(gate.core, gate.held).await {
+                Ok(Posted::Taken) => {}
+                Ok(Posted::Stale) => return Err(Failure::Stale),
+                Err(e) if e.away() => time::sleep(PAUSE).await,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn finish(
+        &mut self,
+        gate: Gate<'_>,
+        branch: Option<String>,
+        report: &Report,
+        files: Vec<String>,
+    ) -> Result<(), Failure> {
+        if report.limit_until.is_some() {
+            self.reducer.pause(now());
+        } else {
+            let pictures = files
+                .iter()
+                .filter(|name| {
+                    let extension = Path::new(name)
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or_default();
+                    matches!(
+                        extension.to_ascii_lowercase().as_str(),
+                        "png" | "jpg" | "jpeg" | "webp" | "gif" | "heic"
+                    )
+                })
+                .cloned()
+                .collect();
+            let numbers = report
+                .result
+                .as_deref()
+                .and_then(RunResult::parse)
+                .into_iter()
+                .flat_map(|r| r.proof)
+                .filter(|(value, source)| !value.is_empty() && !source.is_empty())
+                .map(|(value, source)| Number { value, source })
+                .collect();
+            self.reducer.close(
+                Ended {
+                    branch,
+                    files,
+                    pictures,
+                    numbers,
+                    pull_request: None,
+                },
+                now(),
+            );
+        }
+        loop {
+            self.post(gate).await?;
+            if self.reducer.done() {
+                return Ok(());
+            }
+        }
+    }
+}

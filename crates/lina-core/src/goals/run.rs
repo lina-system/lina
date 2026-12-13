@@ -658,13 +658,6 @@ pub async fn run_take(
     claim_queued(tx, machine, tools, free_gpus, lease, Some(next), true).await
 }
 
-fn plain(tools: &[String]) -> Option<&str> {
-    tools
-        .iter()
-        .map(String::as_str)
-        .find(|&t| node_tools::needs(t).is_empty())
-}
-
 async fn claim_queued(
     tx: &Transaction<'_>,
     machine: MachineId,
@@ -686,7 +679,7 @@ async fn claim_queued(
                 &only,
                 &skills,
                 &free,
-                &plain(tools),
+                &node_tools::default_of(tools),
             ],
         )
         .await?;

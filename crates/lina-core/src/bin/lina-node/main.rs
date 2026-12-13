@@ -1,5 +1,6 @@
 //! `lina-node`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
 
+mod activity;
 mod disk;
 mod drive;
 mod fetch;

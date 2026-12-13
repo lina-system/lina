@@ -9,10 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use lina_core::goals::node_tools::{Brief, Mode, Tool, UPDATE, VERSION};
+use lina_core::goals::node_tools::{Brief, Kind, Mode, Proof as Check, Tool, UPDATE, VERSION};
 use lina_core::nodes::{Failure, FailureKind, Gpu, Permissions};
+use lina_core::wire::frame::VERSION as PROTOCOL;
+use lina_core::wire::pump::{HELLO_LIMIT, isolate};
 use rustix::process::Signal;
 use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time;
@@ -301,7 +304,7 @@ fn fail(kind: FailureKind, exit_code: Option<i32>, tail: impl Into<String>) -> F
 
 async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
     let name = job.tool.name;
-    if job.update {
+    if job.update && job.tool.kind != Kind::Engine {
         update(name, &job.binary).await;
     }
     let due = |ver: &str| {
@@ -314,7 +317,7 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             p.version != ver || p.at.elapsed() >= age
         })
     };
-    let proof = match version(&job.binary).await {
+    let proof = match version(&job).await {
         Err(f)
             if job
                 .proof
@@ -363,9 +366,22 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
     let _ = notes.send((index, Note::Checked(proof)));
 }
 
-async fn run_arg(binary: &Path, arg: &str, limit: Duration) -> Result<Output, Failure> {
+fn private_home(job: &Job) -> Option<PathBuf> {
+    matches!(job.tool.proof, Some(Check::Handshake)).then(|| job.folder.join("home"))
+}
+
+async fn run_arg(
+    binary: &Path,
+    arg: &str,
+    limit: Duration,
+    home: Option<&Path>,
+) -> Result<Output, Failure> {
     let mut cmd = Command::new(binary);
     cmd.arg(arg);
+    if let Some(home) = home {
+        fs::create_dir_all(home).map_err(|e| fail(FailureKind::NoStart, None, e.to_string()))?;
+        isolate(&mut cmd, home);
+    }
     match run_timed(cmd, limit, true).await {
         Ok(out) => Ok(out),
         Err(TimedErr::Io(e)) => Err(fail(FailureKind::NoStart, None, e.to_string())),
@@ -386,7 +402,7 @@ fn combined(out: &Output) -> String {
 }
 
 async fn update(name: &str, binary: &Path) {
-    match run_arg(binary, UPDATE, UPDATE_LIMIT).await {
+    match run_arg(binary, UPDATE, UPDATE_LIMIT, None).await {
         Ok(out) if out.status.success() => {
             eprintln!("lina-node: {name} updated: {}", tail(combined(&out).trim()))
         }
@@ -399,11 +415,12 @@ async fn update(name: &str, binary: &Path) {
     }
 }
 
-async fn version(binary: &Path) -> Result<String, Option<Failure>> {
-    if !binary.exists() {
+async fn version(job: &Job) -> Result<String, Option<Failure>> {
+    if !job.binary.exists() {
         return Err(None);
     }
-    let out = run_arg(binary, VERSION, VERSION_LIMIT)
+    let home = private_home(job);
+    let out = run_arg(&job.binary, VERSION, VERSION_LIMIT, home.as_deref())
         .await
         .map_err(Some)?;
     // 127 (Linux) or 126 (macOS bash exec) means a stale shim whose underlying binary is gone.
@@ -448,10 +465,13 @@ async fn prove(job: &Job) -> Result<Mode, Failure> {
 }
 
 async fn attempt(job: &Job, mode: Mode) -> Result<(), (Failure, String)> {
+    if matches!(job.tool.proof, Some(Check::Handshake)) {
+        return handshake(job).await.map_err(|f| (f, String::new()));
+    }
     let token = Uuid::new_v4().to_string();
     let brief = match &job.tool.proof {
-        Some(proof) => proof.brief.to_owned(),
-        None => format!(
+        Some(Check::Run { brief, .. }) => (*brief).to_owned(),
+        _ => format!(
             "# LINA proves this tool works. Run the one shell command below in this folder, \
              exactly as written, then stop.\nprintf '%s\\n' {token} > proof.txt\n"
         ),
@@ -463,11 +483,11 @@ async fn attempt(job: &Job, mode: Mode) -> Result<(), (Failure, String)> {
         )
     })?;
     let passed = match &job.tool.proof {
-        Some(p) => {
+        Some(Check::Run { file, .. }) => {
             ended.is_some_and(|s| s.success())
-                && fs::metadata(job.folder.join(p.file)).is_ok_and(|f| f.is_file() && f.len() > 0)
+                && fs::metadata(job.folder.join(file)).is_ok_and(|f| f.is_file() && f.len() > 0)
         }
-        None => fs::read_to_string(job.folder.join("proof.txt")).is_ok_and(|t| t.trim() == token),
+        _ => fs::read_to_string(job.folder.join("proof.txt")).is_ok_and(|t| t.trim() == token),
     };
     if passed {
         let _ = fs::remove_dir_all(&job.folder);
@@ -484,6 +504,105 @@ async fn attempt(job: &Job, mode: Mode) -> Result<(), (Failure, String)> {
         fail(kind, ended.and_then(|s| s.code()), tail(&output)),
         output,
     ))
+}
+
+async fn handshake(job: &Job) -> Result<(), Failure> {
+    if !cfg!(target_os = "macos") && !lina_core::wire::landlock::available() {
+        return Err(fail(FailureKind::Sandbox, None, "Landlock is unavailable"));
+    }
+    if cfg!(target_os = "macos") && !Path::new("/usr/bin/sandbox-exec").is_file() {
+        return Err(fail(
+            FailureKind::Sandbox,
+            None,
+            "sandbox-exec is unavailable",
+        ));
+    }
+    let no_start = |e: io::Error| fail(FailureKind::NoStart, None, e.to_string());
+    let (folder, home) = (&job.folder, job.folder.join("home"));
+    if folder.exists() {
+        fs::remove_dir_all(folder).map_err(no_start)?;
+    }
+    fs::create_dir_all(&home).map_err(no_start)?;
+    let log = File::create(folder.join("output.log")).map_err(no_start)?;
+    let mut cmd =
+        held_command(&job.binary, job.tool, Mode::Confined, &[folder], None).map_err(no_start)?;
+    isolate(&mut cmd, &home);
+    cmd.args(job.tool.args(Mode::Confined, "", false))
+        .current_dir(folder)
+        .process_group(0)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(log);
+    let mut child = cmd.spawn().map_err(no_start)?;
+    let group = child_group(&child);
+    let stdin = child.stdin.take();
+    let mut frames = BufReader::new(child.stdout.take().expect("stdout is piped"));
+    let outcome: Result<(), Failure> = async {
+        let mut line = String::new();
+        match time::timeout(HELLO_LIMIT, frames.read_line(&mut line)).await {
+            Err(_) => return Err(fail(FailureKind::Timeout, None, "no hello frame")),
+            Ok(Err(e)) => return Err(no_start(e)),
+            Ok(Ok(_)) => {}
+        }
+        hello(&line)?;
+        drop(stdin);
+        match time::timeout(PROOF_LIMIT, child.wait()).await {
+            Err(_) => Err(fail(
+                FailureKind::Timeout,
+                None,
+                "did not end when its input closed",
+            )),
+            Ok(Err(e)) => Err(no_start(e)),
+            Ok(Ok(status)) if status.success() => Ok(()),
+            Ok(Ok(status)) => Err(fail(
+                FailureKind::NoToken,
+                status.code(),
+                "ended with an error after hello",
+            )),
+        }
+    }
+    .await;
+    kill_group(group, Signal::KILL);
+    let _ = child.wait().await;
+    match outcome {
+        Ok(()) => {
+            let _ = fs::remove_dir_all(folder);
+            Ok(())
+        }
+        Err(mut failure) => {
+            let raw = fs::read(folder.join("output.log")).unwrap_or_default();
+            let log = String::from_utf8_lossy(&raw);
+            failure.tail = tail(&format!("{} {}", failure.tail, log.trim()))
+                .trim()
+                .to_owned();
+            Err(failure)
+        }
+    }
+}
+
+fn hello(line: &str) -> Result<(), Failure> {
+    let said = line.trim();
+    let frame: Value = serde_json::from_str(said).map_err(|_| {
+        fail(
+            FailureKind::NoToken,
+            None,
+            format!("not a hello frame: {}", tail(said)),
+        )
+    })?;
+    match (frame["type"].as_str(), frame["version"].as_u64()) {
+        (Some("hello"), Some(v)) if v == u64::from(PROTOCOL) => Ok(()),
+        (Some("hello"), v) => Err(fail(
+            FailureKind::NoToken,
+            None,
+            format!("hello at protocol version {v:?}, the core speaks {PROTOCOL}"),
+        )),
+        _ => Err(fail(
+            FailureKind::NoToken,
+            None,
+            format!("not a hello frame: {}", tail(said)),
+        )),
+    }
 }
 
 async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<ExitStatus>> {

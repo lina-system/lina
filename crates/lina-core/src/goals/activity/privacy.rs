@@ -59,7 +59,7 @@ fn luhn(digits: &str) -> bool {
     (13..=19).contains(&numbers.len()) && sum.is_multiple_of(10)
 }
 
-pub(super) fn masked(text: &str) -> String {
+pub fn masked(text: &str) -> String {
     once(redact::stored(&mask_credentials_and_numbers(text)))
 }
 

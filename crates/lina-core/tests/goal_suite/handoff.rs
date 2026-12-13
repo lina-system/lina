@@ -64,7 +64,7 @@ async fn start_chain(
 
 #[tokio::test]
 async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() {
-    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": r#"{"nonempty_files":["vendors.md"]}"#, "proof": [{"kind": "file", "what": "vendors.md"}], "kind": "other", "brief": "Write vendors.md.", "tool": "claude"}]});
+    let own = json!({"add": [{"title": "Read the vendor sites", "purpose": "Read what the vendors publish", "done_when": r#"{"nonempty_files":["vendors.md"]}"#, "proof": [{"kind": "file", "what": "vendors.md"}], "kind": "other", "brief": "Write vendors.md."}]});
     let (beta_plan, gate) = held("plan", own);
     let line = "Five vendors are in vendors.md.";
     let res = "result: done\nstands: Five vendors are listed.\nnext: Pick one.\nartifacts: vendors.md\n\nSee the file.";
@@ -80,7 +80,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     ];
     let (_db, s, m, core) = start_handoff("handoff_done", replies).await;
     let (_, token) = invite_join(&s, "box").await;
-    let runner = Runner::new(&core, &token);
+    let runner = Runner::engine(&core, &token);
     assert!(runner.poll().await.is_none());
 
     let woken = async || {
@@ -144,7 +144,7 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let rsql = "SELECT concat_ws(' ', r.tool, r.state, r.verified_by) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.agent = 'beta'";
     assert_eq!(
         scol1::<String>(&s, "beta", rsql, &[]).await,
-        ["claude proven core"]
+        ["lina-engine proven core"]
     );
     let d_alpha = content(&asked_of(&m, "alpha")[2].body["messages"][1]);
     let w0 = format!("[done] done when: vendors.md lists five vendors; handed to beta: {line}");

@@ -697,6 +697,7 @@ pub struct Runner {
     client: reqwest::Client,
     base: String,
     token: String,
+    tools: &'static [&'static str],
 }
 pub struct Given {
     pub run: RunId,
@@ -706,11 +707,20 @@ pub struct Given {
     pub repo: Option<String>,
 }
 impl Runner {
+    /// A node that offers an outside coding app only: it takes work queued on that app and work that names no tool.
     pub fn new(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["claude"])
+    }
+    /// A node that offers the worker engine only: it takes the work a plan saves, which names the engine.
+    pub fn engine(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["lina-engine"])
+    }
+    fn offering(core: &Core, token: &str, tools: &'static [&'static str]) -> Self {
         Self {
             client: http(),
             base: format!("{}/node", api(core)),
             token: token.to_owned(),
+            tools,
         }
     }
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -720,7 +730,7 @@ impl Runner {
     }
     pub async fn poll(&self) -> Option<Given> {
         let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true});
-        let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
+        let body = json!({"room": 1, "tools": self.tools, "claims": [], "facts": facts});
         let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
         assert_eq!(r.status(), StatusCode::OK);
         let run = &r.json::<Value>().await.unwrap()["run"];

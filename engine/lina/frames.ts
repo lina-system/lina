@@ -1,5 +1,6 @@
 /** Wire protocol framing between core and engine (docs/core/engine.md). */
 import * as fs from "node:fs";
+import * as path from "node:path";
 import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
 import type { ImageContent } from "@lina-engine/ai";
 import type { TokenField } from "@lina-engine/catalog/types";
@@ -79,6 +80,8 @@ export interface OpenFrame {
 	subagents: SubagentLimits;
 	agents: AgentSpec[];
 	round_limit?: number;
+	/** The one absolute path outside its folders the person allowed this run to write (lina#403). */
+	write?: string;
 }
 
 export interface SayFrame {
@@ -244,6 +247,12 @@ function resultMax(open: JsonObject): number {
 	return value;
 }
 
+function writeTarget(open: JsonObject): string | undefined {
+	const value = opt(open, "write", isString, "a string");
+	if (value !== undefined && !path.isAbsolute(value)) throw malformed("open", `"write" must be an absolute path`);
+	return value;
+}
+
 function roundLimit(open: JsonObject): number | undefined {
 	const value = opt(open, "round_limit", isNumber, "a number");
 	if (value !== undefined && (!Number.isInteger(value) || value < 1))
@@ -373,6 +382,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	if (!(EFFORTS as readonly string[]).includes(effort))
 		throw malformed("open", `"effort" is one of ${EFFORTS.join(", ")}`);
 	const round_limit = roundLimit(frame);
+	const write = writeTarget(frame);
 	return {
 		type: "open",
 		version,
@@ -395,6 +405,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		subagents: parseSubagents(frame, models),
 		agents: parseAgents(frame),
 		...(round_limit !== undefined && { round_limit }),
+		...(write !== undefined && { write }),
 	};
 }
 

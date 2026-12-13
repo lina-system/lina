@@ -1,6 +1,7 @@
 //! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
+mod model;
 mod usage;
 
 use std::path::Path as FsPath;
@@ -25,7 +26,7 @@ use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{Folder, Skills};
-use crate::goals::worker::{self, Worker};
+use crate::goals::worker::{self, Engine, Worker};
 use crate::goals::{self, AfterRow, Claim, Claimed, End, Handoff, RunId, Wait, guidance, verify};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
@@ -105,6 +106,8 @@ struct Given {
     skills: Option<Skills>,
     #[serde(skip_serializing_if = "Option::is_none")]
     worker: Option<Worker>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine: Option<Engine>,
     after: Vec<AfterFile>,
     #[serde(skip)]
     after_rows: Vec<AfterRow>,
@@ -225,7 +228,7 @@ async fn give(
     } else {
         guidance::Task::Other
     };
-    let engine = claimed.tool.as_deref() == Some("lina-engine");
+    let engine = claimed.tool.as_deref() == Some(goals::node_tools::ENGINE);
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
     let handoff = Handoff::of(tx, claimed.task).await?.brief();
     let preview = super::preview::asked(tx, claimed.task.0).await?;
@@ -275,6 +278,7 @@ async fn give(
         tool: claimed.tool,
         brief,
         worker,
+        engine: None,
         repo: claimed.repo,
         base: claimed.base,
         skills,
@@ -422,8 +426,18 @@ fn after_note(rows: &[AfterRow]) -> String {
     note
 }
 
-/// Reads after-files outside the claim transaction so forge network reads do not hold the goals lock.
 async fn fill(app: &App, mut given: Given) -> Result<Option<Given>, Refusal> {
+    if given.worker.is_some() {
+        match model::engine(app, given.run).await? {
+            Ok(engine) => given.engine = Some(engine),
+            Err(cause) => {
+                let (run, claim) = (RunId(given.run), Claim(given.claim));
+                app.shared(async |tx| goals::run_unstarted(tx, run, claim, &cause).await)
+                    .await?;
+                return Ok(None);
+            }
+        }
+    }
     let rows = std::mem::take(&mut given.after_rows);
     if rows.is_empty() {
         return Ok(Some(given));
@@ -549,6 +563,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/usage", post(usage::record))
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .merge(model::routes())
 }
 
 /// Authenticated via `FromRequestParts` so unauthenticated requests are rejected before reading any body.
@@ -655,7 +670,6 @@ async fn poll(
         })
         .await?;
     let run = match run {
-        // After-files first: a run they fail receives no secrets and records no secret use.
         Some((given, entries)) => match fill(&app, given).await? {
             Some(given) => handed(&app, given, &entries).await?,
             None => None,
@@ -665,6 +679,9 @@ async fn poll(
     let mut run = run;
     if let Some(given) = &mut run {
         super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
+        if let Some(worker) = &mut given.worker {
+            worker.brief.clone_from(&given.brief);
+        }
     }
     Ok(Json(Answer {
         run,

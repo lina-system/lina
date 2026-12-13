@@ -841,6 +841,7 @@ async fn launch(
         },
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
+        write: None,
         ended_lines: base,
         subagents: frame::Subagents {
             models: setup.subagent_models.clone(),

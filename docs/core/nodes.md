@@ -93,7 +93,7 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
 
 ## Current implementation
 
-Today `lina-node` runs external tools directly on the host. The node initiates every connection to `lina-core` under [`/api/lina/node`](../api/platform-node.yaml) with `Authorization: Bearer <token>`. The core stores the SHA-256 hash of the node token.
+`lina-node` runs `lina-engine` on the host for new code, research, report and browser tasks. It contacts [`/api/lina/node`](../api/platform-node.yaml) with its node token. The core stores only the SHA-256 hash of that token. The worker receives a separate credential valid for its current claim.
 
 ## Joining and polling
 
@@ -159,6 +159,7 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 ## Current worker tools, confinement, leases, and files
 
 - **Supported tools** (`crates/lina-core/src/goals/node_tools.rs`):
+  - `lina-engine` runs new worker sessions. Previously queued tasks can still name an external coding tool.
   - `claude` (binary `claude`, supports live stdin `notes` via stream-json)
   - `codex` (binary `codex`)
   - `cursor` (binary `cursor-agent`)
@@ -175,7 +176,13 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 
 ## Worker engine protocol
 
-The session API below is available for integration tests. A node still needs a worker package and a model connection scoped to the claim before it can offer this tool.
+Install the matching `lina-engine` on the node's `PATH`. The node checks its version, starts it in a private home, checks the protocol version in `hello` and closes the input. The engine must exit successfully without a model call. A failed proof keeps the node from taking engine runs.
+
+The poll reply supplies the worker package and model choices. The node sends them in `open` with the run ID, command environment and any one-run write grant. The engine sends chat requests to `/runs/{run}/model/chat/completions` using the claim as its bearer token. The core checks the lease and model, forwards the request with its gateway key and stops the stream if the claim expires. The node masks secret values in worker read results and stops the session on a stale claim.
+
+On Linux the node requires Landlock. It restricts the engine to writes in the work folder, private home, temporary folder and any single granted path. Shell commands also inherit a narrower rule for the work folder and grant. On macOS the node applies a `sandbox-exec` profile to the engine. A missing sandbox or an invalid grant prevents startup.
+
+The node sends activity to `/runs/{run}/activity` in sequence and usage to `/runs/{run}/usage`. It flushes pending rows and final evidence before reporting the result. A rate limit pauses the session without an end row. The next claim continues the sequence and token totals.
 
 The worker engine opens in the task's `work` folder. A run gets its own home and temporary folder beside the checkout. The process starts with a fixed search path. A new run sends the brief once. A resumed run sends the stored lines before `open`, then sends `retry` without the original brief. A completed session cannot reopen. The node must check the current claim and permissions before it resumes work.
 

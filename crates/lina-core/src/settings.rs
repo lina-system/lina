@@ -15,6 +15,9 @@ use crate::goals::{Person, person};
 use crate::store::{StoreError, Transaction};
 use check::check;
 
+pub(crate) const BUILT_IN_RUNNER: &str = crate::goals::node_tools::ENGINE;
+pub(crate) const PRIOR_RUNNER: &str = "claude";
+
 const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings WHERE rev = $1";
 const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings ORDER BY rev DESC LIMIT 1";
 const PREVIOUS: &str =

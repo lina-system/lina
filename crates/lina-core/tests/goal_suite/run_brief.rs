@@ -529,7 +529,7 @@ async fn a_message_to_the_goal_changes_the_brief_its_next_run_is_given() {
     let (_, tok) = invite_join(&s, "box").await;
     let (goal, conv, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
     let core = driver(&db, &m);
-    let r = Runner::new(&core, &tok);
+    let r = Runner::engine(&core, &tok);
     answered(&m, &s, conv, 2).await;
 
     talk_item(&core, goal.0, SAID).await;

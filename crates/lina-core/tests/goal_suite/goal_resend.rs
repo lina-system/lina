@@ -71,7 +71,7 @@ async fn planned(name: &str, later: impl FnOnce(GoalId) -> Vec<(&'static str, Re
     replies.extend(later(goal));
     let m = Magpie::keyed(key, replies);
     let core = driver(&db, &m);
-    let r = Runner::new(&core, &tok);
+    let r = Runner::engine(&core, &tok);
     wait_asked(&m, "goal", 2).await;
     wait_settled(&s, conv).await;
     Planned {

@@ -3,27 +3,27 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::{Claim, Kind, RunId, event, exec, exists, lock, query_col, query_opt_col};
-mod privacy;
+pub mod privacy;
 use crate::store::{self, Store, StoreError, Transaction};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Line {
-    pub(crate) seq: i64,
-    pub(crate) at: i64,
+pub struct Line {
+    pub seq: i64,
+    pub at: i64,
     #[serde(flatten)]
-    activity: Activity,
+    pub activity: Activity,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum Phase {
+pub enum Phase {
     Start,
     End,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-enum SubagentState {
+pub enum SubagentState {
     Start,
     End,
     Failed,
@@ -31,7 +31,7 @@ enum SubagentState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum RetryReason {
+pub enum RetryReason {
     Unavailable,
     CheckFailed,
     LowConfidence,
@@ -39,9 +39,9 @@ enum RetryReason {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Number {
-    value: String,
-    source: String,
+pub struct Number {
+    pub value: String,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,7 +51,7 @@ struct Number {
     rename_all = "lowercase",
     deny_unknown_fields
 )]
-enum Activity {
+pub enum Activity {
     Step {
         id: String,
         name: String,

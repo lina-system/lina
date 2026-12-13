@@ -283,7 +283,7 @@ async fn a_wake_without_a_new_instruction_cannot_repeat_an_open_task() {
     let core = driver(&db, &m);
     wait_asked(&m, "goal", 2).await;
     wait_settled(&s, conv).await;
-    Runner::new(&core, &token)
+    Runner::engine(&core, &token)
         .take_exit("result: blocked\nstands: No prices.\nnext: Review.")
         .await;
     wait_asked(&m, "goal", 4).await;
