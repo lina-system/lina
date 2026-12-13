@@ -2,7 +2,6 @@
 // reference solutions prove the host's tools. The host answers 422 with the tool's error text, which is thrown here.
 // Persistent profiles, hand-offs, approvals and the desktop are not served by the host.
 
-import type { Start } from "../model.ts";
 import type * as files from "../reference/files.ts";
 import type * as http from "../reference/http.ts";
 import type * as signin from "../reference/signin.ts";
@@ -23,12 +22,10 @@ const unsupported = (name: string) => Promise.reject(new Error(`the browser host
 export class HostTools implements Tools {
   readonly #host: string;
   readonly #id: string;
-  readonly #start: Start;
 
-  constructor(host: string, id: string, start: Start) {
+  constructor(host: string, id: string) {
     this.#host = host.replace(/\/+$/, "");
     this.#id = id;
-    this.#start = start;
   }
 
   async #call(call: Record<string, unknown>): Promise<HostResult> {

@@ -24,9 +24,9 @@ export class LinaHostTools implements Target {
   }
 
   async run(task: AnyTask, start: Start, signal: AbortSignal): Promise<TaskRun> {
-    this.#last = task.id;
     await this.#post("/v1/runs", { id: task.id, start }, signal);
-    const answer = await task.reference(new HostTools(this.#host, task.id, start), start);
+    this.#last = task.id;
+    const answer = await task.reference(new HostTools(this.#host, task.id), start);
     const end = (await this.#post(`/v1/runs/${encodeURIComponent(task.id)}/end`, {}, signal)) as { steps: number; observations: unknown };
     return parseRun({ answer, steps: end.steps, modelTokens: null, observations: end.observations });
   }

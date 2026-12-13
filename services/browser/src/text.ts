@@ -40,4 +40,3 @@ export function diffLines(header: string, previous: string[], lines: string[]): 
   const added = lines.filter((l) => !before.has(l)).map((l) => `+ ${l.trimStart()}`);
   return [`${header} diff: ${added.length} added, ${removed.length} removed`, ...removed, ...added].join("\n");
 }
-

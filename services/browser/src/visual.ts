@@ -55,7 +55,6 @@ export interface ShotOptions {
 
 export async function screenshot(page: Page, options: ShotOptions): Promise<Shot> {
   if (options.annotate && (options.element || options.fullPage)) throw new ToolError("annotate covers the viewport only");
-  // Refuse a bad save path before any work.
   const target = options.save === undefined ? undefined : await resolveSave(options.runDir, options.save);
   let png: Buffer;
   let legend: LegendEntry[] = [];
