@@ -3095,19 +3095,24 @@ async fn talk_history(url: String) -> Vec<Value> {
 async fn a_message_to_a_goal_is_one_line_to_it_in_the_chat_and_answers_no_question() {
     let (db, s) = store("goal_talk_line").await;
     let (goal, _, _) = desk(&s, &[]).await;
-    let wood = json!({"what": "Which wood?", "why": "The build waits on it.", "judgement": true,
-        "options": ["Oak", "Pine"], "recommend": "Oak"});
+    // With the goal driver off the goal's question does not go ahead and wake the goal, so its one turn is the message.
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let wood = NewTodo {
+        why: "The build waits on it.",
+        recommend: "Oak",
+        judgement: true,
+        ..new_todo(Some(goal), None, "Which wood?", &woods)
+    };
+    insert_todo(&s, wood).await;
     let day =
         json!({"question": "Which day?", "choices": ["Pine", "Friday"], "recommend": "Friday"});
     let rep = vec![
-        ("goal", call("call-wood", "todo_open", wood)),
-        says("Asked."),
         ("app", call("call-day", "clarify", day)),
         ("app", text("I asked.")),
         says("Noted."),
     ];
     let m = Magpie::keyed(session, rep);
-    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    let c = Core::start(&db, &m);
     asked_count(&s, 1).await;
     post_app(&c, "Book the build.").await;
     asked_count(&s, 2).await;
