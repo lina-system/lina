@@ -1,0 +1,152 @@
+import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { afterEach, expect, test, vi } from "vitest";
+import { HttpSource } from "./data/http-source";
+import { SyntheticSource } from "./data/synthetic-source";
+import { openApp } from "./test/helpers";
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+const file = "#/desk/inbox/G3/contract.pdf";
+
+test("a file links to its goal, to-do, task, run and citing page, and the run opens the same Desk file", async () => {
+  const source = new SyntheticSource();
+  const lookup = vi.spyOn(source, "deskLookup");
+  const app = await openApp(file, { source });
+  const links = within(await app.findByTestId("file-context"));
+  expect((await links.findByText("client.md")).getAttribute("href")).toBe("#/desk/brain/client.md");
+  expect(links.getByText("백업 주기 점검").getAttribute("href")).toBe("#/goals/G3");
+  expect(links.getByText(/복구 연습에 쓸 두 시간/).getAttribute("href")).toBe("#/items/G3-ask");
+  expect(links.getByText("백업: 지난 기록 살펴보기").getAttribute("href")).toBe("#/items/k-105");
+  expect(links.getByText("최종본")).toBeTruthy();
+  expect(lookup).toHaveBeenCalledTimes(1);
+  fireEvent.click(links.getByText(/실행 1/));
+  const back = await app.findByText("inbox/G3/contract.pdf");
+  expect(back.getAttribute("href")).toBe(file);
+  fireEvent.click(back);
+  await waitFor(() => expect(location.hash).toBe(file));
+  expect(await app.findByText("최종본")).toBeTruthy();
+});
+
+test.each([
+  ["백업 주기 점검", "#/goals/G3", "screen-goal"],
+  ["복구 연습에 쓸 두 시간 확인 필요", "#/items/G3-ask", "screen-item"],
+  ["백업: 지난 기록 살펴보기", "#/items/k-105", "screen-item"],
+  ["client.md", "#/desk/brain/client.md", "screen-file"],
+])("the source opens %s", async (name, address, screen) => {
+  const app = await openApp(file);
+  const context = within(await app.findByTestId("file-context"));
+  fireEvent.click(await context.findByRole("link", { name }));
+  await waitFor(() => expect(location.hash).toBe(address));
+  await app.findByTestId(screen);
+  if (address.includes("brain")) await app.findByText(/Backup schedule/);
+});
+
+test("Desk search distinguishes identical paths and finds text on Brain pages", async () => {
+  const app = await openApp("#/desk");
+  const search = within(await app.findByTestId("desk-search"));
+  const field = search.getByRole("textbox");
+  const submit = (value: string) => {
+    fireEvent.input(field, { target: { value } });
+    fireEvent.click(search.getByRole("button", { name: "검색" }));
+  };
+  submit("Backup schedule");
+  expect(await search.findByText("brain/client.md")).toBeTruthy();
+  submit("contract.pdf");
+  expect((await search.findByRole("link", { name: "inbox/G3/contract.pdf" })).getAttribute("href")).toBe(file);
+  fireEvent.click(search.getByRole("link", { name: "home/G3/contract.pdf" }));
+  const other = await app.findByTestId("file-context");
+  expect(location.hash).toBe("#/desk/home/G3/contract.pdf");
+  expect(other.querySelector("a")).toBeNull();
+});
+
+test("a run resolves to its own source across repositories with identical paths", async () => {
+  const source = new SyntheticSource();
+  const lookup = await source.deskLookup("inbox", "G3/contract.pdf");
+  if (lookup.kind !== "data") throw new Error("Missing contract");
+  const [run] = lookup.data.runs;
+  source.deskLookup = async (repo) => {
+    const id = repo === "home" ? run : "other";
+    const artifacts = lookup.data.artifacts.map((a) => ({ ...a, repo, run: id }));
+    return { ...lookup, data: { ...lookup.data, repo, runs: [id], artifacts } };
+  };
+  const app = await openApp(`#/runs/${run}/contract.pdf`, { source });
+  const original = await app.findByText("home/G3/contract.pdf");
+  expect(original.getAttribute("href")).toBe("#/desk/home/G3/contract.pdf");
+});
+
+test("draft and final marks stay with their own runs", async () => {
+  const source = new SyntheticSource();
+  const read = source.deskLookup.bind(source);
+  source.deskLookup = async (repo, path) => {
+    const result = await read(repo, path);
+    if (result.kind !== "data") return result;
+    const [final] = result.data.artifacts;
+    result.data.artifacts.push({ ...final, run: "older", kind: "draft" });
+    result.data.runs.push("older");
+    return result;
+  };
+  const app = await openApp(file, { source });
+  const context = within(await app.findByTestId("file-context"));
+  const draft = context.getByText("초안").parentElement;
+  const final = context.getByText("최종본").parentElement;
+  expect(draft?.querySelector("a")?.getAttribute("href")).toBe("#/runs/older/contract.pdf");
+  expect(final?.querySelector("a")?.textContent).toContain("실행 1");
+});
+
+test("a Brain filename or a longer reference is not a citation", async () => {
+  const source = new SyntheticSource();
+  source.deskSearch = async () => ({ kind: "data", at: 1, data: { hits: [
+    { repo: "brain", path: "name.md", line: null, text: null },
+    { repo: "brain", path: "suffix.md", line: 1, text: "inbox/G3/contract.pdf.bak" },
+    { repo: "brain", path: "prefix.md", line: 2, text: "other/inbox/G3/contract.pdf" },
+    { repo: "brain", path: "exact.md", line: 1, text: "[contract](inbox/G3/contract.pdf)" },
+    { repo: "home", path: "other.md", line: 1, text: "inbox/G3/contract.pdf" },
+  ] } });
+  const app = await openApp(file, { source });
+  const context = within(await app.findByTestId("file-context"));
+  await context.findByText("exact.md");
+  expect(context.getAllByText(/\.md$/).map((node) => node.textContent)).toEqual(["exact.md"]);
+});
+
+test("editing a search and then losing access leaves no old matches", async () => {
+  const source = new SyntheticSource();
+  const app = await openApp("#/desk", { source });
+  const search = within(await app.findByTestId("desk-search"));
+  const field = search.getByRole("textbox"), submit = search.getByRole("button", { name: "검색" });
+  fireEvent.input(field, { target: { value: "contract" } });
+  fireEvent.click(submit);
+  await search.findByText("inbox/G3/contract.pdf");
+  fireEvent.input(field, { target: { value: "terms" } });
+  expect(search.queryAllByRole("link")).toHaveLength(0);
+  source.deskSearch = async () => ({ kind: "failed", denied: true, offline: false, at: 1 });
+  fireEvent.click(submit);
+  await waitFor(() => expect(app.store.denied).toBe(true));
+  expect(search.queryAllByRole("link")).toHaveLength(0);
+});
+
+test("a refused file read cannot load its work or memory", async () => {
+  const source = new SyntheticSource();
+  const app = await openApp("#/desk", { source });
+  const box = within(await app.findByTestId("desk-search"));
+  fireEvent.input(box.getByRole("textbox"), { target: { value: "contract.pdf" } });
+  fireEvent.click(box.getByRole("button", { name: "검색" }));
+  const link = await box.findByRole("link", { name: "inbox/G3/contract.pdf" });
+  source.deskFile = async () => ({ ok: false, status: 403 });
+  const lookup = vi.spyOn(source, "deskLookup"), search = vi.spyOn(source, "deskSearch");
+  fireEvent.click(link);
+  await waitFor(() => expect(app.store.denied).toBe(true));
+  expect(app.queryByTestId("file-context")).toBeNull();
+  expect(lookup).not.toHaveBeenCalled();
+  expect(search).not.toHaveBeenCalled();
+});
+
+test("search sends the current login and encodes the whole query", async () => {
+  const urls: string[] = [];
+  const source = new HttpSource("web", { token: () => "synthetic-login", fetch: async (url, options) => {
+    expect(new Headers(options?.headers).get("X-Lina-Token")).toBe("synthetic-login");
+    urls.push(String(url));
+    return new Response(null, { status: 403 });
+  } });
+  expect(await source.deskSearch("A&B + C")).toMatchObject({ kind: "failed", denied: true });
+  expect(urls).toEqual(["/api/lina/desk/search?q=A%26B+%2B+C"]);
+});

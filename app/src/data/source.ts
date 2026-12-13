@@ -1,8 +1,11 @@
 import type { AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
 import type { AccessCan, AccessRead, AccessWrite } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../views/view-model";
+
+export type DeskSearch = components["schemas"]["DeskSearch"];
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -52,6 +55,7 @@ export interface Source {
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;
   deskLookup(repo: string, path: string, signal?: AbortSignal): Promise<ReadResult<Lookup>>;
+  deskSearch(q: string, signal?: AbortSignal): Promise<ReadResult<DeskSearch>>;
   deskFile(repo: string, path: string): Promise<DeskFile>;
   views(): Promise<ViewList>;
   openView(id: string): Promise<ViewOpen>;
