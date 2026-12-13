@@ -43,6 +43,9 @@ for arg in "$@"; do
     exit 0
   fi
 done
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  exit 0
+fi
 printf '%s\n' "$*" >> "{log}"
 count=$(wc -l < "{log}" | tr -d ' ')
 touch "{created}/obj-$count"
@@ -568,6 +571,33 @@ for arg in "$@"; do
     exit 0
   fi
 done
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  exit 0
+fi
+if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  if [ -f "$TMPDIR/fake-vol-labels/$last" ]; then
+    cat "$TMPDIR/fake-vol-labels/$last"
+  fi
+  exit 0
+fi
+if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "create" ]; then
+  run_label=""
+  prev=""
+  last=""
+  for a in "$@"; do
+    if [ "$prev" = "--label" ]; then
+      case "$a" in
+        lina.run=*) run_label="${{a#lina.run=}}" ;;
+      esac
+    fi
+    prev="$a"
+    last="$a"
+  done
+  mkdir -p "$TMPDIR/fake-vol-labels"
+  printf '%s\n' "$run_label" > "$TMPDIR/fake-vol-labels/$last"
+fi
 printf '%s\n' "$*" >> "{log}"
 count=$(wc -l < "{log}" | tr -d ' ')
 touch "{created}/obj-$count"
@@ -799,6 +829,33 @@ for arg in "$@"; do
     exit 0
   fi
 done
+if [ "${1:-}" = "image" ] && [ "${2:-}" = "inspect" ]; then
+  exit 0
+fi
+if [ "${1:-}" = "volume" ] && [ "${2:-}" = "inspect" ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  if [ -f "$TMPDIR/fake-vol-labels/$last" ]; then
+    cat "$TMPDIR/fake-vol-labels/$last"
+  fi
+  exit 0
+fi
+if [ "${1:-}" = "volume" ] && [ "${2:-}" = "create" ]; then
+  run_label=""
+  prev=""
+  last=""
+  for a in "$@"; do
+    if [ "$prev" = "--label" ]; then
+      case "$a" in
+        lina.run=*) run_label="${a#lina.run=}" ;;
+      esac
+    fi
+    prev="$a"
+    last="$a"
+  done
+  mkdir -p "$TMPDIR/fake-vol-labels"
+  printf '%s\n' "$run_label" > "$TMPDIR/fake-vol-labels/$last"
+fi
 printf '%s\n' "$*" >> "$TMPDIR/held-docker.log"
 "#;
     write_executable(&bin.join("docker"), docker_script);
@@ -905,6 +962,33 @@ for arg in "$@"; do
     exit 0
   fi
 done
+if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
+  exit 0
+fi
+if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "inspect" ]; then
+  last=""
+  for a in "$@"; do last="$a"; done
+  if [ -f "$TMPDIR/fake-vol-labels/$last" ]; then
+    cat "$TMPDIR/fake-vol-labels/$last"
+  fi
+  exit 0
+fi
+if [ "${{1:-}}" = "volume" ] && [ "${{2:-}}" = "create" ]; then
+  run_label=""
+  prev=""
+  last=""
+  for a in "$@"; do
+    if [ "$prev" = "--label" ]; then
+      case "$a" in
+        lina.run=*) run_label="${{a#lina.run=}}" ;;
+      esac
+    fi
+    prev="$a"
+    last="$a"
+  done
+  mkdir -p "$TMPDIR/fake-vol-labels"
+  printf '%s\n' "$run_label" > "$TMPDIR/fake-vol-labels/$last"
+fi
 printf '%s\n' "$*" >> "{log}"
 "#,
         log = log_file.display(),
