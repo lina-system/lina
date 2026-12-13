@@ -198,3 +198,9 @@ The worker engine opens in the task's `work` folder. A run gets its own home and
 The run journal records session lines and replacements, with the same lifetime as the task folder. A line that contains a known secret fails before the write. The journal also keeps the request ID of each unacknowledged usage report. Delivery retries keep the same ID, even after a restart. Two separate calls with the same time and token counts get different IDs.
 
 When the node receives a stop, it sends a `stop` frame. It waits for the engine to settle or reach its deadline and reaps the process group before it reports the end.
+
+## Parts of a worker run, by kind of work
+
+A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `library/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
+
+The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. See [Parts](engine.md#parts) for the separate rule for an unavailable model. Connecting the model selection table, receiving activity in the core (#111), and adding code cell guidance (#163) remain part of #166.

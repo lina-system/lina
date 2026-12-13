@@ -51,6 +51,7 @@ fn agents(pages: &[&str]) -> Result<Vec<Agent>, AgentError> {
             prompt: format!("{}\n\n{AGENT_RULES}", body(page).trim()),
             name,
             description: front.description,
+            route: None,
         });
     }
     Ok(agents)
