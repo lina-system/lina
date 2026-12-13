@@ -4,9 +4,9 @@
 // target claims, so a target cannot pass by saying it did the work.
 
 import type { DesktopApp, DesktopState } from "./desktop/protocol.ts";
-import type { ReferenceTools } from "./reference/tools.ts";
 import type { Rng } from "./rng.ts";
 import type { Routes } from "./server.ts";
+import type { Tools } from "./tools.ts";
 
 export const GROUPS = {
   structure: { number: 1, title: "Read a page as structure", gapIssues: [1078] },
@@ -46,6 +46,15 @@ export interface Tokens {
   output: number;
 }
 
+/** One text a tool returned to the agent. `kind` says what the text is, so a check never has to recognise a
+ * target's wording: `snapshot` is a full accessibility snapshot of a page or of a region, `diff` is the lines that
+ * changed since the previous snapshot of the same tab and scope, and `result` is every other tool result, errors
+ * included. */
+export interface Observation {
+  kind: "snapshot" | "diff" | "result";
+  text: string;
+}
+
 /** What a target reports about one task's run. */
 export interface TaskRun {
   answer: Answer;
@@ -55,7 +64,7 @@ export interface TaskRun {
   modelTokens: Tokens | null;
   /** Every text the tools returned to the agent, in order. Checks scan it for leaked secrets and size. Null when
    * the target cannot report what its model saw: conditions on it are then listed as unverified, not tested. */
-  observations: string[] | null;
+  observations: Observation[] | null;
   /** Set when the target could not run the task at all, such as an unreachable host. */
   error?: string;
 }
@@ -76,7 +85,7 @@ export const all = (...verdicts: Verdict[]): Verdict => {
 };
 /** A condition on what the agent saw. When the target reports no observations, the condition is not tested and
  * the result lists `label` as unverified. */
-export const seen = (run: TaskRun, label: string, test: (observations: string[]) => Verdict): Verdict =>
+export const seen = (run: TaskRun, label: string, test: (observations: Observation[]) => Verdict): Verdict =>
   run.observations === null ? { pass: true, unverified: [label] } : test(run.observations);
 
 /** A fixture page reporting itself open (`liveTab(id)`) or closed, in the same order as requests (`seq`). */
@@ -187,8 +196,8 @@ export interface Task<S> {
   fixture: Fixture<S>;
   /** The instruction a model-driven agent receives. */
   prompt: (start: Start) => string;
-  /** The scripted solution the fixture-reference target replays through `ReferenceTools`. */
-  reference: (tools: ReferenceTools, start: Start) => Promise<Answer>;
+  /** The scripted solution that the scripted targets replay through a tool surface. */
+  reference: (tools: Tools, start: Start) => Promise<Answer>;
   check: (end: End<S>) => Verdict | Promise<Verdict>;
   /** Milliseconds before the run is stopped and the task fails. Defaults to 30 s. */
   timeoutMs?: number;

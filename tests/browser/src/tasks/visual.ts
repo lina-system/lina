@@ -201,7 +201,7 @@ const annotatedBadge = defineTask<BadgeState>({
       // The legend line of a drawn ref starts with the ref and holds its box position.
       seen(run, "the answer is the ref drawn over the orange button", (obs) =>
         expect(
-          obs.flatMap((o) => o.split("\n")).some((l) => l.split(/\s+/)[0] === ref && l.includes(`${box.x},${box.y}`)),
+          obs.flatMap((o) => o.text.split("\n")).some((l) => l.split(/\s+/)[0] === ref && l.includes(`${box.x},${box.y}`)),
           `answer ${JSON.stringify(answer)} is not the ref drawn at the orange button's position ${box.x},${box.y}`,
         ),
       ),

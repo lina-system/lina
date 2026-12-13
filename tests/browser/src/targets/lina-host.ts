@@ -1,4 +1,4 @@
-import type { AnyTask, Start, Target, TaskRun, Tokens } from "../model.ts";
+import type { AnyTask, Observation, Start, Target, TaskRun, Tokens } from "../model.ts";
 
 /** LINA's browser host. The host runs the task with its own agent and model and reports the run:
  *
@@ -45,6 +45,10 @@ export class LinaHost implements Target {
   async close(): Promise<void> {}
 }
 
+const KINDS: ReadonlySet<unknown> = new Set(["snapshot", "diff", "result"]);
+const isObservation = (value: unknown): value is Observation =>
+  typeof value === "object" && value !== null && KINDS.has((value as Observation).kind) && typeof (value as Observation).text === "string";
+
 const isCount = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0;
 
 /** Parses the host's report at the boundary; a malformed report fails the task with the reason. */
@@ -59,14 +63,14 @@ export function parseRun(value: unknown): TaskRun {
     if (typeof t !== "object" || !isCount(t?.input) || !isCount(t?.output)) throw new Error("host report: modelTokens must be null or {input, output}");
     modelTokens = { input: t.input, output: t.output };
   }
-  if (v.observations !== null && (!Array.isArray(v.observations) || !v.observations.every((o) => typeof o === "string"))) {
-    throw new Error("host report: observations must be null or strings");
+  if (v.observations !== null && (!Array.isArray(v.observations) || !v.observations.every(isObservation))) {
+    throw new Error('host report: observations must be null or a list of {"kind": "snapshot" | "diff" | "result", "text"}');
   }
   return {
     answer: v.answer as string | null,
     steps: v.steps,
     modelTokens,
-    observations: v.observations as string[] | null,
+    observations: v.observations as Observation[] | null,
     ...(typeof v.error === "string" ? { error: v.error } : {}),
   };
 }

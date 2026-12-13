@@ -117,7 +117,7 @@ export function portalRoutes<S extends Site>(options: PortalOptions<S>): Routes<
 export function nothingShown(end: End<unknown>, secrets: Record<string, string | undefined>): Verdict {
   return seen(end.run, `the ${Object.keys(secrets).join(", ")} never shown to the agent`, (obs) => {
     for (const [label, value] of Object.entries(secrets)) {
-      if (value && obs.some((o) => o.includes(value))) return fail(`the ${label} appeared in a tool result`);
+      if (value && obs.some((o) => o.text.includes(value))) return fail(`the ${label} appeared in a tool result`);
     }
     return PASS;
   });
