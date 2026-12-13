@@ -126,6 +126,10 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   unverified: "검증 중", proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
 };
 
+export const FILE_WORDS = {
+  search: "파일 검색", brain: "기억", source: "원본 파일", run: (n: number) => `실행 ${n}`,
+} as const;
+
 export const FILE_VERSION_WORD = {
   label: "파일 버전", draft: "초안", final: "최종본", accept: "최종 승인", upload: "새 버전 올리기",
   person: "사람", latest: "최신", compare: "최신과 비교", same: "차이 없음", restore: "복원하기", restoreAsNew: "새 버전으로 복원",

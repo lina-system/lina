@@ -7,6 +7,7 @@ import { FileIcon, FolderIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { VIEW_WORD, W } from "../words";
+import { DeskSearch } from "./desk-search";
 
 export function DeskScreen() {
   const { store, selected } = useApp(), [open, setOpen] = useState<ReadonlySet<string>>(new Set()), lastRevealedSelection = useRef<string | null>(null);
@@ -26,6 +27,7 @@ export function DeskScreen() {
   const nodes = (repo: DeskRepo, depth: number) => <Nodes repo={repo.repo} nodes={deskNodes(repo)} depth={depth} open={open} toggle={toggle} />;
   return (
     <div class="list desk" data-testid="screen-desk">
+      <DeskSearch />
       {views?.length ? <section class="list-section" data-testid="desk-views"><h2 class="section-head"><span>{VIEW_WORD.views}</span></h2><ViewRows views={views} /></section> : null}
       <section class="list-section"><h2 class="section-head"><span>{W.deskInbox}</span></h2>{tree.inbox.entries.length ? <ul class="rows desk-tree">{nodes(tree.inbox, 0)}</ul> : <p class="empty">{W.empty}</p>}</section>
       {tree.areas.length ? (

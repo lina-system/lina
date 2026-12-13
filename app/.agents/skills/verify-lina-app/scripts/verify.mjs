@@ -485,6 +485,48 @@ async function turnControls(page, step, where) {
   });
 }
 
+export async function deskContext(page) {
+  const original = "inbox/G3/contract.pdf", search = page.getByTestId("desk-search");
+  const file = page.getByTestId("screen-file"), context = file.getByTestId("file-context");
+  const find = async (query) => {
+    const field = search.getByRole("textbox");
+    await field.fill(query);
+    await field.press("Enter");
+  };
+  const openContract = async () => {
+    await openApp(page, "#/desk");
+    await find("contract.pdf");
+    await search.getByRole("link", { name: "home/G3/contract.pdf", exact: true }).waitFor();
+    await search.getByRole("link", { name: original, exact: true }).click();
+    await file.locator("canvas").waitFor();
+    check(new URL(page.url()).hash === `#/desk/${original}`, "opened a different contract");
+  };
+  await openApp(page, "#/desk");
+  await find("Backup schedule");
+  await search.getByText("brain/client.md", { exact: true }).waitFor();
+  await openContract();
+  await file.getByText("최종본", { exact: true }).waitFor();
+  await context.getByRole("link", { name: "client.md", exact: true }).click();
+  await file.getByText(/Backup schedule/).waitFor();
+  for (const target of ["#/goals/G3", "#/items/G3-ask"]) {
+    await openContract();
+    const work = context.locator(`a[href="${target}"]`);
+    const run = await context.locator('a[href^="#/runs/"]').getAttribute("href");
+    await work.click();
+    const result = page.getByTestId("item-results").getByRole("link").nth(1);
+    check(await text(result) === "contract.pdf", "the second result is not the contract");
+    await result.click();
+    const source = file.getByRole("link", { name: original, exact: true });
+    await source.waitFor();
+    check(new URL(page.url()).hash === run, "opened a different run");
+    await source.click();
+    await work.waitFor();
+    await file.locator("canvas").waitFor();
+    check(new URL(page.url()).hash === `#/desk/${original}`, "the result led to a different original");
+  }
+  return original;
+}
+
 const drivers = {
   async "item-detail"(page, step) {
     const history = async () => {
@@ -929,6 +971,7 @@ const drivers = {
       await file.getByText(/파일 주소 없음/).waitFor();
       return text(file);
     });
+    await step("search the Desk and follow the contract through its citing page and work", () => deskContext(page));
   },
 
   async nodes(page, step) {
