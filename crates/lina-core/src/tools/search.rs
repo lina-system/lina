@@ -6,16 +6,28 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 
 use super::{Needs, Step, Tools, arg_str, store_err};
+use crate::memory::recall::{Hit, Session};
 use crate::memory::reembed;
 use crate::model::{self, Embed as _, EmbedFor, Embedding, SearchSource};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
+use crate::talk::Kind;
 
 const DEFAULT_LIMIT: i32 = 10;
 const MAX_LIMIT: i32 = 50;
 
 const HITS: &str = "SELECT ref, kind, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), grade, text
-    FROM memory.search($1, $2::text::vector, $3, $4)";
+    FROM memory.search($1, $2::text::vector, $3, $4) AS hit
+    WHERE $2 IS NULL OR hit.kind NOT IN ('msg', 'line', 'page', 'sum')
+       OR EXISTS (SELECT FROM unnest($1::text[]) AS word
+                  WHERE memory.term(word) <> '' AND strpos(memory.fold(hit.text), memory.term(word)) > 0)
+       OR EXISTS (SELECT FROM memory.embeddings AS e
+                  WHERE e.kind = hit.kind AND e.model = $3 AND e.item_id = CASE hit.kind
+                      WHEN 'msg' THEN (SELECT message_id FROM talk.messages WHERE uid = substr(hit.ref, 5))
+                      WHEN 'page' THEN (SELECT page_id FROM memory.pages WHERE slug = substr(hit.ref, 6))
+                      WHEN 'line' THEN substr(hit.ref, 6)::bigint
+                      WHEN 'sum' THEN substr(hit.ref, 5)::bigint END
+                    AND (e.embedding <=> $2::text::vector) < 1)";
 
 const ORIGINS: &str = "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
             CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
@@ -84,11 +96,20 @@ impl Line {
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
+    let session = match needs.kind {
+        Kind::Goal => Session::default(),
+        Kind::App => needs
+            .services
+            .running
+            .recall
+            .conversation(needs.conversation),
+    };
     let ctx = (
         needs.turn.agent.clone(),
         needs.turn.id,
         needs.services.store.clone(),
         needs.services.embed.clone(),
+        session,
     );
     tools.add(
         "search",
@@ -103,8 +124,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         None,
         |args| arg_str(args, "query").to_owned(),
         ctx,
-        |(agent, turn, store, embed), args, _| async move {
-            search(&store, &embed, &agent, SearchSource::Turn(turn), &args).await
+        |(agent, turn, store, embed, session), args, _| async move {
+            search(&store, &embed, &agent, SearchSource::Turn(turn), &args, &session).await
         },
     );
 }
@@ -115,6 +136,7 @@ pub(super) async fn search(
     agent: &AgentId,
     source: SearchSource,
     args: &Value,
+    session: &Session,
 ) -> Result<Value, Value> {
     let query = arg_str(args, "query");
     let terms: Vec<&str> = query.split_whitespace().collect();
@@ -152,7 +174,9 @@ pub(super) async fn search(
                 {
                     return Ok(None);
                 }
-                let hits = tx.query(HITS, &[&terms, &vector, &model, &limit]).await?;
+                let hits = tx
+                    .query(HITS, &[&terms, &vector, &model, &MAX_LIMIT])
+                    .await?;
                 let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
                 let lines: HashMap<i64, Line> = if ids.is_empty() {
                     HashMap::new()
@@ -185,43 +209,35 @@ pub(super) async fn search(
             break (hits, lines, origins, missing);
         }
     };
-    let (external, plain): (Vec<_>, Vec<_>) = hits
-        .iter()
-        .partition(|r| quoted::external(r.get(1), r.get(3)));
-    let hits_json: Vec<_> = plain
-        .iter()
-        .map(|row| {
-            let mut h = json!({
-                "ref": row.get::<_, String>(0), "kind": row.get::<_, String>(1),
-                "date": row.get::<_, String>(2), "grade": row.get::<_, String>(3), "excerpt": row.get::<_, String>(4),
+    origins.extend(hits.iter().filter_map(|r| {
+        if !quoted::external(r.get(1), r.get(3)) {
+            return None;
+        }
+        let id = line_id(r)?;
+        Some((format!("line:{id}"), lines.get(&id)?.origin()))
+    }));
+    let records = hits.iter().map(|row| {
+        if quoted::external(row.get(1), row.get(3)) {
+            return Hit::Outside(Quoted {
+                source: row.get(0),
+                date: row.get(2),
+                origin: origins
+                    .get(row.get::<_, &str>(0))
+                    .map_or("", String::as_str),
+                text: row.get(4),
             });
-            if let Some(line) = line_id(row).and_then(|id| lines.get(&id)) {
-                line.mark(&mut h);
-            }
-            h
-        })
-        .collect();
-    let mut answer = json!({"hits": hits_json});
-    if !external.is_empty() {
-        origins.extend(external.iter().filter_map(|r| {
-            let id = line_id(r)?;
-            Some((format!("line:{id}"), lines.get(&id)?.origin()))
-        }));
-        let items: Vec<_> = external
-            .iter()
-            .map(|r| Quoted {
-                source: r.get(0),
-                date: r.get(2),
-                origin: origins.get(r.get::<_, &str>(0)).map_or("", String::as_str),
-                text: r.get(4),
-            })
-            .collect();
-        answer["external"] = json!(quoted::block(&items));
-    }
-    if let Some(why) = missing {
-        answer["vector_leg"] = json!(format!("missing: {why}"));
-    }
-    Ok(answer)
+        }
+        let mut hit = json!({
+            "ref": row.get::<_, &str>(0), "kind": row.get::<_, &str>(1),
+            "date": row.get::<_, &str>(2), "grade": row.get::<_, &str>(3),
+            "excerpt": row.get::<_, &str>(4),
+        });
+        if let Some(line) = line_id(row).and_then(|id| lines.get(&id)) {
+            line.mark(&mut hit);
+        }
+        Hit::Plain(hit)
+    });
+    Ok(session.pack(records, limit, missing, super::RESULT_MAX))
 }
 
 fn line_id(row: &Row) -> Option<i64> {

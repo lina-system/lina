@@ -227,6 +227,47 @@ async fn a_plan_refuses_duplicate_open_titles_without_changing_the_goal() {
 }
 
 #[tokio::test]
+async fn recall_73_starts_fresh_on_the_next_goal_wake() {
+    let (db, s) = store("goal_recall_wake").await;
+    let noted = Magpie::start(vec![text("Noted.")]);
+    let core = Core::start(&db, &noted);
+    talk(&core, &format!("The reference is {ALPHA}.")).await;
+    let reference = format!("msg:{}", said(&db, ALPHA).await);
+    drop(core);
+
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find vendors", "Compare offers.", &[]).await;
+    let search = |id| call_id(id, "search", json!({"query": ALPHA}));
+    let plan = plan_with(
+        "Find vendors",
+        "Compare offers",
+        "Report saved",
+        "List vendors.",
+        &[],
+    );
+    let m = keyed(vec![
+        ("goal", search("first")),
+        ("goal", search("same_wake")),
+        ("goal", call("plan", plan)),
+        ("goal", text("The search is planned.")),
+        ("goal", search("next_wake")),
+        ("goal", text("I checked the reference again.")),
+    ]);
+    let core = driver(&db, &m);
+    wait_asked(&m, "goal", 4).await;
+    wait_settled(&s, conv).await;
+    talk_item(&core, goal.0, "Check the reference again.").await;
+    let requests = asked(&m, "goal");
+    let first = tool_result(&requests[1], "first");
+    assert_eq!(first["hits"][0]["ref"], reference);
+    assert_eq!(tool_result(&requests[2], "same_wake")["hits"], json!([]));
+    assert!(tool_results(&requests[4]).is_empty());
+    assert_eq!(
+        tool_result(&requests[5], "next_wake")["hits"],
+        first["hits"]
+    );
+}
+
+#[tokio::test]
 async fn a_new_instruction_can_repeat_a_title_only_once_in_its_turn() {
     let (db, s) = store("goal_repeat_title").await;
     let (goal, conv, _) = open_goal(&s, "alpha", "Find vendors", "Compare offers.", &[]).await;
