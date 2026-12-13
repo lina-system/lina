@@ -67,6 +67,12 @@ export interface AgentSpec {
 	route?: AgentRoute;
 }
 
+/** The browser host a session drives with its `browser` tool: where it listens and which run of it is this session's. */
+export interface BrowserSpec {
+	url: string;
+	run: string;
+}
+
 export interface OpenFrame {
 	type: "open";
 	version: number;
@@ -85,6 +91,7 @@ export interface OpenFrame {
 	agents: AgentSpec[];
 	round_limit?: number;
 	worker_activity: boolean;
+	browser?: BrowserSpec;
 }
 export type RetryReason = "unavailable" | "check_failed" | "low_confidence";
 
@@ -226,6 +233,9 @@ const isStringMap = (v: unknown): v is Record<string, string> => isObject(v) && 
 const isObjList = (v: unknown): v is JsonObject[] => Array.isArray(v) && v.every(isObject);
 /** The session names a folder under the engine home, so nothing in it may lead out of that folder. */
 const isFolderName = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9-]*$/.test(v);
+/** The run id goes into a URL path of the browser host, so it is held to the characters the host accepts. */
+const isRunId = (v: unknown): v is string => typeof v === "string" && /^[A-Za-z0-9_./-]{1,200}$/.test(v);
+const isHttpUrl = (v: unknown): v is string => typeof v === "string" && URL.canParse(v) && /^https?:$/.test(new URL(v).protocol);
 const isDuration = (v: unknown): v is number => isNumber(v) && v > 0;
 const malformed = (type: string, problem: string): FrameError =>
 	new FrameError("malformed", `frame "${type}": ${problem}`);
@@ -260,6 +270,17 @@ function roundLimit(open: JsonObject): number | undefined {
 	if (value !== undefined && (!Number.isInteger(value) || value < 1))
 		throw malformed("open", `"round_limit" must be a whole number above 0`);
 	return value;
+}
+
+function parseBrowser(open: JsonObject): BrowserSpec | undefined {
+	const browser = opt(open, "browser", isObject, "an object");
+	if (browser === undefined) return undefined;
+	const f = { ...browser, type: "open" },
+		p = 'in "browser", ';
+	return {
+		url: req(f, "url", isHttpUrl, "an http or https URL", p),
+		run: req(f, "run", isRunId, "1 to 200 letters, digits, and - _ / .", p),
+	};
 }
 
 function parseSubagents(open: JsonObject, models: ModelSpec[]): SubagentLimits {
@@ -399,6 +420,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 	if (!(EFFORTS as readonly string[]).includes(effort))
 		throw malformed("open", `"effort" is one of ${EFFORTS.join(", ")}`);
 	const round_limit = roundLimit(frame);
+	const browser = parseBrowser(frame);
 	return {
 		type: "open",
 		version,
@@ -422,6 +444,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		agents: parseAgents(frame, new Set(models.map(m => m.id))),
 		worker_activity: opt(frame, "worker_activity", isBool, "a boolean") ?? false,
 		...(round_limit !== undefined && { round_limit }),
+		...(browser && { browser }),
 	};
 }
 
