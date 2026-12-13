@@ -168,6 +168,22 @@ test('a computed value that does not match its recomputation fails', async () =>
   assert.equal(out.claims[0].calc.matches, false);
 });
 
+test('a computed value is compared at the decimal places it is stated to, at any precision', async () => {
+  const at = (expr, value, digits) => ({ id: `${expr} ~ ${value} @${digits}`, value, calc: { expr, digits }, evidence: RISE });
+  const { out } = await run({
+    sources: [source('report', '/report.html')],
+    claims: [
+      at('now / 1240', '1.000000000900', 12),
+      at('now / 1240', '1.000000000001', 12),
+      at('now / 1240', '1.000000001', 9),
+      at('now * 0 + 0.1 + 0.2', '0.3', 12),
+      at('now * 0 + 1.005', '1.01', 2),
+      at('now / 1240', '1.0000000000005', 12),
+    ],
+  });
+  assert.deepEqual(out.claims.map((c) => c.calc.matches), [false, false, false, true, true, true]);
+});
+
 test('a claim with no evidence is unverified and the report does not pass', async () => {
   const { code, out } = await run({
     sources: [source('report', '/report.html')],
@@ -214,6 +230,8 @@ test('dates follow the source record: a local publication day, an inclusive peri
     'the site address as the title': { title: SITE },
     'a read time on a day that does not exist': { read_at: '2026-02-30T09:30:00Z' },
     'an address given as a list': { url: [`${SITE}/report.html`] },
+    'a period start given as a list': { period_start: ['2024-01-01'] },
+    'a period start given as an object': { period_start: { toString: null } },
   };
   for (const [name, extra] of Object.entries(cases)) {
     const read = reader();
@@ -232,6 +250,9 @@ test('evidence that cannot be checked as written is refused before any address i
     'a calculation that is not arithmetic': { calc: { expr: 'now; process.exit()', digits: 0 }, value: '1', evidence: [{ ...RAIN, value: '1,240', name: 'now' }] },
     'no claim at all': null,
     'evidence written as null': { evidence: null },
+    'a source named by an object': [{ ...RAIN, source: { toString: null } }],
+    'a calculation written as null': { calc: null, value: '1', evidence: RISE },
+    'a stated value past the largest number': { calc: { expr: 'now', digits: 0 }, value: '1' + '0'.repeat(400), evidence: RISE },
     'a calculation that divides by zero': { calc: { expr: 'now / (before - before)', digits: 0 }, value: '1', evidence: RISE },
     'a calculation past the largest number': { calc: { expr: 'now * 1' + '0'.repeat(400), digits: 0 }, value: '1', evidence: RISE },
     'a calculation over a value that is not a number': { calc: { expr: 'now', digits: 0 }, value: '1', evidence: [{ ...RAIN, name: 'now', value: 'mm' }] },
@@ -327,6 +348,13 @@ test('run as a command, it has no approved read path: every source is refused an
   assert.equal(code, 1);
   assert.equal(hits, 0);
   assert.equal(out.sources[0].reason, 'reading this address is not approved');
+});
+
+test('run as a command, a value of the wrong type ends with an invalid result, not a crash', async () => {
+  const dir = folder(only('report', '/report.html', { period_start: { toString: null } }));
+  const { code, out } = await cli(dir);
+  assert.equal(code, 2);
+  assert.equal(out.result, 'invalid');
 });
 
 test('run as a command, it takes no arguments and needs sources.json in its folder', async () => {

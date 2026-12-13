@@ -18,6 +18,7 @@ const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00
 const normalize = (text) => text.normalize('NFKC').replace(/\s+/g, ' ').trim();
 
 function validDate(text) {
+  if (typeof text !== 'string') return false;
   const m = DATE.exec(text);
   // The store keeps these as PostgreSQL dates, which have no year zero.
   if (!m || m[1] === '0000') return false;
@@ -28,14 +29,16 @@ function validDate(text) {
 
 function numberOf(value) {
   const plain = value.replace(/[,\s]/g, '').replace(/\u2212/g, '-').replace(/%$/, '');
-  return NUMBER.test(plain) ? Number(plain) : null;
+  if (!NUMBER.test(plain)) return null;
+  const n = Number(plain);
+  return Number.isFinite(n) ? n : null;
 }
 
 // Parse the sources file into the shape check() trusts. Returns { input } or { problems }.
 function parse(raw) {
   const problems = [];
   const fail = (where, what) => problems.push(`${where}: ${what}`);
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.sources) || !Array.isArray(raw.claims)) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.sources) || !Array.isArray(raw.claims)) {
     return { problems: ['the file must be an object with a "sources" list and a "claims" list'] };
   }
   const sources = new Map();
@@ -80,7 +83,9 @@ function parse(raw) {
     const names = new Map();
     const items = evidence.map((e, j) => {
       const at = `${where}.evidence[${j}]`;
-      if (!sources.has(e?.source)) fail(at, `names the source "${e?.source}", which is not in "sources"`);
+      if (!sources.has(e?.source)) {
+        fail(at, `names the source ${JSON.stringify(e?.source) ?? 'nothing'}, which is not in "sources"`);
+      }
       const quote = typeof e?.quote === 'string' ? normalize(e.quote) : '';
       const value = typeof e?.value === 'string' ? normalize(e.value) : '';
       if (!quote) fail(at, 'needs a "quote", the passage as the source has it');
@@ -94,8 +99,10 @@ function parse(raw) {
       return { source: e?.source, quote, value };
     });
     let calc = null;
-    if (c.calc !== undefined) {
-      const { expr, digits } = c.calc ?? {};
+    if (c.calc !== undefined && (!c.calc || typeof c.calc !== 'object' || Array.isArray(c.calc))) {
+      fail(where, '"calc" is an object with "expr" and "digits"');
+    } else if (c.calc !== undefined) {
+      const { expr, digits } = c.calc;
       const claimed = typeof c.value === 'string' ? numberOf(c.value) : null;
       if (claimed === null) fail(where, 'a claim with "calc" needs a "value", the number it states');
       if (!Number.isInteger(digits) || digits < 0 || digits > 12) fail(where, '"calc.digits" is the decimal places the value is stated to');
@@ -180,13 +187,13 @@ async function open(url, read) {
   try { got = await read(url); } catch (err) { got = { outcome: 'failed', reason: err.message }; }
   const hops = Array.isArray(got?.hops) ? got.hops : [];
   if (got?.outcome === 'read' && typeof got.body === 'string') {
-    const type = String(got.type ?? 'text/plain').split(';')[0].trim().toLowerCase();
+    const type = (typeof got.type === 'string' ? got.type : 'text/plain').split(';')[0].trim().toLowerCase();
     if (HTML_TYPES.test(type)) return { opens: true, text: normalize(decode(got.body)), hops };
     if (TEXT_TYPES.test(type)) return { opens: true, text: normalize(got.body), hops };
     return { opens: false, reason: `cannot read ${type}`, hops };
   }
   if (got?.outcome === 'deny') return { opens: false, reason: 'reading this address is not approved', hops };
-  if (got?.outcome === 'failed') return { opens: false, reason: `did not open: ${got.reason ?? 'no reason given'}`, hops };
+  if (got?.outcome === 'failed') return { opens: false, reason: `did not open: ${typeof got.reason === 'string' ? got.reason : 'no reason given'}`, hops };
   return { opens: false, reason: 'no answer on whether this address may be read', hops };
 }
 
@@ -210,7 +217,11 @@ async function check(input, read) {
     const out = { id: c.id, verdict: 'verified', evidence };
     if (c.calc) {
       const { claimed, computed, digits } = c.calc;
-      out.calc = { claimed, computed, matches: Math.abs(computed - claimed) <= 0.5 * 10 ** -digits + 1e-9 };
+      // Stated to `digits` places, the value stands for half a unit of the last place either way. The float
+      // allowance only covers representation error and stays far below that half unit at every precision.
+      const half = 0.5 * 10 ** -digits;
+      const eps = Math.min(half * 1e-2, 64 * Number.EPSILON * Math.max(1, Math.abs(computed), Math.abs(claimed)));
+      out.calc = { claimed, computed, matches: Math.abs(computed - claimed) <= half + eps };
     }
     if (!evidence.length) out.verdict = 'unverified';
     else if (evidence.some((e) => !e.found) || out.calc?.matches === false) out.verdict = 'failed';
