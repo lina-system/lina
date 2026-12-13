@@ -189,8 +189,10 @@ BEGIN
         AND ((contested_with = ANY(target.lines) AND NOT line_id = ANY(target.lines))
             OR (contested_with = ANY(target.contested_left || target.contested_right)
                 AND NOT line_id = ANY(target.contested_left || target.contested_right))
-            OR EXISTS (SELECT FROM memory.lines partner
-                WHERE partner.line_id = memory.lines.contested_with AND partner.state <> 'contested'));
+            OR (NOT line_id = ANY(target.lines)
+                AND NOT line_id = ANY(target.contested_left || target.contested_right)
+                AND EXISTS (SELECT FROM memory.lines partner
+                    WHERE partner.line_id = memory.lines.contested_with AND partner.state <> 'contested')));
     WITH restored AS (
         UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL, replaced_by = NULL,
             contested_with = NULL
