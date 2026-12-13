@@ -37,7 +37,7 @@ button:disabled { cursor: default; }
 .detail-pane { padding: 0 0 32px; }
 .talk-panes:has(> .detail-pane) { grid-template-columns: minmax(0, 1fr) minmax(0, var(--list-width)); }
 .history-rows { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-.history-row { color: var(--label); font-size: var(--text-small); }
+.history-row { min-width: 0; overflow-x: auto; white-space: nowrap; color: var(--label); font-size: var(--text-small); }
 .send-why { flex-basis: 100%; color: var(--label-2); font-size: var(--text-small); }
 .nav-group { display: grid; gap: 1px; margin-bottom: 14px; }
 .nav-head { padding: 0 10px 4px; font-size: var(--text-small); font-weight: 600; color: var(--label-2); }
@@ -366,6 +366,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .item-card-ring { flex: none; width: 28px; height: 28px; }
 .item-card-ring circle { fill: none; stroke-width: 4; }
 .item-card-ring-track { stroke: var(--fill); }
+.item-card-ring-dash { stroke: var(--label-3); stroke-width: 3; stroke-linecap: round; }
 .item-card-ring-fill { stroke: var(--dot, var(--label-3)); }
 .item-card-tiles { display: grid; gap: 10px; padding: 0 14px 14px; }
 .item-card-tiles.is-pictures { grid-template-columns: 1fr 1fr; }
@@ -497,6 +498,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .todo-panel-head { display: flex; flex: none; align-items: center; gap: 4px; padding: 6px 8px 6px var(--inset); border-bottom: var(--line) solid var(--separator); }
 .nav-label, .navbar.is-talk > :is(.talk-head, .talk-head-open), .todo-panel-head > .talk-head { flex: 1; }
 .todo-panel-head h2 { min-width: 0; font-size: var(--text-body); font-weight: 600; }
+.detail-sheet-bar > .todo-panel-head { flex: 1; min-width: 0; padding-inline: 8px 0; border: 0; }
 .todo-panel-body { flex: 1; min-height: 0; overflow-y: auto; }
 .desk-row { width: 100%; padding: 6px var(--inset) 6px calc(var(--inset) + var(--depth) * 28px); text-align: left; }
 .desk-row .icon { flex: none; color: var(--label-2); }

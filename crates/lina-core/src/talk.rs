@@ -294,8 +294,22 @@ pub(crate) async fn queue_turn(
     conversation: Uuid,
     id: Uuid,
 ) -> Result<Turn, StoreError> {
+    queue_turn_with_model(tx, agent, row, conversation, id, None).await
+}
+
+pub(crate) async fn queue_turn_with_model(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    conversation: Uuid,
+    id: Uuid,
+    choice: Option<crate::settings::ModelChoice>,
+) -> Result<Turn, StoreError> {
     tx.execute(LOCK_CONVERSATION, &[&conversation]).await?;
-    let (model, effort): (&str, &str) = (row.get("model"), row.get("reasoning_effort"));
+    let (model, effort): (&str, &str) = match &choice {
+        Some(choice) => (&choice.model, &choice.reasoning_effort),
+        None => (row.get("model"), row.get("reasoning_effort")),
+    };
     tx.execute(
         QUEUE_TURN,
         &[&id, &agent.as_str(), &conversation, &model, &effort],

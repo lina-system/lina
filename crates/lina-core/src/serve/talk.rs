@@ -164,7 +164,6 @@ fn refusal(refused: Refused) -> Refusal {
             "the large-file store does not hold this file; ask POST /talk/files for an upload address, put the bytes there, \
              and send the message again",
         ),
-        Refused::LargeFilesOff => large_files::off(),
         Refused::SizeMismatch => large_files::size_mismatch(),
         Refused::StoreFailed => large_files::unreachable(),
     }
@@ -281,7 +280,7 @@ async fn said(
             duplicate(&agent, conversation, id)
         }
         None => {
-            let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
+            let (input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
                 .await
                 .map_err(refusal)?;
             let posting = Posting {
@@ -541,6 +540,12 @@ pub(super) async fn goals(app: Arc<App>) {
             continue;
         }
         passed = last;
+        if ticked && app.started.elapsed() >= app.lease {
+            drive::shared_or(store, async |tx| {
+                goals::runs_recover_quiet(tx, SystemTime::now(), app.hold).await
+            })
+            .await;
+        }
         let mut waiting = app.waiting.lock().await;
         let (turns, says) = drive::pass(store, app.services.forge.is_some()).await;
         for turn in turns {

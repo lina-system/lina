@@ -15,7 +15,8 @@ use serde_json::{Map, Value, json};
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
 use crate::goals;
-use crate::settings::{self, SettingsEdit, SettingsRevision, SettingsWrite};
+use crate::model::Embed as _;
+use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
 use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
 
@@ -27,6 +28,10 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents/{agent}", patch(change_agent))
         .route("/settings", get(current).patch(patch_settings))
+        .route(
+            "/settings/models/uses",
+            get(model_uses).patch(patch_model_uses),
+        )
         .route("/settings/history", get(history))
         .route("/settings/history/{rev}", get(one))
         .route("/settings/rollback", post(rollback))
@@ -106,6 +111,64 @@ async fn current(State(app): AppState, device: Option<Device>, headers: HeaderMa
         inner["person_picture"] = json!(true);
     }
     Ok(([(header::ETAG, etag)], Json(stamped(inner))).into_response())
+}
+
+async fn model_uses(State(app): AppState, device: Option<Device>) -> Res {
+    let revision = newest(&app).await?;
+    let person = app.shared(async |tx| goals::person(tx).await).await?;
+    let etag = revision.etag_with(&person, has_picture(&app).await);
+    let view = stamped(json!({
+        "writable": device.is_some(),
+        "uses": {
+            "goal": revision.settings["model_uses"]["goal"],
+            "embedding": {"model": app.services.embed.model()},
+        },
+    }));
+    Ok(([(header::ETAG, etag)], Json(view)).into_response())
+}
+
+async fn model_levels(app: &App) -> Levels {
+    app.services
+        .model
+        .read("/models")
+        .await
+        .map_or_else(|_| Levels::default(), |listing| Levels::read(&listing))
+}
+
+async fn patch_model_uses(
+    State(app): AppState,
+    device: Device,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Res {
+    let expect = if_match(&headers)?;
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_model_uses",
+            "send only goal, as null or an object with model and reasoning_effort",
+        )
+    };
+    let Json(mut entries) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| invalid())?;
+    let goal = entries.shift_remove("goal").ok_or_else(invalid)?;
+    if !entries.is_empty() || !(goal.is_null() || goal.is_object()) {
+        return Err(invalid());
+    }
+    let choice: Option<ModelChoice> = serde_json::from_value(goal).map_err(|_| invalid())?;
+    if let Some(choice) = &choice {
+        model_levels(&app)
+            .await
+            .check(&choice.model, &choice.reasoning_effort)
+            .map_err(|fault| {
+                invalid_settings(&[(format!("goal.{}", fault.field()), fault.to_string())])
+            })?;
+    }
+    write(
+        &app,
+        &expect,
+        SettingsEdit::GoalModel(choice.as_ref()),
+        &device,
+    )
+    .await
 }
 
 fn if_match(headers: &HeaderMap) -> Result<String, Refusal> {
@@ -333,11 +396,7 @@ async fn change_agent(
         );
     }
     let levels = if settings.sets_model_or_effort() {
-        app.services
-            .model
-            .read("/models")
-            .await
-            .map_or_else(|_| Levels::default(), |listing| Levels::read(&listing))
+        model_levels(&app).await
     } else {
         Levels::default()
     };

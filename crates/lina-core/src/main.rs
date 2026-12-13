@@ -12,7 +12,8 @@ use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
-use lina_core::large_files::{Address, LargeFiles};
+use lina_core::grade::{self, GradeError};
+use lina_core::large_files::{self, Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
@@ -41,6 +42,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data lines
        lina-core data read-back --engine <lina-engine>
        lina-core data report <file> [--before <report>]
+       lina-core goals grade <set folder> <runs folder> <output folder>
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
@@ -114,6 +116,8 @@ enum Error {
     Routine(#[from] RoutineError),
     #[error(transparent)]
     Secrets(#[from] SecretsError),
+    #[error(transparent)]
+    Grade(#[from] GradeError),
     #[error(transparent)]
     Voice(#[from] VoiceError),
     #[error(transparent)]
@@ -204,15 +208,18 @@ fn large_files(
     address: Option<Address>,
     app: Option<Address>,
     region: &str,
-) -> Result<Option<LargeFiles>, Error> {
-    let Some(addr) = address else { return Ok(None) };
-    Ok(Some(LargeFiles::new(
+    home: &Path,
+) -> Result<LargeFiles, Error> {
+    let Some(addr) = address else {
+        return Ok(LargeFiles::built_in(home.join(large_files::FOLDER)));
+    };
+    Ok(LargeFiles::new(
         addr,
         app,
         region,
         required("LINA_LARGE_FILES_KEY_ID")?,
         required("LINA_LARGE_FILES_SECRET")?,
-    )))
+    ))
 }
 
 fn magpie() -> Result<Magpie, Error> {
@@ -349,12 +356,15 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::NoApp(folder.to_owned()));
     }
     let dsn = required("LINA_STORE_DSN")?;
-    let large_files = large_files(lf_addr, lf_app, region)?;
+    let home = home()?;
+    if lf_addr.is_none() {
+        eprintln!(
+            "lina-core: no --large-files: large files are kept in {}",
+            home.join(large_files::FOLDER).display()
+        );
+    }
+    let large_files = large_files(lf_addr, lf_app, region, &home)?;
     for (absent, msg) in [
-        (
-            large_files.is_none(),
-            "no --large-files: a file of up to 64 MiB goes through the core into git, as before",
-        ),
         (
             forge.is_none(),
             "no --forge: the files of runs stay staged and the Desk answers 502 forge_error",
@@ -374,7 +384,6 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         required("LINA_APP_TOKEN")?,
         magpie()?,
     );
-    let home = home()?;
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
         Store::connect(&dsn, 8).await?,
@@ -717,6 +726,13 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["keep", "channels", "leave-out", c, a, r] => {
             Ok(keep::channels::leave_out(&mut owner_client().await?, c, a, r).await?)
         }
+        ["goals", "grade", set, runs, output] => Ok(grade::grade(grade::Grade {
+            set: PathBuf::from(set),
+            runs: PathBuf::from(runs),
+            output: PathBuf::from(output),
+            model: magpie()?,
+        })
+        .await?),
         ["keep", "channels", export] => {
             let mut owner = owner_store().await?;
             keep::channels::keep(&mut owner, export).await?;
