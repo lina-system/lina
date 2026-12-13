@@ -171,6 +171,132 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
 }
 
 #[tokio::test]
+async fn a_plan_refuses_duplicate_open_titles_without_changing_the_goal() {
+    let (db, s) = store("goal_duplicate_titles").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Find vendors", "Compare offers.", &[]).await;
+    let task = |title: &str| {
+        json!({"title": title, "purpose": "Compare offers", "done_when": "Report saved",
+            "proof": [{"kind": "file", "what": "the saved report"}], "kind": "other", "brief": "Write a report."})
+    };
+    let first = json!({"add": [task("Find vendors"), task("Check rates")], "line": "Started"});
+    let batch = json!({
+        "add": [task("Read terms"), task(" READ TERMS ")],
+        "line": "Reading terms"
+    });
+    let repeat = json!({
+        "add": [task("Call vendors"), task(" find VENDORS ")],
+        "drop": [{"task": 2, "why": "No rates needed"}],
+        "decided": [{"said": "Call the vendors", "tier": 3, "why": "They have the prices"}],
+        "line": "Calling vendors"
+    });
+    let replace = json!({
+        "add": [task("Find vendors")],
+        "drop": [{"task": 1, "why": "Search again"}]
+    });
+    let m = keyed(vec![
+        ("goal", call("plan", first)),
+        ("goal", call("plan", batch)),
+        ("goal", call("plan", repeat)),
+        ("goal", call("plan", replace)),
+        ("goal", text("The search was replaced.")),
+    ]);
+    let _core = driver(&db, &m);
+    wait_asked(&m, "goal", 5).await;
+
+    let sql = "SELECT title, state FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
+    let tasks: Vec<(String, String)> = rows2(&s, sql, &[&goal.0]).await;
+    assert_eq!(
+        tasks,
+        [
+            ("Find vendors".into(), "dropped".into()),
+            ("Check rates".into(), "planned".into()),
+            ("Find vendors".into(), "planned".into()),
+        ]
+    );
+    let line = "SELECT line FROM goals.goals WHERE goal_id = $1";
+    assert_eq!(q1::<String>(&s, line, &[&goal.0]).await, "Started");
+    let changes = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1)
+                   OR EXISTS (SELECT FROM goals.todos WHERE goal_id = $1 AND once_key LIKE 'decision:%')";
+    assert!(!q1::<bool>(&s, changes, &[&goal.0]).await);
+    let results = tool_results(&asked(&m, "goal")[4]);
+    for (result, title) in [(&results[1], "read terms"), (&results[2], "find vendors")] {
+        let error = result["error"].as_str().unwrap().to_lowercase();
+        assert!(error.contains(title), "{result}");
+    }
+    assert_eq!(results[3]["tasks"][0]["n"], 3);
+}
+
+#[tokio::test]
+async fn a_new_instruction_can_repeat_a_title_only_once_in_its_turn() {
+    let (db, s) = store("goal_repeat_title").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find vendors", "Compare offers.", &[]).await;
+    let plan = |title, brief| plan_with(title, "Compare offers", "Report saved", brief, &[]);
+    let m = keyed(vec![
+        ("goal", call("plan", plan("Find vendors", "List vendors."))),
+        ("goal", text("The search is planned.")),
+        (
+            "goal",
+            call_id("again", "plan", plan("Find vendors", "List local vendors.")),
+        ),
+        (
+            "goal",
+            call_id(
+                "twice",
+                "plan",
+                plan(" FIND VENDORS ", "Repeat the local search."),
+            ),
+        ),
+        ("goal", text("The local search is planned.")),
+    ]);
+    let core = driver(&db, &m);
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+    talk_item(&core, goal.0, "Run the search again for local vendors.").await;
+    let requests = asked(&m, "goal");
+    assert_eq!(tool_result(&requests[3], "again")["tasks"][0]["n"], 2);
+    assert!(tool_result(&requests[4], "twice")["error"].is_string());
+    let sql = "SELECT brief FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
+    assert_eq!(
+        col1::<String>(&s, sql, &[&goal.0]).await,
+        ["List vendors.", "List local vendors."]
+    );
+}
+
+#[tokio::test]
+async fn a_wake_without_a_new_instruction_cannot_repeat_an_open_task() {
+    let (db, s) = store("goal_rewake_title").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find vendors", "Compare offers.", &[]).await;
+    let plan = plan_with(
+        "Find vendors",
+        "Compare offers",
+        "Report saved",
+        "List vendors.",
+        &[],
+    );
+    let m = keyed(vec![
+        ("goal", call("plan", plan.clone())),
+        ("goal", text("The search is planned.")),
+        ("goal", call_id("repeat", "plan", plan)),
+        ("goal", text("The search needs review.")),
+    ]);
+    let core = driver(&db, &m);
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+    Runner::new(&core, &token)
+        .take_exit("result: blocked\nstands: No prices.\nnext: Review.")
+        .await;
+    wait_asked(&m, "goal", 4).await;
+    let refusal = tool_result(&asked(&m, "goal")[3], "repeat");
+    assert!(
+        refusal["error"].as_str().unwrap().contains("find vendors"),
+        "{refusal}"
+    );
+    let sql = "SELECT title FROM goals.tasks WHERE goal_id = $1";
+    assert_eq!(col1::<String>(&s, sql, &[&goal.0]).await, ["Find vendors"]);
+}
+
+#[tokio::test]
 async fn a_goal_turn_is_refused_needs_the_plan_does_not_take() {
     let (_db, s, m, _core) = {
         let task = |who: (&str, &str), needs: Value| json!({"add": [{"title": "Render the clip", "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Render one.", who.0: who.1, "needs": needs}]});

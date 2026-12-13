@@ -112,6 +112,7 @@ import {
 	resolveTaskEffortLevel,
 	type TaskEffort,
 	type ThinkingLevelCeiling,
+	toReasoningEffort,
 } from "../thinking/levels";
 import { type ConfiguredThinkingLevel } from "../utils/render-utils";
 import type { ContextFileEntry, ToolSession } from "../tools";
@@ -159,6 +160,7 @@ import {
 	type StructuredSubagentOutput,
 	type StructuredSubagentSchemaMode,
 	type StructuredSubagentSchemaSource,
+	type TaskSize,
 	type TaskToolDetails,
 	type YieldItem,
 } from "./task-details";
@@ -476,6 +478,7 @@ export function collectIrcPeerRoster(
 
 /** Options for subagent execution */
 export interface ExecutorOptions {
+	size?: TaskSize;
 	cwd: string;
 	/** Cost gate of the parent session tree; the subagent's requests count toward it. */
 	costGate?: CostGateApi;
@@ -1492,6 +1495,7 @@ const MAX_YIELD_TOOL_ERRORS = 6;
 
 /** Inputs for the run monitor driving one subagent assignment. */
 interface RunMonitorArgs {
+	size?: TaskSize;
 	index: number;
 	id: string;
 	agent: Pick<AgentDefinition, "name" | "source">;
@@ -2164,7 +2168,14 @@ function createSubagentRunMonitor(args: RunMonitorArgs): SubagentRunMonitor {
 	};
 
 	const emitSubagentEvent = (event: AgentSessionEvent) => {
-		const payload = { id, event };
+		const payload = {
+			id,
+			event,
+			...(event.type === "message_end" && {
+				size: args.size,
+				reasoningEffort: toReasoningEffort(activeSession?.thinkingLevel) ?? "none",
+			}),
+		};
 		emitSubagentFrame(args.eventBus, args.subagentEventBus, TASK_SUBAGENT_EVENT_CHANNEL, payload);
 	};
 
@@ -5327,6 +5338,7 @@ async function runSubprocessOnThisThread(options: ExecutorOptions): Promise<Sing
 		agent,
 		task,
 		assignment,
+		size: options.size,
 		description: options.description,
 		modelRegistry: options.modelRegistry,
 		settings,

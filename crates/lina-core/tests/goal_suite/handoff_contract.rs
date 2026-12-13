@@ -143,7 +143,10 @@ async fn a_task_with_no_proof_or_no_done_when_a_check_can_decide_is_refused_and_
     ];
     let kept = [
         add("vendors.md lists five vendors", file_proof()),
-        add(r#"{"nonempty_files": ["vendors.csv"]}"#, file_proof()),
+        add(
+            r#"{"nonempty_files": ["vendors.csv"]}"#,
+            json!({"title": "Export vendors", "proof": [{"kind": "file", "what": "vendors.csv"}]}),
+        ),
     ];
     let plans = refused.iter().map(|(plan, _)| plan).chain(&kept);
     let mut replies: Vec<_> = plans
@@ -202,10 +205,9 @@ async fn accept_is_refused_until_the_runs_result_holds_the_proof_its_task_named(
         ),
         (
             "goal",
-            ver(
-                1,
-                "retry",
-                "Upload vendors.md and say where each price was read.",
+            call(
+                "verify",
+                json!({"task": 1, "verdict": "retry", "note": "The vendor list was not uploaded.", "brief": "Upload vendors.md and say where each price was read."}),
             ),
         ),
         ("goal", text("I asked for the proof.")),

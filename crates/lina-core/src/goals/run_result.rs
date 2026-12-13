@@ -15,7 +15,7 @@ pub struct RunResult {
     /// Produced filenames (excludes `RESULT.md`, which is the worker's report, not an output artifact).
     pub artifacts: Vec<String>,
     pub needs: String,
-    /// Each `proof <number>: <evidence>` line as written, for the task's handoff contract to read.
+    /// Keep duplicate and malformed numbers so acceptance can explain each refusal.
     pub proof: Vec<(String, String)>,
     pub body: String,
 }
@@ -77,7 +77,7 @@ impl RunResult {
     }
 }
 
-fn is_result_file(name: &str) -> bool {
+pub(crate) fn is_result_file(name: &str) -> bool {
     name.split('/')
         .filter(|part| !matches!(*part, "" | "."))
         .eq(["RESULT.md"])

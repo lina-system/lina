@@ -1,5 +1,6 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod attempts;
 pub(crate) mod awaiting;
 mod compact;
 pub(crate) mod desk_notice;
@@ -101,6 +102,9 @@ pub(crate) enum Seen {
 pub(crate) enum Admission {
     Admitted(Turn),
     UnknownAgent,
+    /// The message tries again one this conversation does not hold as the person's.
+    UnknownRetry,
+    UnavailableGoal,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,6 +149,10 @@ pub(crate) fn uid(agent: &AgentId) -> String {
 }
 
 /// Opening message uid of turn `id`, used so steers can name the message before storage.
+/// The person's message of this conversation a new try names by its client id (crate::talk::attempts).
+const RETRIED: &str = "SELECT message_id FROM talk.messages
+    WHERE agent_id = $1 AND uid = $2 AND conversation_id = $3 AND role = 'user' AND speaker = 'owner'";
+
 pub(crate) fn opening(agent: &AgentId, id: Uuid) -> String {
     format!("agent:{}:{}", agent.as_str(), id.simple())
 }
@@ -287,8 +295,22 @@ pub(crate) async fn queue_turn(
     conversation: Uuid,
     id: Uuid,
 ) -> Result<Turn, StoreError> {
+    queue_turn_with_model(tx, agent, row, conversation, id, None).await
+}
+
+pub(crate) async fn queue_turn_with_model(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &Row,
+    conversation: Uuid,
+    id: Uuid,
+    choice: Option<crate::settings::ModelChoice>,
+) -> Result<Turn, StoreError> {
     tx.execute(LOCK_CONVERSATION, &[&conversation]).await?;
-    let (model, effort): (&str, &str) = (row.get("model"), row.get("reasoning_effort"));
+    let (model, effort): (&str, &str) = match &choice {
+        Some(choice) => (&choice.model, &choice.reasoning_effort),
+        None => (row.get("model"), row.get("reasoning_effort")),
+    };
     tx.execute(
         QUEUE_TURN,
         &[&id, &agent.as_str(), &conversation, &model, &effort],
@@ -440,6 +462,7 @@ pub(crate) async fn admit(
     target: Target,
     id: Uuid,
     input: &Input,
+    retry_of: Option<Uuid>,
 ) -> Result<Admission, StoreError> {
     store
         .scoped(agent, async |tx| {
@@ -450,9 +473,44 @@ pub(crate) async fn admit(
                 Some(c) => c,
                 None => app_conversation(tx, agent, &row).await?,
             };
-            // Settle open questions before locking the conversation (goals mutations take the events lock first).
+            let retried = match retry_of {
+                Some(earlier) => {
+                    let found = tx
+                        .query_opt(
+                            RETRIED,
+                            &[
+                                &agent.as_str(),
+                                &opening(agent, earlier),
+                                &conversation.to_string(),
+                            ],
+                        )
+                        .await?;
+                    match found {
+                        Some(row) => Some(row.get::<_, i64>(0)),
+                        None => return Ok(Admission::UnknownRetry),
+                    }
+                }
+                None => None,
+            };
+            let mut native = pointing(target.item);
+            if let Some(source) = &input.source {
+                // Take the goal writers' lock before checking the destination. A source instruction never answers a card.
+                tx.execute(crate::events::LOCK, &[]).await?;
+                let Some(destination) = goal::of_conversation(tx, conversation).await? else {
+                    return Ok(Admission::UnavailableGoal);
+                };
+                if destination.state != "open" || destination.agent != *agent || Some(destination.id.0) != target.item {
+                    return Ok(Admission::UnavailableGoal);
+                }
+                native.get_or_insert_with(|| json!({}))["desk_source"] = json!(source);
+                let turn = goal::admit_words(tx, &destination, &row, id, input, native).await?;
+                insert_note(tx, &turn, "The person attached a saved Desk source. Workers on tasks added this turn receive it separately if allowed. Do not assume they used it.", json!({"note": {"source_attached": true}})).await?;
+                return Ok(Admission::Admitted(turn));
+            }
             let went = todo::heard(tx, conversation, target.item, input.words()).await?;
-            let native = pointing(target.item);
+            if let Some(earlier) = retried {
+                native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
+            }
             let turn = match goal::of_conversation(tx, conversation).await? {
                 Some(goal) => goal::admit_words(tx, &goal, &row, id, input, native).await?,
                 None => {

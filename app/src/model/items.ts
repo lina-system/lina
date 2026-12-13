@@ -1,6 +1,6 @@
 import type { AgentCard, GoalItem, Item, TaskItem, TodoItem, WorkState } from "../api/client";
 import { localDay } from "./index";
-import { goalAsk, openTodos, todoTitle } from "./todos";
+import { goalAsk, heldQuestion, openTodos, todoTitle } from "./todos";
 
 export interface TodoRow {
   readonly kind: "todo" | "question"; readonly id: string; readonly item: TodoItem; readonly title: string;
@@ -24,10 +24,13 @@ export const workState = (state: Item["state"]): WorkState => WORK_STATES[state]
 const latestRun = (task: TaskItem) => [...task.task.runs].sort((a, b) => b.attempt - a.attempt)[0];
 
 export function readingOf(item: Item, tasks: readonly TaskItem[] = []): { state: WorkState; reason: string | null } {
-  if (item.kind === "task" && item.state === "running") {
+  // A task's open to-do is in its detail and comes first; without one, a delivered run that nothing checked reads as
+  // such whether the record calls the task running or, once no run is active, waiting.
+  if (item.kind === "task" && (item.state === "running" || (item.state === "waiting" && item.detail.length === 0))) {
     const latest = latestRun(item);
     if (latest?.state === "queued") return { state: "planned", reason: latest.no_node ? "no_node" : "queued" };
-    if (latest?.state === "checking" || latest?.state === "unverified") return { state: "in_progress", reason: "verifying" };
+    if (latest?.state === "checking") return { state: "in_progress", reason: "verifying" };
+    if (latest?.state === "unverified") return { state: workState(item.state), reason: "unchecked" };
   }
   if (item.kind === "goal" && item.state === "not_started") return { state: "planned", reason: "ceiling" };
   const waits = item.kind === "goal" ? (item.goal.waits ?? []) : [];
@@ -67,7 +70,7 @@ export function buildRecordLists(rows: readonly Item[], agents: readonly AgentCa
   const agentGoals: AgentGoals = agents
     .map((a) => ({ agent: { id: a.id, name: a.name }, goals: goals.filter((g) => itemOpen(g) && g.agent === a.id).map((g): GoalLine => ({ id: g.id, title: g.title, agent: g.agent, item: g })) }))
     .filter((e) => e.goals.length > 0);
-  const finished: FinishedRow[] = every.filter(finishedTodo).sort((a, b) => b.since - a.since)
+  const finished: FinishedRow[] = every.filter(finishedTodo).filter((item) => !heldQuestion(item)).sort((a, b) => b.since - a.since)
     .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? goalTitles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since }));
   return { every, items, goals, todos, keepers, agentGoals, finished, goalTitles };
 }
