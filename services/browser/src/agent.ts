@@ -4,9 +4,12 @@
 // `browser` tool is allowed; every other tool call is refused, so a task is solved through the browser or not at all.
 
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import { block } from "./quoted.ts";
 import type { Observation, Start, TaskRun, Tokens } from "./protocol.ts";
 
 export interface ModelSpec {
@@ -47,7 +50,7 @@ type Frame = { type: string } & Record<string, unknown>;
 
 const SYSTEM_PROMPT = await fs.readFile(new URL("./agent.md", import.meta.url), "utf8");
 /** The engine's session id names a folder: letters, digits and hyphens. */
-const sessionOf = (id: string) => `task-${id.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`.slice(0, 120);
+const sessionOf = (id: string) => `task-${id.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`.slice(0, 100);
 
 export async function runTask(config: AgentConfig, host: RunHost, task: TaskRequest, signal: AbortSignal): Promise<TaskRun> {
   await host.create(task.id, task.start);
@@ -73,15 +76,15 @@ interface Outcome {
 }
 
 async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, signal: AbortSignal): Promise<Outcome> {
-  const scratch = path.join(task.start.runDir, "agent");
-  await fs.mkdir(scratch, { recursive: true });
+  // The engine's scratch lives outside the task's runDir, which holds only what the task suite looks at.
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "browser-task-"));
   const [command, ...args] = config.engine;
   const child = spawn(command!, [...args, "lina"], {
     cwd: scratch,
     stdio: ["pipe", "pipe", "pipe"],
     // The engine gets no variable of the host's own: no key or token reaches it but the model's, in `open`.
     env: {
-      PATH: process.env.PATH ?? "/usr/bin:/bin",
+      PATH: "/usr/bin:/bin",
       HOME: config.engineHome,
       TMPDIR: scratch,
       LANG: "C.UTF-8",
@@ -89,12 +92,25 @@ async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, s
       LINA_ENGINE_NATIVES_DIR: path.join(config.engineHome, "natives"),
     },
   });
+  const lines = createInterface({ input: child.stdout });
+  let failure: Error | undefined;
+  // A missing executable or a broken pipe is the task's error, not a crash of the daemon.
+  child.on("error", (error) => {
+    failure ??= new Error(`the engine could not run: ${error.message}`);
+    lines.close();
+  });
+  child.stdin.on("error", (error) => {
+    failure ??= new Error(`the engine's input failed: ${error.message}`);
+  });
   let stderr = "";
   child.stderr.on("data", (chunk: Buffer) => {
     stderr = (stderr + chunk.toString("utf8")).slice(-4096);
   });
   const send = (frame: Frame) => child.stdin.write(`${JSON.stringify(frame)}\n`);
-  const exited = new Promise<number | null>((resolve) => child.on("close", resolve));
+  const exited = new Promise<number | null>((resolve) => {
+    child.on("close", resolve);
+    child.on("error", () => resolve(null));
+  });
   const stop = () => {
     send({ type: "stop" });
     setTimeout(() => child.kill("SIGKILL"), 1_000).unref();
@@ -104,12 +120,16 @@ async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, s
   const tokens: Tokens = { input: 0, output: 0 };
   let called = false;
   let answer: string | null = null;
+  let error: string | undefined;
+  const session = `${sessionOf(task.id)}-${randomBytes(4).toString("hex")}`;
+  const today = new Date().toISOString().slice(0, 10);
   try {
-    for await (const line of createInterface({ input: child.stdout })) {
+    let settled = false;
+    for await (const line of lines) {
       const frame = JSON.parse(line) as Frame;
       switch (frame.type) {
         case "hello":
-          send(openFrame(config, host, task));
+          send(openFrame(config, host, task, session));
           send({ type: "say", text: task.prompt, when: "now" });
           break;
         case "ask":
@@ -122,10 +142,13 @@ async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, s
         case "tool_call":
           send({ type: "tool_result", id: frame.id, text: "This run offers no host tools.", is_error: true });
           break;
-        case "mask":
-          // No secret of this host reaches a run, so there is nothing to redact.
-          send({ type: "masked", id: frame.id, texts: frame.texts });
+        case "mask": {
+          // No secret of this host reaches a run. Outside text is quoted as the core quotes it.
+          const { source, count } = (frame.quote ?? { source: "", count: 0 }) as { source: string; count: number };
+          const texts = (frame.texts as string[]).map((text, i) => (i < count ? block(source, today, text) : text));
+          send({ type: "masked", id: frame.id, texts });
           break;
+        }
         case "usage":
           called = true;
           tokens.input += Number(frame.input) + Number(frame.cache_read ?? 0) + Number(frame.cache_write ?? 0);
@@ -135,18 +158,19 @@ async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, s
           answer = lastAnswer(String(frame.line)) ?? answer;
           break;
         case "settled": {
-          const error = frame.error as { message?: string } | undefined;
-          return {
-            answer,
-            tokens: called ? tokens : null,
-            ...(frame.outcome !== "completed" && { error: `the agent's turn ended ${String(frame.outcome)}${error?.message ? `: ${error.message}` : ""}` }),
-          };
+          const cause = frame.error as { message?: string } | undefined;
+          if (frame.outcome !== "completed") error = `the agent's turn ended ${String(frame.outcome)}${cause?.message ? `: ${cause.message}` : ""}`;
+          settled = true;
+          break;
         }
         case "error":
           throw new Error(`the engine failed (${String(frame.name)}): ${String(frame.message)}`);
       }
+      if (settled) break;
     }
-    throw new Error(`the engine exited with ${await exited} before the turn settled: ${stderr.trim().split("\n").at(-1) ?? ""}`);
+    if (!settled) throw failure ?? new Error(`the engine exited with ${await exited} before the turn settled: ${stderr.trim().split("\n").at(-1) ?? ""}`);
+  } catch (caught) {
+    error = caught instanceof Error ? caught.message : String(caught);
   } finally {
     signal.removeEventListener("abort", stop);
     // The run ends only after its engine is gone, so no late call can reach a released run.
@@ -154,10 +178,12 @@ async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, s
     const kill = setTimeout(() => child.kill("SIGKILL"), 5_000);
     await exited;
     clearTimeout(kill);
+    await fs.rm(scratch, { recursive: true, force: true });
   }
+  return { answer, tokens: called ? tokens : null, ...(error !== undefined && { error }) };
 }
 
-function openFrame(config: AgentConfig, host: RunHost, task: TaskRequest): Frame {
+function openFrame(config: AgentConfig, host: RunHost, task: TaskRequest, session: string): Frame {
   const m = config.model;
   return {
     type: "open",
@@ -178,7 +204,7 @@ function openFrame(config: AgentConfig, host: RunHost, task: TaskRequest): Frame
     ],
     model: m.id,
     effort: "none",
-    session: sessionOf(task.id),
+    session,
     mcp_servers: [],
     result_max: 32_000,
     // The engine takes no zero here; `task` is refused at the `ask` anyway, so no subagent ever starts.
