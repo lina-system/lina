@@ -20,10 +20,10 @@
 //! - Backtraces are captured via [`Backtrace::force_capture`], so they work
 //!   regardless of `RUST_BACKTRACE`.
 //! - The crash log path mirrors the JS side (`packages/utils/src/dirs.ts`):
-//!   `$XDG_STATE_HOME/lina-engine/logs/` on Linux / macOS when the user has migrated to
-//!   XDG (i.e. that directory already exists and `PI_CODING_AGENT_DIR` isn't
-//!   pointed somewhere custom), otherwise `<home>/<PI_CONFIG_DIR>/logs/`
-//!   (defaulting to `~/.omp/logs/`).
+//!   `$XDG_STATE_HOME/lina-engine/logs/` on Linux / macOS when the user has
+//!   migrated to XDG (i.e. that directory already exists and
+//!   `PI_CODING_AGENT_DIR` isn't pointed somewhere custom), otherwise
+//!   `<home>/<PI_CONFIG_DIR>/logs/` (defaulting to `~/.omp/logs/`).
 //! - This crate's own unit-test build writes to a per-user temp dir instead
 //!   (see `test_logs_dir`). The release addon a `bun test` process loads is not
 //!   a test build, so its crash reports still go to the path above while that
@@ -572,8 +572,9 @@ fn resolve_logs_dir(
 	config_dir_override: Option<&OsStr>,
 	xdg_state_logs: Option<PathBuf>,
 ) -> PathBuf {
-	// XDG takes precedence so users who migrated to `$XDG_STATE_HOME/lina-engine/logs/`
-	// see native crash reports in the same directory the JS logger rotates.
+	// XDG takes precedence so users who migrated to
+	// `$XDG_STATE_HOME/lina-engine/logs/` see native crash reports in the same
+	// directory the JS logger rotates.
 	if let Some(p) = xdg_state_logs {
 		return p;
 	}

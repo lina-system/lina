@@ -20,5 +20,7 @@ Keep the root `AGENTS.md` short and limited to judgment rules that no script can
 
 ## Current notes
 
+- [Web app design and M4 review](web-app.md) defines the shared [design tokens](tokens.json), the role of each screen, and the evidence needed before M4 closes.
+
 - [Cards in the app](cards.md) covers card layout, question completion, and approval-floor controls in `lina-app`.
 - [The chat window](chat.md) covers message column widths, spacing, corners, and composer layout checked by `app/tests/chat-layout.spec.ts`.

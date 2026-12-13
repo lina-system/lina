@@ -16,6 +16,9 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "turn/source_dates.rs"]
+mod source_dates;
+
 const CARD: &str = "This call did not run: it needs the person's yes.";
 const MISSING: &str = "does not exist";
 

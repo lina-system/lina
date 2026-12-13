@@ -5,7 +5,7 @@ use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{DefaultBodyLimit, FromRef, FromRequestParts, Path, State};
+use axum::extract::{FromRef, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{post, put};
@@ -100,6 +100,9 @@ struct Given {
     after_rows: Vec<AfterRow>,
     secrets: Vec<Handed>,
     gpu: Option<u32>,
+    /// Only a task that asked for a preview carries it, so every other run's answer stays as it was.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    preview: bool,
 }
 
 /// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
@@ -248,6 +251,7 @@ async fn give(
         guidance::Task::Other
     };
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
+    let preview = super::preview::asked(tx, claimed.task.0).await?;
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
@@ -261,6 +265,7 @@ async fn give(
         after: Vec::new(),
         after_rows,
         gpu: claimed.gpu,
+        preview,
     };
     Ok(Some((given, entries)))
 }
@@ -505,15 +510,12 @@ pub(super) fn invalid_name() -> Refusal {
     )
 }
 
-pub(super) fn routes(artifact_limit: usize) -> Router<Arc<App>> {
+pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
         .route("/runs/{run}/end", post(end))
-        .route(
-            "/runs/{run}/artifacts/{*name}",
-            put(upload).layer(DefaultBodyLimit::max(artifact_limit)),
-        )
+        .route("/runs/{run}/artifacts/{*name}", put(upload))
 }
 
 /// Authenticated via `FromRequestParts` so unauthenticated requests are rejected before reading any body.
@@ -627,6 +629,10 @@ async fn poll(
         },
         None => None,
     };
+    let mut run = run;
+    if let Some(given) = &mut run {
+        super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
+    }
     Ok(Json(Answer {
         run,
         stop,
@@ -743,7 +749,7 @@ mod tests {
     use crate::permissions::secrets::StandIn;
     use axum::Extension;
     use axum::body::Bytes;
-    use axum::extract::{FromRequest, Request};
+    use axum::extract::{DefaultBodyLimit, FromRequest, Request};
     use serde_json::Value;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

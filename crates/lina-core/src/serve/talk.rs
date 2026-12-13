@@ -57,15 +57,20 @@ const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id
 struct TalkRequest {
     #[serde(default)]
     parts: Vec<Sent>,
+    goal_source: Option<super::goal_sources::Selection>,
     #[serde(default)]
     after_this: bool,
     id: Option<Uuid>,
+    /// The client id of an earlier message of this conversation this one tries again (lina#827).
+    retry_of: Option<Uuid>,
 }
 
-/// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one.
+/// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one,
+/// and as a new try of an earlier message or not.
 struct Posting {
     after_this: bool,
     id: Option<Uuid>,
+    retry_of: Option<Uuid>,
 }
 
 type Waiting = (Turn, UnboundedSender<Frame>, broadcast::Receiver<AgentId>);
@@ -160,7 +165,6 @@ fn refusal(refused: Refused) -> Refusal {
             "the large-file store does not hold this file; ask POST /talk/files for an upload address, put the bytes there, \
              and send the message again",
         ),
-        Refused::LargeFilesOff => large_files::off(),
         Refused::SizeMismatch => large_files::size_mismatch(),
         Refused::StoreFailed => large_files::unreachable(),
     }
@@ -185,12 +189,13 @@ async fn talk(
         conversation: None,
         item: None,
     };
-    said(&app, AgentId::new(agent), target, client, body).await
+    said(&app, AgentId::new(agent), target, client, None, body).await
 }
 
 async fn item_talk(
     State(app): AppState,
     client: Client,
+    device: Option<Device>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
@@ -199,7 +204,7 @@ async fn item_talk(
         conversation,
         item: Some(item),
     };
-    said(&app, agent, target, client, body).await
+    said(&app, agent, target, client, device, body).await
 }
 
 async fn item_history(State(app): AppState, Path(id): Path<String>) -> JsonRes<History> {
@@ -234,6 +239,7 @@ async fn said(
     agent: AgentId,
     target: Target,
     client: Client,
+    device: Option<Device>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
     // The limit admits every message the contract allows, with its images and files at the most `input::MAX_BYTES`
@@ -253,6 +259,19 @@ async fn said(
             "view_in_item_talk",
             "a view is named in its agent's own conversation, not in an item's",
         ));
+    }
+    if let Some(selection) = &request.goal_source
+        && (device.is_none()
+            || request.id.is_none()
+            || request.retry_of.is_some()
+            || target.conversation.is_none()
+            || target.item != Some(selection.goal)
+            || !request
+                .parts
+                .iter()
+                .any(|p| matches!(p, Sent::Text { text } if !text.trim().is_empty())))
+    {
+        return Err(super::goal_sources::unavailable());
     }
     // Before the input is taken, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
@@ -274,15 +293,22 @@ async fn said(
     let (receiver, envelope) = match taken {
         Some(id) => {
             let conversation = conversation(app, &agent, &target).await?;
+            if request.goal_source.is_some() {
+                super::goal_sources::check_retry(app, &agent, conversation, id).await?;
+            }
             duplicate(&agent, conversation, id)
         }
         None => {
-            let (input, pin) = Input::take(client, request.parts, &scope, app.large_files.as_ref())
+            let (mut input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
                 .await
                 .map_err(refusal)?;
+            if let Some(selection) = request.goal_source {
+                input.source = Some(selection.pin(app, &agent).await?);
+            }
             let posting = Posting {
                 after_this: request.after_this,
                 id: request.id,
+                retry_of: request.retry_of,
             };
             enqueue(app, agent, target, input, pin, posting, stops).await?
         }
@@ -335,13 +361,24 @@ async fn enqueue(
             // Under the lock that orders every take, so two retries that arrive together post once.
             match repeat(&app, &agent, id).await? {
                 Seen::Fresh => {}
-                Seen::Owner => return Ok(duplicate(&agent, conversation, id)),
+                Seen::Owner => {
+                    if input.source.is_some() {
+                        super::goal_sources::check_retry(&app, &agent, conversation, id).await?;
+                    }
+                    return Ok(duplicate(&agent, conversation, id));
+                }
                 Seen::Other => return Err(id_in_use()),
             }
         }
         let alive = waiting.contains_key(&conversation);
         // A message with a stored file is never steered: its row commits here, under the pin.
-        if !posting.after_this && alive && !input.holds_stored_file() {
+        // A new try of an earlier message is never steered: its admission checks what it names.
+        if !posting.after_this
+            && alive
+            && input.source.is_none()
+            && !input.holds_stored_file()
+            && posting.retry_of.is_none()
+        {
             let steer = Steer {
                 agent: agent.clone(),
                 target,
@@ -358,13 +395,23 @@ async fn enqueue(
             app.services.steers.push(conversation, steer);
             return Ok((receiver, envelope));
         }
-        let admitted = talk::admit(&app.services.store, &agent, target, id, &input).await;
+        let admitted = talk::admit(
+            &app.services.store,
+            &agent,
+            target,
+            id,
+            &input,
+            posting.retry_of,
+        )
+        .await;
         let turn = match admitted.map_err(|error| match posting.id {
             Some(_) if clashes(&error) => id_in_use(),
             _ => Refusal::store(error),
         })? {
             Admission::Admitted(turn) => turn,
             Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
+            Admission::UnknownRetry => return Err(unknown_retry()),
+            Admission::UnavailableGoal => return Err(super::goal_sources::unavailable()),
         };
         talk::send(
             &frames,
@@ -426,6 +473,13 @@ async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Seen, Refusal> {
             .await
             .map_err(Refusal::store),
     }
+}
+
+fn unknown_retry() -> Refusal {
+    Refusal::conflict(
+        "retry_of_unknown",
+        "retry_of names no message of yours in this conversation; send it without retry_of as a new message",
+    )
 }
 
 fn id_in_use() -> Refusal {
@@ -518,6 +572,12 @@ pub(super) async fn goals(app: Arc<App>) {
             continue;
         }
         passed = last;
+        if ticked && app.started.elapsed() >= app.lease {
+            drive::shared_or(store, async |tx| {
+                goals::runs_recover_quiet(tx, SystemTime::now(), app.hold).await
+            })
+            .await;
+        }
         let mut waiting = app.waiting.lock().await;
         let (turns, says) = drive::pass(store, app.services.forge.is_some()).await;
         for turn in turns {
@@ -635,11 +695,12 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         steer.target,
         steer.id,
         &steer.input,
+        None,
     )
     .await;
     let failure = match admitted {
         Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
-        Ok(Admission::UnknownAgent) => {
+        Ok(Admission::UnknownAgent | Admission::UnknownRetry | Admission::UnavailableGoal) => {
             let text = format!("no agent {}", steer.agent.as_str());
             eprintln!("lina-core: {text}");
             Failure {
