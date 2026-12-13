@@ -22,6 +22,15 @@ A plan change names the goal turn that saved it, in its own transaction: `goals.
 
 A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
 
+## What a goal's card reads behind its face
+
+A goal item (`GET /goals/items`, `crates/lina-core/src/goals/read.rs`) keeps its own `since`, the time of the record's last change, and carries in `goal` what the history behind the card shows. None of it is on the card's face.
+
+- **`since`.** When the goal was made.
+- **`workers`.** The run of each task that is running, else the goal's last run, as `{kit, model, node}`. Every worker is a `lina-engine` run, so a worker is told apart by these three, not by a tool. `node` is the node's name. `model` is the one model the run's chat calls in `public.model_calls` name, summaries left out; calls of several models, or summaries only, leave it null rather than a guess. The calls are rows of the goal's agent: the goals record's own read never names the ledger, and the owner's item routes read each agent's runs in that agent's own scope, as `/usage/agents` does, so no other agent's calls and no call of no agent count. `kit` is null while the record keeps no kit per run.
+- **`nowLine`.** The goal's `line` as its agent wrote it, while the goal reads `running`, `waiting` or `stuck`; otherwise null. The core writes no words of its own, adds no task number or round count, and filters nothing.
+- **`flag`.** Null unless something is wrong; the first that holds of `limit` (an open `limit:<goal>` to-do), `stopped` (the goal stopped, or a planned task's last run was rejected or cancelled while no to-do of it is open and the drive does not take it up again), `stuck`, `overdue` (the goal's due day, or that of an open to-do of it, is before the person's own date: the date in the time zone of their LINA agent, UTC when none is set, as the to-do hold rule reads it; the owner's item routes set it, since the store's session date is not the person's) and `check_left` (a planned task's last run is `unverified`). A done goal has none. Time without news never sets it: a run that goes on for hours without a change leaves it null.
+
 ## How the watcher checks area decisions
 
 When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages.

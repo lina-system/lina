@@ -643,7 +643,16 @@ export interface components {
                     tier: 1 | 2 | 3 | null;
                 }[];
                 direction: string;
+                /**
+                 * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
+                 * @enum {string|null}
+                 */
+                flag: "limit" | "stopped" | "stuck" | "overdue" | "check_left" | null;
+                /** @description The line the goal's agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own. */
+                nowLine: string | null;
                 purpose: string | null;
+                /** @description When the goal was made, in seconds since the epoch. */
+                since: number;
                 tasks_planned: number | null;
                 tasks_verified: number | null;
                 waits: {
@@ -653,6 +662,12 @@ export interface components {
                     node?: string;
                     task?: string;
                     todo?: string;
+                }[];
+                /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is null while the record keeps no kit per run. */
+                workers: {
+                    kit: string | null;
+                    model: string | null;
+                    node: string | null;
                 }[];
             };
             /** Format: uuid */

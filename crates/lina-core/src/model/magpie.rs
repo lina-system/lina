@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,6 +18,25 @@ use crate::talk::failure::Cause;
 const RECORD: &str = "INSERT INTO public.model_calls
         (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts)
     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+
+/// The one model a run's chat calls name, summaries left out; a run whose calls name several, or summaries only, has none
+/// here, since the record does not say which model did the work. A run's calls are rows of its goal's agent, so a
+/// transaction in another agent's scope, or in none, finds none of them.
+const RUN_MODELS: &str = "SELECT run_id, min(model) FROM public.model_calls
+    WHERE run_id = ANY($1) AND purpose <> 'summary' AND texts IS NULL
+    GROUP BY run_id HAVING count(DISTINCT model) = 1";
+
+pub async fn run_models(
+    tx: &Transaction<'_>,
+    runs: &[Uuid],
+) -> Result<HashMap<Uuid, String>, StoreError> {
+    Ok(tx
+        .query(RUN_MODELS, &[&runs])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
 
 pub(super) const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_DETAIL_CHARS: usize = 512;
