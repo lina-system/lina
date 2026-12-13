@@ -2,12 +2,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { reconcileRegisteredConflicts } from "@oh-my-pi/pi-coding-agent/tools/conflict-detect";
-import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
-import { WriteTool } from "@oh-my-pi/pi-coding-agent/tools/write";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { reconcileRegisteredConflicts } from "@lina-engine/coding-agent/tools/conflict-detect";
+import { ReadTool } from "@lina-engine/coding-agent/tools/read";
+import { WriteTool } from "@lina-engine/coding-agent/tools/write";
+import { removeWithRetries } from "@lina-engine/utils";
 import { toolSession } from "../helpers/ucodingagen7";
 
 const CONFLICT = "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n";

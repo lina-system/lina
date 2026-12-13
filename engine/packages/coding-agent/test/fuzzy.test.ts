@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { fuzzyFilter, fuzzyMatch } from "@oh-my-pi/pi-coding-agent/utils/fuzzy";
+import { fuzzyFilter, fuzzyMatch } from "@lina-engine/coding-agent/utils/fuzzy";
 
 test.each([
 	["longquery", "short", false],

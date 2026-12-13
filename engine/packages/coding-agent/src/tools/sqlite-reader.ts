@@ -1,5 +1,5 @@
 import { Database, type SQLQueryBindings, type Statement } from "bun:sqlite";
-import { formatBytes } from "@oh-my-pi/pi-utils";
+import { formatBytes } from "@lina-engine/utils";
 import { replaceTabs, truncateToWidth } from "../utils/text-width";
 import { ToolError } from "./tool-errors";
 

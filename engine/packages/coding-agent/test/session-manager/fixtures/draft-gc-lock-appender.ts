@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { withFileLockSync } from "@oh-my-pi/pi-utils/file-lock";
+import { withFileLockSync } from "@lina-engine/utils/file-lock";
 
 const sessionPath = process.argv[2];
 const deleteAttemptPath = process.argv[3];

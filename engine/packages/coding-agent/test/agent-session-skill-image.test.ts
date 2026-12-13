@@ -1,9 +1,9 @@
 import { afterEach, expect, it, spyOn, vi } from "bun:test";
-import type { Message } from "@oh-my-pi/pi-ai";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { CustomMessage } from "@oh-my-pi/pi-coding-agent/session/messages";
-import * as imageLoading from "@oh-my-pi/pi-coding-agent/utils/image-loading";
+import type { Message } from "@lina-engine/ai";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { CustomMessage } from "@lina-engine/coding-agent/session/messages";
+import * as imageLoading from "@lina-engine/coding-agent/utils/image-loading";
 import { useSessionHarness } from "./helpers/agent-session-9";
 import { createTestImageDescriptions } from "./helpers/image-description";
 

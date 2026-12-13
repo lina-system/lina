@@ -6,14 +6,14 @@
 
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { SessionWriteConflictError } from "@oh-my-pi/pi-coding-agent/session/session-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { SessionWriteConflictError } from "@lina-engine/coding-agent/session/session-storage";
 import {
 	type SqlSessionStorageAdapter,
 	SqlSessionStorage,
 	type SqlSessionStorageClient,
 	type SqlSessionStorageTransaction,
-} from "@oh-my-pi/pi-coding-agent/session/sql-session-storage";
+} from "@lina-engine/coding-agent/session/sql-session-storage";
 import { SQL } from "bun";
 import { createAssistantMessage as assistant } from "../helpers/agent-session-setup";
 

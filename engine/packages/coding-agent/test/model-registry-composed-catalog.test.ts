@@ -1,10 +1,10 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { writeModelCache } from "@oh-my-pi/pi-catalog/model-cache";
-import { resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgExtendedContext } from "@oh-my-pi/pi-coding-agent/session/context-settings";
+import { writeModelCache } from "@lina-engine/catalog/model-cache";
+import { resolveModelCacheProviderId } from "@lina-engine/catalog/provider-models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgExtendedContext } from "@lina-engine/coding-agent/session/context-settings";
 import { modelHeader, testModel, useRegistryFixture } from "./helpers/t-model-3";
 
 describe("composed startup catalog", () => {

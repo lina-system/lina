@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { calculateCost, getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import type { Usage } from "@oh-my-pi/pi-catalog/types";
+import { calculateCost, getBundledModel } from "@lina-engine/catalog/models";
+import type { Usage } from "@lina-engine/catalog/types";
 
 it.each([
 	["openai", 0],

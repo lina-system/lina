@@ -11,7 +11,7 @@ import {
 	type StreamFn,
 	type ThinkingLevel,
 	Tokenizer,
-} from "@oh-my-pi/pi-agent-core";
+} from "@lina-engine/agent-core";
 import {
 	AGGRESSIVE_SHAKE_CONFIG,
 	AUTO_HANDOFF_THRESHOLD_FOCUS,
@@ -51,15 +51,15 @@ import {
 	shouldCompact,
 	shouldUseProviderNativeCompaction,
 	upsertFileOperations,
-} from "@oh-my-pi/pi-agent-core/compaction";
+} from "@lina-engine/agent-core/compaction";
 import {
 	DEFAULT_PRUNE_CONFIG,
 	type PruneResult,
 	pruneSupersededToolResults,
 	pruneToolOutputs,
 	readToolSupersedeKey,
-} from "@oh-my-pi/pi-agent-core/compaction/pruning";
-import type { ProtectedToolMatcher } from "@oh-my-pi/pi-agent-core/compaction/tool-protection";
+} from "@lina-engine/agent-core/compaction/pruning";
+import type { ProtectedToolMatcher } from "@lina-engine/agent-core/compaction/tool-protection";
 import type {
 	AssistantMessage,
 	CodexCompactionContext,
@@ -67,15 +67,15 @@ import type {
 	Message,
 	Model,
 	ProviderSessionState,
-} from "@oh-my-pi/pi-ai";
-import { completeSimple } from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { replaysNativeResponsesHistory } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { openAIResponsesReplaysNativeHistory } from "@oh-my-pi/pi-ai/providers/openai-responses-state";
-import { resolvePromptCacheLookback } from "@oh-my-pi/pi-catalog/compat/prompt-cache-lookback";
-import { modelsAreEqual } from "@oh-my-pi/pi-catalog/models";
-import type { CatalogPolicyInputs } from "@oh-my-pi/pi-catalog/types";
-import { isRecord, logger, prompt, Snowflake, spillUrl, toError } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai";
+import { completeSimple } from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
+import { replaysNativeResponsesHistory } from "@lina-engine/ai/providers/openai-shared";
+import { openAIResponsesReplaysNativeHistory } from "@lina-engine/ai/providers/openai-responses-state";
+import { resolvePromptCacheLookback } from "@lina-engine/catalog/compat/prompt-cache-lookback";
+import { modelsAreEqual } from "@lina-engine/catalog/models";
+import type { CatalogPolicyInputs } from "@lina-engine/catalog/types";
+import { isRecord, logger, prompt, Snowflake, spillUrl, toError } from "@lina-engine/utils";
 import * as fs from "node:fs/promises";
 import { writeArtifact } from "./artifacts";
 import { cfgOffline } from "../config/auxiliary-model-policy";

@@ -244,8 +244,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         put_file(home.join("agents/alpha/assets/avatar.png"), b"\x89PNG\r\n\x1a\n a picture"); put_file(home.join("person/avatar.png"), b"\x89PNG\r\n\x1a\n a picture");
         put_file(lina_core::artifacts::blob(&home, run, &sha256), b"the notes"); put_file(home.join("status/backup.json"), st_v.to_string().as_bytes());
     }
+    let work = std::env::temp_dir().join(format!("lina-contract-undo-{}", Uuid::new_v4()));
     let undone = {
-        let work = out.join("undo");
         put_file(work.join("notes.txt"), b"the notes");
         let kept = home.join(permissions::keep::FOLDER);
         let place = permissions::keep::Place {
@@ -257,6 +257,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         let handle = permissions::keep::command("rm notes.txt", &place)
             .unwrap()
             .unwrap();
+        assert!(!handle.roots[0].git);
         fs::remove_file(work.join("notes.txt")).unwrap();
         let after = permissions::keep::prints(&kept, &handle);
         store
@@ -465,6 +466,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         assert!(magpie.requests().iter().any(|r| r.headers["authorization"] == format!("Bearer {KEY}")));
         offering.abort();
         drop(core);
+        fs::remove_dir_all(work).unwrap();
     }
     let events: Vec<String> = sh! { store, |tx| Ok(mapv(&tx.query("SELECT row_to_json(e)::text FROM public.events e", &[]).await?, |r| r.get(0))) };
     let logs = [

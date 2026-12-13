@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { Agent } from "@oh-my-pi/pi-agent-core";
-import { normalizeTools } from "@oh-my-pi/pi-agent-core/agent-loop";
-import type { AgentTool } from "@oh-my-pi/pi-agent-core/types";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { INTENT_FIELD } from "@oh-my-pi/pi-wire";
+import { type } from "@lina-engine/schema";
+import { Agent } from "@lina-engine/agent-core";
+import { normalizeTools } from "@lina-engine/agent-core/agent-loop";
+import type { AgentTool } from "@lina-engine/agent-core/types";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { INTENT_FIELD } from "@lina-engine/wire";
 import { withEnv } from "./helpers/uagent2";
 
 const toolSchema = type({

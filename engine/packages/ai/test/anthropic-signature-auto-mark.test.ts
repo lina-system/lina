@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import type { Context, Model, ProviderSessionState } from "@oh-my-pi/pi-ai/types";
+import { streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import type { Context, Model, ProviderSessionState } from "@lina-engine/ai/types";
 import { textEvents } from "./helpers/tai10-anthropic";
 import {
 	anthropic400,

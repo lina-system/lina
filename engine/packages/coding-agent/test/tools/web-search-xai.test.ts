@@ -1,13 +1,13 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it, setSystemTime, vi } from "bun:test";
-import { AuthStorage, type FetchImpl, type Model, SqliteAuthCredentialStore } from "@oh-my-pi/pi-ai";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { cfgModelProviderOrder } from "@oh-my-pi/pi-coding-agent/config/model-settings";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { rankXAIProviders, searchXAI, XAIProvider } from "@oh-my-pi/pi-coding-agent/web/search/providers/xai";
-import type { SearchParams } from "@oh-my-pi/pi-coding-agent/web/search/providers/base";
-import { SearchProviderError } from "@oh-my-pi/pi-coding-agent/web/search/types";
+import { AuthStorage, type FetchImpl, type Model, SqliteAuthCredentialStore } from "@lina-engine/ai";
+import { buildModel } from "@lina-engine/catalog/build";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { cfgModelProviderOrder } from "@lina-engine/coding-agent/config/model-settings";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import { rankXAIProviders, searchXAI, XAIProvider } from "@lina-engine/coding-agent/web/search/providers/xai";
+import type { SearchParams } from "@lina-engine/coding-agent/web/search/providers/base";
+import { SearchProviderError } from "@lina-engine/coding-agent/web/search/types";
 
 type CapturedRequest = {
 	url: string;

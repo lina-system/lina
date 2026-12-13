@@ -7,12 +7,12 @@ import type {
 	Model,
 	SimpleStreamOptions,
 	Usage,
-} from "@oh-my-pi/pi-ai/types";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import type { Api, ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { isRecord } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai/types";
+import { streamSimple } from "@lina-engine/ai/stream";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import type { Api, ModelSpec } from "@lina-engine/catalog/types";
+import { isRecord } from "@lina-engine/utils";
 import {
 	CacheWarmer,
 	type CacheWarmerDeps,
