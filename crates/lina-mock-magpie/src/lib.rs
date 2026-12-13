@@ -78,6 +78,7 @@ struct Shared {
     /// The `usage` object every vector reply carries; none when unset.
     embedding_usage: Arc<Mutex<Option<Value>>>,
     embedding_requests: Arc<Mutex<Vec<Request>>>,
+    background: Option<fn(&Request) -> Option<Reply>>,
     requests: Arc<Mutex<Vec<Request>>>,
     written: Arc<AtomicUsize>,
     held: Arc<Mutex<Vec<TcpStream>>>,
@@ -90,21 +91,29 @@ pub struct Magpie {
 
 impl Magpie {
     pub fn start(replies: Vec<Reply>) -> Self {
+        Self::start_with_background(replies, |_| None)
+    }
+
+    /// Requests answered by `background` stay out of the script and its request log.
+    pub fn start_with_background(
+        replies: Vec<Reply>,
+        background: fn(&Request) -> Option<Reply>,
+    ) -> Self {
         let script = Arc::new(Mutex::new(VecDeque::from(replies)));
         let q = Arc::clone(&script);
-        Self::listen(Some(script), false, move |_| {
+        Self::listen(Some(script), false, Some(background), move |_| {
             q.lock().unwrap().pop_front().unwrap_or_else(none_left)
         })
     }
 
     pub fn answering(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
         let answer = Mutex::new(answer);
-        Self::listen(None, false, move |req| answer.lock().unwrap()(req))
+        Self::listen(None, false, None, move |req| answer.lock().unwrap()(req))
     }
 
     pub fn keyed(key: fn(&Request) -> &'static str, replies: Vec<(&'static str, Reply)>) -> Self {
         let replies = Mutex::new(replies);
-        Self::listen(None, true, move |req| {
+        Self::listen(None, true, None, move |req| {
             let mut g = replies.lock().unwrap();
             let k = key(req);
             let pos = g.iter().position(|(of, _)| *of == k);
@@ -115,11 +124,15 @@ impl Magpie {
     fn listen(
         later: Option<Arc<Mutex<VecDeque<Reply>>>>,
         concurrent: bool,
+        background: Option<fn(&Request) -> Option<Reply>>,
         respond: impl Fn(&Request) -> Reply + Send + Sync + 'static,
     ) -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let address = listener.local_addr().unwrap();
-        let shared = Shared::default();
+        let shared = Shared {
+            background,
+            ..Shared::default()
+        };
         let (state, respond) = (shared.clone(), Arc::new(respond));
         std::thread::spawn(move || {
             for socket in listener.incoming() {
@@ -191,10 +204,17 @@ fn handle_conn(
         let _ = write_reply(socket, reply);
         return;
     }
-    state.requests.lock().unwrap().push(req.clone());
-    if let Ok(open) = write_reply(socket, respond(&req)) {
+    let background = state.background.and_then(|answer| answer(&req));
+    let scripted = background.is_none();
+    let reply = background.unwrap_or_else(|| {
+        state.requests.lock().unwrap().push(req.clone());
+        respond(&req)
+    });
+    if let Ok(open) = write_reply(socket, reply) {
         state.held.lock().unwrap().extend(open);
-        state.written.fetch_add(1, Ordering::SeqCst);
+        if scripted {
+            state.written.fetch_add(1, Ordering::SeqCst);
+        }
     }
 }
 
