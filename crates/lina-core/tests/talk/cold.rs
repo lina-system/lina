@@ -178,31 +178,64 @@ async fn shortened_after(name: &str, args: &[&str], tamper: &str) -> bool {
     true
 }
 
+/// Every recorded request sent and answered `ago`, and every turn ended then.
+fn back(ago: &str) -> String {
+    format!(
+        "UPDATE public.model_calls SET started_at = now() - interval '{ago}', duration_ms = 0;
+         UPDATE talk.turns SET ended_at = now() - interval '{ago}';"
+    )
+}
+
 #[tokio::test]
 async fn the_cut_waits_for_a_set_life_and_a_proven_last_request() {
-    const BACK: &str =
-        "UPDATE public.model_calls SET started_at = now() - interval '2 hours', duration_ms = 0;";
+    let back2 = back("2 hours");
     let other = ["--cache-life", "other-model=60"];
     let cases: [(&str, &[&str], String, bool); 9] = [
-        ("talk_cold_under", &LIFE, "UPDATE public.model_calls SET started_at = now() - interval '59 minutes', duration_ms = 0".into(), false),
-        ("talk_cold_past", &LIFE, "UPDATE public.model_calls SET started_at = now() - interval '61 minutes', duration_ms = 0".into(), true),
-        // Sent three hours ago, read whole thirty minutes ago: the life runs from the end.
-        ("talk_cold_slow", &LIFE, "UPDATE public.model_calls SET started_at = now() - interval '3 hours', duration_ms = 9000000".into(), false),
-        ("talk_cold_no_life", &[], BACK.into(), false),
-        ("talk_cold_other_model", &other, BACK.into(), false),
-        ("talk_cold_no_record", &LIFE, "DELETE FROM public.model_calls".into(), false),
-        // A turn that ended after the last record without completing may have sent a request it never reported.
-        ("talk_cold_unfinished", &LIFE, format!("{BACK} UPDATE talk.turns SET state = 'interrupted'"), false),
+        ("talk_cold_under", &LIFE, back("59 minutes"), false),
+        ("talk_cold_past", &LIFE, back("61 minutes"), true),
+        // Sent three hours ago and read whole thirty minutes ago, by a turn that ended two hours ago: the life runs from
+        // the end of the request.
+        ("talk_cold_slow", &LIFE, format!("{back2} UPDATE public.model_calls SET started_at = now() - interval '3 hours', duration_ms = 9000000"), false),
+        ("talk_cold_no_life", &[], back2.clone(), false),
+        ("talk_cold_other_model", &other, back2.clone(), false),
+        // No row proves a request, however long ago the turn ended.
+        ("talk_cold_no_record", &LIFE, format!("{back2} DELETE FROM public.model_calls"), false),
+        // A turn that ended after the last record without completing may have sent a request it never reported, even
+        // when that end is past the life.
+        ("talk_cold_unfinished", &LIFE, format!("{back2} UPDATE talk.turns SET state = 'interrupted', ended_at = now() - interval '90 minutes'"), false),
         // Two rows with the result's call and text: no one row names it, so it stays whole.
-        ("talk_cold_two_rows", &LIFE, format!("{BACK} INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+        ("talk_cold_two_rows", &LIFE, format!("{back2} INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                 role, scope, content, content_sha256, ts, tool_call_id, tool_name)
             SELECT uid || '-again', source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256,
                 ts, tool_call_id, tool_name FROM talk.messages WHERE role = 'tool'"), false),
-        ("talk_cold_forgotten", &LIFE, format!("{BACK} UPDATE talk.messages SET forgotten_at = now() WHERE role = 'tool'"), false),
+        ("talk_cold_forgotten", &LIFE, format!("{back2} UPDATE talk.messages SET forgotten_at = now() WHERE role = 'tool'"), false),
     ];
     for (name, args, tamper, expected) in cases {
         assert!(
             shortened_after(name, args, &tamper).await == expected,
+            "{name}"
+        );
+    }
+}
+
+/// A turn whose last request's row failed to write, its earlier row two hours old: the cut waits for the life to pass
+/// since the turn ended, which is after that last request. The case past the life also proves the first turn had two
+/// rows: with none left the read would stay whole.
+#[tokio::test]
+async fn a_missing_final_request_of_a_completed_turn_waits_for_its_end() {
+    let tamper = |ended: &str| {
+        format!(
+            "DELETE FROM public.model_calls WHERE call_id = (SELECT max(call_id) FROM public.model_calls WHERE purpose = 'turn');
+             {} UPDATE talk.turns SET ended_at = now() - interval '{ended}';",
+            back("2 hours")
+        )
+    };
+    for (name, ended, expected) in [
+        ("talk_cold_lost_last_warm", "30 minutes", false),
+        ("talk_cold_lost_last_cold", "61 minutes", true),
+    ] {
+        assert!(
+            shortened_after(name, &LIFE, &tamper(ended)).await == expected,
             "{name}"
         );
     }
@@ -223,6 +256,11 @@ async fn a_subagents_recent_request_does_not_keep_the_session_warm() {
         "UPDATE public.model_calls SET started_at = now() - interval '2 hours', duration_ms = 0
          WHERE usage ->> 'total_tokens' IS DISTINCT FROM $1",
         &[&SUBAGENT_TOKENS],
+    )
+    .await;
+    db_batch(
+        &db,
+        "UPDATE talk.turns SET ended_at = now() - interval '2 hours'",
     )
     .await;
     done(&say(&core, "Back.").await);
@@ -256,10 +294,13 @@ async fn a_turn_with_only_its_subagents_rows_holds_the_cut_back() {
         "SELECT turn_id FROM talk.turns ORDER BY seq DESC LIMIT 1",
     )
     .await;
-    db_exec(
+    // The turn ended after the last row and past the life: only the missing rows hold the cut back.
+    db_batch(
         &db,
-        "UPDATE public.model_calls SET started_at = now() - interval '2 hours', duration_ms = 0",
-        &[],
+        &format!(
+            "{} UPDATE talk.turns SET ended_at = now() - interval '90 minutes' WHERE turn_id = '{looked}'",
+            back("2 hours")
+        ),
     )
     .await;
     // As if the lead's rows of that turn had failed to write: only its subagent's row is left.

@@ -20,17 +20,25 @@ const HEAD: usize = 1_500;
 const TAIL: usize = 1_000;
 
 /// When the conversation's last request of its own session ended (`turn` rows only: a subagent's, a summary's or a
-/// refiner's request carries another prefix), the running turn's earlier tries included; and whether an ended turn
-/// after it may have sent one with no row: a turn that did not complete (a crash or a restart ends a request
-/// unreported) or one that completed with no row. Such a turn holds the cut back until a later request is recorded.
-/// A request's end, not its start, so a slow answer counts from when it was last read.
+/// refiner's request carries another prefix), the running turn's earlier tries included; and whether a turn may have
+/// sent one with no row after it: one still open, one that ended without completing (a crash or a restart ends a
+/// request unreported), or one that completed with no row. Such a turn holds the cut back until a later request is
+/// recorded. A request's end, not its start, so a slow answer counts from when it was last read.
+///
+/// A row's write can fail while its turn goes on, so a turn's last row need not be its last request. Another turn's
+/// end bounds every request it sent: a turn completes only after its engine has stopped and drained, so the later of
+/// the last row and the last end is the time the life runs from. With no row at all nothing is proven.
 const LAST_REQUEST: &str = "WITH own AS (SELECT turn_id, state, ended_at FROM talk.turns WHERE conversation_id = $1),
     calls AS (SELECT c.turn_id, c.started_at + c.duration_ms * interval '1 millisecond' AS done
               FROM public.model_calls AS c WHERE c.purpose = 'turn' AND c.turn_id IN (SELECT turn_id FROM own)),
-    last AS (SELECT max(done) AS at FROM calls)
-    SELECT last.at, now(),
-        EXISTS (SELECT FROM own WHERE own.turn_id <> $2 AND own.ended_at > last.at
-                AND (own.state <> 'complete' OR NOT EXISTS (SELECT FROM calls WHERE calls.turn_id = own.turn_id)))
+    last AS (SELECT (SELECT max(done) FROM calls) AS call_at,
+                    (SELECT max(ended_at) FROM own WHERE turn_id <> $2) AS ended_at)
+    SELECT CASE WHEN last.call_at IS NOT NULL THEN GREATEST(last.call_at, last.ended_at) END, now(),
+        EXISTS (SELECT FROM own WHERE own.turn_id <> $2
+                AND (own.ended_at IS NULL AND own.state <> 'queued'
+                     OR own.ended_at > last.call_at
+                        AND (own.state <> 'complete'
+                             OR NOT EXISTS (SELECT FROM calls WHERE calls.turn_id = own.turn_id))))
     FROM last";
 const LOCK: &str = "SELECT FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
 /// The message row that keeps a result's whole text: the one row of the conversation the agent reads with the same call
