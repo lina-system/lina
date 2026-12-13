@@ -287,6 +287,7 @@ struct Stream<'a> {
 /// blocks or turns into a card never runs, so the stream does not show it as started until the core allows it.
 enum Shown {
     Draft,
+    InterruptedDraft,
     /// Seen on a line of the answer, the verdict not in.
     Held(ToolCall),
     /// Shown as started, and not ended.
@@ -404,6 +405,14 @@ impl<'a> Stream<'a> {
         if self.late.is_some() || !tools.hosts("report") {
             return;
         }
+        if card
+            .previous_call
+            .as_ref()
+            .is_some_and(|id| matches!(self.calls.get(id), Some(Shown::InterruptedDraft)))
+        {
+            self.calls.insert(card.call, Shown::InterruptedDraft);
+            return;
+        }
         if matches!(
             self.calls.entry(card.call.clone()).or_insert(Shown::Draft),
             Shown::Draft
@@ -414,8 +423,10 @@ impl<'a> Stream<'a> {
 
     fn end_drafts(&mut self, end: DraftEnd) {
         self.calls.retain(|id, state| {
-            if !matches!(state, Shown::Draft) {
-                return true;
+            match state {
+                Shown::Draft => {}
+                Shown::InterruptedDraft => return matches!(end, DraftEnd::Steered),
+                _ => return true,
             }
             send(
                 self.frames,
@@ -433,7 +444,7 @@ impl<'a> Stream<'a> {
             match end {
                 DraftEnd::Discarded => false,
                 DraftEnd::Steered => {
-                    *state = Shown::Refused;
+                    *state = Shown::InterruptedDraft;
                     true
                 }
             }
@@ -444,7 +455,10 @@ impl<'a> Stream<'a> {
         !call.subagent
             && call.tool == "report"
             && (course != Course::Running
-                || matches!(self.calls.get(&call.call), Some(Shown::Refused)))
+                || matches!(
+                    self.calls.get(&call.call),
+                    Some(Shown::InterruptedDraft | Shown::Refused)
+                ))
     }
 
     fn line(&mut self, line: &str, tools: &Tools) {
@@ -506,7 +520,7 @@ impl<'a> Stream<'a> {
             let call = tool_call(tools, call);
             let id = call.call_id.clone();
             let state = match self.calls.remove(&id) {
-                Some(Shown::Refused) => Shown::Refused,
+                Some(Shown::InterruptedDraft | Shown::Refused) => Shown::Refused,
                 Some(Shown::Allowed) => self.start(call),
                 _ if tools.hosts(&call.tool_name) => self.start(call),
                 _ => Shown::Held(call),

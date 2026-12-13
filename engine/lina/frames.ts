@@ -74,7 +74,7 @@ export type EngineFrame =
 	| { type: "usage"; model: string; provided: TokenField[]; measured: boolean; prompt_tokens?: number; input: number; output: number; cache_read: number; cache_write: number; cost?: number; started_at: number; duration_ms: number; first_token_ms?: number; failed: boolean; subagent?: true; reasoning_effort?: string; selection?: string }
 	| ReadFrame
 	/** What the model has written so far of the title and the line of the `report` call `call`, never its body: the first is blank, each later one follows a change. */
-	| { type: "report_card"; call: string; title: string; line: string }
+	| { type: "report_card"; call: string; previous_call?: string; title: string; line: string }
 	| { type: "held" }
 	| { type: "settled"; says: number; outcome: "completed" | "stopped" | "failed"; error?: SettledError }
 	| { type: "error"; name: ErrorName; message: string };

@@ -102,6 +102,35 @@ async fn report_stream_replaces_or_drops_a_card_seen_before_the_call_finishes() 
 }
 
 #[tokio::test]
+async fn report_stream_keeps_a_steered_call_cancelled_when_its_id_is_repaired() {
+    let (resume, gate) = mpsc::channel();
+    let replies = vec![
+        call1("plan", "tool_search", json!({"query": "report"})),
+        Reply::PausedCall("plan".into(), "report".into(), PLAN.into(), gate),
+        says("Skipped the plan."),
+    ];
+    let (_db, m, core) = start_alpha("report_steer_reused_id", replies);
+    let mut response = send(&core, "alpha", "Plan the move.").await;
+    let mut body = String::new();
+    read(&mut response, &mut body, Some("Read the plan")).await;
+    assert_eq!(f0(&frames(&body), "report.card")["call_id"], "plan");
+    assert_eq!(
+        say(&core, "Skip the plan.").await[0].data["delivery"],
+        "steered"
+    );
+    read(&mut response, &mut body, Some("event: tool.failed")).await;
+    assert_eq!(f0(&frames(&body), "tool.failed")["call_id"], "plan");
+    resume.send(()).unwrap();
+    read(&mut response, &mut body, None).await;
+    let all = frames(&body);
+    done(&all);
+    assert!(arr(&get_json(&core, "/reports").await["reports"]).is_empty());
+    assert!(for_call(&all, "plan_dup1").is_empty());
+    assert_eq!(data(&all, "tool.failed").len(), 1);
+    assert!(result(&m, "plan_dup1").contains("interrupted the report"));
+}
+
+#[tokio::test]
 async fn report_stream_clears_a_broken_call_before_retry_and_a_refused_repeat() {
     let call = |id: &str| {
         (

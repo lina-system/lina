@@ -465,6 +465,7 @@ impl TryFrom<RawSettled> for Settled {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct ReportCard {
     pub call: String,
+    pub previous_call: Option<String>,
     pub title: String,
     pub line: String,
 }

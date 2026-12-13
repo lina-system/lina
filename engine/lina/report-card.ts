@@ -44,9 +44,10 @@ export class ReportCards {
 	#update(index: number, call: string, args: Record<string, unknown>): void {
 		let draft = this.#draftsByContentIndex.get(index);
 		if (draft?.call !== call) {
+			const previous = draft?.call;
 			draft = { type: "report_card", call, title: "", line: "" };
 			this.#draftsByContentIndex.set(index, draft);
-			this.#send(draft);
+			this.#send(previous ? { ...draft, previous_call: previous } : draft);
 		}
 		const title = typeof args?.title === "string" ? args.title.toWellFormed() : draft.title;
 		const line = typeof args?.line === "string" ? args.line.toWellFormed() : draft.line;

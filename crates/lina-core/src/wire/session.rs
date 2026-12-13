@@ -419,9 +419,9 @@ mod tests {
     #[test]
     fn report_cards_withhold_a_secret_even_while_it_is_incomplete() {
         let mut s = started(CommandEnv([("DEPLOY_TOKEN".into(), "invented-token-77".into())].into()));
-        let card = ReportCard { call: "c1".into(), title: "Plan invented-to".into(), line: "Check invented-token-77 today".into() };
+        let card = ReportCard { call: "c1_dup1".into(), previous_call: Some("c1".into()), title: "Plan invented-to".into(), line: "Check invented-token-77 today".into() };
         assert_eq!(s.frame(FromEngine::ReportCard(card)), vec![Act::Emit(Event::ReportCard(ReportCard {
-            call: "c1".into(), title: "Plan ".into(), line: format!("Check {} today", redact::SECRET),
+            call: "c1_dup1".into(), previous_call: Some("c1".into()), title: "Plan ".into(), line: format!("Check {} today", redact::SECRET),
         }))]);
     }
 
