@@ -16,8 +16,9 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 
 const RECORD: &str = "INSERT INTO public.model_calls
-        (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)";
+        (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts,
+         reasoning_effort, selection)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
 
 /// The one model a run's chat calls name, summaries left out; a run whose calls name several, or summaries only, has none
 /// here, since the record does not say which model did the work. A run's calls are rows of its goal's agent, so a
@@ -75,6 +76,7 @@ struct Row<'a> {
     purpose: &'static str,
     turn: Option<Uuid>,
     model: &'a str,
+    choice: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> Row<'a> {
@@ -84,6 +86,7 @@ impl<'a> Row<'a> {
             purpose: purpose.name(),
             turn: purpose.turn(),
             model,
+            choice: None,
         }
     }
 }
@@ -115,6 +118,7 @@ impl Unended {
                 purpose,
                 turn,
                 model: &model,
+                choice: None,
             };
             write(&store, &row, &course).await;
         }))
@@ -474,8 +478,11 @@ pub(crate) async fn record(
     purpose: Purpose<'_>,
     model: &str,
     course: &Course,
+    choice: Option<(&str, &str)>,
 ) -> Result<(), StoreError> {
-    insert(transaction, &Row::of(purpose, model), course).await
+    let mut row = Row::of(purpose, model);
+    row.choice = choice;
+    insert(transaction, &row, course).await
 }
 
 async fn insert(
@@ -497,6 +504,8 @@ async fn insert(
                 &course.first_token.map(millis),
                 &course.failed,
                 &course.texts,
+                &row.choice.map(|(effort, _)| effort),
+                &row.choice.map(|(_, selection)| selection),
             ],
         )
         .await?;

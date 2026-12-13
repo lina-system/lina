@@ -121,6 +121,7 @@ async fn model_uses(State(app): AppState, device: Option<Device>) -> Res {
         "writable": device.is_some(),
         "uses": {
             "goal": revision.settings["model_uses"]["goal"],
+            "subagent": revision.settings["model_uses"]["subagent"].as_object().cloned().unwrap_or_default(),
             "embedding": {"model": app.services.embed.model()},
         },
     }));
@@ -145,30 +146,55 @@ async fn patch_model_uses(
     let invalid = || {
         Refusal::bad_request(
             "invalid_model_uses",
-            "send only goal, as null or an object with model and reasoning_effort",
+            "send goal or subagent sizes S, M, L with a model and reasoning_effort or null",
         )
     };
-    let Json(mut entries) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| invalid())?;
-    let goal = entries.shift_remove("goal").ok_or_else(invalid)?;
-    if !entries.is_empty() || !(goal.is_null() || goal.is_object()) {
+    let Json(entries) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| invalid())?;
+    let mut choices = Vec::new();
+    let mut collect = |path: String, value: &Value| {
+        if value.is_null() {
+            return Ok(());
+        }
+        if !value.is_object() {
+            return Err(invalid());
+        }
+        let choice: ModelChoice = serde_json::from_value(value.clone()).map_err(|_| invalid())?;
+        choices.push((path, choice));
+        Ok(())
+    };
+    if entries.is_empty() {
         return Err(invalid());
     }
-    let choice: Option<ModelChoice> = serde_json::from_value(goal).map_err(|_| invalid())?;
-    if let Some(choice) = &choice {
-        model_levels(&app)
-            .await
-            .check(&choice.model, &choice.reasoning_effort)
-            .map_err(|fault| {
-                invalid_settings(&[(format!("goal.{}", fault.field()), fault.to_string())])
-            })?;
+    for (key, value) in &entries {
+        match key.as_str() {
+            "goal" => collect(key.clone(), value)?,
+            "subagent" => {
+                let sizes = value
+                    .as_object()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(invalid)?;
+                for (size, choice) in sizes {
+                    if !matches!(size.as_str(), "S" | "M" | "L") {
+                        return Err(invalid());
+                    }
+                    collect(format!("subagent.{size}"), choice)?;
+                }
+            }
+            _ => return Err(invalid()),
+        }
     }
-    write(
-        &app,
-        &expect,
-        SettingsEdit::GoalModel(choice.as_ref()),
-        &device,
-    )
-    .await
+    if !choices.is_empty() {
+        let levels = model_levels(&app).await;
+        for (path, choice) in choices {
+            levels
+                .check(&choice.model, &choice.reasoning_effort)
+                .map_err(|fault| {
+                    invalid_settings(&[(format!("{path}.{}", fault.field()), fault.to_string())])
+                })?;
+        }
+    }
+    let patch = Value::Object(entries);
+    write(&app, &expect, SettingsEdit::ModelUses(&patch), &device).await
 }
 
 fn if_match(headers: &HeaderMap) -> Result<String, Refusal> {
