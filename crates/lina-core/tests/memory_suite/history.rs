@@ -211,6 +211,71 @@ async fn reverting_a_replacement_and_its_published_removal_restores_the_first_fa
 }
 
 #[tokio::test]
+async fn reverting_the_published_removal_of_a_contested_fact_restores_it_over_its_rival() {
+    let db = db_init("brain_contested", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-contested");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Initial choice', 'x', now()),
+        ('a:update', 'agent', 'a', 'user', 'owner', 'agent', 'Doubt', 'y', now())");
+    let fact = refine(&s, "Apricots in May", "Spring").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let rival = refine(&s, "Chestnuts in October", "Spring").await;
+    sc! { &s, "a", |tx| {
+        tx.execute("SELECT memory.contest_lines($1, $2, ARRAY(SELECT message_id FROM talk.messages WHERE uid = 'a:update'))", &[&fact, &rival]).await?;
+        Ok(())
+    } };
+    ex!(c, "SELECT memory.set_compiled('person:owner', 'Unsure')");
+    pages::sync(&s, &forge).await.unwrap();
+    let removal = forge.head(BRAIN).await.unwrap().unwrap();
+    let files = forge.files(BRAIN, &removal, ".md").await.unwrap();
+    assert_eq!(files.len(), 1);
+    let body = std::str::from_utf8(&files[0].1).unwrap();
+    assert!(!body.contains("Apricots") && !body.contains("Chestnuts"));
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let shown: Vec<i64> = rows!(
+            c,
+            "SELECT line_id FROM memory.lines WHERE page_slug = 'person:owner'
+                AND state IN ('current', 'contested') AND contested_with IS NULL"
+        );
+        assert_eq!(shown, [fact], "the reverted file settles the contest");
+        let compiled: String = q1!(
+            c,
+            "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+        );
+        assert_eq!(compiled, "Spring");
+        let indexed_head: String = q1!(
+            c,
+            "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'"
+        );
+        assert_eq!(indexed_head, undo);
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+    assert_eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert' AND contested_with IS NULL",
+            rival
+        ),
+        1
+    );
+    let events: Vec<String> = rows!(
+        c,
+        "SELECT kind FROM memory.line_events WHERE line_id = $1 ORDER BY event_id",
+        fact
+    );
+    assert_eq!(events, ["added", "contested", "added"]);
+}
+
+#[tokio::test]
 async fn a_forgotten_source_leaves_its_line_out_and_later_facts_still_publish() {
     let db = db_init("brain_forgotten", &["a"]);
     let c = owner(&db).await;

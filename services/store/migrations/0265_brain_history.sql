@@ -84,6 +84,7 @@ END $$;
 -- A revert switches the visible set of existing lines. No markdown can create a source or change a grade.
 -- A replaced line returns only when the last line of its replacement chain is ended or leaves with this revert,
 -- so a published removal of that last line cannot strand it and an unpublished successor is never shown beside it.
+-- A restored line settles its contest: a partner this page publishes ends, and any other partner returns to current.
 CREATE FUNCTION memory.accept_refinement(page bigint, body text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -124,7 +125,7 @@ BEGIN
             SELECT FROM memory.lines l WHERE l.line_id = id AND l.page_slug = page_key
                 AND l.agent_id = '*' AND l.grade <> 'owner' AND NOT l.in_file
                 AND (l.grade <> 'external' OR l.confirmed)
-                AND (l.state IN ('current', 'ended')
+                AND (l.state IN ('current', 'ended', 'contested')
                     OR (l.state = 'replaced' AND EXISTS (
                         SELECT FROM successor JOIN memory.lines tail ON tail.line_id = successor.line_id
                         WHERE successor.origin = l.line_id AND tail.page_slug = page_key AND tail.agent_id = '*'
@@ -138,13 +139,19 @@ BEGIN
         RETURN;
     END IF;
     WITH ended AS (
-        UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forge_revert'
+        UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forge_revert', contested_with = NULL
         WHERE page_slug = page_key AND agent_id = '*' AND NOT in_file AND grade <> 'owner'
-            AND line_id = ANY(prior) AND NOT line_id = ANY(target.lines) AND state = 'current'
+            AND NOT line_id = ANY(target.lines)
+            AND ((state = 'current' AND line_id = ANY(prior))
+                OR (state = 'contested' AND contested_with = ANY(target.lines)))
         RETURNING line_id
     ) INSERT INTO memory.line_events (line_id, kind, reason) SELECT line_id, 'ended', 'forge_revert' FROM ended;
+    UPDATE memory.lines SET state = 'current', contested_with = NULL
+    WHERE page_slug = page_key AND state = 'contested' AND contested_with = ANY(target.lines)
+        AND NOT line_id = ANY(target.lines);
     WITH restored AS (
-        UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL, replaced_by = NULL
+        UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL, replaced_by = NULL,
+            contested_with = NULL
         WHERE page_slug = page_key AND agent_id = '*' AND NOT in_file AND grade <> 'owner'
             AND line_id = ANY(target.lines) AND state <> 'current'
         RETURNING line_id
