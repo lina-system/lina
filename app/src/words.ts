@@ -186,7 +186,7 @@ export const STEP_WORD: Readonly<Record<ToolStep, string>> = {
   making_a_view: "도구 만드는 중", opening_a_view: "도구 여는 중", changing_a_view: "도구 고치는 중", removing_a_view: "도구 지우는 중",
 };
 export const NOW_WORD = { item: "다른 일을 기다리는 중", agent: "다른 에이전트를 기다리는 중", review: "검증 중", gate: "검사를 기다리는 중", time: "정한 시각을 기다리는 중" } as const;
-export const DETAIL_WORD = { more: "더 보기", close: "접기" };
+export const DETAIL_WORD = { more: "더 보기", close: "접기", openQuestion: "질문 보기", openDecision: "결정 보기" };
 export const STOP_WORD = {
   why: { blocked_by_item: "다른 일 대기", failed: "실패", rejected: "실패", gate: "승인 필요", budget: "예산 초과" } as Readonly<Record<string, string>>,
   timeWait: "시각 대기", timeWaitUntil: (time: string) => `시각 대기 · ${time}`,

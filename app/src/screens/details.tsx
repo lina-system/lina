@@ -8,12 +8,12 @@ import { nowMayShow } from "../model/fold";
 import { endable, stopResult } from "../model/items";
 import { plainText } from "../model/plain";
 import { answerOf } from "../model/timeline";
-import { answerLabel, goalAsk } from "../model/todos";
+import { answerLabel, goalAsk, heldQuestion } from "../model/todos";
 import { CardReports } from "../report/viewer";
 import { back, baseOf, href, isFrame, navigate, openTodoPanel, parse } from "../router";
 import { ago, dayLabel } from "../time";
 import { useActions } from "../ui/actions";
-import { CardMark, useCards } from "../ui/card";
+import { CardMark, ItemCard, useCards } from "../ui/card";
 import { GoalViews } from "../views/view-route";
 import { agentName, Box, CardRowView, ErrorLine, itemTime, Link, useApp, useDismiss } from "../ui/parts";
 import { CRUMB, DETAIL_WORD, SEP, W } from "../words";
@@ -41,10 +41,10 @@ function closeFrame() {
   } else { navigate(baseOf(parse(hash), stack), { replace: true }); setTimeout(focusRow); }
 }
 
-function FrameClose() {
-  const { wide } = useApp(), shown = wide && isFrame(parse(window.location.hash || "#/"));
+export function FrameClose() {
+  const { wide } = useApp(), route = parse(window.location.hash || "#/"), shown = wide && isFrame(route);
   useDismiss(shown, closeFrame, { skip: () => Boolean(document.querySelector(".popover")) });
-  return shown ? <button type="button" class="text-button frame-close" onClick={closeFrame} data-testid="frame-close">{W.close}</button> : null;
+  return shown && route.name !== "todos" ? <button type="button" class="text-button frame-close" onClick={closeFrame} data-testid="frame-close">{W.close}</button> : null;
 }
 
 const itemHead = (model: Model, item: Item) => itemContext(model.items, item) || item.title;
@@ -160,6 +160,7 @@ function TodoBody({ item }: { item: Item }) {
   return (
     <article class="detail" data-testid="screen-item">
       <Header title={title}><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
+      {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected />}
       {item.kind === "todo" && item.task_id && <CardResults item={item} />}
       <StoryBoxes id={item.id} />{WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
     </article>
@@ -179,7 +180,12 @@ function WholeReason({ text }: { text: string }) {
 
 export function ItemScreen({ id }: { id: string }) {
   const { store } = useApp(), item = store.item(id), status = store.status("item", id);
+  const [opened, setOpened] = useState<string | null>(null);
   if (!item) return status === "missing" ? <p class="empty">{W.notFound}</p> : <p class="empty" data-testid="detail-loading">{W.loading}</p>;
+  if (heldQuestion(item) && opened !== id) return <article class="detail" data-testid="screen-item">
+    <Header title={W.ask} />
+    <button type="button" class="text-button" data-testid="open-question" onClick={() => setOpened(id)}>{DETAIL_WORD.openQuestion}</button>
+  </article>;
   return item.kind === "goal" ? <GoalBody item={item} /> : <TodoBody item={item} />;
 }
 

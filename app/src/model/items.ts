@@ -1,6 +1,6 @@
 import type { AgentCard, GoalItem, Item, TaskItem, TodoItem, WorkState } from "../api/client";
 import { localDay } from "./index";
-import { goalAsk, openTodos, todoTitle } from "./todos";
+import { goalAsk, heldQuestion, openTodos, todoTitle } from "./todos";
 
 export interface TodoRow {
   readonly kind: "todo" | "question"; readonly id: string; readonly item: TodoItem; readonly title: string;
@@ -67,7 +67,7 @@ export function buildRecordLists(rows: readonly Item[], agents: readonly AgentCa
   const agentGoals: AgentGoals = agents
     .map((a) => ({ agent: { id: a.id, name: a.name }, goals: goals.filter((g) => itemOpen(g) && g.agent === a.id).map((g): GoalLine => ({ id: g.id, title: g.title, agent: g.agent, item: g })) }))
     .filter((e) => e.goals.length > 0);
-  const finished: FinishedRow[] = every.filter(finishedTodo).sort((a, b) => b.since - a.since)
+  const finished: FinishedRow[] = every.filter(finishedTodo).filter((item) => !heldQuestion(item)).sort((a, b) => b.since - a.since)
     .map((item) => ({ id: item.id, item, title: todoTitle(item, item.goal_id ? goalTitles.get(item.goal_id) : undefined), keeper: item.agent, done: true, at: item.since }));
   return { every, items, goals, todos, keepers, agentGoals, finished, goalTitles };
 }

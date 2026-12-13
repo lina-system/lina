@@ -529,9 +529,31 @@ export async function deskContext(page) {
 
 const drivers = {
   async "item-detail"(page, step) {
+    const wide = page.viewportSize().width >= 900;
+    const frame = page.getByTestId("detail-frame");
+    for (const [hash, content] of [
+      ["#/goals/G1", "screen-goal"], ["#/items/k-101", "screen-item"], ["#/cards/k-105", "screen-item"],
+      ["#/runs/00000000-0000-4000-8000-000000000009/백업 기록 요약", "screen-file"],
+      ["#/reports/rep_3a7c0e5f9b21", "report"], ["#/settings/device/모래톱", "setting-page"], ["#/items/T2", "screen-item"],
+      ["#/todos?detail=G1", "screen-goal"], ["#/todos?detail=T3", "screen-item"],
+    ]) {
+      await step(`open ${hash} in the shared detail frame`, async () => {
+        await openApp(page, hash, "&reports=demo");
+        await page.getByTestId(content).waitFor();
+        check(await frame.count() === 1 && await frame.getByTestId(content).isVisible(), `${hash} is outside the detail frame`);
+        await finishAnimations(frame);
+        const box = await frame.boundingBox(), { width, height } = page.viewportSize();
+        const form = await frame.getAttribute("data-frame");
+        check(wide ? form === "panel" && box.x > 0 && box.x + box.width === width : form === "sheet" && box.y > 0 && box.y + box.height === height, `${hash} opened in ${form} at ${JSON.stringify(box)}`);
+        if (content === "screen-file") await frame.getByTestId("head-line").waitFor();
+        return { form, box };
+      });
+    }
     const history = async () => {
       const rows = page.getByTestId("item-history").getByTestId("history-row");
       await rows.first().waitFor();
+      const wrapped = await rows.evaluateAll((lines) => lines.filter((line) => line.offsetHeight > Math.ceil(parseFloat(getComputedStyle(line).lineHeight))).map((line) => line.innerText));
+      check(!wrapped.length, "history wraps: " + JSON.stringify(wrapped));
       return (await rows.allInnerTexts()).map((line) => line.trim());
     };
     const clock = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · /;
@@ -547,6 +569,16 @@ const drivers = {
       check(lines[1].includes("검증 실패") && lines[1].includes("변경마다 한 줄 요약이 빠짐"), "the second run reads " + lines[1]);
       check(lines[2].includes("진행 중"), "the last run reads " + lines[2]);
       return lines.join(" | ");
+    });
+    await step("a long history entry stays on one line with enlarged text and its end remains reachable", async () => {
+      await page.addStyleTag({ content: "[data-testid=item-history] { --text-small: 48px; }" });
+      const lines = await history();
+      const end = await page.getByTestId("history-row").nth(1).evaluate((row) => {
+        row.scrollLeft = row.scrollWidth;
+        return { width: row.clientWidth, full: row.scrollWidth, offset: row.scrollLeft };
+      });
+      check(end.offset > 0 && end.width + end.offset >= end.full - 1, "cannot reach the end of " + lines[1]);
+      return end;
     });
     await step("the status line is the core's reading: a queued task reads 대기열, its waiting goal 대기열 (lina-app#411), a checking task 검증 중, a goal waiting on the person 결정 필요, never 진행 중 (lina-app#337)", async () => {
       const state = async (id) => {
@@ -987,9 +1019,12 @@ const drivers = {
     });
     await step("a row opens the node's own page", async () => {
       await rows().first().getByRole("link").click();
-      await page.getByTestId("setting-page").waitFor();
+      const frame = page.getByTestId("detail-frame");
+      await frame.getByTestId("setting-page").waitFor();
+      check(await page.getByTestId("screen-nodes").isVisible(), "the detail replaced the node list");
       check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
       await page.goBack();
+      await frame.waitFor({ state: "detached" });
       await page.getByTestId("screen-nodes").waitFor();
       return "back on #/nodes";
     });
@@ -1072,7 +1107,7 @@ const drivers = {
       await step("the split view shows the sidebar, the 할 일 list and a goal's panel side by side", async () => {
         await openApp(page, "#/todos");
         await firstGoal().click();
-        await page.getByTestId("todo-panel").waitFor();
+        await page.getByTestId("detail-frame").getByTestId("todo-panel").waitFor();
         check(await page.getByRole("navigation", { name: "메뉴" }).isVisible(), "no sidebar");
         check((await page.getByTestId("screen-todos").isVisible()) && (await page.getByTestId("todo-panel").isVisible()), "the list and the panel do not show together");
         return new URL(page.url()).hash;
@@ -1100,7 +1135,9 @@ const drivers = {
       check(back === "대화", "back reads " + back);
       await firstGoal().click();
       await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="));
-      await page.getByTestId("screen-goal").getByRole("link").first().click();
+      const goal = page.getByTestId("detail-frame").getByTestId("screen-goal");
+      await goal.getByRole("link").first().click();
+      await page.getByTestId("screen-item").waitFor();
       await page.getByTestId("detail-frame").waitFor();
       // The detail is the one frame, a sheet over the list (lina-app#142): the list keeps its title and its back.
       const frame = await page.getByTestId("detail-frame").getAttribute("data-frame");
@@ -1124,7 +1161,8 @@ const drivers = {
       await page.waitForFunction(() => location.hash.startsWith("#/todos?detail="), null, { timeout: 2000 }).catch(() => {});
       const hash = new URL(page.url()).hash;
       check(hash.startsWith("#/todos?detail="), "a tap at y " + y + " landed on " + JSON.stringify(hit) + " and left " + hash);
-      check((await page.getByTestId("detail-frame").count()) === 0, "the sheet is still drawn after the tap");
+      await frame.getByTestId("screen-goal").waitFor();
+      check((await page.getByTestId("screen-item").count()) === 0, "the item is still drawn after the tap");
       return "tap at y " + y + " (strip " + top + "-" + sheet.y + ") on " + JSON.stringify(hit) + " closed the sheet";
     });
     await step("the browser back button restores the screen and its scroll", async () => {
