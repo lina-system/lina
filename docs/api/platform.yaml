@@ -35,8 +35,16 @@ paths:
   /nodes/invites:
     post:
       operationId: inviteNode
+      description: Replaces a pending invite. Reusing a removed name creates a new node ID. A joined node with this name returns 409 node_exists.
       requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [name], properties: {name: {type: string, minLength: 1, maxLength: 64}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeInvite'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}:
+    patch:
+      operationId: updateNode
+      description: Only the owner's device can change a node's name or keeper. The node keeps its ID, token and runs. An unknown keeper returns 400 invalid_keeper, a missing or removed node returns 404 node_not_found, and a name in use returns 409 node_exists.
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NodeUpdate'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NodeDetails'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}/remove:
     post:
       operationId: removeNode
@@ -201,6 +209,26 @@ components:
         userSetup: {type: array, items: {type: string}}
         gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, busy: {type: boolean}}}}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
+    NodeUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [name]
+          properties:
+            name: {type: string, minLength: 1, maxLength: 64}
+            keeper: {type: string, minLength: 1}
+        - type: object
+          additionalProperties: false
+          required: [keeper]
+          properties:
+            keeper: {type: string, minLength: 1}
+    NodeDetails:
+      type: object
+      additionalProperties: false
+      required: [name, keeper]
+      properties:
+        name: {type: string}
+        keeper: {type: string}
     NodeChange:
       oneOf:
         - type: object

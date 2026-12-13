@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::lina_node::{self, Scratch};
 use super::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
-use super::{Harness, LEASE, TaskOpts, eventually, spawn_node};
+use super::{Harness, LEASE, MachineId, TaskOpts, eventually, nodes, spawn_joined, spawn_node};
 
 /// A core that gates its writes on the owner's device, as the app's button meets it, with `extra` serve arguments.
 async fn gated(name: &str, extra: &[&str]) -> (Harness, Scratch) {
@@ -263,6 +263,13 @@ async fn old_token_is_rejected(h: &Harness, token: &str) {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+async fn machine_events(h: &Harness, id: MachineId) -> i64 {
+    let sql = "SELECT count(*) FROM public.events
+        WHERE source = 'goals' AND kind = 'machine' AND id = $1";
+    h.shared(async |tx| Ok(tx.query_one(sql, &[&id.0.to_string()]).await?.get(0)))
+        .await
+}
+
 #[tokio::test]
 async fn remove_and_renew_recover_each_active_run_once_and_publish_the_node_change() {
     for renew in [false, true] {
@@ -287,16 +294,7 @@ async fn remove_and_renew_recover_each_active_run_once_and_publish_the_node_chan
         let before = listed(&h, "box").await.unwrap();
         assert_eq!(before["running"], 2);
         assert!(before["seenAt"].is_number());
-        let events = async || {
-            let sql = "SELECT count(*) FROM public.events
-                WHERE source = 'goals' AND kind = 'machine' AND id = $1";
-            h.shared(async |tx| {
-                let row = tx.query_one(sql, &[&id.0.to_string()]).await?;
-                Ok(row.get::<_, i64>(0))
-            })
-            .await
-        };
-        let count = events().await;
+        let count = machine_events(&h, id).await;
         let (status, change) = api(
             &h,
             Method::POST,
@@ -305,7 +303,7 @@ async fn remove_and_renew_recover_each_active_run_once_and_publish_the_node_chan
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(events().await, count + 1);
+        assert_eq!(machine_events(&h, id).await, count + 1);
         assert_eq!(change["recovered_runs"], 2);
         old_token_is_rejected(&h, &token).await;
         for (task, run) in active {
@@ -384,6 +382,134 @@ async fn node_commands_revoke_the_token_and_the_daemon_rejoins_the_same_node() {
     assert_eq!(command("remove")["action"], "removed");
     old_token_is_rejected(&h, fresh).await;
     assert!(listed(&h, "box").await.is_none());
+}
+
+#[tokio::test]
+async fn inviting_an_expired_name_by_command_replaces_the_code_on_the_same_node() {
+    let (h, _gate) = gated("invite_expired_cli", &[]).await;
+    let base = lina_node::base(&h.core);
+    let invite = || {
+        let line =
+            h.db.lina_core(&["node", "invite", "box", "--keeper", "alpha", "--core", base]);
+        line.trim()
+            .strip_prefix(&format!("lina-node join {base} "))
+            .unwrap()
+            .to_owned()
+    };
+    let old = invite();
+    let id = h
+        .shared(async |tx| {
+            let sql = "UPDATE public.nodes SET join_until = now() - interval '1 second'
+            WHERE name = 'box' AND removed_at IS NULL AND token_sha256 IS NULL RETURNING node_id";
+            Ok(tx.query_one(sql, &[]).await?.get::<_, uuid::Uuid>(0))
+        })
+        .await;
+    let fresh = invite();
+    assert_ne!(old, fresh);
+    let join =
+        async |code: &str| api(&h, Method::POST, "/node/join", Some(json!({"code":code}))).await;
+    assert_eq!(join(&old).await.0, StatusCode::UNAUTHORIZED);
+    let (status, joined) = join(&fresh).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(joined["node"], json!(id));
+}
+
+#[tokio::test]
+async fn reinviting_a_removed_name_by_command_or_button_joins_a_new_node() {
+    for (label, cli) in [("reinvite_cli", true), ("reinvite_button", false)] {
+        let (h, _gate) = gated(label, &[]).await;
+        let (old, token) = h.join("box").await;
+        let (status, _) = api(&h, Method::POST, "/nodes/box/remove", Some(json!({}))).await;
+        assert_eq!(status, StatusCode::OK);
+        let home = h.dir("replacement");
+        let child = if cli {
+            spawn_joined(&h, "box", &home, &[])
+        } else {
+            let code = press(&h, "box").await;
+            spawn_node(&h, &["join", lina_node::base(&h.core), &code], &home, &[])
+        };
+        eventually("the replacement never polled", async || {
+            let node = listed(&h, "box").await?;
+            (node["joined"] == true && node["seenAt"].is_number()).then_some(())
+        })
+        .await;
+        drop(child);
+        old_token_is_rejected(&h, &token).await;
+        let state: Value =
+            serde_json::from_slice(&fs::read(home.join(".lina-node/state.json")).unwrap()).unwrap();
+        let fresh = state["token"].as_str().unwrap();
+        h.scripted(fresh).poll(1, &[]).await;
+        let new = h
+            .shared(async |tx| nodes::machine_by_token(tx, fresh).await)
+            .await
+            .unwrap();
+        assert_ne!(old, new);
+        let names = h
+            .shared(async |tx| nodes::names(tx, &[old.0, new.0]).await)
+            .await;
+        assert_eq!(names[&old.0], "box");
+        assert_eq!(names[&new.0], "box");
+        let (status, body) = api(
+            &h,
+            Method::POST,
+            "/nodes/invites",
+            Some(json!({"name":"box"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"]["code"], "node_exists");
+    }
+}
+
+#[tokio::test]
+async fn editing_a_node_keeps_its_token_and_running_claim_and_publishes_each_change() {
+    let (h, _gate) = gated("node_edit", &[]).await;
+    h.db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let (id, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let (_, _, past) = h.queue_one("Finish the report", TaskOpts::default()).await;
+    let first = node.poll(1, &[]).await;
+    let first_claim = first["run"]["claim"].as_str().unwrap();
+    assert_eq!(
+        node.end(&past.0.to_string(), first_claim, "done").await,
+        StatusCode::NO_CONTENT
+    );
+    let (_, _, run) = h.queue_one("Check the claim", TaskOpts::default()).await;
+    let given = node.poll(1, &[]).await;
+    let run_id = run.0.to_string();
+    assert_eq!(given["run"]["run"], run_id);
+    let claim = given["run"]["claim"].as_str().unwrap();
+    let count = machine_events(&h, id).await;
+    let line =
+        h.db.lina_core(&["node", "set", "box", "--name", "desk", "--keeper", "beta"]);
+    let changed: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(changed, json!({"name":"desk", "keeper":"beta"}));
+    assert_eq!(machine_events(&h, id).await, count + 1);
+    assert!(listed(&h, "box").await.is_none());
+    assert_eq!(listed(&h, "desk").await.unwrap()["keeper"], "beta");
+    let (status, updated) = api(
+        &h,
+        Method::PATCH,
+        "/nodes/desk",
+        Some(json!({"name":" shelf ", "keeper":"alpha"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated, json!({"name":"shelf", "keeper":"alpha"}));
+    assert_eq!(machine_events(&h, id).await, count + 2);
+    let names = h.shared(async |tx| nodes::names(tx, &[id.0]).await).await;
+    assert_eq!(names[&id.0], "shelf");
+    assert_eq!(
+        h.shared(async |tx| nodes::machine_by_token(tx, &token).await)
+            .await,
+        Some(id)
+    );
+    let poll = node.poll(0, &[(&run_id, claim)]).await;
+    assert_eq!(poll["stop"], json!([]));
+    let (state, _, machine, ..) = super::run_lease(&h.store, run).await;
+    assert_eq!(state, "running");
+    assert_eq!(machine, Some(id.0));
+    assert_eq!(super::run_lease(&h.store, past).await.2, Some(id.0));
 }
 
 #[path = "ledger_proof.rs"]

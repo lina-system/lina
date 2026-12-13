@@ -468,6 +468,54 @@ async fn a_store_migrated_from_empty_keeps_the_shared_platform_tables_in_public(
     eq! { placed, expected };
 }
 
+fn restore_dump(store: &support::Unmigrated) {
+    store.sh(r#"dump=$(mktemp) && pg_dump --format=custom --file "$dump" lina && dropdb --force lina && pg_restore --create --exit-on-error --dbname postgres "$dump" && rm "$dump""#);
+}
+
+#[tokio::test]
+async fn active_node_names_survive_migration_replay_and_dump_restore() {
+    let suffix = "_nodes_active_name.sql";
+    let (store, c) = store_below(&number_of(suffix)).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper, removed_at) VALUES
+            (gen_random_uuid(), 'box', 'alpha', NULL),
+            (gen_random_uuid(), 'box~removed-202612140004', 'alpha', now()),
+            (gen_random_uuid(), 'desk', 'alpha', now()),
+            (gen_random_uuid(), '~removed-empty', 'alpha', now()),
+            (gen_random_uuid(), 'live~removed-label', 'alpha', NULL)" };
+    let nodes = "SELECT to_jsonb(n) FROM public.nodes n ORDER BY node_id";
+    let mut expected: Vec<Value> = rows! { c, nodes };
+    eq! { expected.len(), 5 };
+    for row in &mut expected {
+        if row["name"] == "box~removed-202612140004" {
+            row["name"] = Value::from("box");
+        }
+    }
+    let (_, sql) = migrations()
+        .into_iter()
+        .find(|(file, _)| file.ends_with(suffix))
+        .unwrap();
+    batch! { c, &sql };
+    store.migrate("lina");
+    let migrated: Vec<Value> = rows! { c, nodes };
+    eq! { migrated, expected };
+    let insert =
+        "INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), $1, 'alpha')";
+    eq! { ex!(c, insert, "desk"), 1 };
+    let before: Vec<Value> = rows! { c, nodes };
+    drop(c);
+    restore_dump(&store);
+    store.migrate("lina");
+    let restored = connect_pg(&store.owner_dsn("lina")).await;
+    let after: Vec<Value> = rows! { restored, nodes };
+    eq! { after, before };
+    for name in ["box", "desk"] {
+        let err = restored.execute(insert, &[&name]).await.unwrap_err();
+        eq! { err.code(), Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) };
+        eq! { err.as_db_error().unwrap().constraint(), Some("nodes_name_key") };
+    }
+}
+
 #[tokio::test]
 async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_loses_the_dropped_objects()
  {
@@ -477,8 +525,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
     migrate_as_alpha_1(&c).await;
     batch! { c, ROWS };
     drop(c);
-    // As a person restores a backup: into a database the dump itself creates, with its owners and grants.
-    store.sh(r#"dump=$(mktemp) && pg_dump --format=custom --file "$dump" lina && dropdb --force lina && pg_restore --create --exit-on-error --dbname postgres "$dump" && rm "$dump""#);
+    restore_dump(&store);
 
     let c = connect_pg(&store.owner_dsn("lina")).await;
     let before = counts(&c).await;
