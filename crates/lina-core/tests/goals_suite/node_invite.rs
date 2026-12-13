@@ -267,3 +267,37 @@ async fn only_the_owner_can_edit_a_node_and_invalid_edits_leave_it_unchanged() {
     assert_eq!(status, 200);
     assert_eq!(kept, changed);
 }
+
+#[tokio::test]
+async fn only_the_owner_can_probe_and_only_a_joined_node() {
+    let s = Served::start("node_probe_owner", true).await;
+    let probe = async |from: Option<&str>| {
+        api_json(&s.core, Method::POST, "/nodes/box/probe", from, None).await
+    };
+    for (from, status, code) in [
+        (Some(OTHER_ADDRESS), 403, "not_owner_device"),
+        (None, 403, "not_owner_device"),
+        (Some(OWNER_ADDRESS), 404, "node_not_found"),
+    ] {
+        let (got, body) = probe(from).await;
+        assert_eq!(got, status);
+        assert_eq!(body["error"]["code"], code);
+    }
+    let owner = Some(OWNER_ADDRESS);
+    assert_eq!(s.press(owner, &json!({"name": "box"})).await.0, 200);
+    let (status, body) = probe(owner).await;
+    assert_eq!(status, 409);
+    assert_eq!(body["error"]["code"], "node_not_joined");
+    let removed = api_json(
+        &s.core,
+        Method::POST,
+        "/nodes/box/remove",
+        owner,
+        Some(&json!({})),
+    )
+    .await;
+    assert_eq!(removed.0, 200);
+    let (status, body) = probe(owner).await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"]["code"], "node_not_found");
+}

@@ -331,6 +331,36 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             }
         })
     };
+    // The lens node answers each probe it is given, so the probe row's call returns a pass within one poll.
+    let probing = {
+        let (poll, probes) = (url(&core, "/node/poll"), url(&core, "/node/probes"));
+        let body = json!({
+            "room": 0, "tools": ["claude"], "claims": [{"run": serving.run.0, "claim": serving.claim.0}],
+            "facts": {"os": "linux", "arch": "x86_64", "cpus": 4, "memory": 8192, "slots": 1, "steady": true, "fast_link": true},
+        });
+        tokio::spawn(async move {
+            loop {
+                if let Ok(answer) = client()
+                    .post(&poll)
+                    .bearer_auth(LENS)
+                    .json(&body)
+                    .send()
+                    .await
+                    && let Ok(answer) = answer.json::<Value>().await
+                    && let Some(probe) = answer["probe"]["probe"].as_str()
+                {
+                    let report = json!({"passed": true, "reason": null, "elapsed_ms": 1});
+                    let _ = client()
+                        .post(format!("{probes}/{probe}/end"))
+                        .bearer_auth(LENS)
+                        .json(&report)
+                        .send()
+                        .await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    };
     let listed = serving.run.0.to_string();
     let deadline = Instant::now() + WAIT;
     while !send(
@@ -427,6 +457,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "POST /push/subscriptions/remove" => with("/push/subscriptions/remove", json!({"endpoint": ep})), with("/push/subscriptions/remove", json!({}));
         "platform" "POST /nodes/invites" => with("/nodes/invites", json!({"name": "laptop"})), with("/nodes/invites", json!({"name": " "}));
         "platform" "PATCH /nodes/{name}" => with("/nodes/laptop", json!({"keeper": "alpha"})), with("/nodes/nowhere", json!({"name": "desk"}));
+        "platform" "POST /nodes/{name}/probe" => to("/nodes/lens/probe"), to("/nodes/nowhere/probe");
         "platform" "POST /nodes/{name}/remove" => with("/nodes/laptop/remove", json!({"renew": true})), with("/nodes/nowhere/remove", json!({}));
         "platform" "POST /nodes/{name}/restart" => with("/nodes/box/restart", json!({"service": "worker"})), with("/nodes/nowhere/restart", json!({"service": "worker"}));
         "platform" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"tool": "claude"})), with("/nodes/box/sign-in", json!({"tool": "nothing"}));
@@ -470,6 +501,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         for row in &rows { run_row(&core, row, &mut answers).await; }
         assert!(magpie.requests().iter().any(|r| r.headers["authorization"] == format!("Bearer {KEY}")));
         offering.abort();
+        probing.abort();
         drop(core);
         fs::remove_dir_all(work).unwrap();
     }
