@@ -8,6 +8,7 @@ const FILE: &str = "people/rowan-vale";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 const WHO: &str = "You are Alpha, a LINA agent.\nYour domain: Keeps the calendar.";
 const PERSONA: &str = "Alpha answers warmly.";
+const OTHERS: &str = "The other LINA agents, with the id the tools take for each:\n- beta, id beta";
 
 async fn page(own: &Client, slug: &str, agent: &str, path: Option<&str>, text: &str) {
     let (marked, person) = (path.map(|_| "owner"), path.is_none().then_some("owner"));
@@ -133,10 +134,9 @@ async fn briefing_layout_empty_and_marked_files() {
             "## You and the person\n{cal}\n\n- Rowan calls Alpha Al. (2026-11-24, line:{nick})"
         );
         let first = &m.requests()[0];
-        let others = "The other LINA agents, with the id the tools take for each:\n- beta, id beta";
         assert!(
             sys(first)
-                == [&base(), OPENING, rules, &person, &rel, WHO, others, PERSONA].join("\n\n")
+                == [&base(), OPENING, rules, &person, &rel, WHO, OTHERS, PERSONA].join("\n\n")
                 && !sys(first).contains(['{', '}'])
         );
         lacks! { &first.body.to_string(); "owes a stranger" };
@@ -156,7 +156,7 @@ async fn briefing_layout_empty_and_marked_files() {
         has! { card; "Rowan takes calls early." };
         lacks! { &second; "keeps bees on the roof", "rowed for a club", "## You and the person" };
     }
-    // 2. Empty briefing matches base+who+persona; one line adds opening once.
+    // 2. Empty briefing matches base+who+others+persona; one line adds opening once.
     {
         let (db, m, core) = start_agents(
             "talk_briefing_empty",
@@ -166,7 +166,7 @@ async fn briefing_layout_empty_and_marked_files() {
         alpha(&db);
         let own = owner(&db).await;
         say(&core, "hi").await;
-        assert!(sys(&m.requests()[0]) == [&base(), WHO, PERSONA].join("\n\n"));
+        assert!(sys(&m.requests()[0]) == [&base(), WHO, OTHERS, PERSONA].join("\n\n"));
         page(&own, "person:owner", "*", None, "").await;
         let id = line(
             &own,
