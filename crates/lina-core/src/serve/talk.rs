@@ -540,6 +540,12 @@ pub(super) async fn goals(app: Arc<App>) {
             continue;
         }
         passed = last;
+        if ticked && app.started.elapsed() >= app.lease {
+            drive::shared_or(store, async |tx| {
+                goals::runs_recover_quiet(tx, SystemTime::now(), app.hold).await
+            })
+            .await;
+        }
         let mut waiting = app.waiting.lock().await;
         let (turns, says) = drive::pass(store, app.services.forge.is_some()).await;
         for turn in turns {

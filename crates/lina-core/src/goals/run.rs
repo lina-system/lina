@@ -3,16 +3,17 @@
 use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
+use serde_json::json;
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::{
-    Claim, Kind, RunId, TaskId, TaskNeeds, emit, event, exec, exec_hit, lock, query_map,
-    query_opt_col,
+    Claim, Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TaskNeeds, decision_add, emit,
+    event, exec, exec_hit, lock, query_map, query_opt_col,
 };
 use crate::goals::node_tools;
-use crate::nodes::MachineId;
+use crate::nodes::{self, MachineId};
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -74,13 +75,21 @@ fn open_sql() -> &'static str {
             "t.needs->'joined'",
         );
         format!(
-            "SELECT r.run_id, r.task_id, r.brief, t.tool
-    FROM goals.runs r JOIN goals.tasks t USING (task_id), public.nodes m
-    WHERE m.node_id = $3 AND r.state = 'running' AND r.node_id IS NOT NULL
+            "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
+        n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2) AS node_quiet,
+        floor(extract(epoch FROM now() - n.seen_at))::bigint AS quiet_seconds
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
+        JOIN unnest($5::uuid[], $6::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id,
+        public.nodes m
+    WHERE m.node_id = $3 AND r.state = 'running'
+      AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND {fit}
       AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(m.facts, t.needs->'joined', $4) IS NOT NULL)
-      AND r.lease_until < now()
-          - least(greatest(make_interval(secs => $2), r.lease_until - r.state_at), interval '12 hours')
+      AND (r.lease_until < now() - make_interval(secs => $2)
+               AND n.seen_at < now() - make_interval(secs => $2)
+           OR (n.seen_at IS NULL OR n.seen_at > r.lease_until)
+               AND r.lease_until < now() - least(greatest(make_interval(secs => $2),
+                   r.lease_until - r.state_at), interval '12 hours'))
     ORDER BY r.lease_until FOR UPDATE OF r SKIP LOCKED LIMIT 1"
         )
     });
@@ -140,8 +149,15 @@ fn tool_rows() -> Vec<(&'static str, String)> {
         .collect()
 }
 
+const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
+        floor(extract(epoch FROM $1::timestamptz - n.seen_at))::bigint AS quiet_seconds
+    FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
+        JOIN unnest($3::uuid[], $4::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id
+    WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
+      AND r.lease_until < $1 - make_interval(secs => $2)
+      AND n.seen_at < $1 - make_interval(secs => $2) FOR UPDATE OF r";
 const SILENT: &str =
-    "SELECT r.run_id, r.task_id, r.brief, t.tool FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'running' AND r.node_id IS NOT NULL
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
 const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
@@ -208,6 +224,7 @@ pub struct WithSkills {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lapsed {
     pub run: RunId,
+    pub claim: Claim,
     pub task: TaskId,
     pub brief: String,
     pub tool: Option<String>,
@@ -395,20 +412,24 @@ pub async fn run_take(
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let free = indexes(free_gpus);
+    let (ids, seen) = nodes::last_polls(tx).await?;
     let Some(row) = tx
         .query_opt(
             open_sql(),
-            &[&tools, &hold.as_secs_f64(), &machine.0, &free],
+            &[&tools, &hold.as_secs_f64(), &machine.0, &free, &ids, &seen],
         )
         .await?
     else {
         return Ok(None);
     };
-    let silent = lapsed(&row);
-    run_lost(tx, silent.run).await?;
-    let Some(next) = queue_again(tx, &silent).await? else {
-        return Ok(None);
+    let next = if row.get("node_quiet") {
+        recover_quiet(tx, &row).await?
+    } else {
+        let abandoned = lapsed(&row);
+        run_lost(tx, abandoned.run).await?;
+        queue_again(tx, &abandoned).await?
     };
+    let Some(next) = next else { return Ok(None) };
     claim_queued(tx, machine, tools, free_gpus, lease, Some(next), true).await
 }
 
@@ -487,6 +508,7 @@ fn lapsed(row: &Row) -> Lapsed {
         task: TaskId(row.get(1)),
         brief: row.get(2),
         tool: row.get(3),
+        claim: Claim(row.get(4)),
     }
 }
 
@@ -596,6 +618,62 @@ pub async fn run_lost(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreErr
     move_locked(tx, run, m).await
 }
 
+pub async fn runs_recover_quiet(
+    tx: &Transaction<'_>,
+    now: SystemTime,
+    hold: Duration,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    let (ids, seen) = nodes::last_polls(tx).await?;
+    for row in tx
+        .query(QUIET, &[&now, &hold.as_secs_f64(), &ids, &seen])
+        .await?
+    {
+        recover_quiet(tx, &row).await?;
+    }
+    Ok(())
+}
+
+async fn recover_quiet(tx: &Transaction<'_>, row: &Row) -> Result<Option<RunId>, StoreError> {
+    let lost = lapsed(row);
+    let Some(next) = cancel_and_queue(tx, &lost).await? else {
+        return Ok(None);
+    };
+    let data = json!({
+        "kind": "node_quiet", "choice": "requeue", "node_id": row.get::<_, Uuid>("node_id"),
+        "task_id": lost.task.0, "run_id": lost.run.0, "next_run_id": next.0,
+        "quiet_seconds": row.get::<_, i64>("quiet_seconds"),
+    });
+    decision_add(
+        tx,
+        GoalId(row.get("goal_id")),
+        Decision {
+            content: Content::Data(&data),
+            origin: Origin::Default,
+            tier: None,
+            todo: None,
+            message: None,
+            why: Some("The node stopped polling and its lease expired."),
+            turn: None,
+        },
+    )
+    .await?;
+    Ok(Some(next))
+}
+
+async fn cancel_and_queue(
+    tx: &Transaction<'_>,
+    lost: &Lapsed,
+) -> Result<Option<RunId>, StoreError> {
+    let cancel = Move::to(&[State::Running], State::Cancelled)
+        .claim(lost.claim)
+        .cause(Some("lost"));
+    if move_run(tx, lost.run, cancel).await?.is_none() {
+        return Ok(None);
+    }
+    queue_again(tx, lost).await
+}
+
 pub async fn run_cancel_silent(
     tx: &Transaction<'_>,
     run: RunId,
@@ -605,13 +683,7 @@ pub async fn run_cancel_silent(
     let Some(row) = tx.query_opt(SILENT, &[&run.0, &hold.as_secs_f64()]).await? else {
         return Ok(false);
     };
-    move_run(
-        tx,
-        run,
-        Move::to(&[State::Running], State::Cancelled).cause(Some("lost")),
-    )
-    .await?;
-    queue_again(tx, &lapsed(&row)).await?;
+    cancel_and_queue(tx, &lapsed(&row)).await?;
     Ok(true)
 }
 
