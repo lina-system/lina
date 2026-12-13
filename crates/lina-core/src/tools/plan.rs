@@ -393,17 +393,19 @@ async fn change(
                 .await?
                 .get::<_, bool>(0);
         if held {
-            kept_decided.push(d.said.as_str());
-            // This call's tasks wait on the to-do an earlier attempt opened for it, as on one this call would open.
-            if msg.is_none() && d.tier == 3 {
-                for r in tx
-                    .query(KEPT_GROUND, &[&goal.id.0, &tried, &d.said])
-                    .await?
-                {
+            let kept_ground = if msg.is_none() && d.tier == 3 {
+                tx.query(KEPT_GROUND, &[&goal.id.0, &tried, &d.said]).await?
+            } else {
+                Vec::new()
+            };
+            let reuses_saved = msg.is_some() || d.tier != 3 || !kept_ground.is_empty();
+            if reuses_saved {
+                kept_decided.push(d.said.as_str());
+                for r in kept_ground {
                     grounds.push(TodoId(r.get(0)));
                 }
+                continue;
             }
-            continue;
         }
         let origin = if msg.is_some() {
             Origin::Person

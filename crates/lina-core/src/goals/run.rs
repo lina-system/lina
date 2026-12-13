@@ -73,6 +73,7 @@ fn claim_sql() -> &'static str {
     WHERE r.run_id = (
         SELECT q.run_id FROM goals.runs q JOIN goals.tasks t USING (task_id), public.nodes f
         WHERE f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
+          AND NOT EXISTS (SELECT FROM goals.todos h WHERE h.todo_id = ANY(t.held_by) AND h.state = 'open')
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND {fit}
           AND {pin}

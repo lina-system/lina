@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
@@ -42,15 +43,30 @@ pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE co
 
 /// The session of a task's goal, when the task waits on to-dos (lina#572).
 const HELD_IN: &str =
-    "SELECT g.conversation_id FROM goals.tasks t JOIN goals.goals g USING (goal_id)
+    "SELECT g.conversation_id, g.agent FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $1 AND t.held_by <> '{}'";
-/// A task waits on each to-do in its `held_by` while it is open, and once it is answered until the goal session has
-/// had the turn that handles the answer, which may drop or change the task: $2 and $3 are PENDING's last two columns.
-const TASK_HELD: &str =
-    "SELECT EXISTS (SELECT FROM goals.tasks t JOIN goals.todos h ON h.todo_id = ANY(t.held_by)
+fn closed_in_this_conversation(todo: &str, conversation: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT FROM goals.decisions d
+                JOIN talk.messages m ON m.message_id = d.message_id
+                JOIN talk.turns c ON c.turn_id = m.turn_id
+                WHERE d.todo_id = {todo}.todo_id AND d.at = {todo}.state_at
+                  AND c.conversation_id = {conversation} AND c.state = 'complete')"
+    )
+}
+static TASK_HELD: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT EXISTS (SELECT FROM goals.tasks t JOIN goals.todos h ON h.todo_id = ANY(t.held_by)
     WHERE t.task_id = $1 AND (h.state = 'open'
         OR h.ended_by = 'person' AND h.state_at > coalesce($2::timestamptz, '-infinity')
-        OR h.ended_by = 'agent' AND h.state_at > coalesce($3::timestamptz, '-infinity')))";
+        OR h.ended_by = 'agent' AND h.answer_source IS DISTINCT FROM 'this_turn'
+            AND h.state_at > coalesce($3::timestamptz, '-infinity')
+        OR h.ended_by = 'agent' AND h.answer_source = 'this_turn'
+            AND h.state_at > coalesce($2::timestamptz, '-infinity')
+            AND {}))",
+        closed_in_this_conversation("h", "$4")
+    )
+});
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
 const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
 
@@ -85,7 +101,9 @@ const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
-const ANSWERED: &str = "SELECT w.state_at, (SELECT count(*) FROM talk.turns
+static ANSWERED: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT w.state_at, (SELECT count(*) FROM talk.turns
         WHERE conversation_id = $2 AND created_at >= w.state_at AND state IN ('failed', 'interrupted')) AS tries
     FROM goals.todos w, (SELECT
         coalesce(max(created_at) FILTER (WHERE state = 'complete'), '-infinity') AS last_complete_start,
@@ -93,8 +111,15 @@ const ANSWERED: &str = "SELECT w.state_at, (SELECT count(*) FROM talk.turns
         FROM talk.turns WHERE conversation_id = $2) t
     WHERE w.goal_id = $1 AND w.state = 'done'
       AND (w.ended_by = 'person' AND w.state_at > t.last_complete_start
-        OR w.ended_by = 'agent' AND w.state_at > t.last_turn_end)
-    ORDER BY w.state_at DESC LIMIT 1";
+        OR w.ended_by = 'agent' AND w.answer_source IS DISTINCT FROM 'this_turn'
+            AND w.state_at > t.last_turn_end
+        OR w.ended_by = 'agent' AND w.answer_source = 'this_turn'
+            AND w.state_at > t.last_complete_start
+            AND {})
+    ORDER BY w.state_at DESC LIMIT 1",
+        closed_in_this_conversation("w", "$2")
+    )
+});
 
 const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
     WHERE goal_id = $1 AND wake_tries < $2::bigint AND changed_at <= $3";
@@ -579,12 +604,18 @@ pub(crate) async fn task_held(tx: &Transaction<'_>, task: TaskId) -> Result<bool
     let Some(goal) = tx.query_opt(HELD_IN, &[&task.0]).await? else {
         return Ok(false);
     };
-    let turns = tx.query_one(PENDING, &[&goal.get::<_, Uuid>(0)]).await?;
-    let (complete, ended): (Option<SystemTime>, Option<SystemTime>) = (turns.get(2), turns.get(3));
-    Ok(tx
-        .query_one(TASK_HELD, &[&task.0, &complete, &ended])
-        .await?
-        .get(0))
+    let conversation: Uuid = goal.get(0);
+    let agent = AgentId::new(goal.get::<_, &str>(1));
+    store::within(tx, &agent, async || {
+        let turns = tx.query_one(PENDING, &[&conversation]).await?;
+        let (complete, ended): (Option<SystemTime>, Option<SystemTime>) =
+            (turns.get(2), turns.get(3));
+        Ok(tx
+            .query_one(TASK_HELD.as_str(), &[&task.0, &complete, &ended, &conversation])
+            .await?
+            .get(0))
+    })
+    .await
 }
 
 async fn answer_wake(
@@ -592,7 +623,7 @@ async fn answer_wake(
     goal: &Goal,
 ) -> Result<Option<&'static str>, StoreError> {
     let Some(answer) = tx
-        .query_opt(ANSWERED, &[&goal.id.0, &goal.conversation])
+        .query_opt(ANSWERED.as_str(), &[&goal.id.0, &goal.conversation])
         .await?
     else {
         return Ok(None);

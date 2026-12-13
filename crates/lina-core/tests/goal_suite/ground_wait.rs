@@ -713,3 +713,99 @@ async fn a_lost_run_held_on_its_vault_item_goes_again_by_itself_once_the_person_
         ("queued", "rule")
     );
 }
+
+struct ChatHold {
+    _db: Database,
+    s: Store,
+    conv: Uuid,
+    _core: Core,
+    m: Magpie,
+    order: TaskId,
+}
+
+async fn chat_closed(name: &str, said: &str, answer: Reply) -> ChatHold {
+    let (db, s) = store(name).await;
+    let (goal, conv, tasks) =
+        open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[new_task(ORDER, other())]).await;
+    let order = tasks[0];
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            why: WHY,
+            judgement: true,
+            ..new_todo(Some(goal), PAY)
+        },
+    )
+    .await;
+    shared(&s, async |tx| {
+        goals::tasks_hold(tx, &[order], &[todo]).await
+    })
+    .await;
+    let mut replies = vec![
+        ("app", close_todo(todo.0, said, "this_turn")),
+        ("app", text("The person answered in the chat.")),
+        ("answer", answer),
+    ];
+    replies.extend((0..3).map(|_| ("answer", text("The answer is handled."))));
+    replies.extend(texts(8, "The person decides the deposit."));
+    let m = Magpie::keyed(by_wake, replies);
+    let core = driver(&db, &m);
+    wait_settled(&s, conv).await;
+    assert!(runs(&s, order).await.is_empty(), "the task waits before the chat");
+    talk(&core, said).await;
+    until("the chat did not close the to-do", async || {
+        q1::<String>(&s, "SELECT state FROM goals.todos WHERE todo_id = $1", &[&todo.0]).await
+            == "done"
+    })
+    .await;
+    ChatHold {
+        _db: db,
+        s,
+        conv,
+        _core: core,
+        m,
+        order,
+    }
+}
+
+#[tokio::test]
+async fn a_chat_close_holds_the_task_until_the_answer_turn_drops_it() {
+    let drop = json!({"drop": [{"task": 1, "why": REFUSED}]});
+    let (dropping, gate) = held("plan", drop);
+    let r = chat_closed("ground_wait_chat_drop", REFUSED, dropping).await;
+    answer_turn(&r.m, 1).await;
+    passes().await;
+    assert!(
+        runs(&r.s, r.order).await.is_empty(),
+        "the answer turn has not ended"
+    );
+
+    gate.send(()).unwrap();
+    wait_settled(&r.s, r.conv).await;
+    passes().await;
+    assert!(runs(&r.s, r.order).await.is_empty(), "the dropped task does not run");
+    let state = "SELECT state FROM goals.tasks WHERE task_id = $1";
+    assert_eq!(q1::<String>(&r.s, state, &[&r.order.0]).await, "dropped");
+}
+
+#[tokio::test]
+async fn a_chat_close_holds_the_task_until_the_answer_turn_ends() {
+    let (handling, gate) = held("plan", json!({"line": "The order goes ahead."}));
+    let r = chat_closed("ground_wait_chat_go", "Yes, go on.", handling).await;
+    answer_turn(&r.m, 1).await;
+    passes().await;
+    assert!(
+        runs(&r.s, r.order).await.is_empty(),
+        "the answer turn has not ended"
+    );
+
+    gate.send(()).unwrap();
+    wait_settled(&r.s, r.conv).await;
+    wait_runs(&r.s, r.order, 1).await;
+    let next = &runs(&r.s, r.order).await[0];
+    assert_eq!(
+        (next.state.as_str(), next.started_by.as_str()),
+        ("queued", "plan")
+    );
+}
