@@ -316,7 +316,10 @@ pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
             )
         }
         Some((_, step, key)) => (args[*key].as_str().map(preview).unwrap_or_default(), *step),
-        None => (tools.preview(&call.name, &args), tools.step(&call.name)),
+        None => (
+            tools.preview(&call.name, &args),
+            tools.step(&call.name, &args),
+        ),
     };
     ToolCall {
         call_id: call.id.clone(),
@@ -826,6 +829,9 @@ async fn setup(
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
     session::note(tx, turn, kind, &timezone).await?;
+    if kind == Kind::Goal {
+        super::attempts::note(tx, turn, &timezone).await?;
+    }
     let mut head = format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),

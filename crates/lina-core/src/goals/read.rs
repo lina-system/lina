@@ -47,12 +47,19 @@ macro_rules! item_select {
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
-                        'decided', ARRAY(SELECT d.sentence FROM goals.decisions d
-                            WHERE d.goal_id = g.goal_id AND d.sentence IS NOT NULL ORDER BY d.decision_id),
-                        'decisions', coalesce((SELECT json_agg(json_build_object(
-                                    'sentence', d.sentence, 'data', d.data, 'origin', d.origin, 'tier', d.tier)
+                        'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
+                            WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
+                        'decisions', coalesce((SELECT json_agg(jsonb_build_object(
+                                    'sentence', ", super::drift::history_sentence!(), ", 'data', CASE WHEN d.data -> 'area_correction' IS NULL THEN d.data END, 'origin', d.origin, 'tier', d.tier)
+                                || CASE WHEN held.todo_id IS NULL THEN '{}'::jsonb
+                                        ELSE jsonb_build_object('held_todo', held.todo_id) END
                                 ORDER BY d.decision_id)
-                            FROM goals.decisions d WHERE d.goal_id = g.goal_id), '[]'),
+                            FROM goals.decisions d
+                            LEFT JOIN goals.decisions original ON original.goal_id = d.goal_id
+                                AND original.decision_id = (d.data #>> '{area_correction,undo}')::bigint
+                            LEFT JOIN goals.todos held ON held.goal_id = d.goal_id AND held.shown_at IS NULL
+                                AND held.todo_id = coalesce(d.todo_id, original.todo_id)
+                            WHERE d.goal_id = g.goal_id), '[]'),
                         'spend', (SELECT json_build_object(
                             'budget', trim_scale(budget / 1000000)::text,
                             'used', trim_scale(used / 1000000)::text,
@@ -87,7 +94,7 @@ macro_rules! item_select {
                 ELSE (SELECT (jsonb_build_object('options', w.options, 'reason', w.why,
                           'material', w.material, 'answer', w.answer, 'note', w.note,
                           'answered_by', w.ended_by, 'answer_source', w.answer_source, 'opened_by', w.opened_by,
-                          'judgement', w.judgement,
+                          'judgement', w.judgement, 'shown', w.shown_at IS NOT NULL,
                           -- It went ahead on its recommendation and no answer of the person's replaced that yet: in its
                           -- goal's session (open), or ended by the core in a conversation (lina#709). The gate (an
                           -- approval, a matching of accounts) never goes ahead: todos_gated_wait's own terms.
@@ -99,6 +106,7 @@ macro_rules! item_select {
                           (w.opened_by = 'person'
                            OR (cardinality(w.options) = 0 AND NOT w.judgement
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
+                               AND w.once_key IS DISTINCT FROM 'linking'
                                AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END
