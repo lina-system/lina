@@ -39,12 +39,12 @@ async fn call(
     result(c, name)
 }
 
-async fn open(c: &TurnCtx) -> String {
+async fn open(c: &TurnCtx, expected: &str) -> String {
     let result = call(
         c,
         "open",
         "Test sorting by date.",
-        json!({"action":"open", "idea":IDEA, "expected":EXPECTED}),
+        json!({"action":"open", "idea":IDEA, "expected":expected}),
         None,
     )
     .await;
@@ -59,10 +59,68 @@ async fn read(c: &TurnCtx, suffix: &str) -> Value {
     body
 }
 
+async fn keep_line(c: &TurnCtx, expected: &str, source: &str) -> Value {
+    let id = open(c, expected).await;
+    let attempt = call(
+        c,
+        "measure",
+        "Record the count.",
+        json!({"action":"try", "id":id, "method":"Count", "measured":expected}),
+        Some(source),
+    )
+    .await;
+    assert_eq!(attempt["verdict"], "open", "{attempt}");
+    let kept = call(
+        c,
+        "keep",
+        "Keep it.",
+        json!({"action":"keep", "id":id}),
+        None,
+    )
+    .await;
+    assert_eq!(kept["verdict"], "kept", "{kept}");
+    let detail = read(c, &format!("/{id}")).await;
+    assert_eq!(detail["entry"]["expected"], expected);
+    assert_eq!(detail["tries"][0]["measured"], expected);
+    detail
+}
+
+#[tokio::test]
+async fn notebook_preserves_prediction_indentation_and_trailing_spaces() {
+    let c = TurnCtx::new("notebook_spaces").await;
+    keep_line(&c, "  count: 1  ", "Header\n  count: 1  \nEnd").await;
+}
+
+#[tokio::test]
+async fn notebook_keeps_the_original_span_of_a_crlf_line() {
+    let c = TurnCtx::new("notebook_crlf").await;
+    let prefix = "R\u{e9}sum\u{e9}\r\ncount: 10\r\nnot count: 1\r\n";
+    let line = "count: 1";
+    let source = format!("{prefix}{line}\r\n");
+    let detail = keep_line(&c, line, &source).await;
+    let span: i64 = detail["tries"][0]["span_id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let row = c
+        .owner
+        .query_one(
+            "SELECT start_char, end_char FROM memory.spans WHERE span_id = $1",
+            &[&span],
+        )
+        .await
+        .unwrap();
+    let start = i32::try_from(prefix.chars().count()).unwrap();
+    assert_eq!(row.get::<_, i32>(0), start);
+    let end = start + i32::try_from(line.chars().count()).unwrap();
+    assert_eq!(row.get::<_, i32>(1), end);
+}
+
 #[tokio::test]
 async fn notebook_accepts_an_unchanged_source_only_after_a_same_turn_reread() {
     let c = TurnCtx::new("notebook_reread").await;
-    let id = open(&c).await;
+    let id = open(&c, EXPECTED).await;
     let mut attempt = json!({"action":"try", "id":id, "method":"Count", "measured":EXPECTED});
     let mut frames = step("first", attempt.clone(), Some(EXPECTED));
     frames.extend(step("drop", json!({"action":"drop", "id":id}), None));
@@ -111,7 +169,7 @@ async fn notebook_requires_a_fresh_match_after_a_drop_and_forgets_the_try_with_i
     skill_md(&c.core.home, "tidy", "tidy", "Tidies notes.");
     let skill = c.core.home.join("skills/tidy/SKILL.md");
     let original = fs::read(&skill).unwrap();
-    let id = open(&c).await;
+    let id = open(&c, EXPECTED).await;
     let path = format!("/{id}");
     let keep = json!({"action":"keep", "id":id});
     let attempt = json!({"action":"try", "id":id, "method":"Read the count", "measured":EXPECTED});
@@ -244,7 +302,7 @@ async fn notebook_rejects_credentials_and_unobserved_measurements() {
     .await;
     assert!(refused["error"].is_string() && !refused.to_string().contains(&secret));
     assert_eq!(read(&c, "").await, json!({"entries":[]}));
-    let id = open(&c).await;
+    let id = open(&c, EXPECTED).await;
     let invented = call(
         &c,
         "invented",
