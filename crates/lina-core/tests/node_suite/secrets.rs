@@ -549,7 +549,7 @@ async fn a_tag_the_tool_made_does_not_go_with_the_runner_s_push() {
     let mut c = SecretCtx::new("run_secrets_tag", true).await;
     let (task, run) = c.queue(c.code(), TAGGED).await;
     c.start().await;
-    c.reaches(run, "checking").await;
+    c.reaches(run, "unverified").await;
     assert!(lina_node::tip(c.origin(), &format!("lina/{}", task.0)).is_some());
     assert_eq!(lina_node::git(c.origin(), &["tag", "--list"]), "");
 }

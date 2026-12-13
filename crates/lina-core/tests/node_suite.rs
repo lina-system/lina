@@ -32,6 +32,8 @@ mod staging;
 mod upkeep;
 #[path = "node_suite/usage.rs"]
 mod usage;
+#[path = "node_suite/verify_code.rs"]
+mod verify_code;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

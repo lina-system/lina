@@ -16,7 +16,7 @@ use lina_core::forge::sync::OutsideSync;
 use lina_core::forge::{Git, pulls};
 use lina_core::goals::{
     self, Check, Checked, End, GoalId, NewRun, NewTask, Opened, PullRequest, Reviewer, RunId,
-    StartedBy, TaskId, TaskKind, Verdict,
+    StartedBy, TaskId, TaskKind, Verdict, verify,
 };
 use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
@@ -247,6 +247,20 @@ impl Ctx {
         result: Option<&str>,
         brief: &str,
     ) -> RunId {
+        self.end_code(
+            task,
+            brief,
+            End {
+                cause: "exit",
+                exit_code: Some(0),
+                result,
+                head: Some(head),
+            },
+        )
+        .await
+    }
+
+    async fn end_code(&self, task: TaskId, brief: &str, end: End<'_>) -> RunId {
         let machine = self.machine;
         self.shared(async |tx| {
             let new = NewRun {
@@ -260,12 +274,6 @@ impl Ctx {
                 .await?
                 .unwrap();
             assert_eq!(claimed.run, run);
-            let end = End {
-                cause: "exit",
-                exit_code: Some(0),
-                result,
-                head: Some(head),
-            };
             assert!(goals::run_end(tx, run, claimed.claim, end).await?);
             Ok(run)
         })
@@ -319,6 +327,7 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     let branch = format!("lina/{}", task.0);
     let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
     let run = c.run_ended(task, &head, Some(RESULT)).await;
+    verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
     assert_eq!(c.seen(run).await.state, "checking");
 
     c.drive().await;
@@ -330,6 +339,8 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     );
     let link = seen.pull_request.unwrap();
     let pr = c.pull_request(&link).await;
+    assert_eq!(pr.runs.len(), 1);
+    assert_eq!((pr.runs[0].run, &pr.runs[0].head), (run, &head));
     assert_eq!(
         (
             pr.repo.as_str(),
@@ -369,6 +380,7 @@ async fn a_repository_that_names_its_commits_by_sha_256_is_checked_like_any_othe
     let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
     assert_eq!(head.len(), 64);
     let run = c.run_ended(task, &head, Some(RESULT)).await;
+    verify::drive(&c.store, Some(&c.forge)).await;
 
     c.drive().await;
 
@@ -378,6 +390,8 @@ async fn a_repository_that_names_its_commits_by_sha_256_is_checked_like_any_othe
         ("unverified", REVIEW)
     );
     let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+    assert_eq!(pr.runs.len(), 1);
+    assert_eq!((pr.runs[0].run, &pr.runs[0].head), (run, &head));
     assert_eq!(
         (pr.base.as_str(), pr.head.as_str()),
         ("main", head.as_str())
@@ -596,6 +610,7 @@ async fn a_run_with_no_result_file_waits_for_a_verdict_and_keeps_the_checks_of_i
     let branch = format!("lina/{}", task.0);
     let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
     let run = c.run_ended(task, &head, None).await;
+    verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
 
     c.drive().await;
 
@@ -642,7 +657,7 @@ async fn what_the_run_reported_comes_before_a_red_check_and_the_red_check_is_kep
 }
 
 #[tokio::test]
-async fn a_head_that_is_not_a_full_lowercase_commit_id_is_left_alone() {
+async fn the_core_rejects_an_invalid_head_without_opening_a_pull_request() {
     let mut c = Ctx::setup("heads").await;
     for head in ["0123456789ABCDEF0123456789ABCDEF01234567", "0123abcd"] {
         let task = c.code_task(&c.repo_url("album"), None).await;
@@ -656,6 +671,10 @@ async fn a_head_that_is_not_a_full_lowercase_commit_id_is_left_alone() {
             ("checking", None),
             "{head}"
         );
+        verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
+        let after = c.seen(run).await;
+        assert_eq!(after.state, "rejected");
+        assert_eq!(after.cause, "exit: no branch head was pushed");
     }
     assert_eq!(
         (
@@ -664,6 +683,76 @@ async fn a_head_that_is_not_a_full_lowercase_commit_id_is_left_alone() {
         ),
         (0, 0)
     );
+}
+
+#[tokio::test]
+async fn a_blocked_report_keeps_the_checks_but_cannot_hide_a_failed_exit() {
+    let mut c = Ctx::setup("blocked").await;
+    for (exit_code, expected) in [(0, "unverified"), (3, "rejected")] {
+        let task = c.code_task(&c.repo_url("album"), None).await;
+        let branch = format!("lina/{}", task.0);
+        let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
+        let end = End {
+            cause: "exit",
+            exit_code: Some(exit_code),
+            result: Some("result: blocked\nstands: Ready\nnext: Ask\nneeds: approval"),
+            head: Some(&head),
+        };
+        let run = c.end_code(task, "change", end).await;
+        verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
+        c.drive().await;
+        verify::drive(&c.store, Some(&c.forge)).await;
+        let seen = c.seen(run).await;
+        assert_eq!(seen.state, expected);
+        let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+        assert_eq!(pr.runs.len(), 1);
+        assert_eq!((pr.runs[0].run, &pr.runs[0].head), (run, &head));
+        assert_eq!(pr.checks.len(), 3);
+        assert!(
+            pr.checks
+                .iter()
+                .all(|k| k.run == run && k.head == head && k.passed)
+        );
+        if exit_code == 0 {
+            assert!(seen.cause.contains("needs approval"));
+            assert!(pr.reviews.is_empty());
+        } else {
+            assert!(seen.cause.contains("code 3"));
+            assert_eq!(pr.reviews.len(), 1);
+            let review = &pr.reviews[0];
+            assert_eq!(
+                (review.run, &review.head, review.approved),
+                (run, &head, false)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_forge_result_after_the_deadline_cannot_install_a_pull_request_or_reverse_the_timeout() {
+    let mut c = Ctx::setup("expired").await;
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let branch = format!("lina/{}", task.0);
+    let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
+    let run = c.run_ended(task, &head, Some(RESULT)).await;
+    verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
+    assert_eq!(c.seen(run).await.state, "checking");
+    c.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET state_at = now() - interval '6 minutes' WHERE run_id = $1";
+        tx.execute(sql, &[&run.0]).await?;
+        Ok(())
+    })
+    .await;
+    c.drive().await;
+    let timed_out = c.seen(run).await;
+    assert_eq!(timed_out.state, "rejected");
+    assert!(timed_out.cause.contains("timed out"));
+    assert!(timed_out.pull_request.is_none());
+    verify::drive(&c.store, Some(&c.forge)).await;
+    c.drive().await;
+    assert_eq!(c.seen(run).await.cause, timed_out.cause);
+    assert_eq!(c.count("pull_requests").await, 0);
+    assert_eq!(c.count("pull_request_checks").await, 0);
 }
 
 #[tokio::test]
@@ -783,7 +872,7 @@ async fn a_verdict_waits_for_a_write_in_flight_and_then_finds_the_run_moved() {
 }
 
 #[tokio::test]
-async fn a_code_run_of_a_repository_that_is_not_an_area_of_the_forge_stays_checking() {
+async fn a_code_run_outside_the_forge_areas_goes_to_review_without_a_pull_request() {
     let mut c = Ctx::setup("elsewhere").await;
     let head = "0123456789abcdef0123456789abcdef01234567";
     // Not this forge's address, and a repository of this forge that no goal has as its area.
@@ -802,6 +891,8 @@ async fn a_code_run_of_a_repository_that_is_not_an_area_of_the_forge_stays_check
             ("checking", None),
             "{repo}"
         );
+        verify::drive(&c.store, Some(&c.forge)).await;
+        assert_eq!(c.seen(run).await.state, "unverified");
     }
     assert_eq!(c.count("pull_requests").await, 0);
 }
