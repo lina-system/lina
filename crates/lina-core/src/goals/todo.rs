@@ -113,11 +113,14 @@ const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
     RETURNING goal_id";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
+const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
+    WHERE w.todo_id = $1 AND t.state = 'planned')";
 const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 RETURNING goal_id";
+/// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
 const ASKED: &str = "SELECT todo_id FROM goals.todos
-    WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent'
+    WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent' AND approval IS NULL
         AND (goal_id IS NULL OR $2::uuid IS NULL OR goal_id = $2)
         AND (task_id IS NULL OR $4::uuid IS NULL OR task_id = $4)
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
@@ -146,7 +149,7 @@ const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
     ORDER BY w.created_at, w.todo_id";
 const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
-        AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
+        AND approval IS NULL AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
 const ADOPT: &str = "UPDATE goals.todos
     SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4
     WHERE todo_id = $1
@@ -496,6 +499,10 @@ pub enum Reopened {
 
 pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened, StoreError> {
     lock(tx).await?;
+    // A task asks for one write at a time (lina#403): a write card is not reopened beside another pending write.
+    if crate::permissions::write_grant::reopen_held(tx, todo.0).await? {
+        return Ok(Reopened::Refused);
+    }
     let Some(goal) = query_opt_col::<Option<Uuid>>(tx, REOPEN, &[&todo.0]).await? else {
         return Ok(if exists(tx, ROW, &[&todo.0]).await? {
             Reopened::Refused
@@ -503,6 +510,7 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
             Reopened::Unknown
         });
     };
+    crate::permissions::write_grant::reopened(tx, todo.0).await?;
     emit(tx, Kind::Todo, todo.0, goal).await?;
     Ok(Reopened::Open)
 }
@@ -540,6 +548,11 @@ pub async fn todo_close(
         return Ok(false);
     };
     event(tx, Kind::Todo, todo.0).await?;
+    // A write the card asks for (lina#403) is allowed only by the person's own approve, while its task is planned.
+    let approved = matches!(ended_by, EndedBy::Person)
+        && stored == Some(crate::permissions::ask::todo::APPROVE)
+        && query_col(tx, PLANNED, &[&todo.0]).await?;
+    crate::permissions::write_grant::card_ended(tx, todo.0, approved).await?;
     if matches!(ended_by, EndedBy::Person)
         && let Some(words) = answer.filter(|w| !w.is_empty())
         && let Some(once_key) = row.get::<_, Option<&str>>(3)
