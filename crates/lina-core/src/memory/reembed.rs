@@ -3,7 +3,7 @@
 use tokio::signal::unix::{SignalKind, signal};
 use tokio_postgres::Client;
 
-use super::refine::embed::Batch;
+use super::refine::{embed::Batch, served_rows};
 use crate::model::{Embed as _, Embedding, Magpie, ModelError};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
@@ -97,7 +97,7 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
             remaining = async { owner.query_one(MISSING, &[&target]).await } => remaining?,
         };
         let left: i64 = remaining.get(0);
-        let Some(mut id) = remaining.get::<_, Option<String>>(1) else {
+        let Some(id) = remaining.get::<_, Option<String>>(1) else {
             if finish(owner, target).await? {
                 eprintln!("lina-core: 0 rows left");
                 return Ok(());
@@ -105,17 +105,16 @@ pub async fn run(owner: &mut Client, store: &Store, embedding: &Embedding) -> Re
             continue;
         };
         eprintln!("lina-core: {left} rows left");
-        if id == "*" {
-            id = owner
-                .query_opt(
-                    "SELECT id FROM world.agent_list WHERE model IS NOT NULL ORDER BY id LIMIT 1",
-                    &[],
-                )
+        let agent = if id == "*" {
+            store
+                .shared(async |tx| served_rows(tx).await)
                 .await?
+                .into_iter()
+                .next()
                 .ok_or(Error::Unreadable)?
-                .get(0);
-        }
-        let agent = AgentId::new(id);
+        } else {
+            AgentId::new(id)
+        };
         let batch = store
             .scoped(&agent, async |tx| {
                 Batch::load(tx, target.to_owned(), true).await
