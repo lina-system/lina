@@ -73,7 +73,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 - **Primary:** [library/README.md](../library/README.md)
 - **Supplementary:** [library/base/how-lina-works.md](../library/base/how-lina-works.md), [library/base/talking-to-the-person.md](../library/base/talking-to-the-person.md), [library/base/cards-and-questions.md](../library/base/cards-and-questions.md)
-- Certified built-in assets: base rules, composable playbooks, and work kits.
+- Certified built-in assets across four layers: base rules, composable playbooks, work kits, and official scenarios.
 
 ## Optional extensions (connectors, plugins, and custom skills)
 

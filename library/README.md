@@ -2,17 +2,17 @@
 
 > Architecture: [Built-in library](../ARCHITECTURE.md#built-in-library), [Scenarios](../ARCHITECTURE.md#scenarios)
 
-`library/` holds LINA's certified built-in assets admitted through repository review and checks ([ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings and custom skills live in core storage.
+`library/` holds LINA's four layers of certified built-in assets admitted through repository review and checks: base rules, playbooks, work kits, and official scenarios ([ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
 
 | Path | Contents |
 | --- | --- |
-| [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting playbook or work kit. |
+| [`base/`](base/) | Base rules prepended to conversation and goal sessions. Overrides any conflicting scenario, playbook, or work kit. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) currently packaging both playbooks and work kits; sibling links use `../<name>/SKILL.md`. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 
 ## Scenario review
 
-The [official catalog design](https://github.com/lina-system/lina/issues/851) describes what a release offers. The examples below are candidates for review. They do not indicate installed integrations.
+Official scenarios are the fourth layer of the built-in library: certified static definitions resolved by stable ID that reference playbooks and work kits below them without holding procedures, scripts, or secrets of their own. Base rules and core permission checks always override them. The [official catalog design](https://github.com/lina-system/lina/issues/851) describes what a release offers. The examples below are candidates for review. They do not indicate installed integrations.
 
 A scenario names an outcome and refers to capabilities the core can resolve. Keep the definition separate from run inputs, credentials, schedules, approvals, and results. Personal combinations belong in owner storage. Natural language, the app, and the SDK use the same definition. Validate each step against the available actions and their input and output constraints. Reject unknown actions, incompatible inputs, and attempts to supply executable instructions. If access is revoked, stop the affected step even on a pinned run.
 
@@ -55,6 +55,7 @@ Before requesting approval to book, verify that the integration permits reservat
 - **Base rules.** Prepended by `lina-core` to the fixed leading prompt of conversation and goal sessions. Worker runs do not receive them today: the node builds the worker brief from the task, its guidance and the work kit (#163 moves workers onto a `lina-engine` bundle).
 - **Playbooks.** Today the core lists skills by agent role for conversations and supplies the library index to goal sessions. The [routing design](../docs/core/talk.md#two-axis-request-routing-and-kind-labels) uses the same playbook parts for all agents. On routed conversation turns only, `talk` combines the work target with the execution method and attaches the matching parts to the turn. The fixed prompt stays unchanged.
 - **Work kits (worker runs).** A work kit is assigned to a worker run from `library/skills/` by task kind (#538). No agent role rule applies to it, and `disable-model-invocation` is ignored on work-kit skills.
+- **Scenarios.** Official scenario definitions belong to the fourth built-in library layer and are looked up by stable ID when a user selects one or a conversation request matches it, resolving referenced playbook parts and work kits without adding a separate execution path. Personal scenarios live in owner storage alongside custom skills.
 - **Tools.** Ask the owner with `clarify` in conversation; in a worker run, blocking questions or unapproved approval-floor actions stop with `result: blocked`. Open sibling skills with `skill_view` (or a local path inside a run), track steps with `checklist`, and search transcripts with `search`/`open`.
 - **Subagents.** Subagent findings are data only; `lina-core` enforces limits and judges completion.
 - **Format and links.** Quote YAML `description`, match `name` to the folder name, and keep `## Workflow` calls acyclic (`## Rules` mentions are non-blocking).
