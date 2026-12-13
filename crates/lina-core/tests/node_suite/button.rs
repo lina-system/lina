@@ -250,5 +250,141 @@ async fn the_command_the_app_composes_joins_a_node_that_starts_the_waiting_run()
     );
 }
 
+async fn old_token_is_rejected(h: &Harness, token: &str) {
+    let node = h.scripted(token);
+    let response = node
+        .client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(token)
+        .json(&json!({"room": 1, "tools": [], "claims": [], "facts": super::facts()}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn remove_and_renew_recover_each_active_run_once_and_publish_the_node_change() {
+    for renew in [false, true] {
+        let (h, _gate) = gated(
+            if renew {
+                "button_renew"
+            } else {
+                "button_remove"
+            },
+            &[],
+        )
+        .await;
+        let (id, token) = h.join("box").await;
+        let node = h.scripted(&token);
+        let mut active = Vec::new();
+        for title in ["first", "second"] {
+            let (_, task, run) = h.queue_one(title, TaskOpts::default()).await;
+            let poll = node.poll(1, &[]).await;
+            assert_eq!(poll["run"]["run"], json!(run.0));
+            active.push((task, run));
+        }
+        let before = listed(&h, "box").await.unwrap();
+        assert_eq!(before["running"], 2);
+        assert!(before["seenAt"].is_number());
+        let events = async || {
+            let sql = "SELECT count(*) FROM public.events
+                WHERE source = 'goals' AND kind = 'machine' AND id = $1";
+            h.shared(async |tx| {
+                let row = tx.query_one(sql, &[&id.0.to_string()]).await?;
+                Ok(row.get::<_, i64>(0))
+            })
+            .await
+        };
+        let count = events().await;
+        let (status, change) = api(
+            &h,
+            Method::POST,
+            "/nodes/box/remove",
+            Some(json!({"renew":renew})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(events().await, count + 1);
+        assert_eq!(change["recovered_runs"], 2);
+        old_token_is_rejected(&h, &token).await;
+        for (task, run) in active {
+            let (state, cause, ..) = super::run_info(&h.store, run).await;
+            assert_eq!((state.as_str(), cause.as_str()), ("cancelled", "lost"));
+            let sql = "SELECT state, claim IS NULL AND lease_until IS NULL FROM goals.runs
+                WHERE task_id = $1 ORDER BY attempt";
+            let attempts = h
+                .shared(async |tx| Ok(tx.query(sql, &[&task.0]).await?))
+                .await;
+            assert_eq!(attempts.len(), 2);
+            assert!(attempts[0].get::<_, bool>(1));
+            assert_eq!(attempts[1].get::<_, String>(0), "queued");
+        }
+        if renew {
+            assert_eq!(change["action"], "renewed");
+            let invite = &change["invite"];
+            assert_eq!(invite["name"], "box");
+            assert_eq!(invite["expires_in"], 600);
+            let pending = listed(&h, "box").await.unwrap();
+            assert_eq!(pending["joined"], false);
+            assert_eq!(pending["seenAt"], before["seenAt"]);
+            assert_eq!(pending["running"], 0);
+            let join = async || {
+                api(
+                    &h,
+                    Method::POST,
+                    "/node/join",
+                    Some(json!({"code": invite["code"]})),
+                )
+                .await
+            };
+            let (status, joined) = join().await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(joined["node"], json!(id.0));
+            assert_eq!(join().await.0, StatusCode::UNAUTHORIZED);
+            let restored = listed(&h, "box").await.unwrap();
+            assert_eq!(restored["joined"], true);
+            assert_eq!(restored["seenAt"], before["seenAt"]);
+            old_token_is_rejected(&h, &token).await;
+        } else {
+            assert_eq!(change["action"], "removed");
+            assert!(change["invite"].is_null());
+            assert!(listed(&h, "box").await.is_none());
+        }
+    }
+}
+
+#[tokio::test]
+async fn node_commands_revoke_the_token_and_the_daemon_rejoins_the_same_node() {
+    let (h, _gate) = gated("node_commands", &[]).await;
+    let (id, token) = h.join("box").await;
+    let command = |action| -> Value {
+        serde_json::from_str(&h.db.lina_core(&["node", action, "box"])).unwrap()
+    };
+    let renewed = command("renew");
+    old_token_is_rejected(&h, &token).await;
+    assert_eq!(listed(&h, "box").await.unwrap()["joined"], false);
+    let code = renewed["invite"]["code"].as_str().unwrap();
+    let home = h.dir("renew-home");
+    let child = spawn_node(&h, &["join", lina_node::base(&h.core), code], &home, &[]);
+    eventually("renewed node did not poll", async || {
+        let node = listed(&h, "box").await?;
+        (node["joined"] == true && node["seenAt"].is_number()).then_some(())
+    })
+    .await;
+    drop(child);
+    let state: Value =
+        serde_json::from_slice(&fs::read(home.join(".lina-node/state.json")).unwrap()).unwrap();
+    let fresh = state["token"].as_str().unwrap();
+    assert_eq!(
+        h.shared(async |tx| super::nodes::machine_by_token(tx, fresh).await)
+            .await,
+        Some(id)
+    );
+    assert_eq!(command("remove")["action"], "removed");
+    old_token_is_rejected(&h, fresh).await;
+    assert!(listed(&h, "box").await.is_none());
+}
+
 #[path = "ledger_proof.rs"]
 mod ledger_proof;

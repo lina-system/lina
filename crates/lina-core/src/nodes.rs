@@ -66,8 +66,10 @@ const FAILING: &str = "WITH next AS (
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
 const REMOVE: &str = "UPDATE public.nodes
-    SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
-    WHERE node_id = $1 AND removed_at IS NULL";
+    SET token_sha256 = NULL, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
+        join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
+        removed_at = CASE WHEN $2 IS NULL THEN now() END
+    WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
 const JOINED: &str = "SELECT node_id FROM public.nodes
     WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
 const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM public.nodes
@@ -330,13 +332,52 @@ pub async fn machine_tools(
     Ok(())
 }
 
-pub async fn machine_remove(tx: &Transaction<'_>, machine: MachineId) -> Result<bool, StoreError> {
+#[derive(Serialize)]
+pub struct NodeInvite<'a> {
+    pub name: &'a str,
+    pub code: String,
+    pub expires_in: u64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum NodeChange<'a> {
+    Removed {
+        recovered_runs: usize,
+    },
+    Renewed {
+        recovered_runs: usize,
+        invite: NodeInvite<'a>,
+    },
+}
+
+pub async fn machine_remove<'a>(
+    tx: &Transaction<'_>,
+    name: &'a str,
+    renew: bool,
+) -> Result<Option<NodeChange<'a>>, StoreError> {
     lock(tx).await?;
-    if tx.execute(REMOVE, &[&machine.0]).await? == 0 {
-        return Ok(false);
-    }
-    event(tx, machine.0).await?;
-    Ok(true)
+    let code = renew.then(invite_code);
+    let Some(row) = tx
+        .query_opt(REMOVE, &[&name, &code, &INVITE_LIFE.as_secs_f64()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let id = row.get(0);
+    let recovered_runs = goals::runs_recover_revoked(tx, MachineId(id)).await?;
+    event(tx, id).await?;
+    Ok(Some(match code {
+        Some(code) => NodeChange::Renewed {
+            recovered_runs,
+            invite: NodeInvite {
+                name,
+                code,
+                expires_in: INVITE_LIFE.as_secs(),
+            },
+        },
+        None => NodeChange::Removed { recovered_runs },
+    }))
 }
 
 pub async fn machine_by_token(
@@ -348,6 +389,15 @@ pub async fn machine_by_token(
         .await?
         .map(|r| r.get(0))
         .map(MachineId))
+}
+
+pub(crate) async fn poll_authorized(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    token: &str,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    Ok(machine_by_token(tx, token).await? == Some(machine))
 }
 
 pub async fn machine_ask(

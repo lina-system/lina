@@ -84,7 +84,6 @@ pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
-pub(crate) use run::run_round_limit;
 pub use run::{
     Check, Claimed, End, NewRun, Noted, StartedBy, Verdict, Wait, WithSkills, run_cancel,
     run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
@@ -92,6 +91,7 @@ pub use run::{
     run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet, runs_running,
     runs_with_skills, task_needs_set,
 };
+pub(crate) use run::{run_round_limit, runs_recover_revoked};
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
     Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,

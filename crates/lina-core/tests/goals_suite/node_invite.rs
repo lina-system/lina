@@ -139,3 +139,53 @@ async fn only_the_owners_device_presses_the_button_with_a_name_and_an_agent_to_k
     eq! { (status, &refused["error"]["code"]), (409, &json!("no_keeper")) };
     eq! { bare.nodes().await.len(), 0 };
 }
+
+#[tokio::test]
+async fn only_the_owner_can_revoke_a_node_or_replace_an_unused_code() {
+    let s = Served::start("node_revoke", true).await;
+    let change = async |from: Option<&str>, body: Value| {
+        api_json(
+            &s.core,
+            Method::POST,
+            "/nodes/box/remove",
+            from,
+            Some(&body),
+        )
+        .await
+    };
+    for (from, status, code) in [
+        (Some(OTHER_ADDRESS), 403, "not_owner_device"),
+        (None, 403, "not_owner_device"),
+        (Some(OWNER_ADDRESS), 404, "node_not_found"),
+    ] {
+        for renew in [false, true] {
+            let (got, body) = change(from, json!({"renew":renew})).await;
+            assert_eq!(got, status);
+            assert_eq!(body["error"]["code"], code);
+            assert!(body["error"]["message"].is_string());
+        }
+    }
+    let owner = Some(OWNER_ADDRESS);
+    let (_, first) = s.press(owner, &json!({"name":"box"})).await;
+    for bad in [
+        json!({"renew":"true"}),
+        json!({"renwe":true}),
+        json!([]),
+        json!(null),
+    ] {
+        assert_eq!(change(owner, bad).await.0, 400);
+    }
+    let (status, second) = change(owner, json!({"renew":true})).await;
+    assert_eq!(status, 200);
+    assert_eq!(second["recovered_runs"], 0);
+    assert_eq!(s.join(first["code"].as_str().unwrap()).await.0, 401);
+    let (status, removed) = change(owner, json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(removed["recovered_runs"], 0);
+    assert_eq!(
+        s.join(second["invite"]["code"].as_str().unwrap()).await.0,
+        401
+    );
+    assert_eq!(change(owner, json!({"renew":true})).await.0, 404);
+    assert!(s.nodes().await.is_empty());
+}

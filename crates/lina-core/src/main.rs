@@ -60,6 +60,8 @@ const USAGE: &str = "usage: lina-core --version
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
+       lina-core node remove <name>
+       lina-core node renew <name>
        lina-core secrets check --secrets <vault>
        lina-core goal receipt <goal-id>
        lina-core turn failure <turn-id>
@@ -97,6 +99,8 @@ enum Error {
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
     NodeJoined(String),
+    #[error("no node named {0}")]
+    NodeNotFound(String),
     #[error("{0} must be set")]
     Unset(&'static str),
     #[error("{0}")]
@@ -688,6 +692,16 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn machine_remove(name: &str, renew: bool) -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let change = store
+        .shared(async |tx| nodes::machine_remove(tx, name, renew).await)
+        .await?
+        .ok_or_else(|| Error::NodeNotFound(name.to_owned()))?;
+    println!("{}", serde_json::json!(change));
+    Ok(())
+}
+
 async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Error> {
     let mut change = RoutineChange::default();
     parse_pairs(flags, |flag, value| {
@@ -747,6 +761,8 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["data", "read-back", flags @ ..] => read_back::run(flags).await,
         ["data", "report", file, flags @ ..] => data_report::run(file, flags).await,
         ["node", "invite", name, flags @ ..] => machine_invite(name, flags).await,
+        ["node", "remove", name] => machine_remove(name, false).await,
+        ["node", "renew", name] => machine_remove(name, true).await,
         ["migrate"] => migrate_run(&mut owner_client().await?).await,
         ["agent", "list"] => Ok(agent::list(&owner_client().await?, &levels().await).await?),
         ["agent", "set", id, flags @ ..] => {

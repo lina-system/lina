@@ -116,6 +116,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{name}/remove": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Only the owner's device can revoke a node token. Set renew to true to issue a new single-use join code for the same node. Other devices receive 403 not_owner_device. An unknown or removed node returns 404 node_not_found. */
+        post: operations["removeNode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{name}/restart": {
         parameters: {
             query?: never;
@@ -613,6 +630,16 @@ export interface components {
             };
             version: number;
             writable: boolean;
+        };
+        NodeChange: {
+            /** @enum {string} */
+            action: "removed";
+            recovered_runs: number;
+        } | {
+            /** @enum {string} */
+            action: "renewed";
+            invite: components["schemas"]["NodeInvite"];
+            recovered_runs: number;
         };
         NodeInvite: {
             code: string;
@@ -1194,6 +1221,39 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    removeNode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @default false */
+                    renew?: boolean;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeChange"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

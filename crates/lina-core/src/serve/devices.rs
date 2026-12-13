@@ -48,6 +48,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/nodes", get(machines))
         .route("/nodes/invites", post(node_invite))
+        .route("/nodes/{name}/remove", post(node_remove))
         .route("/nodes/{name}/restart", post(restart))
         .route("/nodes/{name}/sign-in", post(sign_in))
         .route("/pairings", get(pairings).post(pair_start))
@@ -89,9 +90,39 @@ async fn node_invite(
         }))
     })
     .await??;
-    Ok(Json(
-        json!({"name": name, "code": code, "expires_in": nodes::INVITE_LIFE.as_secs()}),
-    ))
+    Ok(Json(json!(nodes::NodeInvite {
+        name: &name,
+        code,
+        expires_in: nodes::INVITE_LIFE.as_secs(),
+    })))
+}
+
+async fn node_remove(
+    State(app): AppState,
+    _d: Device,
+    Path(name): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> JsonRes {
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_request",
+            "send an object with an optional boolean renew field",
+        )
+    };
+    let mut fields: Map<String, Value> = json_body(body).ok_or_else(invalid)?;
+    let renew = match fields.remove("renew") {
+        None => false,
+        Some(Value::Bool(renew)) => renew,
+        _ => return Err(invalid()),
+    };
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    let change = app
+        .shared(async |tx| nodes::machine_remove(tx, &name, renew).await)
+        .await?
+        .ok_or_else(|| Refusal::not_found("node_not_found", "no node has this name"))?;
+    Ok(Json(json!(change)))
 }
 
 async fn restart(
