@@ -423,6 +423,13 @@ pub struct Embedding {
 }
 
 impl Embedding {
+    pub(crate) fn for_model(&self, model: String) -> Self {
+        Self {
+            model,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn asking(&self) -> bool {
         !self.stopped.load(Ordering::Relaxed)
     }
