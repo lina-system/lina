@@ -220,12 +220,23 @@ export class Run {
     return { kind: "result", text: `${found.verb} ${found.label}` };
   }
 
+  async #open(url: string): Promise<Tab> {
+    const tab = this.#adopt(await this.#profiles.get(this.#profile)!.newPage(), "run", this.#profile);
+    await tab.page.goto(url);
+    await settle(tab.page);
+    return tab;
+  }
+
+  /** Opens the task's start page as the active tab before the agent's first call. It is the run's setup, so it
+   * counts as no step and adds no observation. */
+  async openStart(): Promise<void> {
+    this.#active = (await this.#open(this.start.url)).id;
+  }
+
   async #dispatch(call: Call): Promise<Result> {
     switch (call.action) {
       case "open": {
-        const tab = this.#adopt(await this.#profiles.get(this.#profile)!.newPage(), "run", this.#profile);
-        await tab.page.goto(call.url);
-        await settle(tab.page);
+        const tab = await this.#open(call.url);
         if (!call.background || this.#active === null) this.#active = tab.id;
         return { kind: "result", text: tab.id, value: tab.id };
       }

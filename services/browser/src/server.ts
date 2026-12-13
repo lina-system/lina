@@ -98,7 +98,7 @@ async function handle(runs: Runs, agent: TaskAgent | undefined, req: http.Incomi
       res.on("close", () => abort.abort());
       const run = await runTask(
         agent.config,
-        { url: agent.url, create: async (id, start) => void (await runs.create(id, start)), end: (id) => runs.get(id)!.end() },
+        { url: agent.url, create: async (id, start) => (await runs.create(id, start)).openStart(), end: (id) => runs.get(id)!.end() },
         { id: parsed.id, group, prompt, start: parsed.start },
         abort.signal,
       );

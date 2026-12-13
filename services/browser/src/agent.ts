@@ -42,6 +42,7 @@ export interface TaskRequest {
 /** What the agent needs of the run registry. */
 export interface RunHost {
   readonly url: string;
+  /** Creates the run and opens its start page as the active tab. */
   create(id: string, start: Start): Promise<void>;
   end(id: string): Promise<{ steps: number; observations: Observation[] }>;
 }
