@@ -81,6 +81,14 @@ async fn verify(
                         missing.join("; ")
                     )
                 );
+                let unread = goals::run_unread(tx, run).await?;
+                ensure!(
+                    unread.is_empty(),
+                    format!(
+                        "task {n} is not accepted: the person answered after its run started, and the run did not read the answer: {}. Retry the task: the next run's brief holds the answer",
+                        unread.join("; ")
+                    )
+                );
             }
             goals::Verdict::Accepted
         }

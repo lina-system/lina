@@ -1,0 +1,256 @@
+use std::time::Duration;
+
+use crate::magpie::{Magpie, Reply};
+use crate::server::Core;
+use crate::{db_init, open_conv, owner};
+use tokio_postgres::Client;
+
+async fn wait_for(db: &Client, sql: &str) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !db.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect(sql);
+}
+
+const SOURCE: &str = "INSERT INTO memory.sources(agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+    SELECT 'a', turn_id, message_id, 'file', $1, encode(sha256(convert_to($2::text,'UTF8')),'hex'), octet_length($2::text), $2
+    FROM talk.messages WHERE role = 'tool' RETURNING source_id";
+
+#[tokio::test]
+async fn the_last_call_goes_to_a_verified_citation_and_a_restart_adds_the_second_passage_once() {
+    let db = db_init("extraction_priority", &["a"]);
+    let o = owner(&db).await;
+    let conv = open_conv(&o, "a", "app").await;
+    ex!(
+        o,
+        "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort)
+        VALUES(gen_random_uuid(),'a',$1,'running','test-model','medium')",
+        conv
+    );
+    batch!(o, "INSERT INTO talk.messages(uid,source,agent_id,role,content,content_sha256,turn_id)
+        SELECT 'sample','agent','a','tool','read','x',turn_id FROM talk.turns;
+        INSERT INTO talk.messages(uid,source,agent_id,role,content,content_sha256,turn_id,speaker)
+        SELECT 'owner','agent','a','user','ok','x',turn_id,'owner' FROM talk.turns;
+        SET lina.agent_id = 'a';
+        SELECT memory.add_line(memory.page_for('organization','Acme','{}',false,true), NULL, current_date,
+            'Already saved', ARRAY[(SELECT message_id FROM talk.messages WHERE role='user')]);");
+    let first: i64 = q1!(o, SOURCE, "first", "North \u{00e9} 42 units");
+    let cited: i64 = q1!(o, SOURCE, "second", "Acme delivered 42 units");
+    let passage: i64 = q1!(o, "SELECT memory.add_span($1,0,23)", cited);
+    batch!(o, "CREATE TABLE talk.answer_citations (turn_id uuid, agent_id text, source_id bigint, span_id bigint);
+        GRANT SELECT ON talk.answer_citations TO lina_app;
+        INSERT INTO memory.extraction_calls SELECT current_date + n, 1999 FROM generate_series(-1,1) n;
+        UPDATE talk.turns SET state='complete', ended_at=now();");
+    ex!(
+        o,
+        "INSERT INTO talk.answer_citations SELECT turn_id,'a',$1,$2 FROM talk.turns CROSS JOIN generate_series(1,2)",
+        cited,
+        passage
+    );
+    ex!(
+        o,
+        "INSERT INTO talk.answer_citations SELECT turn_id,'a',$1,$2 FROM talk.turns",
+        first,
+        passage
+    );
+    let answer = |quote: &str| {
+        Reply::Stream(vec![serde_json::json!({"facts":[
+        {"kind":"company","name":"Acme","date":"2026-01-01","fact":"Acme shipped 42 units","quote":quote},
+        {"kind":"company","name":"Acme","date":"2026-01-01","fact":"Already saved","quote":quote}
+    ]}).to_string()], None)
+    };
+    let model = Magpie::start(vec![answer("Acme delivered 42 units"), answer("42 units")]);
+    {
+        let _core = Core::start(&db, &model);
+        wait_for(
+            &o,
+            "SELECT EXISTS(SELECT FROM memory.lines WHERE use_state='used' AND grade='external')",
+        )
+        .await;
+        let requests = model.requests();
+        assert_eq!(requests.len(), 1);
+        let body = requests[0].body.to_string();
+        assert!(
+            body.contains("Acme delivered")
+                && body.contains("Already saved")
+                && !body.contains("North")
+        );
+        let pending: i64 = q1!(
+            o,
+            "SELECT count(*) FROM memory.extraction_jobs WHERE outcome IS NULL AND claim IS NULL"
+        );
+        assert_eq!(pending, 1);
+        let spent: i32 = q1!(o, "SELECT max(calls) FROM memory.extraction_calls");
+        assert_eq!(spent, 2000);
+    }
+    batch!(o, "UPDATE memory.extraction_calls SET calls=1");
+    let _core = Core::start(&db, &model);
+    wait_for(
+        &o,
+        "SELECT count(*)=2 FROM memory.extraction_jobs WHERE outcome='done'",
+    )
+    .await;
+    let passages: Vec<String> = rows! { o, "SELECT r.text FROM memory.lines l JOIN memory.line_sources s USING(line_id)
+    CROSS JOIN LATERAL memory.read_span(s.span_id) r WHERE l.grade='external' AND l.use_state='used' ORDER BY r.text COLLATE \"C\"" };
+    assert_eq!(passages, ["42 units", "Acme delivered 42 units"]);
+    let repeated: i64 = q1!(
+        o,
+        "SELECT count(*) FROM memory.line_events WHERE kind='repeated'"
+    );
+    assert_eq!(repeated, 1);
+    let kept: i64 = q1!(
+        o,
+        "SELECT count(*) FROM memory.lines l JOIN memory.line_sources s USING(line_id) WHERE l.text='Already saved' AND s.span_id IS NULL"
+    );
+    assert_eq!(kept, 1);
+    let extra: i64 = q1!(
+        o,
+        "SELECT count(*) FROM memory.lines l JOIN memory.line_sources s USING(line_id) WHERE l.text='Already saved' AND s.span_id IS NOT NULL"
+    );
+    assert_eq!(extra, 0);
+    assert_eq!(model.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn only_a_committed_success_publishes_a_turn_and_a_span_alone_is_not_a_citation() {
+    let db = db_init("extraction_success", &["a"]);
+    let o = owner(&db).await;
+    let conv = open_conv(&o, "a", "app").await;
+    for state in ["failed", "interrupted", "complete"] {
+        ex!(
+            o,
+            "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort)
+            VALUES(gen_random_uuid(),'a',$1,'running','test-model','medium')",
+            conv
+        );
+        batch!(
+            o,
+            "BEGIN; UPDATE talk.turns SET state='complete' WHERE state='running'; ROLLBACK;"
+        );
+        ex!(
+            o,
+            "UPDATE talk.turns SET state=$1 WHERE state='running'",
+            state
+        );
+    }
+    batch!(o,"UPDATE talk.turns SET state='complete' WHERE state='complete';
+        INSERT INTO talk.messages(uid,source,agent_id,role,content,content_sha256,turn_id)
+        SELECT 'sample','agent','a','tool','read','x',turn_id FROM talk.turns WHERE state='complete';
+        SET lina.agent_id='a';");
+    let id: i64 = q1!(o, SOURCE, "sample", "Acme delivered 42 units");
+    ex!(o, "SELECT memory.add_span($1,0,23)", id);
+    batch!(
+        o,
+        "SET ROLE lina_app; SELECT memory.expand_turns(); SELECT memory.expand_turns();"
+    );
+    let turns: i64 = q1!(o, "SELECT count(*) FROM memory.turn_outbox");
+    assert_eq!(turns, 1);
+    let jobs: Vec<i64> = rows! { o, "SELECT item FROM memory.extraction_jobs WHERE cited='{}'" };
+    assert_eq!(jobs, [id]);
+}
+
+#[tokio::test]
+async fn an_uncited_passage_is_searchable_before_the_nightly_batch() {
+    let db = db_init("extraction_search", &["a"]);
+    let o = owner(&db).await;
+    let conv = open_conv(&o, "a", "app").await;
+    ex!(
+        o,
+        "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort)
+        VALUES(gen_random_uuid(),'a',$1,'running','test-model','medium')",
+        conv
+    );
+    batch!(
+        o,
+        "INSERT INTO talk.messages(uid,source,agent_id,role,content,content_sha256,turn_id)
+        SELECT 'report','agent','a','tool','read','x',turn_id FROM talk.turns;
+        SET lina.agent_id='a';"
+    );
+    let id: i64 = q1!(o, SOURCE, "report", "Report: Acme shipped 72 crates.");
+    batch!(o, "UPDATE talk.turns SET state='complete',ended_at=now();");
+    let model = Magpie::start(vec![Reply::Stream(
+        vec![
+            serde_json::json!({"facts":[{
+                "kind":"company","name":"Acme","date":"2026-01-01",
+                "fact":"Acme sent 72 crates","quote":"Acme shipped 72 crates."
+            }]})
+            .to_string(),
+        ],
+        None,
+    )]);
+    let _core = Core::start(&db, &model);
+    let visible = "SELECT EXISTS(SELECT FROM memory.search(ARRAY['crates'],NULL,NULL,50) h
+        JOIN memory.lines l ON h.ref='line:'||l.line_id JOIN memory.line_sources ls USING(line_id)
+        JOIN memory.spans p USING(span_id) CROSS JOIN LATERAL memory.read_span(p.span_id) r
+        WHERE h.kind='line' AND l.text='Acme sent 72 crates' AND l.grade='external'
+            AND NOT l.confirmed AND l.use_state='read' AND p.source_id=$1
+            AND r.state='ok' AND r.text='Acme shipped 72 crates.')";
+    let found = tokio::time::timeout(Duration::from_secs(30), async {
+        while !o
+            .query_one(visible, &[&id])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "uncited passage missing from search");
+    assert_eq!(model.requests().len(), 1);
+    batch!(
+        o,
+        "UPDATE talk.messages SET forgotten_at=now() WHERE uid='report';"
+    );
+    let after: bool = q1!(o, visible, id);
+    assert!(!after);
+}
+
+#[tokio::test]
+async fn kept_and_channel_messages_share_the_extraction_budget_and_queue() {
+    let db = db_init("extraction_messages", &["a"]);
+    let o = owner(&db).await;
+    batch!(o,"INSERT INTO talk.messages(uid,source,scope,role,content,content_sha256,conversation_id)
+        VALUES('messages:trip','messages','agents','user','The ferry leaves at nine.','x','messages:room');
+        INSERT INTO memory.channel_accounts(channel,key) VALUES('talk','local'),('talk','other');
+        INSERT INTO memory.channel_rooms(account_id,key) SELECT account_id,'port' FROM memory.channel_accounts WHERE key='local';
+        INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+        SELECT room_id,'first',account_id,now(),'When does it leave?',false FROM memory.channel_rooms;");
+    let channel: i64 = q1!(o,"INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+        SELECT room_id,'second',a.account_id,now(),'The train leaves at noon.',true
+        FROM memory.channel_rooms CROSS JOIN memory.channel_accounts a WHERE a.key='other' RETURNING message_id");
+    let item = |source: &str, text: &str| {
+        Reply::Stream(
+            vec![
+                serde_json::json!({
+                    "source_id":source,"who":"The operator","when":"2026-01-01","what":text
+                })
+                .to_string(),
+            ],
+            None,
+        )
+    };
+    let model = Magpie::start(vec![
+        item("msg:messages:trip", "Ferry departure is at nine"),
+        item(&format!("chan:{channel}"), "Train departure is at noon"),
+    ]);
+    let _core = Core::start(&db, &model);
+    wait_for(
+        &o,
+        "SELECT count(*)=2 FROM memory.extraction_jobs WHERE outcome='done'",
+    )
+    .await;
+    let kinds: Vec<String> = rows! {o,"SELECT kind FROM memory.extraction_jobs ORDER BY kind"};
+    assert_eq!(kinds, ["channel", "kept"]);
+    let calls: i64 = q1!(o, "SELECT sum(calls) FROM memory.extraction_calls");
+    assert_eq!(calls, 2);
+    assert_eq!(model.requests().len(), 2);
+    let sources: i64 = q1!(
+        o,
+        "SELECT (SELECT count(*) FROM memory.line_sources) + (SELECT count(*) FROM memory.line_channel_sources)"
+    );
+    assert_eq!(sources, 2);
+}

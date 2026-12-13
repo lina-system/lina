@@ -29,6 +29,7 @@ async fn end(
     let (run, claim) = (RunId(run), Claim(report.claim));
     let ended = app
         .shared(async |tx| {
+            goals::run_read(tx, run, claim, &report.read).await?;
             let skipped = if let Some(leak) = &report.leak {
                 let cause = format!(
                     "secrets: the value of \"{}\" was in {}",

@@ -357,3 +357,26 @@ pub fn found() -> Vec<(&'static Tool, PathBuf)> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Brief, Mode, TOOLS};
+
+    // A run claimed again after its usage limit is given its answers in its brief (crate::goals::answers), which
+    // holds only while a continued session gets the brief as a new one does.
+    #[test]
+    fn a_continued_run_is_given_its_brief_as_a_new_one_is() {
+        for tool in TOOLS.iter().filter(|t| matches!(t.brief, Brief::After(_))) {
+            for mode in [Mode::Confined, Mode::Unconfined] {
+                for continued in [false, true] {
+                    let args = tool.args(mode, "the brief", continued);
+                    assert!(
+                        args.iter().any(|a| a == "the brief"),
+                        "{} {continued}",
+                        tool.name
+                    );
+                }
+            }
+        }
+    }
+}

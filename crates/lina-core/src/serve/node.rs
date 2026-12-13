@@ -93,6 +93,10 @@ struct Answer {
 struct Note {
     run: Uuid,
     words: String,
+    /// The receipt of the version of the person's answer this note carries (lina#1058); the end report gives it back
+    /// in `read` once the run took the note in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -153,6 +157,9 @@ struct Report {
     leak: Option<Leak>,
     #[serde(default)]
     line: Option<String>,
+    /// The receipts of the answer notes the run took in (lina#1058).
+    #[serde(default)]
+    read: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -653,7 +660,11 @@ async fn poll(
             let notes = goals::run_notes_hand(tx, &kept)
                 .await?
                 .into_iter()
-                .map(|(run, words)| Note { run, words })
+                .map(|n| Note {
+                    run: n.run,
+                    words: n.words,
+                    answer: n.answer,
+                })
                 .collect();
             let (mut claimed, mut folder) = (None, None);
             if poll.room > 0 && !poll.tools.is_empty() {

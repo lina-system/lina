@@ -198,7 +198,7 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 
 - **Supported tools** (`crates/lina-core/src/goals/node_tools.rs`):
   - `lina-engine` runs new worker sessions. Previously queued tasks can still name an external coding tool.
-  - `claude` (binary `claude`, supports live stdin `notes` via stream-json)
+  - `claude` (binary `claude`, supports live stdin `notes` via stream-json; a note that carries a person's answer gives its receipt (`answer`) back in the end report's `read` once it is written into the tool's input before its result, see [goals.md](goals.md#the-persons-answers-and-the-runs-they-reach))
   - `codex` (binary `codex`)
   - `cursor` (binary `cursor-agent`)
   - `antigravity` (binary `agy`)

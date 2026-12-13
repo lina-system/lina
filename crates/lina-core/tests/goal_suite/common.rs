@@ -693,6 +693,9 @@ pub fn stand_in_engine(home: &Path) -> PathBuf {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     script
 }
+fn node_facts() -> Value {
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true})
+}
 pub struct Runner {
     client: reqwest::Client,
     base: String,
@@ -729,8 +732,7 @@ impl Runner {
             .bearer_auth(&self.token)
     }
     pub async fn poll(&self) -> Option<Given> {
-        let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true});
-        let body = json!({"room": 1, "tools": self.tools, "claims": [], "facts": facts});
+        let body = json!({"room": 1, "tools": self.tools, "claims": [], "facts": node_facts()});
         let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
         assert_eq!(r.status(), StatusCode::OK);
         let run = &r.json::<Value>().await.unwrap()["run"];
@@ -742,6 +744,18 @@ impl Runner {
             brief: run["brief"].as_str().unwrap().into(),
             repo: run["repo"].as_str().map(str::to_owned),
         })
+    }
+    /// One poll that holds `given`'s claim and takes no new run, as a node polls while the run runs: the notes it
+    /// hands that run.
+    pub async fn notes(&self, given: &Given) -> Vec<Value> {
+        let held = json!([{"run": given.run.0, "claim": given.claim}]);
+        let body = json!({"room": 0, "tools": self.tools, "claims": held, "facts": node_facts()});
+        let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let answer = r.json::<Value>().await.unwrap();
+        let run = json!(given.run.0);
+        let notes = answer["notes"].as_array().unwrap().iter();
+        notes.filter(|n| n["run"] == run).cloned().collect()
     }
     pub async fn take(&self) -> Given {
         let mut given = None;

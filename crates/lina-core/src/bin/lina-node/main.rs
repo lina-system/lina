@@ -36,7 +36,7 @@ use uuid::Uuid;
 use disk::Full;
 use drive::Limits;
 use fetch::FetchError;
-use protocol::{CallError, Core, Failing, Given, Held, Probe};
+use protocol::{CallError, Core, Failing, Given, Held, Noted, Probe};
 use upkeep::{Every, Kept, Note};
 
 const USAGE: &str = "\
@@ -184,7 +184,7 @@ struct Holding {
     stop: oneshot::Sender<()>,
     tool: Option<String>,
     gpu: Option<u32>,
-    notes: mpsc::UnboundedSender<String>,
+    notes: mpsc::UnboundedSender<Noted>,
 }
 
 struct Runner {
@@ -300,7 +300,7 @@ impl Runner {
         }
         for noted in answer.notes {
             if let Some(h) = self.held.get(&noted.run) {
-                let _ = h.notes.send(noted.words);
+                let _ = h.notes.send(noted);
             }
         }
         if let Some(given) = answer.run {
