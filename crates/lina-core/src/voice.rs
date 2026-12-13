@@ -125,10 +125,21 @@ pub enum VoiceError {
 
 /// Refuses `folder` if any resolved ancestor holds `.git` so private voice sets never sit in a checkout.
 fn outside_repository(folder: &Path) -> Result<(), VoiceError> {
-    let abs = path::absolute(folder).map_err(|source| VoiceError::Read {
+    match repository_holding(folder).map_err(|source| VoiceError::Read {
         path: folder.to_owned(),
         source,
-    })?;
+    })? {
+        Some(root) => Err(VoiceError::InRepository {
+            folder: folder.to_owned(),
+            root,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The root of the Git checkout that holds `folder`, with `..` and links resolved, if any does.
+pub(crate) fn repository_holding(folder: &Path) -> io::Result<Option<PathBuf>> {
+    let abs = path::absolute(folder)?;
     let mut resolved = PathBuf::new();
     for part in abs.components() {
         match part {
@@ -141,16 +152,10 @@ fn outside_repository(folder: &Path) -> Result<(), VoiceError> {
             resolved = c;
         }
     }
-    match resolved
+    Ok(resolved
         .ancestors()
         .find(|a| a.join(".git").symlink_metadata().is_ok())
-    {
-        Some(root) => Err(VoiceError::InRepository {
-            folder: folder.to_owned(),
-            root: root.to_owned(),
-        }),
-        None => Ok(()),
-    }
+        .map(Path::to_owned))
 }
 
 #[derive(Deserialize)]

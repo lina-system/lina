@@ -124,7 +124,7 @@ pub enum Purpose<'a> {
     Sentence {
         agent: &'a AgentId,
     },
-    /// The voice check's comparing model, which belongs to no agent.
+    /// The comparing model of an offline check (the voice check, the goals' grade), which belongs to no agent.
     Comparison,
     /// An embedding request for a batch of an agent's memory rows, made for no turn.
     Index {
