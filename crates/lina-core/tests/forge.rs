@@ -268,7 +268,7 @@ impl Ctx {
             self.shared(async |tx| goals::run_end(tx, cl.run, cl.claim, end).await)
                 .await
         );
-        verify::one(&self.store, cl.run).await.unwrap();
+        verify::one(&self.store, cl.run, None).await.unwrap();
         let st: String = self
             .shared(async |tx| {
                 Ok(tx
