@@ -6,6 +6,7 @@ mod app;
 mod decisions;
 mod desk;
 mod devices;
+mod forge;
 mod gate;
 mod items;
 mod large_files;
@@ -51,6 +52,7 @@ use uuid::Uuid;
 use crate::{
     events,
     forge::Git,
+    forge::sync::OutsideSync,
     large_files::LargeFiles,
     memory::refine,
     model::Magpie,
@@ -76,6 +78,8 @@ pub struct Core {
     pub app: Option<PathBuf>,
     pub cors: Option<Origin>,
     pub forge: Option<Git>,
+    /// The outside host the Forge's branches are copied to. Unset copies them nowhere.
+    pub forge_sync: Option<OutsideSync>,
     pub engine: PathBuf,
     /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
@@ -226,7 +230,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     if let Err(error) = core.large_files.clear_unfinished().await {
         eprintln!("lina-core: emptying the unfinished uploads: {error}");
     }
-    let (cors, goal_driver) = (core.cors, core.goal_driver);
+    let (cors, goal_driver, forge_sync) = (core.cors, core.goal_driver, core.forge_sync);
     let app_folder = core.app;
     let vapid = push::Vapid::from_env();
     let model = core.model.recording(core.store.clone());
@@ -274,6 +278,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .merge(views::routes())
         .merge(access::routes())
         .merge(devices::routes())
+        .merge(forge::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
         .merge(items::routes())
@@ -316,7 +321,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
     if app.services.forge.is_some() {
-        tokio::spawn(desk::committing(Arc::clone(&app)));
+        tokio::spawn(desk::committing(Arc::clone(&app), forge_sync));
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
