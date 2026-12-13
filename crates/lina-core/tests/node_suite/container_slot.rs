@@ -183,6 +183,7 @@ async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_an
             "Container normal exit",
             TaskOpts {
                 kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
                 brief: "echo ok > notes.md\nprintf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md",
                 ..Default::default()
             },
@@ -473,6 +474,7 @@ mod real_linux_container {
                 "Real normal exit",
                 TaskOpts {
                     kind: TaskKind::Other { doer: None },
+                    done_when: r#"{"nonempty_files": ["notes.md"]}"#,
                     brief: &normal_brief,
                     ..Default::default()
                 },
