@@ -160,6 +160,11 @@ async fn retry(
                 "task {n} cannot use its current skills. Check the files and the agent's role before retrying."
             ));
         }
+        goals::Admission::Awaiting => {
+            return super::refuse(format!(
+                "task {n} waits for the person's answer on the to-do opened with it"
+            ));
+        }
         goals::Admission::Held => {
             return super::refuse(format!(
                 "task {n} waits for the person's words on a vault item it uses"

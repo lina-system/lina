@@ -48,6 +48,23 @@ pub struct Answer {
     pub lease: f64,
     #[serde(default)]
     pub notes: Vec<Noted>,
+    #[serde(default)]
+    pub probe: Option<Probe>,
+}
+
+/// A harmless, deterministic check the owner asked of this node; the core gives each one exactly once.
+#[derive(Deserialize)]
+pub struct Probe {
+    pub probe: Uuid,
+    pub tools: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct ProbeReport {
+    pub passed: bool,
+    /// Null exactly when the probe passed.
+    pub reason: Option<String>,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Deserialize)]
@@ -364,6 +381,23 @@ impl Core {
         let url = Url::parse(&format!("{}/runs/{run}/check", self.base))?;
         check_status(self.req(Method::POST, url).json(result), false).await?;
         Ok(())
+    }
+
+    /// Delivers a probe report; 409 means the probe is no longer open (timed out or not this node's), so the
+    /// node stops instead of retrying.
+    pub async fn probe_end(&self, probe: Uuid, report: &ProbeReport) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/probes/{probe}/end", self.base))?;
+        let status = self
+            .req(Method::POST, url)
+            .json(report)
+            .send()
+            .await?
+            .status();
+        if status.is_success() || status == StatusCode::CONFLICT {
+            Ok(())
+        } else {
+            Err(CallError::Status(status))
+        }
     }
 
     /// Whether the run may push `pushing` to its branch now; `head` is the commit origin's branch was at last

@@ -399,7 +399,7 @@ async fn update(name: &str, binary: &Path) {
     }
 }
 
-async fn version(binary: &Path) -> Result<String, Option<Failure>> {
+pub(crate) async fn version(binary: &Path) -> Result<String, Option<Failure>> {
     if !binary.exists() {
         return Err(None);
     }
