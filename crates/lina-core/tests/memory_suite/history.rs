@@ -650,7 +650,7 @@ async fn an_owner_edit_between_read_and_publish_wins_the_race() {
 
 #[tokio::test]
 async fn upgrading_does_not_publish_existing_knowledge_or_change_its_sources() {
-    let (db, c) = crate::migrate::store_below("0271").await;
+    let (db, c) = crate::migrate::store_below("0274").await;
     batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
         SELECT memory.person_page('owner', false);
         INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'agent', 'Private source', 'x', now());
@@ -1083,7 +1083,7 @@ async fn reverting_a_contested_fact_replacement_restores_the_previous_contest() 
 
 #[tokio::test]
 async fn reverting_the_first_publication_after_upgrade_restores_the_pre_upgrade_summary() {
-    let (db, c) = crate::migrate::store_below("0271").await;
+    let (db, c) = crate::migrate::store_below("0274").await;
     batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
         SELECT memory.person_page('owner', false);
         SELECT memory.set_compiled('person:owner', 'Before upgrade');
