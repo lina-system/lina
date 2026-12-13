@@ -1,0 +1,199 @@
+use std::time::Duration;
+
+use crate::common::*;
+use crate::opening;
+
+const CAPS: [(&str, usize); 3] = [
+    ("Decided:", 12 * 1024),
+    ("Tasks:", 16 * 1024),
+    ("Unverified results:", 20 * 1024),
+];
+const HEADINGS: [&str; 8] = [
+    "Tasks:",
+    "Unverified results:",
+    "Proven tools:",
+    "Failing tools this plan needs:",
+    "Open to-dos:",
+    "Your other open to-dos:",
+    "Answered by the person since your last turn:",
+    "Limits used:",
+];
+
+fn section<'a>(digest: &'a str, heading: &str) -> &'a str {
+    let Some(start) = digest.find(&format!("\n{heading}\n")) else {
+        return "";
+    };
+    let rest = &digest[start + 1..];
+    let end = HEADINGS
+        .iter()
+        .filter_map(|h| rest[heading.len()..].find(&format!("\n{h}")))
+        .min()
+        .map_or(rest.len(), |at| heading.len() + at + 1);
+    &rest[..end]
+}
+
+fn result(n: usize, bytes: usize) -> String {
+    let mut text = format!(
+        "result: blocked\nstands: Run {n} read part of the list.\nnext: Read the rest of list {n}.\n\n"
+    );
+    let mut k = 0;
+    while text.len() < bytes {
+        k += 1;
+        text += &format!("vendor {n}-{k}: chair model {k}, price {k} euros\n");
+    }
+    text.truncate(bytes);
+    text
+}
+
+async fn long_goal(name: &str, tight: bool) -> (String, Value) {
+    let (db, s) = store(name).await;
+    let (machine, _) = invite_join(&s, "box").await;
+    let specs: Vec<_> = (1..=3)
+        .map(|n| NewTask {
+            done_when: format!("Check list {n} {}", "against the invoice. ".repeat(300)),
+            ..new_task(&format!("Read list {n}"), other())
+        })
+        .collect();
+    let (goal, conv, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Find chair vendors",
+        "Read three lists",
+        &specs,
+    )
+    .await;
+    let sql = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, tier)
+        SELECT $1, 'alpha', 'Decision ' || n || ': ' || repeat('Check the price in euros. ', 12), 'agent', 2
+        FROM generate_series(1, 200) n ORDER BY n";
+    assert_eq!(exec(&s, sql, &[&goal.0]).await, 200);
+    for (i, task) in tasks.into_iter().enumerate() {
+        let claimed = shared(&s, async |tx| {
+            let new = NewRun {
+                brief: "Read the list",
+                started_by: StartedBy::Plan,
+                tool: None,
+            };
+            goals::run_queue(tx, task, new).await?;
+            Ok(goals::run_claim(
+                tx,
+                machine,
+                &["claude".into()],
+                &[],
+                Duration::from_secs(600),
+            )
+            .await?
+            .unwrap())
+        })
+        .await;
+        let report = result(i + 1, 64 * 1024);
+        assert!(end_run(&s, claimed.run, claimed.claim, Some(&report)).await);
+        goals::verify::one(&s, claimed.run, None).await.unwrap();
+    }
+    const WINDOW: i32 = 64_000;
+    if tight {
+        let window = "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'";
+        let prompt = "UPDATE talk.conversations SET system_prompt = repeat('Check the list. ', 3500) WHERE conversation_id = $1";
+        scoped(&s, "alpha", async |tx| {
+            tx.execute(window, &[&WINDOW]).await?;
+            tx.execute(prompt, &[&conv]).await?;
+            Ok(())
+        })
+        .await;
+    }
+    let mut replies = Vec::new();
+    if !tight {
+        replies.push((
+            "goal",
+            call_id("read_page", "plan", json!({"read":1,"at":6500})),
+        ));
+    }
+    replies.extend([
+        ("goal", gset("stopped", "enough")),
+        ("goal", text("Stopped.")),
+    ]);
+    let m = keyed(replies);
+    let _core = driver(&db, &m);
+    reads(&s, goal, Reading::Stopped, &["enough"]).await;
+    wait_settled(&s, conv).await;
+    let requests = asked(&m, "goal");
+    let request = &requests[0].body;
+    let opening = opening::digest(&request["messages"][1]);
+    let (body, _) = opening
+        .strip_prefix("[LINA goal] ")
+        .unwrap()
+        .rsplit_once("\n\nWhy you are woken: ")
+        .unwrap();
+    let sql = "SELECT c.digest, c.usage FROM public.model_calls c JOIN talk.turns t USING (turn_id)
+        WHERE t.conversation_id = $1 AND c.purpose = 'goal_turn' ORDER BY c.call_id";
+    let rows = squery(&s, "alpha", sql, &[&conv]).await;
+    assert_eq!(rows.len(), requests.len());
+    let sizes: Value = rows[0].get(0);
+    assert_eq!(sizes["bytes"], body.len());
+    for row in rows {
+        assert_eq!(row.get::<_, Value>(0), sizes);
+        assert!(
+            row.get::<_, Option<Value>>(1)
+                .is_none_or(|usage| usage.get("digest").is_none())
+        );
+    }
+    for ((heading, cap), key) in CAPS.into_iter().zip(["decisions", "tasks", "results"]) {
+        let bytes = section(body, heading).len();
+        assert!((1..=cap).contains(&bytes), "{heading} is {bytes} bytes");
+        assert_eq!(sizes[key]["bytes"], bytes);
+    }
+    if tight {
+        let window = usize::try_from(WINDOW).unwrap();
+        assert!(opening::text(&request["messages"][0]).len() + opening.len() <= window);
+        assert!(request.to_string().len() <= 2 * window);
+    } else {
+        let page = tool_result(&requests[1], "read_page");
+        assert!(page["text"].as_str().unwrap().contains("vendor 1-"));
+        assert_eq!(
+            page["next"],
+            6500 + page["text"].as_str().unwrap().chars().count()
+        );
+    }
+    let failed = "SELECT count(*) FROM talk.turns WHERE conversation_id = $1 AND state = 'failed'";
+    assert_eq!(sq1::<i64>(&s, "alpha", failed, &[&conv]).await, 0);
+    assert_eq!(
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM goals.todos WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        0
+    );
+    (body.to_owned(), sizes)
+}
+
+#[tokio::test]
+async fn the_ledger_matches_the_digest_of_200_decisions_and_three_64_kib_results() {
+    let (digest, sizes) = long_goal("digest_caps", false).await;
+    assert_eq!(sizes["window_cut"], 0);
+    assert!(digest.contains("- Decision 200: "));
+    assert!(!digest.contains("- Decision 1: "));
+    assert!(digest.contains("… (decision:"));
+    assert!(digest.contains("Use open with decision:<id>"));
+    assert_eq!(sizes["tasks"]["lined"], 1);
+    assert!(!digest.contains("Check list 1 against"));
+    assert!(digest.contains("Check list 3 against"));
+    assert_eq!(sizes["results"]["lined"], 3);
+    assert!(sizes["results"]["cut"].as_u64().unwrap() > 190_000);
+    for n in 1..=3 {
+        assert!(digest.contains(&format!("Task {n}, run 1: Run {n} read part of the list.")));
+    }
+    assert!(!digest.contains("vendor 1-1:"));
+    assert!(
+        digest.contains("Cut to fit: 3 of the oldest to one line, 0 left out. Use plan with read")
+    );
+}
+
+#[tokio::test]
+async fn a_small_window_cuts_older_items_further_without_a_failed_turn_or_a_todo() {
+    let (digest, sizes) = long_goal("digest_window", true).await;
+    assert!(digest.contains("- Decision 200: "));
+    assert!(!digest.contains("- Decision 1: "));
+    assert_eq!(sizes["results"]["lined"], 3);
+    assert!(sizes["window_cut"].as_u64().unwrap() > 0);
+}

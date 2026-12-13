@@ -19,6 +19,8 @@ use crate::talk::attempts;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
+// A control character can take six characters in the JSON result.
+const PAGE_CHARS: usize = (BUDGET - 100) / 6;
 const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]) AS title
     GROUP BY 1 HAVING count(*) > 1
     UNION ALL
@@ -51,6 +53,8 @@ const UNCITED: &str = "a decided entry by the person needs the message they said
 
 #[derive(Deserialize)]
 struct Arguments {
+    read: Option<i32>,
+    at: Option<usize>,
     #[serde(default)]
     add: Vec<Add>,
     #[serde(default)]
@@ -125,7 +129,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
     tools.add(
         "plan",
-        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line.",
+        "Change the goal's plan: add tasks, drop planned ones, record what is decided, and set your one line on where the goal stands. Plan in stages: add what can start now, and plan the next stage when you are woken with nothing pending. A task starts by itself once every task in its `after` is done. Every task names in `proof` what its result must bring, and its run is accepted only with it. Name a task's skills from the [LINA skills] note; a name that is not in that note is refused, and no run is made. A task whose run needs a credential names the vault item in `secrets`, never its value. Give at least one of add, drop, decided or line. To read a task and its results instead, give only read and optionally at.",
         obj!({
             "add": {
                 "type": "array",
@@ -194,6 +198,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "message": {"type": "integer", "description": "With by person, the id of the person's message it was said in, as the digest gives it; left out, their message of this turn"}
                 }, "said", "tier")
             },
+            "read": {"type": "integer", "minimum": 1, "description": "Task number in this goal. Read the next page by passing next as at."},
+            "at": {"type": "integer", "minimum": 0, "description": "Character offset for read, starting at zero."},
             "line": {"type": "string", "description": "One sentence on where the goal stands, in the person's terms and language, which the person sees on it; name no tool, machine, path or command"}
         }),
         Step::Goal,
@@ -202,9 +208,24 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         ctx,
         |(ctx, home, role, vault), args, _| async move {
             let arguments = parse_args::<Arguments>("plan", args)?;
-            let mut add = tasks(&arguments.add)?;
             let has_op = !arguments.add.is_empty() || !arguments.drop.is_empty() || !arguments.decided.is_empty() || arguments.line.is_some();
+            if let Some(n) = arguments.read {
+                ensure!(!has_op, "read a task separately from changing the plan");
+                let at = arguments.at.unwrap_or(0);
+                return Ok(ctx.tx(async |tx| {
+                    let goal = conv_goal(tx, ctx.conv).await?;
+                    let Some(text) = session::read_task(tx, goal.id, n).await? else {
+                        return refuse(format!("the goal has no task {n}"));
+                    };
+                    let mut chars = text.chars().skip(at);
+                    let page: String = chars.by_ref().take(PAGE_CHARS).collect();
+                    let next = chars.next().map(|_| at + PAGE_CHARS);
+                    Ok(json!({"task": n, "text": page, "next": next}))
+                }).await);
+            }
+            ensure!(arguments.at.is_none(), "at needs a task number in read");
             ensure!(has_op, "plan needs at least one of add, drop, decided or line");
+            let mut add = tasks(&arguments.add)?;
             let dec_ok = arguments.decided.iter().all(|d| !d.said.trim().is_empty() && (1..=3).contains(&d.tier));
             ensure!(dec_ok, "every decided entry needs said and a tier of 1, 2 or 3");
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
