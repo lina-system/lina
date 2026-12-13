@@ -22,6 +22,7 @@ Every item of the goals record (a goal, the person's to-do, a question) shows as
 - An answered question folds in place to one line at 15 px with the green check: the agent's answered line, else `<question> · <answer>` (a picture answer by its label).
 - A question its agent ended on the person's earlier word or on evidence (`answer_source` `earlier` or `evidence`) folds to `<question> · <the agent's line>` with the agent's face in place of the check (lina-app#477); one ended with the person's words of that turn folds with the check and their words.
 - A done card with a result file shows the file's name in a strip under a 1 px divider; a tap on the strip opens the file in the agent's sidebar (`#/talk/<agent>/runs/<run>/<name>`), never the card's detail.
+- A goal that has an approved budget (`goal.spend`) shows one 14 px line under the row, over a 1 px divider: `예산 <budget> · 사용 <used> · 남음 <left>`, then a link to each of its results (`goal.spend.results`) in the accent colour, opening in a new tab. Amounts are the core's decimal strings; `left` is after the reservation and `reserved` is not shown. A result that is not an https address without credentials is not shown. A goal with no budget has no line.
 - The person's to-do's status line reads its due day (`오늘`, `12월 5일`) and the keeper agent. No card shows an elapsed time, a worker or a count on its face; the reason behind a question is not on its face.
 
 ## Sub-features
@@ -32,6 +33,7 @@ Every item of the goals record (a goal, the person's to-do, a question) shows as
 - `card-question` tiles, pictures, the recommended tile, the rest control and the typed answer
 - `card-folded` an answered question as one line
 - `card-file` a done card's file strip
+- `card-spend` a goal's budget line and its result links
 
 ## How to get to it (user POV)
 

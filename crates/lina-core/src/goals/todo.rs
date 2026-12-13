@@ -86,6 +86,7 @@ const RAISED: &str = "UPDATE goals.goals SET changed_at = now() WHERE goal_id = 
 const LINE: &str = "UPDATE goals.todos SET line = $2 WHERE todo_id = $1";
 const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = $4, ended_by = $3, answer_source = $5, state_at = now()
     WHERE todo_id = $1 AND state = 'open'
+        AND (NOT starts_with(coalesce(once_key, ''), 'spend:') OR ($3 = 'person' AND public.lina_current_agent() IS NULL))
     RETURNING goal_id, what, judgement, once_key, created_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
 const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
@@ -103,6 +104,7 @@ const WENT_AHEAD: &str =
     WHERE d.todo_id = $1 AND d.origin = 'default' ORDER BY d.decision_id DESC LIMIT 1";
 const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
+        AND NOT starts_with(coalesce(once_key, ''), 'spend:')
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
     RETURNING goal_id";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
