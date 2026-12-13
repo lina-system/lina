@@ -224,7 +224,7 @@ async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) ->
     let (db, s) = store(name).await;
     let (machine, _) = invite_join(&s, "box").await;
     let (_, run) = finish_with_notes(&s, machine, &temp_dir(name), cause, exit_code).await;
-    verify::one(&s, run).await.unwrap();
+    verify::one(&s, run, None).await.unwrap();
     let st = states(&s, run).await;
     drop(db);
     st
@@ -277,7 +277,7 @@ async fn evidence_requires_every_file_in_the_stored_condition() {
             );
         }
         end(&s, &cl, &format!("artifacts: {files}\n{RUN_RESULT}")).await;
-        verify::one(&s, run).await.unwrap();
+        verify::one(&s, run, None).await.unwrap();
         assert_eq!(
             states(&s, run).await.0,
             expected,

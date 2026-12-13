@@ -1,34 +1,57 @@
-use std::time::Duration;
-
 use super::Found;
-use crate::goals::End;
 use crate::goals::run_result::{Outcome, RunResult};
+use crate::goals::{CodeRun, End};
 
-const CHECK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(in crate::goals) const FULL_HEAD: &str = "^([0-9a-f]{40}|[0-9a-f]{64})$";
+const CHECK_TIMEOUT_SECS: i64 = 5 * 60;
 
-pub(super) fn check(end: End<'_>, waited: Duration) -> Found {
-    if waited >= CHECK_TIMEOUT {
-        return Found::Rejected(format!(
-            "verification timed out after {} seconds",
-            waited.as_secs()
-        ));
+pub(in crate::goals) fn expired(waited: i64) -> Option<Found> {
+    (waited >= CHECK_TIMEOUT_SECS)
+        .then(|| Found::Rejected(format!("verification timed out after {waited} seconds")))
+}
+
+fn exit_failure(cause: &str, exit_code: Option<i32>) -> Option<Found> {
+    if let Some(failure) = super::worker_failure(cause) {
+        return Some(failure);
     }
-    let cause = end.cause;
-    if cause != "exit" {
-        return Found::Rejected(format!("{cause}: the run did not exit cleanly"));
+    match (cause, exit_code) {
+        ("exit", Some(0)) => None,
+        ("exit", Some(code)) => Some(Found::Rejected(format!(
+            "exit: the run exited with code {code}"
+        ))),
+        ("exit", None) => Some(Found::Rejected("exit: the run has no exit code".into())),
+        _ => Some(Found::Rejected(format!(
+            "{cause}: the run did not exit cleanly"
+        ))),
     }
-    let Some(code) = end.exit_code else {
-        return Found::Rejected("exit: the run has no exit code".into());
-    };
-    if code != 0 {
-        return Found::Rejected(format!("exit: the run exited with code {code}"));
+}
+
+pub(crate) fn checked_branch(run: &CodeRun, red: Option<&str>) -> Found {
+    if let Some(failure) = exit_failure(&run.cause, run.exit_code) {
+        return failure;
     }
-    if let Some(report) = end.result.and_then(RunResult::parse)
+    let report = run.result.as_deref().and_then(RunResult::parse);
+    match (super::reported(&run.cause, report), red) {
+        (Err(found), _) => found,
+        (Ok(_), Some(name)) => Found::Rejected(format!("required check red: {name}")),
+        (Ok(_), None) => Found::Unverified(format!(
+            "{}: the pushed branch passed its checks and needs review",
+            run.cause
+        )),
+    }
+}
+
+pub(super) fn check(end: End<'_>, pushed: bool) -> Found {
+    if let Some(failure) = exit_failure(end.cause, end.exit_code) {
+        return failure;
+    }
+    if (pushed || end.head.is_none())
+        && let Some(report) = end.result.and_then(RunResult::parse)
         && report.result == Outcome::Blocked
     {
-        return super::blocked(cause, &report.needs);
+        return super::blocked(end.cause, &report.needs);
     }
-    if end.head.is_none_or(|head| head.trim().is_empty()) {
+    if !pushed {
         return Found::Rejected("exit: no branch head was pushed".into());
     }
     Found::Unverified("exit: the pushed branch needs review".into())
@@ -38,28 +61,16 @@ pub(super) fn check(end: End<'_>, waited: Duration) -> Found {
 mod tests {
     use super::*;
 
-    const PUSHED: End<'_> = End {
-        cause: "exit",
-        exit_code: Some(0),
-        result: None,
-        head: Some("0123abcd"),
-    };
-
     #[test]
-    fn only_a_clean_exit_with_a_head_goes_to_review_unless_blocked() {
-        let review = check(PUSHED, Duration::ZERO);
-        assert!(matches!(review, Found::Unverified(_)));
-        for head in [None, Some("  ")] {
-            let end = End { head, ..PUSHED };
-            assert!(matches!(check(end, Duration::ZERO), Found::Rejected(_)));
-        }
+    fn a_blocked_report_cannot_hide_a_failed_exit() {
         let blocked = End {
+            cause: "exit",
+            exit_code: Some(0),
             head: None,
             result: Some("result: blocked\nstands: Ready\nnext: Ask\nneeds: permission to push"),
-            ..PUSHED
         };
         assert!(
-            matches!(check(blocked, Duration::ZERO), Found::Unverified(c) if c.contains("permission to push"))
+            matches!(check(blocked, false), Found::Unverified(c) if c.contains("permission to push"))
         );
         for (cause, exit_code) in [
             ("exit", Some(3)),
@@ -67,30 +78,24 @@ mod tests {
             ("timeout", None),
             ("stopped", Some(0)),
         ] {
-            for report in [PUSHED, blocked] {
-                let end = End {
-                    cause,
-                    exit_code,
-                    ..report
-                };
-                assert!(
-                    matches!(check(end, Duration::ZERO), Found::Rejected(_)),
-                    "{end:?}"
-                );
-            }
+            let end = End {
+                cause,
+                exit_code,
+                ..blocked
+            };
+            assert!(matches!(check(end, false), Found::Rejected(_)), "{end:?}");
         }
     }
 
     #[test]
-    fn the_check_deadline_overrides_a_report_and_records_the_actual_wait() {
-        assert!(matches!(
-            check(PUSHED, Duration::from_secs(299)),
-            Found::Unverified(_)
-        ));
+    fn the_check_deadline_records_the_actual_wait() {
+        assert_eq!(expired(299), None);
         for seconds in [300, 317] {
-            assert!(
-                matches!(check(PUSHED, Duration::from_secs(seconds)), Found::Rejected(c)
-                if c.contains("timed out") && c.contains(&seconds.to_string()))
+            assert_eq!(
+                expired(seconds),
+                Some(Found::Rejected(format!(
+                    "verification timed out after {seconds} seconds"
+                )))
             );
         }
     }

@@ -36,6 +36,8 @@ mod channels;
 mod compact;
 #[path = "talk/compress.rs"]
 mod compress;
+#[path = "talk/core_calls.rs"]
+mod core_calls;
 #[path = "talk/embed_calls.rs"]
 mod embed_calls;
 #[path = "talk/engine_masks.rs"]
@@ -54,10 +56,14 @@ mod images;
 mod input;
 #[path = "talk/kept.rs"]
 mod kept;
+#[path = "talk/marked_file.rs"]
+mod marked_file;
 #[path = "talk/mcp_servers.rs"]
 mod mcp_servers;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/model_uses.rs"]
+mod model_uses;
 #[path = "talk/nightly.rs"]
 mod nightly;
 #[path = "talk/pages.rs"]
@@ -98,6 +104,8 @@ mod subagent_rules;
 mod terminal;
 #[path = "talk/todo_own.rs"]
 mod todo_own;
+#[path = "talk/todo_prepare.rs"]
+mod todo_prepare;
 #[path = "talk/turn.rs"]
 mod turn;
 #[path = "talk/unanswered_card.rs"]

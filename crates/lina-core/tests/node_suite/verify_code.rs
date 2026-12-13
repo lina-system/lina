@@ -10,10 +10,33 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
     let (db, store, model) = env("code_checks").await;
     let (machine, _) = join_machine(&store, "box").await;
     let mut cases = Vec::new();
-    for (code, head, overdue, reason) in [
-        (3, None, false, "exited with code 3"),
-        (0, None, false, "no branch head was pushed"),
-        (0, Some("0123abcd"), true, "timed out after"),
+    let pushed = Some("0123456789abcdef0123456789abcdef01234567");
+    for (cause, exit_code, head, overdue, reason) in [
+        ("exit", Some(3), None, false, "exited with code 3"),
+        ("exit", None, pushed, false, "no exit code"),
+        (
+            "stopped",
+            Some(0),
+            pushed,
+            false,
+            "stopped: the run did not exit cleanly",
+        ),
+        (
+            "timeout",
+            None,
+            pushed,
+            false,
+            "timeout: the run did not exit cleanly",
+        ),
+        ("exit", Some(0), None, false, "no branch head was pushed"),
+        (
+            "exit",
+            Some(0),
+            Some("0123abcd"),
+            false,
+            "no branch head was pushed",
+        ),
+        ("exit", Some(0), pushed, true, "timed out after"),
     ] {
         let opts = TaskOpts {
             kind: TaskKind::Code {
@@ -27,7 +50,7 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
             let lease = Duration::from_secs(600);
             let claim = goals::run_claim(tx, machine, &["claude".into()], &[], lease).await?.unwrap();
             assert_eq!(claim.run, run);
-            let end = End { cause: "exit", exit_code: Some(code), result: None, head };
+            let end = End { cause, exit_code, result: None, head };
             assert!(goals::run_end(tx, run, claim.claim, end).await?);
             if overdue {
                 tx.execute("UPDATE goals.runs SET state_at = now() - interval '6 minutes' WHERE run_id = $1", &[&run.0]).await?;
@@ -36,12 +59,14 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
         }).await;
         cases.push((task, run, reason));
     }
-    verify::drive(&store).await;
+    verify::drive(&store, None).await;
     for (_, run, reason) in &cases {
         let (state, cause, ..) = run_info(&store, *run).await;
         assert_eq!(state, "rejected");
         assert!(cause.contains(reason), "{cause}");
-        verify::one(&store, *run).await.unwrap();
+        verify::one(&store, *run, None).await.unwrap();
+        let (again, recorded, ..) = run_info(&store, *run).await;
+        assert_eq!((again, recorded), (state, cause));
         let events = shared(&store, async |tx| {
             let sql = "SELECT count(*) FROM public.events WHERE source = 'goals' AND kind = 'run' AND id = $1";
             Ok(tx.query_one(sql, &[&run.0.to_string()]).await?.get::<_, i64>(0))
