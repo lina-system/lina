@@ -21,6 +21,10 @@ The `report` tool saves inline Markdown images such as `![Sales](charts/sales.pn
 
 - [`services/store/renames.tsv`](../services/store/renames.tsv) maps every object name before migration `0206` to its current name (tables, views, sequences, functions, domain types, indexes). `data report --before` reads it to match old reports against renamed tables.
 
+## Goal digest sizes
+
+Each main `goal_turn` request stores a JSON object in `public.model_calls.digest`. Its `bytes` counts the rendered digest and `window_cut` counts extra bytes removed after the three [section limits](core/goals.md). Each of `decisions`, `tasks` and `results` records bytes sent (`bytes`), item counts (`whole`, `lined`, `left_out`) and bytes removed from the items (`cut`). Earlier rows, subagent requests and other purposes have SQL NULL. Gateway token counts stay in `usage`.
+
 ## Roles and row-level security
 
 | Role | Used by | Access |

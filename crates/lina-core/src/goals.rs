@@ -20,6 +20,7 @@ pub(crate) mod branch;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
+mod fit;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;

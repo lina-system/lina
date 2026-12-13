@@ -60,7 +60,7 @@ const SETUP: &str =
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
-const OPENING: &str = "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
+const OPENING: &str = "SELECT message_id, content, native->'parts', native->'digest' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
 /// The first call of a turn that read outside text marks it (lina#575).
 const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $3
@@ -265,6 +265,7 @@ struct Setup {
     talk: bool,
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
     awaiting: bool,
+    digest: Option<Value>,
     notes: String,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -973,6 +974,7 @@ async fn setup(
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         awaiting: row.get(11),
+        digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         mcp: row.get(10),
         servers: Vec::new(),
@@ -1464,7 +1466,11 @@ impl<'a> Conversing<'a, '_> {
         let (agent, turn) = (&self.turn.agent, self.turn.id);
         let purpose = match self.setup.kind {
             Kind::App => Purpose::Turn { agent, turn },
-            Kind::Goal => Purpose::GoalTurn { agent, turn },
+            Kind::Goal => Purpose::GoalTurn {
+                agent,
+                turn,
+                digest: self.setup.digest.as_ref().filter(|_| !usage.subagent),
+            },
         };
         let res = self
             .turn
