@@ -113,7 +113,8 @@ function dayWord(at: number, now: number): string {
   const date = new Date(at * 1000);
   return W.talkDate(date.getMonth() + 1, date.getDate(), date.getFullYear() === new Date(now * 1000).getFullYear() ? null : date.getFullYear());
 }
-const drawnAsCard = (line: ThreadLine): line is ThreadLine & { readonly ref: MessageRef } => line.ref !== undefined && !(line.mine && line.text.trim());
+// The person's own line to a goal, with words or only attachments, is their message, not the goal's card.
+const drawnAsCard = (line: ThreadLine): line is ThreadLine & { readonly ref: MessageRef } => line.ref !== undefined && !(line.mine && (line.text.trim() || line.attached?.length));
 
 export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string) => Item | undefined): readonly ThreadLine[] {
   const taken = new Map<number, string>(), closed = new Set<number>(), moved = new Set<number>();

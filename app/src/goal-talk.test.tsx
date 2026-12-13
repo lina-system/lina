@@ -26,6 +26,15 @@ const quote = (talk: ReturnType<typeof within>, title: string) => talk.findByRol
 const field = (talk: ReturnType<typeof within>) => talk.getByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement;
 const form = (talk: ReturnType<typeof within>) => field(talk).closest(".talk-form") as HTMLElement;
 
+const png = () => new File([new Uint8Array(8)], "a.png", { type: "image/png" });
+async function attachPicture(talk: ReturnType<typeof within>) {
+  fireEvent.change(talk.getByTestId("talk-picker"), { target: { files: [png()] } });
+  await waitFor(() => expect(talk.queryAllByTestId("attach-picture").length).toBeGreaterThan(0));
+}
+// The person's lines that show what they attached and name the goal they went to.
+const attachedToGoal = (talk: ReturnType<typeof within>) => talk.queryAllByTestId("talk-mine").filter((each) => within(each).queryByTestId("talk-sent") && within(each).queryByTestId("talk-to-goal"));
+const goalCards = (talk: ReturnType<typeof within>, id: string) => talk.queryAllByTestId("item-card").filter((each) => each.getAttribute("data-item") === id);
+
 function send(talk: ReturnType<typeof within>, text: string) {
   typeText(field(talk), text);
   fireEvent.click(talk.getByRole("button", { name: "보내기" }));
@@ -173,6 +182,45 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(item.mock.calls[1][1].id).toBe(item.mock.calls[0][1].id);
     await waitFor(() => expect(back.queryByTestId("talk-unsent")).toBeNull());
     expect(back.getAllByTestId("talk-mine").filter((each) => each.textContent?.includes(words))).toHaveLength(1);
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a picture alone sent to a goal is the person's line with the picture and the goal's name, not the goal's card", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    const cards = goalCards(talk, "G1").length;
+    await attachPicture(talk);
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    expect(item.mock.calls[0][0]).toBe("G1");
+    expect(item.mock.calls[0][1].parts.map((part) => part.type)).toEqual(["image"]);
+    await waitFor(() => expect(attachedToGoal(talk)).toHaveLength(1));
+    expect(goalCards(talk, "G1")).toHaveLength(cards);
+    expect(agent).not.toHaveBeenCalled();
+    view.unmount();
+
+    const again = await openApp("#/talk/ag-1", { source });
+    const reread = within(again.getByTestId("agent-talk"));
+    await waitFor(() => expect(attachedToGoal(reread)).toHaveLength(1));
+  });
+
+  test("a picture alone sent to a goal that did not reach the core shows as unsent, and its resend goes to the same goal under the same id", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const agent = vi.spyOn(source, "agentTalk"), item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    await attachPicture(talk);
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    const line = (await talk.findByTestId("talk-unsent")).closest("[data-testid=talk-mine]") as HTMLElement;
+    expect(within(line).getByTestId("talk-sent")).toBeTruthy();
+    fireEvent.click(within(line).getByTestId("talk-resend"));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(2));
+    expect(item.mock.calls.map(([goal]) => goal)).toEqual(["G1", "G1"]);
+    expect(item.mock.calls[1][1].id).toBe(item.mock.calls[0][1].id);
+    await waitFor(() => expect(talk.queryByTestId("talk-unsent")).toBeNull());
+    await waitFor(() => expect(attachedToGoal(talk)).toHaveLength(1));
     expect(agent).not.toHaveBeenCalled();
   });
 
