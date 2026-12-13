@@ -3,8 +3,8 @@ import {
 	isMCPTimeoutEnabled,
 	resolveMCPRequestDeadline,
 	resolveMCPTimeoutMs,
-} from "@oh-my-pi/pi-coding-agent/mcp/timeout";
-import { logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/mcp/timeout";
+import { logger } from "@lina-engine/utils";
 
 const ORIGINAL_TIMEOUT = process.env.OMP_MCP_TIMEOUT_MS;
 

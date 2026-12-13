@@ -4,8 +4,8 @@
  * run's acceptance.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
+import { AgentRegistry, type AgentRegistryApi } from "@lina-engine/coding-agent/registry/agent-registry";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
 
 /** Minimal session: the registry only reads `runStartedAt` (an open run) for liveness corroboration. */
 const settledSession = () => ({ runStartedAt: undefined }) as unknown as AgentSession;

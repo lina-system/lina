@@ -344,7 +344,7 @@ mod tests {
         for name in ["DEPLOY_TOKEN", "_token", "a1"] {
             assert!(settable(name), "{name}");
         }
-        for name in "|1TOKEN|DEPLOY-TOKEN|A B|PATH|HOME|USER|LANG|LC_ALL|TMPDIR|BASH_ENV|ENV|IFS|SHELL|PWD|LD_PRELOAD|LINA_HOME|PI_NATIVES_DIR".split('|') {
+        for name in "|1TOKEN|DEPLOY-TOKEN|A B|PATH|HOME|USER|LANG|LC_ALL|TMPDIR|BASH_ENV|ENV|IFS|SHELL|PWD|LD_PRELOAD|LINA_HOME|PI_CONFIG_DIR|LINA_ENGINE_NATIVES_DIR".split('|') {
             assert!(!settable(name), "{name}");
         }
     }

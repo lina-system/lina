@@ -1,4 +1,4 @@
-import { extractHttpStatusFromError } from "@oh-my-pi/pi-utils";
+import { extractHttpStatusFromError } from "@lina-engine/utils";
 import type {
 	CredentialRotation,
 	LimitsApi,

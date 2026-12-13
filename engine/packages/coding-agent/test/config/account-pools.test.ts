@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { validateAgentAccountPools } from "@oh-my-pi/pi-coding-agent/config/account-pools";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgTaskAgentAccountPools } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { validateAgentAccountPools } from "@lina-engine/coding-agent/config/account-pools";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgTaskAgentAccountPools } from "@lina-engine/coding-agent/task/settings";
+import { TempDir } from "@lina-engine/utils";
 
 describe("task.agentAccountPools", () => {
 	it("keeps an empty provider list as a deny-all pool and lets null clear an agent", () => {

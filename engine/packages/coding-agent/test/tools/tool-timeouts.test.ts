@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { ToolAbortError, throwIfAborted } from "@oh-my-pi/pi-coding-agent/tools/tool-errors";
-import { clampTimeout, resolveLspTimeouts, TOOL_TIMEOUTS } from "@oh-my-pi/pi-coding-agent/tools/tool-timeouts";
-import { postmortem } from "@oh-my-pi/pi-utils";
+import { ToolAbortError, throwIfAborted } from "@lina-engine/coding-agent/tools/tool-errors";
+import { clampTimeout, resolveLspTimeouts, TOOL_TIMEOUTS } from "@lina-engine/coding-agent/tools/tool-timeouts";
+import { postmortem } from "@lina-engine/utils";
 
 const { bash, lsp } = TOOL_TIMEOUTS;
 

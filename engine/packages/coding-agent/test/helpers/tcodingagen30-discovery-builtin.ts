@@ -2,13 +2,13 @@ import { afterEach, beforeEach, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { getCapability } from "@oh-my-pi/pi-coding-agent/capability";
-import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
-import type { LoadContext } from "@oh-my-pi/pi-coding-agent/capability/types";
-import { resetSettingsForTest, Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { initializeWithSettings } from "@oh-my-pi/pi-coding-agent/discovery";
-import { clearClaudePluginRootsCache } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
-import { __resetDirsFromEnvForTests, removeSyncWithRetries, setAgentDir } from "@oh-my-pi/pi-utils";
+import { getCapability } from "@lina-engine/coding-agent/capability";
+import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
+import type { LoadContext } from "@lina-engine/coding-agent/capability/types";
+import { resetSettingsForTest, Settings } from "@lina-engine/coding-agent/config/settings";
+import { initializeWithSettings } from "@lina-engine/coding-agent/discovery";
+import { clearClaudePluginRootsCache } from "@lina-engine/coding-agent/discovery/helpers";
+import { __resetDirsFromEnvForTests, removeSyncWithRetries, setAgentDir } from "@lina-engine/utils";
 import { restoreEnvValue } from "./settings-test-state";
 
 // setAgentDir() rewrites the agent/profile keys; restore them all so later test files see the original resolver.

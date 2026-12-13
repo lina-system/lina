@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { getTerminalId } from "@oh-my-pi/pi-coding-agent/utils/ttyid";
+import { getTerminalId } from "@lina-engine/coding-agent/utils/ttyid";
 import { usePlatformEnv } from "../helpers/ucodingagen14";
 
 const stdinIsTty = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");

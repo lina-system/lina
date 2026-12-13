@@ -2,16 +2,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { cfgSkillsCustomDirectories } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { getActiveSkills } from "@oh-my-pi/pi-coding-agent/extensibility/skills";
-import { type CreateAgentSessionOptions, createAgentSession, type Skill } from "@oh-my-pi/pi-coding-agent/sdk";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { removeSyncWithRetries } from "@oh-my-pi/pi-utils";
-import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils/dirs";
+import { cfgSkillsCustomDirectories } from "@lina-engine/coding-agent/extensibility/settings";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { getActiveSkills } from "@lina-engine/coding-agent/extensibility/skills";
+import { type CreateAgentSessionOptions, createAgentSession, type Skill } from "@lina-engine/coding-agent/sdk";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { removeSyncWithRetries } from "@lina-engine/utils";
+import { getAgentDir, setAgentDir } from "@lina-engine/utils/dirs";
 import { cleanupTempHome } from "./helpers/temp-home-cleanup";
 
 function skillsSettings(extra: Record<string, unknown> = {}): Settings {

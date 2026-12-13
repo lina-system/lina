@@ -191,6 +191,16 @@ async fn the_calls_are_summed_by_agent_and_purpose_and_a_turn_with_calls_is_not_
     )
     .await;
     call(&o, Some("alpha"), "turn", None, None, when).await;
+    call(&o, Some("alpha"), "judge", Some(tid), tok(8), when).await;
+    o.execute(
+        "INSERT INTO public.model_calls
+            (agent_id, purpose, run_id, request_id, model, usage, started_at, duration_ms, failed)
+         VALUES ('beta', 'worker', gen_random_uuid(), gen_random_uuid(), 'test-model', $1,
+                 to_timestamp($2::float8), 10, false)",
+        &[&tok(90), &when],
+    )
+    .await
+    .unwrap();
     call(&o, Some("beta"), "goal_turn", None, tok(5000), when).await;
     call(&o, None, "comparison", None, tok(7), when).await;
     turn(&o, "beta", "goal", "complete", tok(11), when).await;
@@ -199,15 +209,17 @@ async fn the_calls_are_summed_by_agent_and_purpose_and_a_turn_with_calls_is_not_
     let core = Core::start(&db, &magpie);
     let body: Value = get(&core, None).await.json().await.unwrap();
     // alpha's turn call with no usage failed.
-    eq! { body["agents"], json!([row("alpha", 642, 642, 642, 0, 1), row("beta", 5011, 5011, 5011, 0, 0)]) };
-    let all = 642 + 5011 + 7;
+    eq! { body["agents"], json!([row("alpha", 650, 650, 650, 0, 1), row("beta", 5101, 5101, 5101, 0, 0)]) };
+    let all = 650 + 5101 + 7;
     eq! { (&body["noAgent"], &body["total"]), (&ymd(7, 7, 7, 0, PROBE_FAILED), &ymd(all, all, all, 0, 1 + PROBE_FAILED)) };
     let p: Vec<Value> = [
         ("comparison", 7, 0),
         ("goal_turn", 5011, 0),
+        ("judge", 8, 0),
         ("probe", 0, PROBE_FAILED),
         ("summary", 42, 0),
         ("turn", 600, 1),
+        ("worker", 90, 0),
     ]
     .map(|(p, t, f)| {
         let mut r = ymd(t, t, t, 0, f);

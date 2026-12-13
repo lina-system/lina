@@ -4,7 +4,7 @@
  * terminal frame of an already-returned background call); session transitions clear them all.
  */
 import { expect, it } from "bun:test";
-import type { AgentEvent } from "@oh-my-pi/pi-agent-core";
+import type { AgentEvent } from "@lina-engine/agent-core";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 type State = "running" | "completed" | "failed";

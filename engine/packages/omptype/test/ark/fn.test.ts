@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype/ark";
+import { type } from "@lina-engine/schema/ark";
 
 const nested = (keys: string) => keys.split("").map((k, i) => ({ [k]: `${i + 1}` }));
 const nestedExpression = (keys: string) =>

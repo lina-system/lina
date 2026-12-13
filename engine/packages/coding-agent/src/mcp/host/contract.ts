@@ -20,8 +20,8 @@
  * Beyond standard MCP the tunnel carries the `omp/*` methods and `_meta` keys
  * declared here.
  */
-import { type } from "@oh-my-pi/omptype";
-import { stableStringifyJson } from "@oh-my-pi/pi-utils";
+import { type } from "@lina-engine/schema";
+import { stableStringifyJson } from "@lina-engine/utils";
 
 export interface UnitPolicy {
 	hold: "leases" | "persist" | "detached";

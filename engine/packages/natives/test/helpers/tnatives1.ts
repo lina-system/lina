@@ -1,5 +1,5 @@
 import { afterEach } from "bun:test";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { TempDir } from "@lina-engine/utils";
 
 export interface SpawnTextOptions {
 	cwd?: string;

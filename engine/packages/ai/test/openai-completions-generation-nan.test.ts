@@ -2,7 +2,7 @@
 // error that reports a model-side NaN fault; a replay succeeds, so the turn must surface
 // as retryable. Drives the real HTTP -> APIError -> AssistantMessage path.
 import { describe, expect, it } from "bun:test";
-import * as AIError from "@oh-my-pi/pi-ai/error";
+import * as AIError from "@lina-engine/ai/error";
 import { gpt4oMini, runStream, userContext } from "./helpers/tai8";
 
 describe("Fireworks mid-generation NaN 400", () => {
