@@ -117,17 +117,6 @@ async fn unanswered(case: &Case) -> Ruling {
     judge.decide(case, Asker::default()).await
 }
 
-/// Waits until no request of `judge` is still running: a running one holds the gateway beside the judge.
-async fn settled(judge: &Judge) {
-    for _ in 0..200 {
-        if Arc::strong_count(&judge.gateway) == 1 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    panic!("a request of the judge is still running");
-}
-
 #[test]
 fn bond_event_is_no_point_and_bond_reply_answers_ok_cruel_or_unheld() {
     assert!(Point::ALL.iter().all(|point| point.name() != "bond_event"));
@@ -259,11 +248,15 @@ async fn a_reply_that_is_late_leaves_the_default_and_its_request_is_not_sent_aga
             }),
             ..judge(&mock)
         };
-        let ruling = judge.decide(&case, Asker::default()).await;
+        let ruling = tokio::time::timeout(
+            Duration::from_secs(2),
+            judge.decide(&case, Asker::default()),
+        )
+        .await
+        .expect("the decision waited for the gate");
         let default = case.answers[case.default].as_str();
         assert_eq!(stands(&ruling), (default, By::Default(Fallback::Late)));
         release.send(()).unwrap();
-        settled(&judge).await;
         assert_eq!(mock.requests().len(), 1);
     }
 }
@@ -476,19 +469,50 @@ async fn a_ruling_is_one_line_with_the_point_the_answer_the_reason_who_decided_a
     );
 }
 
-#[tokio::test]
-async fn the_check_writes_each_points_share_of_right_answers_for_the_judge_and_the_default() {
-    let mock = Mock::answering(|asked| says(message(asked)["answers"][0].as_str().unwrap()));
-    let output = std::env::temp_dir().join(format!("lina-judge-check-{}", Uuid::new_v4()));
-    let run = Run {
+fn check_run(mock: &Mock) -> Run {
+    Run {
         sets: fixtures().to_owned(),
-        output: output.clone(),
+        output: std::env::temp_dir().join(format!("lina-judge-check-{}", Uuid::new_v4())),
         gateway: Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap(),
         model: Model {
             id: "judge-small".into(),
             effort: "low".into(),
         },
-    };
+    }
+}
+
+#[tokio::test]
+async fn the_check_reports_a_late_case_and_continues_while_its_stream_stays_open() {
+    let mut first = Some(Reply::Hold(Vec::new()));
+    let mock = Mock::answering(move |asked| {
+        first
+            .take()
+            .unwrap_or_else(|| says(message(asked)["answers"][0].as_str().unwrap()))
+    });
+    let run = check_run(&mock);
+    let output = run.output.clone();
+    tokio::time::timeout(TABLE[0].limit + Duration::from_secs(10), check(run))
+        .await
+        .expect("the check waited for an unfinished response")
+        .unwrap();
+    let table = fs::read_to_string(output.join("table.md")).unwrap();
+    let lines = fs::read_to_string(output.join("cases.jsonl")).unwrap();
+    fs::remove_dir_all(output).unwrap();
+    let mut cases = lines
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let late = cases.next().unwrap();
+    assert_eq!(late["fallback"], "late");
+    assert!(late.get("judge").is_none());
+    assert!(cases.next().unwrap()["judge"].is_string());
+    assert!(table.contains("| `quarrel_leak` |"));
+}
+
+#[tokio::test]
+async fn the_check_writes_each_points_share_of_right_answers_for_the_judge_and_the_default() {
+    let mock = Mock::answering(|asked| says(message(asked)["answers"][0].as_str().unwrap()));
+    let run = check_run(&mock);
+    let output = run.output.clone();
     check(run).await.unwrap();
     let table = fs::read_to_string(output.join("table.md")).unwrap();
     let lines = fs::read_to_string(output.join("cases.jsonl")).unwrap();

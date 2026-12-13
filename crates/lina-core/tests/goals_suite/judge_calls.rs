@@ -1,6 +1,3 @@
-//! A request of the judge leaves one row in `public.model_calls` with the purpose `judge` (lina#176), also one whose
-//! reply came after the point's time limit. A decision the default makes without a request leaves none.
-
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -60,14 +57,14 @@ async fn only_sent_judge_requests_leave_one_row_even_when_late() {
         (late.answer.as_str(), late.by),
         ("ok", By::Default(Fallback::Late))
     );
-    release.send(()).unwrap();
     let count = "SELECT count(*) FROM public.model_calls WHERE purpose = 'judge'";
-    for _ in 0..400 {
-        if o.query_one(count, &[]).await.unwrap().get::<_, i64>(0) == 3 {
-            break;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while o.query_one(count, &[]).await.unwrap().get::<_, i64>(0) < 3 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    })
+    .await
+    .expect("the cancelled call must be recorded before the gate opens");
 
     assert_eq!(magpie.requests().len(), 3);
     let sql = "SELECT agent_id, turn_id, model, usage, failed,
@@ -97,8 +94,11 @@ async fn only_sent_judge_requests_leave_one_row_even_when_late() {
                 Some(turn),
                 "judge-small".into(),
                 None,
-                false
+                true
             ),
         ]
     );
+    release.send(()).unwrap();
+    assert_eq!(o.query_one(count, &[]).await.unwrap().get::<_, i64>(0), 3);
+    assert_eq!(magpie.requests().len(), 3);
 }

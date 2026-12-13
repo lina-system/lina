@@ -14,11 +14,10 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use crate::model::{Magpie, ModelError, Purpose, Request};
+use crate::model::{Magpie, Purpose, Request};
 use crate::store::AgentId;
 
 pub use check::{CheckError, Run, check};
@@ -151,7 +150,7 @@ struct Reply {
 }
 
 /// What the judge itself said of a case, before the point's switch and bound are applied.
-pub(crate) struct Said {
+struct Said {
     answer: usize,
     reason: String,
 }
@@ -272,8 +271,15 @@ impl Judge {
             _ if !row.on => Err(Fallback::Off),
             None => Err(Fallback::NoModel),
             Some(model) => {
-                let mut request = send(&self.gateway, model, &self.session, case, asker);
-                read(case, &mut request, began + row.limit).await
+                ask(
+                    &self.gateway,
+                    model,
+                    &self.session,
+                    case,
+                    asker,
+                    began + row.limit,
+                )
+                .await
             }
         };
         let careful = case.point.spec().bound == Bound::Careful;
@@ -295,74 +301,37 @@ impl Judge {
     }
 }
 
-/// Sends the case to the judge on a task of its own: a request its caller stops waiting for is still read to its end,
-/// which writes its row of model calls, and its late answer reaches nobody.
-pub(crate) fn send(
-    gateway: &Arc<Magpie>,
+async fn ask(
+    gateway: &Magpie,
     model: &Model,
     session: &str,
     case: &Case,
     asker: Asker<'_>,
-) -> JoinHandle<Result<String, ModelError>> {
-    let sent = Sent {
-        gateway: Arc::clone(gateway),
-        model: model.clone(),
-        session: session.to_owned(),
-        system: format!("{FRAME}\n{}", case.point.prompt()),
-        message: json!({
+    deadline: Instant,
+) -> Result<Said, Fallback> {
+    let request = Request {
+        purpose: Purpose::Judge {
+            agent: asker.agent,
+            turn: asker.turn,
+        },
+        model: &model.id,
+        effort: &model.effort,
+        conversation: session,
+        system: &format!("{FRAME}\n{}", case.point.prompt()),
+        input: &json!({
             "point": case.point.name(),
             "answers": case.answers,
             "facts": case.facts,
         })
         .to_string(),
-        agent: asker.agent.cloned(),
-        turn: asker.turn,
     };
-    tokio::spawn(sent.complete())
-}
-
-/// The judge's own reading of the case from the request that was sent, when its reply comes by `deadline`.
-pub(crate) async fn read(
-    case: &Case,
-    request: &mut JoinHandle<Result<String, ModelError>>,
-    deadline: Instant,
-) -> Result<Said, Fallback> {
-    let Ok(ended) = tokio::time::timeout_at(deadline, request).await else {
-        return Err(Fallback::Late);
-    };
-    // A reply that was ready is taken before the clock is read, so a caller that came back late could still get it.
+    let result = tokio::time::timeout_at(deadline, gateway.complete(request))
+        .await
+        .map_err(|_| Fallback::Late)?;
+    // A ready response can win the poll even after the deadline.
     if Instant::now() > deadline {
         return Err(Fallback::Late);
     }
-    match ended {
-        Ok(Ok(reply)) => case.said(&reply).ok_or(Fallback::NotAnAnswer),
-        _ => Err(Fallback::Unreachable),
-    }
-}
-
-struct Sent {
-    gateway: Arc<Magpie>,
-    model: Model,
-    session: String,
-    system: String,
-    message: String,
-    agent: Option<AgentId>,
-    turn: Option<Uuid>,
-}
-
-impl Sent {
-    async fn complete(self) -> Result<String, ModelError> {
-        let request = Request {
-            purpose: Purpose::Judge {
-                agent: self.agent.as_ref(),
-                turn: self.turn,
-            },
-            model: &self.model.id,
-            effort: &self.model.effort,
-            conversation: &self.session,
-            system: &self.system,
-            input: &self.message,
-        };
-        Ok(self.gateway.complete(request).await?.text)
-    }
+    let reply = result.map_err(|_| Fallback::Unreachable)?;
+    case.said(&reply.text).ok_or(Fallback::NotAnAnswer)
 }

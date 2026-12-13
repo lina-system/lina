@@ -2,7 +2,6 @@
 //! each point the share of right answers of both and the judge's time (docs/core/goals.md).
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::{fs, io};
 
 use serde_json::json;
@@ -10,7 +9,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::set::{self, SetError};
-use super::{Asker, Model, Point, TABLE, millis, read, send};
+use super::{Asker, Model, Point, TABLE, ask, millis};
 use crate::model::Magpie;
 
 pub struct Run {
@@ -38,7 +37,7 @@ pub async fn check(run: Run) -> Result<(), CheckError> {
         sets.push((point, set::load(&run.sets, point)?));
     }
     fs::create_dir_all(&run.output)?;
-    let (gateway, session) = (Arc::new(run.gateway), Uuid::new_v4().to_string());
+    let session = Uuid::new_v4().to_string();
     let (mut table, mut lines) = (HEAD.to_owned(), String::new());
     for (point, examples) in sets {
         let row = TABLE[point as usize];
@@ -47,14 +46,16 @@ pub async fn check(run: Run) -> Result<(), CheckError> {
         for example in &examples {
             let case = &example.case;
             let began = Instant::now();
-            let mut request = send(&gateway, &run.model, &session, case, Asker::default());
-            let read = read(case, &mut request, began + row.limit).await;
+            let read = ask(
+                &run.gateway,
+                &run.model,
+                &session,
+                case,
+                Asker::default(),
+                began + row.limit,
+            )
+            .await;
             let time = millis(began.elapsed());
-            // A late request is read to its end before the next case is asked: it leaves its row, also at the end of
-            // the run, and takes no time from the next case.
-            if !request.is_finished() {
-                let _ = request.await;
-            }
             times.push(time);
             let mut line = json!({
                 "point": point.name(),
