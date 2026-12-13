@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashSet;
 use std::env;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -15,6 +16,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -376,6 +378,13 @@ impl ObjectSpec {
         }
     }
 
+    fn required_volumes(&self) -> Result<Vec<String>, OwnerError> {
+        match self {
+            Self::Container { args, .. } => extract_named_volumes(container_options_slice(args)),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     pub fn build_args(
         &self,
         owner: &Owner,
@@ -394,7 +403,7 @@ impl ObjectSpec {
                 }
                 let options = container_options_slice(args);
                 reject_reserved_labels(options)?;
-                reject_implicit_volumes(options)?;
+                extract_named_volumes(options)?;
                 let mut argv = vec![op.as_str().to_owned(), "--name".to_owned(), name.clone()];
                 argv.extend(owner.label_args());
                 argv.extend(args.iter().cloned());
@@ -635,11 +644,15 @@ struct LedgerRequest {
     token: String,
     kind: ObjectKind,
     id: String,
+    #[serde(default)]
+    required_volumes: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct LedgerResponse {
     ok: bool,
+    #[serde(default)]
+    unlabelled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -660,13 +673,15 @@ impl LedgerServer {
         let addr = listener.local_addr()?;
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let expected = token.clone();
+        let owned_volumes = Arc::new(Mutex::new(HashSet::<String>::new()));
         let task = tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let node = abs_node.clone();
                 let run_owner = owner.clone();
                 let tok = expected.clone();
+                let volumes = Arc::clone(&owned_volumes);
                 tokio::spawn(async move {
-                    let _ = handle_ledger_conn(stream, node, run_owner, tok).await;
+                    let _ = handle_ledger_conn(stream, node, run_owner, tok, volumes).await;
                 });
             }
         });
@@ -693,6 +708,7 @@ async fn handle_ledger_conn(
     node_folder: PathBuf,
     owner: Owner,
     expected_token: String,
+    owned_volumes: Arc<Mutex<HashSet<String>>>,
 ) -> io::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
 
@@ -704,40 +720,77 @@ async fn handle_ledger_conn(
         Ok(Ok(0)) => return Ok(()),
         Ok(Ok(_)) => match serde_json::from_str::<LedgerRequest>(line.trim()) {
             Ok(req) if req.token == expected_token => {
-                let recorded = tokio::task::spawn_blocking(move || {
-                    Ledger::in_folder(&node_folder).record(req.kind, req.id, &owner)
-                })
-                .await;
-                match recorded {
-                    Ok(Ok(_)) => LedgerResponse {
-                        ok: true,
-                        error: None,
-                    },
-                    Ok(Err(e)) => LedgerResponse {
+                let missing_vol = {
+                    let vols = owned_volumes
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    req.required_volumes
+                        .iter()
+                        .find(|v| !vols.contains(v.as_str()))
+                        .cloned()
+                };
+                if let Some(vol) = missing_vol {
+                    LedgerResponse {
                         ok: false,
-                        error: Some(e.to_string()),
-                    },
-                    Err(e) => LedgerResponse {
-                        ok: false,
-                        error: Some(format!("ledger task failed: {e}")),
-                    },
+                        unlabelled: true,
+                        error: Some(format!(
+                            "named container volume {vol:?} has not been created with owner labels in this run; create it with `volume create` first"
+                        )),
+                    }
+                } else {
+                    let kind = req.kind;
+                    let id = req.id;
+                    let id_for_record = id.clone();
+                    let recorded = tokio::task::spawn_blocking(move || {
+                        Ledger::in_folder(&node_folder).record(kind, id_for_record, &owner)
+                    })
+                    .await;
+                    match recorded {
+                        Ok(Ok(_)) => {
+                            if kind == ObjectKind::Volume {
+                                owned_volumes
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .insert(id);
+                            }
+                            LedgerResponse {
+                                ok: true,
+                                unlabelled: false,
+                                error: None,
+                            }
+                        }
+                        Ok(Err(e)) => LedgerResponse {
+                            ok: false,
+                            unlabelled: false,
+                            error: Some(e.to_string()),
+                        },
+                        Err(e) => LedgerResponse {
+                            ok: false,
+                            unlabelled: false,
+                            error: Some(format!("ledger task failed: {e}")),
+                        },
+                    }
                 }
             }
             Ok(_) => LedgerResponse {
                 ok: false,
+                unlabelled: false,
                 error: Some("unauthorized ledger request".to_owned()),
             },
             Err(e) => LedgerResponse {
                 ok: false,
+                unlabelled: false,
                 error: Some(format!("invalid ledger request: {e}")),
             },
         },
         Ok(Err(e)) => LedgerResponse {
             ok: false,
+            unlabelled: false,
             error: Some(format!("read failed: {e}")),
         },
         Err(_) => LedgerResponse {
             ok: false,
+            unlabelled: false,
             error: Some("ledger request timed out".to_owned()),
         },
     };
@@ -753,6 +806,7 @@ fn record_via_ipc(
     token: &str,
     kind: ObjectKind,
     id: &str,
+    required_volumes: &[String],
 ) -> Result<(), OwnerError> {
     let mut stream = TcpStream::connect(endpoint).map_err(|e| {
         OwnerError::Ledger(io::Error::new(
@@ -770,6 +824,7 @@ fn record_via_ipc(
         token: token.to_owned(),
         kind,
         id: id.to_owned(),
+        required_volumes: required_volumes.to_vec(),
     };
     let mut payload = serde_json::to_vec(&req)
         .map_err(|e| OwnerError::Ledger(io::Error::other(e.to_string())))?;
@@ -790,6 +845,12 @@ fn record_via_ipc(
         .map_err(|e| OwnerError::Ledger(io::Error::new(io::ErrorKind::InvalidData, e)))?;
     if resp.ok {
         Ok(())
+    } else if resp.unlabelled {
+        Err(OwnerError::Unlabelled {
+            reason: resp
+                .error
+                .unwrap_or_else(|| "node ledger rejected unlabelled object".to_owned()),
+        })
     } else {
         Err(OwnerError::Ledger(io::Error::other(
             resp.error
@@ -830,10 +891,11 @@ pub fn exec_oci_wrap(
     };
 
     let (kind, id, argv) = parsed.spec.build_args(&owner)?;
+    let required_volumes = parsed.spec.required_volumes()?;
     let runtime = Runtime::new(real_bin);
     runtime.supports_labels(kind, parsed.spec.container_op())?;
 
-    record_via_ipc(ledger_endpoint, ledger_token, kind, &id)?;
+    record_via_ipc(ledger_endpoint, ledger_token, kind, &id, &required_volumes)?;
     crash_seam(kind.crash_stage());
 
     let mut full_argv = parsed.prefix_args;
@@ -1082,26 +1144,23 @@ fn container_options_slice(args: &[String]) -> &[String] {
     args
 }
 
-fn reject_implicit_volumes(options: &[String]) -> Result<(), OwnerError> {
+fn extract_named_volumes(options: &[String]) -> Result<Vec<String>, OwnerError> {
+    let mut named = Vec::new();
     let mut i = 0;
     while i < options.len() {
         let arg = &options[i];
-        if let Some(spec) = volume_flag_spec(options, i) {
-            check_volume_spec(spec)?;
-            if matches!(arg.as_str(), "-v" | "--volume") {
-                i += 2;
-                continue;
+        if let Some((spec, consumed)) = volume_flag_spec(options, i) {
+            if let Some(vol) = check_volume_spec(spec)? {
+                named.push(vol);
             }
-            i += 1;
+            i += consumed;
             continue;
         }
-        if let Some(spec) = mount_flag_spec(options, i) {
-            check_mount_spec(spec)?;
-            if arg == "--mount" {
-                i += 2;
-                continue;
+        if let Some((spec, consumed)) = mount_flag_spec(options, i) {
+            if let Some(vol) = check_mount_spec(spec)? {
+                named.push(vol);
             }
-            i += 1;
+            i += consumed;
             continue;
         }
         if container_flag_takes_value(arg) && i + 1 < options.len() {
@@ -1110,37 +1169,58 @@ fn reject_implicit_volumes(options: &[String]) -> Result<(), OwnerError> {
             i += 1;
         }
     }
-    Ok(())
+    Ok(named)
 }
 
-fn volume_flag_spec(options: &[String], i: usize) -> Option<&str> {
+fn volume_flag_spec(options: &[String], i: usize) -> Option<(&str, usize)> {
     let arg = options[i].as_str();
     if matches!(arg, "-v" | "--volume") {
-        return options.get(i + 1).map(String::as_str);
+        return options.get(i + 1).map(|v| (v.as_str(), 2));
     }
     if let Some(val) = arg.strip_prefix("--volume=") {
-        return Some(val);
+        return Some((val, 1));
     }
     if let Some(val) = arg.strip_prefix("-v=") {
-        return Some(val);
+        return Some((val, 1));
     }
     if let Some(val) = arg.strip_prefix("-v")
         && !val.is_empty()
     {
-        return Some(val);
+        return Some((val, 1));
+    }
+    if let Some(short) = arg.strip_prefix('-')
+        && !short.starts_with('-')
+        && let Some(prefix) = short.strip_suffix('v')
+        && !prefix.is_empty()
+        && prefix
+            .chars()
+            .all(|c| matches!(c, 'd' | 'i' | 't' | 'P' | 'q'))
+    {
+        return options.get(i + 1).map(|v| (v.as_str(), 2));
     }
     None
 }
 
-fn mount_flag_spec(options: &[String], i: usize) -> Option<&str> {
+fn mount_flag_spec(options: &[String], i: usize) -> Option<(&str, usize)> {
     let arg = options[i].as_str();
     if arg == "--mount" {
-        return options.get(i + 1).map(String::as_str);
+        return options.get(i + 1).map(|v| (v.as_str(), 2));
     }
-    arg.strip_prefix("--mount=")
+    arg.strip_prefix("--mount=").map(|val| (val, 1))
 }
 
-fn check_volume_spec(spec: &str) -> Result<(), OwnerError> {
+fn is_host_bind_path(source: &str) -> bool {
+    source == "."
+        || source == ".."
+        || source.starts_with('/')
+        || source.starts_with("./")
+        || source.starts_with("../")
+        || source.starts_with('~')
+        || source.contains('/')
+        || source.contains('\\')
+}
+
+fn check_volume_spec(spec: &str) -> Result<Option<String>, OwnerError> {
     let parts: Vec<&str> = spec.split(':').collect();
     if parts.len() == 1 || !parts[1].starts_with('/') || parts[0].trim().is_empty() {
         return Err(OwnerError::Unlabelled {
@@ -1149,10 +1229,15 @@ fn check_volume_spec(spec: &str) -> Result<(), OwnerError> {
             ),
         });
     }
-    Ok(())
+    let source = parts[0].trim();
+    if is_host_bind_path(source) {
+        Ok(None)
+    } else {
+        Ok(Some(source.to_owned()))
+    }
 }
 
-fn check_mount_spec(spec: &str) -> Result<(), OwnerError> {
+fn check_mount_spec(spec: &str) -> Result<Option<String>, OwnerError> {
     let mut mount_type: Option<&str> = None;
     let mut source: Option<&str> = None;
     for part in spec.split(',') {
@@ -1164,14 +1249,17 @@ fn check_mount_spec(spec: &str) -> Result<(), OwnerError> {
             }
         }
     }
-    if matches!(mount_type, None | Some("volume")) && source.is_none_or(|s| s.trim().is_empty()) {
-        return Err(OwnerError::Unlabelled {
-            reason: format!(
-                "anonymous --mount volume {spec:?} cannot be labelled; create a labelled volume first"
-            ),
-        });
+    if matches!(mount_type, None | Some("volume")) {
+        let Some(vol) = source.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(OwnerError::Unlabelled {
+                reason: format!(
+                    "anonymous --mount volume {spec:?} cannot be labelled; create a labelled volume first"
+                ),
+            });
+        };
+        return Ok(Some(vol.to_owned()));
     }
-    Ok(())
+    Ok(None)
 }
 
 fn parse_container_args(args: &[String]) -> Option<(Option<String>, Vec<String>)> {
@@ -1761,5 +1849,137 @@ mod tests {
                 "expected pass-through None for {bin} {cmd:?}, got {res:?}"
             );
         }
+    }
+
+    #[test]
+    fn container_extracts_named_volumes_and_excludes_bind_mounts() {
+        let owner = test_owner();
+
+        for (cmd, expected) in [
+            (
+                &["run", "-v", "scratch:/data", "alpine", "true"][..],
+                &["scratch"][..],
+            ),
+            (
+                &[
+                    "run",
+                    "--mount",
+                    "type=volume,source=scratch,target=/data",
+                    "alpine",
+                    "true",
+                ][..],
+                &["scratch"][..],
+            ),
+            (
+                &["run", "--mount", "src=scratch,dst=/data", "alpine", "true"][..],
+                &["scratch"][..],
+            ),
+            (
+                &["run", "-v", "/host/dir:/data", "alpine", "true"][..],
+                &[][..],
+            ),
+            (&["run", "-v", "./rel:/data", "alpine", "true"][..], &[][..]),
+            (
+                &["run", "-v", "../rel:/data", "alpine", "true"][..],
+                &[][..],
+            ),
+            (
+                &[
+                    "run",
+                    "--mount",
+                    "type=bind,src=/host,dst=/data",
+                    "alpine",
+                    "true",
+                ][..],
+                &[][..],
+            ),
+            (
+                &["run", "--mount", "type=tmpfs,dst=/tmpfs", "alpine", "true"][..],
+                &[][..],
+            ),
+            (
+                &["run", "alpine", "echo", "-v", "scratch:/data"][..],
+                &[][..],
+            ),
+        ] {
+            let parsed = parse_oci_create(&strs(cmd), &owner).expect("command must parse");
+            let vols = parsed
+                .spec
+                .required_volumes()
+                .expect("volume extraction must succeed");
+            assert_eq!(vols, strs(expected), "unexpected named volumes for {cmd:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ledger_server_rejects_unowned_named_volume_and_allows_owned_volume() {
+        let owner = test_owner();
+        let dir = env::temp_dir().join(format!("lina-owner-vol-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let server = LedgerServer::start(dir.clone(), owner.clone())
+            .await
+            .unwrap();
+        let endpoint = server.endpoint();
+        let token = server.token().to_owned();
+
+        let ep = endpoint.clone();
+        let tok = token.clone();
+        let refused = tokio::task::spawn_blocking(move || {
+            record_via_ipc(
+                &ep,
+                &tok,
+                ObjectKind::Container,
+                "c-unowned",
+                &["scratch".to_owned()],
+            )
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(refused, Err(OwnerError::Unlabelled { .. })),
+            "unowned named volume must fail with OwnerError::Unlabelled, got {refused:?}"
+        );
+        assert!(
+            Ledger::in_folder(&dir).read_all().unwrap().is_empty(),
+            "refused container must not write a ledger entry"
+        );
+
+        let ep = endpoint.clone();
+        let tok = token.clone();
+        tokio::task::spawn_blocking(move || {
+            record_via_ipc(&ep, &tok, ObjectKind::Volume, "scratch", &[])
+        })
+        .await
+        .unwrap()
+        .expect("volume create must record in ledger");
+
+        let ep = endpoint.clone();
+        let tok = token.clone();
+        tokio::task::spawn_blocking(move || {
+            record_via_ipc(
+                &ep,
+                &tok,
+                ObjectKind::Container,
+                "c-owned",
+                &["scratch".to_owned()],
+            )
+        })
+        .await
+        .unwrap()
+        .expect("container mounting owned named volume must succeed");
+
+        let entries = Ledger::in_folder(&dir).read_all().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            (entries[0].kind, entries[0].id.as_str()),
+            (ObjectKind::Volume, "scratch")
+        );
+        assert_eq!(
+            (entries[1].kind, entries[1].id.as_str()),
+            (ObjectKind::Container, "c-owned")
+        );
+
+        drop(server);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

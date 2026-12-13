@@ -886,3 +886,94 @@ printf 'result: done\nstands: recorded OCI objects through node IPC.\nnext: none
         );
     }
 }
+
+#[tokio::test]
+async fn live_node_run_refuses_unowned_named_volume_and_allows_owned_volume() {
+    let h = Harness::with_args("owner_named_vol", &["--lease", LEASE]).await;
+    let (_, token) = h.join("named-vol").await;
+    let scratch = Scratch::new("owner_named_vol");
+    let bin = lina_node::stand_in(&scratch.0);
+    let node_folder = scratch.0.join("node");
+    let log_file = scratch.0.join("named-vol-docker.log");
+    let docker_script = format!(
+        r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+  if [ "$arg" = "--help" ]; then
+    echo "Usage: docker [OPTIONS]"
+    echo "  --label list   Set metadata labels"
+    exit 0
+  fi
+done
+printf '%s\n' "$*" >> "{log}"
+"#,
+        log = log_file.display(),
+    );
+    write_executable(&bin.join("docker"), &docker_script);
+
+    let _runner = Runner::start(&node_folder, &h.core, &token, 1, &bin, &[]);
+    let brief = r#"if docker run --name refused-vol-c -v scratch:/data alpine:3.20 true; then
+  echo 'unowned-named-volume-allowed' >&2
+  exit 1
+fi
+docker volume create scratch
+docker run --name allowed-vol-c -v scratch:/data alpine:3.20 true
+printf 'checked\n' > notes.md
+printf 'result: done\nstands: enforced named volume ownership.\nnext: none.\nartifacts: notes.md\n\nDone.\n' > RESULT.md
+"#;
+    let (goal, _, run) = h
+        .queue_one(
+            "Named volume ownership enforcement",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+                brief,
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let (cause, exit_code, _, _) = h.reaches(run, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+
+    let run_root = fs::canonicalize(&node_folder)
+        .unwrap()
+        .join("runs")
+        .join(run.0.to_string());
+    let owner = RunTemp::read_owner(&run_root).unwrap();
+    assert_eq!((owner.run, owner.goal), (run.0, goal.0));
+
+    let log = fs::read_to_string(&log_file).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "only volume create and post-create run should reach docker, got:\n{log}"
+    );
+    assert!(
+        !log.contains("refused-vol-c"),
+        "refused container must not invoke docker:\n{log}"
+    );
+    let expected_run = format!("--label {RUN_LABEL}={}", run.0);
+    for line in &lines {
+        assert!(line.contains(&expected_run), "missing run label in: {line}");
+    }
+
+    let entries = Ledger::in_folder(&node_folder).read_all().unwrap();
+    assert!(
+        entries.iter().all(|e| e.id != "refused-vol-c"),
+        "refused container must not appear in ledger: {entries:?}"
+    );
+    for (kind, id) in [
+        (ObjectKind::Volume, "scratch"),
+        (ObjectKind::Container, "allowed-vol-c"),
+    ] {
+        let found = entries
+            .iter()
+            .find(|e| e.kind == kind && e.id == id && e.owner == owner);
+        assert!(
+            found.is_some(),
+            "missing ledger entry for {kind} {id} in {entries:?}"
+        );
+    }
+}
