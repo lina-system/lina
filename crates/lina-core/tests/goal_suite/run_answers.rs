@@ -1,0 +1,224 @@
+//! The person's answers that reach a run and the ones it reads (lina#1058). A run that ends with an answer it has not
+//! read is not accepted, and the run that follows it gets that answer once. An answer left unread by a run that ends
+//! or crashes reaches the next run of the task once, never also as a note.
+
+use std::time::Duration;
+
+use reqwest::StatusCode;
+
+use crate::common::*;
+
+const QUESTION: &str = "Which city should the vendors deliver to?";
+const ANSWER: &str = "Deliver to Berlin, not Paris.";
+const DONE: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: notes.md";
+const NOTES: &[u8] = b"five vendors\n";
+
+fn answer_line() -> String {
+    format!("\n\nThe person's answers:\n- {QUESTION} -> {ANSWER}")
+}
+
+fn unread_cause() -> String {
+    format!(
+        "the person answered \"{QUESTION}\" after the run started, and the run did not read the answer"
+    )
+}
+
+/// The person answers a question on the goal's one task through the app, as they answer any card.
+async fn person_answers(g: &GoalBox) -> TodoId {
+    let new = NewTodo {
+        task: Some(g.task),
+        ..new_todo(Some(g.goal), QUESTION)
+    };
+    let todo = open_todo(&g.store, "alpha", new).await;
+    answer_item(&g.core, todo.0, ANSWER).await;
+    todo
+}
+
+async fn reaches(s: &Store, task: TaskId, run: RunId, state: &str) -> Run {
+    let mut found = None;
+    until(&format!("the run did not become {state}"), async || {
+        found = runs(s, task)
+            .await
+            .into_iter()
+            .find(|r| r.id == run && r.state == state);
+        found.is_some()
+    })
+    .await;
+    found.unwrap()
+}
+
+async fn ends_done(r: &Runner, given: &Given, read: &[TodoId]) {
+    r.upload(given, "notes.md", NOTES).await;
+    let read: Vec<Uuid> = read.iter().map(|t| t.0).collect();
+    let report =
+        json!({"cause": "exit", "exit_code": 0, "result": DONE, "head": null, "read": read});
+    assert_eq!(r.end(given, report).await, StatusCode::NO_CONTENT);
+}
+
+/// What the store records of `run` and the person's answers: how each reached it, and whether it was read.
+async fn record(s: &Store, run: RunId) -> Vec<(String, bool, bool)> {
+    let sql = "SELECT via, reached_at IS NOT NULL, read_at IS NOT NULL FROM goals.run_answers WHERE run_id = $1";
+    query(s, sql, &[&run.0])
+        .await
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_run_that_ends_with_an_answer_it_never_got_is_rejected_and_its_follow_up_brief_holds_the_answer()
+ {
+    let g = goal_box("answers_never_got", Vec::new()).await;
+    let first = g.runner.take().await;
+    assert!(!first.brief.contains(ANSWER));
+    person_answers(&g).await;
+    ends_done(&g.runner, &first, &[]).await;
+
+    let rejected = reaches(&g.store, g.task, first.run, "rejected").await;
+    assert_eq!(
+        (rejected.cause.as_str(), rejected.verified_by.as_deref()),
+        (unread_cause().as_str(), Some("core"))
+    );
+    assert_eq!(task_state(&g.store, g.task).await, "planned");
+
+    let next = g.runner.take().await;
+    assert_contains_all(
+        &next.brief,
+        &[
+            &answer_line(),
+            &format!("The last run was rejected: {}", unread_cause()),
+        ],
+    );
+    assert_eq!(next.brief.matches(ANSWER).count(), 1, "{}", next.brief);
+    assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
+    ends_done(&g.runner, &next, &[]).await;
+    reaches(&g.store, g.task, next.run, "proven").await;
+    until("the task is not done", async || {
+        task_state(&g.store, g.task).await == "done"
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_answer_handed_to_the_running_run_once_and_read_lets_it_be_proven() {
+    let g = goal_box("answers_read", Vec::new()).await;
+    let first = g.runner.take().await;
+    let todo = person_answers(&g).await;
+
+    let handed = g.runner.notes(&first).await;
+    let words = format!("The person's answers:\n- {QUESTION} -> {ANSWER}");
+    assert_eq!(
+        handed,
+        [json!({"run": first.run.0, "words": words, "answer": todo.0})]
+    );
+    assert_eq!(
+        record(&g.store, first.run).await,
+        [("note".to_owned(), true, false)]
+    );
+    assert_eq!(g.runner.notes(&first).await, Vec::<Value>::new());
+
+    ends_done(&g.runner, &first, &[todo]).await;
+    reaches(&g.store, g.task, first.run, "proven").await;
+    assert_eq!(
+        record(&g.store, first.run).await,
+        [("note".to_owned(), true, true)]
+    );
+    until("the task is not done", async || {
+        task_state(&g.store, g.task).await == "done"
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_answer_that_reached_the_run_but_was_not_read_is_not_accepted_and_reaches_the_next_run_once()
+ {
+    let g = goal_box("answers_unread", Vec::new()).await;
+    let first = g.runner.take().await;
+    let todo = person_answers(&g).await;
+    assert_eq!(g.runner.notes(&first).await.len(), 1);
+
+    // A claim that does not hold the run reads nothing: only the run's own end report counts.
+    let stale = Given {
+        run: first.run,
+        claim: Uuid::new_v4(),
+        task: first.task,
+        brief: String::new(),
+        repo: None,
+    };
+    let report =
+        json!({"cause": "exit", "exit_code": 0, "result": DONE, "head": null, "read": [todo.0]});
+    assert_eq!(g.runner.end(&stale, report).await, StatusCode::CONFLICT);
+    ends_done(&g.runner, &first, &[]).await;
+    let rejected = reaches(&g.store, g.task, first.run, "rejected").await;
+    assert_eq!(rejected.cause, unread_cause());
+    assert_eq!(
+        record(&g.store, first.run).await,
+        [("note".to_owned(), true, false)]
+    );
+
+    let next = g.runner.take().await;
+    assert_eq!(next.brief.matches(ANSWER).count(), 1, "{}", next.brief);
+    assert_eq!(
+        record(&g.store, next.run).await,
+        [("brief".to_owned(), true, true)]
+    );
+    assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn an_answer_left_unread_by_a_lost_run_reaches_its_replacement_once_in_its_brief() {
+    let g = goal_box("answers_lost", Vec::new()).await;
+    let first = g.runner.take().await;
+    person_answers(&g).await;
+    assert_eq!(g.runner.notes(&first).await.len(), 1);
+
+    let lapse = "UPDATE goals.runs SET lease_until = now() - interval '1 minute' WHERE run_id = $1";
+    exec(&g.store, lapse, &[&first.run.0]).await;
+    let silent = shared(&g.store, async |tx| {
+        goals::run_cancel_silent(tx, first.run, Duration::ZERO).await
+    })
+    .await;
+    assert!(silent);
+    let lost = reaches(&g.store, g.task, first.run, "cancelled").await;
+    assert_eq!(lost.cause, "lost");
+
+    let next = g.runner.take().await;
+    assert_ne!(next.run, first.run);
+    assert_contains_all(&next.brief, &[&answer_line()]);
+    assert_eq!(next.brief.matches(ANSWER).count(), 1, "{}", next.brief);
+    assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
+    ends_done(&g.runner, &next, &[]).await;
+    reaches(&g.store, g.task, next.run, "proven").await;
+}
+
+#[tokio::test]
+async fn an_answer_given_before_the_run_was_queued_is_in_its_brief_and_never_handed_again() {
+    let (db, s) = store("answers_before").await;
+    let (_, token) = invite_join(&s, "box").await;
+    let (goal, _, task) = one_task(&s).await;
+    let new = NewTodo {
+        task: Some(task),
+        ..new_todo(Some(goal), QUESTION)
+    };
+    let todo = open_todo(&s, "alpha", new).await;
+    let person = goals::EndedBy::Person;
+    let closed = shared(&s, async |tx| {
+        goals::todo_close(tx, todo, Some(ANSWER), person, None).await
+    })
+    .await;
+    assert!(closed);
+    // The driver starts only now, so the run is queued after the answer.
+    let m = Magpie::start(Vec::new());
+    let core = driver(&db, &m);
+    let runner = Runner::new(&core, &token);
+
+    let first = runner.take().await;
+    assert_contains_all(&first.brief, &[&answer_line()]);
+    assert_eq!(
+        record(&s, first.run).await,
+        [("brief".to_owned(), true, true)]
+    );
+    assert_eq!(runner.notes(&first).await, Vec::<Value>::new());
+    ends_done(&runner, &first, &[]).await;
+    reaches(&s, task, first.run, "proven").await;
+}

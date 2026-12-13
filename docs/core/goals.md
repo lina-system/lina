@@ -90,6 +90,15 @@ Before a retry, the core reads the installed skills and their dependencies again
 
 The core compares the new attempt with the last failed attempt of that task in the same transaction that queues it. A person's answer and new core check evidence change the brief. Rewording the agent's verdict alone changes nothing. A match leaves one open card asking what should change. While the person holds a code task's branch no attempt is compared or asked about: only their hand-back queues a run, on their new branch, so it never matches an attempt on an earlier one. A note sent to the running worker stays on its run and skips this check.
 
+### The person's answers and the runs they reach
+
+The core records which of the person's answers on a task reached each run and which the run read (`goals.run_answers`, `crates/lina-core/src/goals/answers.rs`, lina#1058). An answer here is a to-do of the task that the person answered with words; an approval card (an outward act, a write outside the task's folder) is held to what it approves and is not one.
+
+- **In the brief.** Every answer the task holds when a run is queued is in its brief under `The person's answers:`, and the core records each as reaching the run in its brief. The claim hands the brief to the node, and the run starts from it, so these count as read.
+- **While it runs.** An answer the person gives later reaches a running run whose tool takes notes on the next poll that holds its claim, once per claim, as a note in the brief's words (`answer` names the to-do). The node names it in the end report's `read` once the note is in the tool's input. Only a note handed under the claim that reports it counts. A run whose tool takes no notes gets no such answer.
+- **Not accepted.** A run that would be proven or accepted while an answer given after its brief was written is unread is rejected by the core instead, with a cause that names each question (`the person answered "<question>" after the run started, and the run did not read the answer`). The `verify` tool refuses `accept` for the same reason. The follow-up, queued by the auto-retry or by the session's `retry`, has the answer in its brief once, and the cause names only the question.
+- **Ended or lost runs.** Every run queued after an answer has it in its brief, so an answer a run left unread reaches the next run of the task once. The run that replaces a lost run starts from the lost run's brief with its answers as the task holds them now. An answer in a run's brief is never handed to it again as a note.
+
 ## What a goal's card reads behind its face
 
 A goal item (`GET /goals/items`, `crates/lina-core/src/goals/read.rs`) keeps its own `since`, the time of the record's last change, and carries in `goal` what the history behind the card shows. None of it is on the card's face.

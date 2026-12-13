@@ -856,3 +856,35 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
         eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_digest_check") };
     }
 }
+
+#[tokio::test]
+async fn the_run_answers_migration_counts_each_answer_of_a_live_runs_task_as_in_its_brief() {
+    let (store, c) = store_below("0277").await;
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            SELECT gen_random_uuid(), agent_id, conversation_id, 'Chairs', 'Find offers' FROM talk.conversations;
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief)
+            SELECT gen_random_uuid(), goal_id, n, task.title, task.title, 'Report ready', 'other', task.title
+            FROM goals.goals CROSS JOIN (VALUES (1, 'List'), (2, 'Compare')) AS task(n, title);
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, node_id, claim, lease_until, verified_by)
+            SELECT gen_random_uuid(), task_id, 1, brief, 'plan', CASE WHEN n = 1 THEN 'running' ELSE 'accepted' END,
+                node_id, CASE WHEN n = 1 THEN gen_random_uuid() END,
+                CASE WHEN n = 1 THEN now() + interval '90 seconds' END, CASE WHEN n = 2 THEN 'alpha' END
+            FROM goals.tasks CROSS JOIN public.nodes;
+        INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, opened_by, state, answer, ended_by, approval)
+            SELECT gen_random_uuid(), 'alpha', goal_id, task_id, todo.what, 'It waits on it.', 'agent', 'done', todo.answer,
+                'person', todo.approval
+            FROM goals.tasks CROSS JOIN (VALUES ('Which city?', 'Berlin', NULL), ('Write /srv/out?', 'approve', '{\"target\": \"/srv/out\"}'::jsonb))
+                AS todo(what, answer, approval)" };
+    store.migrate("lina");
+    let sql = "SELECT t.n, w.what, a.via, a.answered_at = w.state_at, a.reached_at = r.state_at, a.read_at = r.state_at
+        FROM goals.run_answers a JOIN goals.runs r USING (run_id) JOIN goals.tasks t ON t.task_id = r.task_id
+            JOIN goals.todos w ON w.todo_id = a.todo_id ORDER BY t.n, w.what";
+    let kept: Vec<(i32, String, String, bool, bool, bool)> =
+        rows! { c, sql => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)) };
+    eq! { kept, [(1, "Which city?".to_owned(), "brief".to_owned(), true, true, true)] };
+}

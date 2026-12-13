@@ -11,7 +11,7 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 | Schema | Holds |
 | --- | --- |
 | `talk` | conversations, turns, `session_lines`, messages, message parts, tool calls, summaries, notices |
-| `goals` | goals, tasks, runs, artifacts, the failed commits of a run's files (`commit_failures`), the outward acts of a task (`acts`), todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports, their versions and each version's images |
+| `goals` | goals, tasks, runs, the person's answers each run reached and read (`run_answers`), artifacts, the failed commits of a run's files (`commit_failures`), the outward acts of a task (`acts`), todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports, their versions and each version's images |
 | `memory` | raw sources and spans, `standing_rules`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
 | `world` | agents, the owner, tastes |
 | `permissions` | call grants, decisions, writes a run may make outside its task folder (`write_grants`), pairings, secret store connections and uses |

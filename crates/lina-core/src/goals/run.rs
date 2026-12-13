@@ -337,6 +337,15 @@ pub enum Noted {
     NoNotes(String),
 }
 
+/// A note a poll hands to a running run: the goal session's words, or one answer of the person (`answer`, the to-do)
+/// the run's brief did not hold (lina#1058).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunNote {
+    pub run: Uuid,
+    pub words: String,
+    pub answer: Option<Uuid>,
+}
+
 struct Move<'a> {
     leaves: &'a [State],
     enters: State,
@@ -380,13 +389,29 @@ const HELD_BACK: &str = "SELECT FROM goals.runs r JOIN goals.tasks t USING (task
 const NOT_HANDED: &str =
     "the core did not record the person's branch on origin at the commit they handed it back at";
 
-/// Every move of a run goes through here. A run of a hand-back the person still holds never reaches a check or a
-/// verdict, whichever way it ends (lina#600): it is cancelled, the branch stays theirs, and they hand it back again.
+/// Every move of a run goes through here. A run that ends with an answer of the person it has not read is not
+/// accepted (lina#1058): the core rejects it, and its follow-up's brief holds the answer. A run of a hand-back the
+/// person still holds never reaches a check or a verdict, whichever way it ends (lina#600): it is cancelled, the branch
+/// stays theirs, and they hand it back again.
 async fn move_run(
     tx: &Transaction<'_>,
     run: RunId,
-    mut m: Move<'_>,
-) -> Result<Option<TaskId>, StoreError> {
+    m: Move<'_>,
+) -> Result<Option<Entered>, StoreError> {
+    let unread = if matches!(m.enters, State::Proven | State::Accepted) {
+        unread_cause(tx, run).await?
+    } else {
+        None
+    };
+    let mut m = match &unread {
+        Some(cause) => Move {
+            enters: State::Rejected,
+            cause: Some(cause.as_str()),
+            verified_by: Some(CORE),
+            ..m
+        },
+        None => m,
+    };
     if matches!(
         m.enters,
         State::Checking | State::Unverified | State::Rejected
@@ -436,11 +461,34 @@ async fn move_run(
     emit(tx, Kind::Run, run.0, Some(row.get(1))).await?;
     if let Some(cause) = failure
         && cause != Cause::Lost
+        && unread.is_none()
         && (m.verified_by.is_none() || m.verified_by == Some(CORE))
     {
         goals::line_set(tx, row.get(1), cause.line()).await?;
     }
-    Ok(Some(TaskId(row.get(0))))
+    Ok(Some(Entered {
+        task: TaskId(row.get(0)),
+        state: m.enters,
+    }))
+}
+
+/// Where a move took a run, which may differ from where it was asked to go.
+struct Entered {
+    task: TaskId,
+    state: State,
+}
+
+/// The cause of rejecting a run that would be accepted with answers of the person it has not read. It names each
+/// question and leaves the answer to the follow-up's brief, so the answer reaches that run once.
+async fn unread_cause(tx: &Transaction<'_>, run: RunId) -> Result<Option<String>, StoreError> {
+    let questions = super::answers::unread(tx, run).await?;
+    Ok((!questions.is_empty()).then(|| {
+        let named: Vec<String> = questions.iter().map(|q| format!("\"{q}\"")).collect();
+        format!(
+            "the person answered {} after the run started, and the run did not read the answer",
+            named.join(", ")
+        )
+    }))
 }
 
 async fn move_locked(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<bool, StoreError> {
@@ -448,17 +496,15 @@ async fn move_locked(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<bo
     Ok(move_run(tx, run, m).await?.is_some())
 }
 
-async fn finish_run(
-    tx: &Transaction<'_>,
-    run: RunId,
-    m: Move<'_>,
-    done: bool,
-) -> Result<bool, StoreError> {
+async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<bool, StoreError> {
     lock(tx).await?;
-    let Some(task) = move_run(tx, run, m).await? else {
+    let Some(entered) = move_run(tx, run, m).await? else {
         return Ok(false);
     };
-    if done && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await? {
+    let task = entered.task;
+    if matches!(entered.state, State::Proven | State::Accepted)
+        && let Some(goal) = query_opt_col(tx, TASK_DONE, &[&task.0]).await?
+    {
         emit(tx, Kind::Task, task.0, Some(goal)).await?;
     }
     Ok(true)
@@ -568,6 +614,7 @@ pub(crate) async fn queue_attempt(
     else {
         return Ok(Admission::Unavailable);
     };
+    super::answers::queued(tx, run, task).await?;
     if previous.is_some() && let Some(todo) = query_opt_col(tx,
         "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open' AND task_id = $2", &[&key, &task.0]).await? {
         goals::todo_close(tx, TodoId(todo), None, EndedBy::Core, None).await?;
@@ -709,6 +756,7 @@ async fn granted(
     let Some(row) = row else { return Ok(None) };
     let (run, task) = (RunId(row.get(0)), TaskId(row.get(2)));
     let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
+    super::answers::claimed(tx, run).await?;
     let mut claimed = Claimed {
         run,
         claim: Claim(row.get(1)),
@@ -756,12 +804,15 @@ fn lapsed(row: &Row) -> Lapsed {
     }
 }
 
+/// The run that replaces a lost one starts from its brief, with every answer the person gave since that brief was
+/// written: the lost run may have read some, but the new run never saw them (lina#1058).
 async fn queue_again(tx: &Transaction<'_>, lost: &Lapsed) -> Result<Option<RunId>, StoreError> {
+    let brief = super::drive::rebrief(tx, lost.run, lost.task, &lost.brief).await?;
     run_queue(
         tx,
         lost.task,
         NewRun {
-            brief: &lost.brief,
+            brief: &brief,
             started_by: StartedBy::Rule,
             tool: lost.tool.as_deref(),
         },
@@ -791,7 +842,7 @@ pub(crate) async fn run_round_limit(
     let stopped = Move::to(&[State::Running], State::Cancelled)
         .cause(Some("round_limit"))
         .claim(claim);
-    let Some(task) = move_run(tx, run, stopped).await? else {
+    let Some(Entered { task, .. }) = move_run(tx, run, stopped).await? else {
         return Ok(false);
     };
     let sql = "UPDATE goals.goals g SET limit_reason = 'rounds' FROM goals.tasks t
@@ -1072,7 +1123,6 @@ pub async fn run_check(
         Move::to(&[State::Checking], enters)
             .cause(cause)
             .verified_by(by),
-        enters == State::Proven,
     )
     .await
 }
@@ -1091,7 +1141,7 @@ pub async fn run_verdict(
     let m = Move::to(&[State::Unverified], enters)
         .cause(Some(note))
         .verified_by(Some(by.as_str()));
-    finish_run(tx, run, m, verdict == Verdict::Accepted).await
+    finish_run(tx, run, m).await
 }
 
 /// Leaves `words` for a running run (no event, as lease renewals emit none).
@@ -1108,12 +1158,41 @@ pub async fn run_note(tx: &Transaction<'_>, run: RunId, words: &str) -> Result<N
     Ok(Noted::Left)
 }
 
+/// The notes due to `runs`, which the poll holds under their claims: the goal session's notes, then each answer of the
+/// person the run has not got (lina#1058).
 pub async fn run_notes_hand(
     tx: &Transaction<'_>,
     runs: &[Uuid],
-) -> Result<Vec<(Uuid, String)>, StoreError> {
+) -> Result<Vec<RunNote>, StoreError> {
     lock(tx).await?;
-    query_map(tx, NOTE_HAND, &[&runs], |row| (row.get(0), row.get(1))).await
+    let mut notes = query_map(tx, NOTE_HAND, &[&runs], |row| RunNote {
+        run: row.get(0),
+        words: row.get(1),
+        answer: None,
+    })
+    .await?;
+    notes.extend(
+        super::answers::hand(tx, runs)
+            .await?
+            .into_iter()
+            .map(|a| RunNote {
+                run: a.run.0,
+                words: a.words,
+                answer: Some(a.todo.0),
+            }),
+    );
+    Ok(notes)
+}
+
+/// The node reports that the run took in the notes of these answers, under the claim it holds (lina#1058).
+pub async fn run_read(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    answers: &[Uuid],
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    super::answers::read(tx, run, claim, answers).await
 }
 
 const RUNS_RUNNING: &str =

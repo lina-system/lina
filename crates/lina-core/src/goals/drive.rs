@@ -74,6 +74,7 @@ const ANSWERS: &str = "SELECT '- ' || what || ' -> ' || coalesce(answer, recomme
     ORDER BY created_at, todo_id";
 const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
     AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
+const TASK_BRIEF: &str = "SELECT brief FROM goals.tasks WHERE task_id = $1";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
@@ -131,7 +132,7 @@ pub(crate) struct Rejected<'a> {
     pub result: Option<&'a str>,
 }
 
-const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
+pub(super) const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
 const BRIEF_SKILLS: &str = "\n\nSkills: ";
 const BRIEF_REJECTED: &str = "\n\nThe last run was rejected: ";
 
@@ -177,14 +178,55 @@ pub(super) async fn brief(
     skills: &[String],
 ) -> Result<String, StoreError> {
     let mut brief = base.to_owned();
-    let answers = session::texts(&tx.query(ANSWERS, &[&task.0]).await?);
-    if !answers.is_empty() {
-        let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
-    }
+    write_answers(tx, task, &mut brief).await?;
     if !skills.is_empty() {
         let _ = write!(brief, "{BRIEF_SKILLS}{}", skills.join(", "));
     }
     Ok(brief)
+}
+
+async fn write_answers(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    brief: &mut String,
+) -> Result<(), StoreError> {
+    let answers = session::texts(&tx.query(ANSWERS, &[&task.0]).await?);
+    if !answers.is_empty() {
+        let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
+    }
+    Ok(())
+}
+
+/// The brief of the run that replaces `lost`: the lost run's own, with its answers as the task holds them now when
+/// the person answered since it was written (lina#1058). The rest of it, the skills and a rejected run's cause and
+/// result, stays as it was.
+pub(super) async fn rebrief(
+    tx: &Transaction<'_>,
+    lost: RunId,
+    task: TaskId,
+    old: &str,
+) -> Result<String, StoreError> {
+    if !goals::answers::since_brief(tx, lost).await? {
+        return Ok(old.to_owned());
+    }
+    let task_brief: String = tx.query_one(TASK_BRIEF, &[&task.0]).await?.get(0);
+    let base = follow_base(&task_brief, old);
+    let mut brief = base.to_owned();
+    write_answers(tx, task, &mut brief).await?;
+    brief.push_str(after_answers(&old[base.len()..]));
+    Ok(brief)
+}
+
+/// What follows the answers of a brief from its base on: its skills and a rejected run's cause and result.
+fn after_answers(rest: &str) -> &str {
+    let Some(answers) = rest.strip_prefix(BRIEF_ANSWERS) else {
+        return rest;
+    };
+    [BRIEF_SKILLS, BRIEF_REJECTED]
+        .into_iter()
+        .filter_map(|m| answers.find(m))
+        .min()
+        .map_or("", |at| &answers[at..])
 }
 
 fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
@@ -834,5 +876,19 @@ pub(crate) async fn tell(services: &Services, owed: talk::NoticeOwed) {
             Ok(())
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BRIEF_ANSWERS, BRIEF_REJECTED, BRIEF_SKILLS, after_answers};
+
+    #[test]
+    fn a_replacement_brief_drops_only_the_old_answers_and_keeps_the_skills_and_the_rejection() {
+        let tail = format!("{BRIEF_SKILLS}review{BRIEF_REJECTED}exit: notes.md was not uploaded");
+        let answered = format!("{BRIEF_ANSWERS}- Which city? -> Berlin");
+        assert_eq!(after_answers(&format!("{answered}{tail}")), tail);
+        assert_eq!(after_answers(&tail), tail);
+        assert_eq!(after_answers(&answered), "");
     }
 }

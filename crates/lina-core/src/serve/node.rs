@@ -87,6 +87,10 @@ struct Answer {
 struct Note {
     run: Uuid,
     words: String,
+    /// The to-do whose answer of the person this note carries (lina#1058); the end report names it in `read` once
+    /// the run took it in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<Uuid>,
 }
 
 #[derive(Serialize)]
@@ -143,6 +147,9 @@ struct Report {
     leak: Option<Leak>,
     #[serde(default)]
     line: Option<String>,
+    /// The answers whose notes the run took in (lina#1058).
+    #[serde(default)]
+    read: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -629,7 +636,11 @@ async fn poll(
             let notes = goals::run_notes_hand(tx, &kept)
                 .await?
                 .into_iter()
-                .map(|(run, words)| Note { run, words })
+                .map(|n| Note {
+                    run: n.run,
+                    words: n.words,
+                    answer: n.answer,
+                })
                 .collect();
             let (mut claimed, mut folder) = (None, None);
             if poll.room > 0 && !poll.tools.is_empty() {
@@ -783,6 +794,7 @@ async fn end(
     let ended = app
         .shared(async |tx| {
             let (run, claim) = (RunId(run), Claim(report.claim));
+            goals::run_read(tx, run, claim, &report.read).await?;
             if let Some(leak) = &report.leak {
                 let cause = format!(
                     "secrets: the value of \"{}\" was in {}",

@@ -175,7 +175,7 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 ## Current worker tools, confinement, leases, and files
 
 - **Supported tools** (`crates/lina-core/src/goals/node_tools.rs`):
-  - `claude` (binary `claude`, supports live stdin `notes` via stream-json)
+  - `claude` (binary `claude`, supports live stdin `notes` via stream-json; a note that carries a person's answer (`answer`) is named in the end report's `read` once it is written into the tool's input before its result, see [goals.md](goals.md#the-persons-answers-and-the-runs-they-reach))
   - `codex` (binary `codex`)
   - `cursor` (binary `cursor-agent`)
   - `antigravity` (binary `agy`)
