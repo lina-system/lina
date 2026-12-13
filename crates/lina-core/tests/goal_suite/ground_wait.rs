@@ -1,3 +1,4 @@
+use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 use crate::common::*;
@@ -271,12 +272,16 @@ async fn a_retry_that_repeats_an_entry_answered_during_it_holds_its_new_task_unt
     let (goal, conv, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
     let first = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER)]});
     let again = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER), task(SHIP)]});
-    let (repeating, retry_gate) = held("plan", again);
+    // Bytes are on the wire and the call is not finished, so plan has not run. A hold before the
+    // first byte lets the request time out, and the engine prompts again while that call is open.
+    let (retry_gate, retry_hold) = mpsc::channel();
+    let repeating = Reply::PausedCall("retry-plan".into(), "plan".into(), again.to_string(), retry_hold);
     let drop = json!({"drop": [{"task": 1, "why": REFUSED}, {"task": 2, "why": REFUSED}]});
     let (dropping, answer_gate) = held("plan", drop);
-    // The asking turn has no reply after its plan call, so it fails past the change.
+    // The asking turn ends on its own words after the plan, so its engine is idle before the retry prompts.
     let mut replies = vec![
         ("ask", call("plan", first)),
+        ("ask", text("The person decides the deposit.")),
         ("again", repeating),
         ("again", text("The person decides the deposit.")),
         ("answer", dropping),
