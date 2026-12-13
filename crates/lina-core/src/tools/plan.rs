@@ -358,6 +358,8 @@ async fn change(
     }
     let mut kept_decided = Vec::new();
     let mut grounds = Vec::new();
+    // One turn may call plan more than once, so each call keys its to-dos apart.
+    let call = Uuid::new_v4();
     for (i, (d, msg)) in args.decided.iter().zip(cited).enumerate() {
         let held = !tried.is_empty()
             && tx
@@ -392,7 +394,7 @@ async fn change(
         // A decision on the person's ground that they did not say is theirs to answer, and the tasks this call adds
         // wait for that answer (lina#572).
         if msg.is_none() && d.tier == 3 {
-            let once = format!("ground:{}:{i}", ctx.turn);
+            let once = format!("ground:{}:{call}:{i}", ctx.turn);
             let new = NewTodo {
                 goal: Some(goal.id),
                 task: None,
@@ -407,12 +409,13 @@ async fn change(
                 held: false,
                 opened_by: OpenedBy::Agent,
             };
-            if let Some(todo) = goals::todo_open(tx, &goal.agent, new).await? {
-                if let Some(chat) = session::chat(tx, &goal.agent).await? {
-                    point::card(tx, chat, todo.0).await?;
-                }
-                grounds.push(todo);
+            let todo = goals::todo_open(tx, &goal.agent, new)
+                .await?
+                .expect("a to-do with a once key of this call always opens");
+            if let Some(chat) = session::chat(tx, &goal.agent).await? {
+                point::card(tx, chat, todo.0).await?;
             }
+            grounds.push(todo);
         }
     }
     if !grounds.is_empty() {

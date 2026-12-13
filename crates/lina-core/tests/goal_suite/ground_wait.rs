@@ -7,6 +7,7 @@ const PAY: &str = "Pay the deposit by card.";
 const SEND: &str = "Send the vendor the order.";
 const WHY: &str = "The vendor holds the chairs for a day.";
 const ORDER: &str = "Order the chairs";
+const SHIP: &str = "Ship the chairs";
 
 fn task(title: &str) -> Value {
     json!({"title": title, "purpose": title, "done_when": format!("{title}: RESULT.md names notes.md"),
@@ -59,6 +60,43 @@ async fn a_call_s_tasks_wait_until_the_person_has_answered_every_tier_3_entry_of
     answer_item(&core, todos[1], "Yes.").await;
     wait_runs(&s, order, 1).await;
     assert_eq!(runs(&s, order).await[0].started_by, "plan");
+}
+
+#[tokio::test]
+async fn two_plan_calls_of_one_turn_each_hold_their_own_tasks_on_their_own_to_do() {
+    let (db, s) = store("ground_wait_calls").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let first = json!({"decided": [{"said": PAY, "tier": 3, "why": WHY}], "add": [task(ORDER)]});
+    let second = json!({"decided": [{"said": SEND, "tier": 3, "why": WHY}], "add": [task(SHIP)]});
+    let mut replies = vec![
+        ("goal", call("plan", first)),
+        ("goal", call("plan", second)),
+    ];
+    replies.extend(texts(6, "The person decides the order."));
+    let m = keyed(replies);
+    let core = driver(&db, &m);
+    // The third request carries the second call's result: both calls of the turn are saved.
+    wait_asked(&m, "goal", 3).await;
+    let open = "SELECT todo_id, what FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open' ORDER BY what";
+    let todos: Vec<(Uuid, String)> = rows2(&s, open, &[&goal.0]).await;
+    let whats: Vec<&str> = todos.iter().map(|(_, w)| w.as_str()).collect();
+    assert_eq!(whats, [PAY, SEND], "each call opens its own to-do");
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    let order = TaskId(q1(&s, sql, &[&goal.0, &ORDER]).await);
+    let ship = TaskId(q1(&s, sql, &[&goal.0, &SHIP]).await);
+    passes().await;
+    assert!(runs(&s, order).await.is_empty() && runs(&s, ship).await.is_empty());
+
+    answer_item(&core, todos[0].0, "Yes.").await;
+    wait_runs(&s, order, 1).await;
+    passes().await;
+    assert!(
+        runs(&s, ship).await.is_empty(),
+        "the second call's task waits on its own to-do"
+    );
+
+    answer_item(&core, todos[1].0, "Yes.").await;
+    wait_runs(&s, ship, 1).await;
 }
 
 #[tokio::test]
