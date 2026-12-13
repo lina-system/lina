@@ -499,7 +499,7 @@ async fn branch_move(app: &App, id: &str, handed: Option<&str>) -> JsonRes<Item>
                 Moved::Refused if handed.is_some() => Err(Refusal::conflict(
                     "branch_not_held",
                     "the person does not hold the branch, the task is no longer planned, its goal is not open, \
-                     or a run of the task is still live",
+                     a run of the task is still live, or the goal's agent has no model to run with",
                 )),
                 Moved::Refused => Err(Refusal::conflict(
                     "branch_not_held",

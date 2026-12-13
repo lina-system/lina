@@ -31,6 +31,7 @@ const HANDABLE: &str = "SELECT t.brief, t.tool FROM goals.tasks t JOIN goals.goa
       AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id
                       AND r.state IN ('queued', 'running', 'checking', 'unverified'))";
 const HAND: &str = "UPDATE goals.tasks SET handed_head = $2 WHERE task_id = $1";
+const UNHAND: &str = "UPDATE goals.tasks SET handed_head = NULL WHERE task_id = $1";
 /// The run of a hand-back passes only with the commit the person handed back at, which gives the branch back to runs.
 const PUSHING: &str = "SELECT r.head, t.goal_id, t.task_id, t.branch_holder = 'owner'
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
@@ -92,11 +93,11 @@ pub async fn branch_hand_back(
         started_by: StartedBy::Person,
         tool: row.get::<_, Option<&str>>(1),
     };
-    let queued = run::run_queue(tx, task, new).await?;
-    assert!(
-        queued.is_some(),
-        "HANDABLE holds every condition of the queue"
-    );
+    // The queue also needs a model for the goal's agent; without one nothing is queued and the branch stays theirs.
+    if run::run_queue(tx, task, new).await?.is_none() {
+        tx.execute(UNHAND, &[&task.0]).await?;
+        return Ok(Moved::Refused);
+    }
     Ok(Moved::Moved)
 }
 

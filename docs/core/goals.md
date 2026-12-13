@@ -50,11 +50,11 @@ The node classifies a failed worker before it chooses a reset time. The goal lin
 | Waiting for input | This is not a failure. Keep the question open and use the answer when it arrives. |
 | Stopped by the person | Leave the work stopped. |
 
-Each new run records the requested model and effort, task kind, skills and kit version, repository and base, and hashes of the instructions and access requirements. The model is the request known at queue time. The fingerprint contains no tool name or credential value. Earlier runs without a snapshot keep a null fingerprint.
+Each new run records the requested model and effort, task kind, skills and kit version, repository, base and branch generation (`branch_n`, [a run's branch](#a-runs-branch-on-the-persons-mac)), and hashes of the instructions and access requirements. The model is the request known at queue time. The fingerprint contains no tool name or credential value. Earlier runs without a snapshot keep a null fingerprint.
 
 Before a retry, the core reads the installed skills and their dependencies again. It checks the agent's role and combines their requirements with the task's own requirements. An unreadable or disallowed skill prevents the retry. The previous run keeps its snapshot.
 
-The core compares the new attempt with the last failed attempt of that task in the same transaction that queues it. A person's answer and new core check evidence change the brief. Rewording the agent's verdict alone changes nothing. A match leaves one open card asking what should change. A note sent to the running worker stays on its run and skips this check.
+The core compares the new attempt with the last failed attempt of that task in the same transaction that queues it. A person's answer and new core check evidence change the brief. Rewording the agent's verdict alone changes nothing. A match leaves one open card asking what should change. While the person holds a code task's branch no attempt is compared or asked about: only their hand-back queues a run, on their new branch, so it never matches an attempt on an earlier one. A note sent to the running worker stays on its run and skips this check.
 
 ## What a goal's card reads behind its face
 

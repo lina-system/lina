@@ -24,7 +24,7 @@ pub(super) const CORE: &str = "core";
 const CONDITIONS: &str = "SELECT g.goal_id, g.agent, t.n,
         jsonb_build_object('kit', t.kind, 'skills', t.skills, 'version', t.needs->>'skills',
             'brief_sha256', encode(sha256(convert_to($2, 'UTF8')), 'hex'),
-            'repo', t.repo, 'base', t.base,
+            'repo', t.repo, 'base', t.base, 'branch_n', t.branch_n,
             'access_sha256', encode(sha256(convert_to(jsonb_build_array(
                 ARRAY(SELECT DISTINCT p FROM jsonb_array_elements_text(t.needs #> '{joined,permissions}') p ORDER BY p),
                 ARRAY(SELECT DISTINCT s FROM jsonb_array_elements(t.secrets) s ORDER BY s)
@@ -34,6 +34,7 @@ const CONDITIONS: &str = "SELECT g.goal_id, g.agent, t.n,
     LEFT JOIN LATERAL (SELECT fingerprint, failure_kind FROM goals.runs WHERE task_id = t.task_id
         AND state = 'rejected' AND failure_kind IS DISTINCT FROM 'lost' ORDER BY attempt DESC LIMIT 1) failed ON true
     WHERE t.task_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
+      AND (t.branch_holder = 'run' OR ($3 = 'person' AND t.handed_head IS NOT NULL))
       AND NOT EXISTS (SELECT FROM goals.runs WHERE task_id = t.task_id AND state IN ('queued','running','checking','unverified'))";
 const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n)
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5, $6,
@@ -462,7 +463,13 @@ pub(crate) async fn queue_attempt(
     instruction: &str,
 ) -> Result<Admission, StoreError> {
     lock(tx).await?;
-    let Some(row) = tx.query_opt(CONDITIONS, &[&task.0, &instruction]).await? else {
+    let Some(row) = tx
+        .query_opt(
+            CONDITIONS,
+            &[&task.0, &instruction, &new.started_by.as_str()],
+        )
+        .await?
+    else {
         return Ok(Admission::Unavailable);
     };
     let Some((model, effort)) = requested_model(tx, row.get(1)).await? else {

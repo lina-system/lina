@@ -11,7 +11,10 @@ use uuid::Uuid;
 
 use crate::magpie::Magpie;
 use crate::server::{Core, OWNER_ADDRESS};
-use crate::{api_json, db_init, facts, new_task, open_goal, plan, queue, start_gated, store};
+use crate::{
+    api_json, db_init, facts, new_task, open_goal, plan, queue, queue_with_brief, start_gated,
+    store,
+};
 
 const LEASE: Duration = Duration::from_secs(600);
 const REPO: &str = "https://example.com/owner/site.git";
@@ -389,4 +392,49 @@ async fn a_hand_back_run_refused_while_queued_or_lost_while_running_gets_no_verd
     let lost = item(&s, task).await;
     eq! { (&lost["task"]["branch_holder"], &lost["task"]["runs"][2]["state"], cause(silent.run).await.as_str()), (&json!("owner"), &json!("cancelled"), not_handed) };
     eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+}
+
+#[tokio::test]
+async fn while_the_person_holds_the_branch_no_attempt_asks_what_changed_and_each_hand_back_starts_on_its_own_branch()
+ {
+    let db = db_init("branch_retry_conditions", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Ship the site", None).await;
+    let task = plan(&s, goal, &[code("Build", REPO)]).await[0];
+    let m = node(&s).await;
+    let retry = format!("retry:{}", task.0);
+
+    // Handed back, found on origin, and rejected; then the person takes the branch over again.
+    eq! { take(&s, task).await, goals::Moved::Moved };
+    eq! { hand(&s, task, MINE).await, goals::Moved::Moved };
+    let first = claim(&s, m).await;
+    ok! { may_push(&s, &first, Some(MINE), None).await };
+    let end = End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some("done"),
+        head: Some(MINE),
+    };
+    ok! { sh! { &s, |tx| goals::run_end(tx, first.run, first.claim, end).await } };
+    ok! { sh! { &s, |tx| goals::run_check(tx, first.run, goals::Check::Rejected("tests fail")).await } };
+    eq! { take(&s, task).await, goals::Moved::Moved };
+
+    // An attempt on the very conditions that were rejected is refused while the person holds the branch, and asks
+    // nobody what should change: nothing can run until they hand it back.
+    let brief: String = q1! { &s, "SELECT brief FROM goals.runs WHERE run_id = $1", first.run.0 };
+    ok! { queue_with_brief(&s, task, None, &brief).await.is_none() };
+    let asked: i64 = q1! { &s, "SELECT count(*) FROM goals.todos WHERE once_key = $1", retry };
+    eq! { (asked, &item(&s, task).await["task"]["branch_holder"]), (0, &json!("owner")) };
+
+    // Their next hand-back has the same brief, yet runs on their new branch: it is not the attempt that was rejected.
+    eq! { hand(&s, task, OTHER).await, goals::Moved::Moved };
+    let second = claim(&s, m).await;
+    eq! { (second.branch, started_by(&s, second.run).await), (Some(format!("lina/{}-3", task.0)), "person".to_owned()) };
+
+    // With no model for the goal's agent the queue takes nothing, so a hand-back is refused and the branch stays theirs.
+    eq! { take(&s, task).await, goals::Moved::Moved };
+    db.sh("psql --dbname branch_retry_conditions --command \"UPDATE world.agents SET model = NULL WHERE agent_id = 'alpha'\"");
+    eq! { hand(&s, task, LATER).await, goals::Moved::Refused };
+    let held = item(&s, task).await;
+    eq! { (&held["task"]["branch_holder"], held["task"]["runs"].as_array().map(Vec::len)), (&json!("owner"), Some(2)) };
 }
