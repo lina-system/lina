@@ -10,7 +10,7 @@
  * through {@link InternalUrlRouter.normalize}.
  */
 import * as path from "node:path";
-import type { ToolApprovalDecision, ToolTier } from "@oh-my-pi/pi-agent-core";
+import type { ToolApprovalDecision, ToolTier } from "@lina-engine/agent-core";
 import { splitUrlScheme } from "./url-scheme";
 import { ToolError } from "../tools/tool-errors";
 import type { ToolSession } from "../tools";

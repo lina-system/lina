@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
-import { __resetProxyCache } from "@oh-my-pi/pi-ai/utils/proxy";
-import { requestBodyText } from "@oh-my-pi/pi-ai/utils/request-body";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { createAgentSession } from "@oh-my-pi/pi-coding-agent/sdk";
-import type { AgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { __resetProxyCache } from "@lina-engine/ai/utils/proxy";
+import { requestBodyText } from "@lina-engine/ai/utils/request-body";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { createAgentSession } from "@lina-engine/coding-agent/sdk";
+import type { AgentSession } from "@lina-engine/coding-agent/session/agent-session";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { TempDir } from "@lina-engine/utils";
 import { assistantMessage, userMessage } from "./helpers/agent-session-8";
 import { asGlobalFetch } from "./helpers/fetch-mock";
 

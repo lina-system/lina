@@ -1,31 +1,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { Model } from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { factoryDroidRegistry } from "@oh-my-pi/pi-catalog/compat/factory-droid";
-import { buildFactoryDroidModel } from "@oh-my-pi/pi-catalog/discovery";
-import { getModelMatchPreferences, parseModelPattern } from "@oh-my-pi/pi-coding-agent/config/model-resolver";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AgentStorage } from "@oh-my-pi/pi-coding-agent/session/agent-storage";
-import type { Agent } from "@oh-my-pi/pi-agent-core";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { SessionTools, type SessionToolsHost } from "@oh-my-pi/pi-coding-agent/session/session-tools";
-import { TaskTool } from "@oh-my-pi/pi-coding-agent/task";
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { getProjectAgentDir, TempDir } from "@oh-my-pi/pi-utils";
-import { parseAgent } from "@oh-my-pi/pi-coding-agent/task/agents";
+import type { Model } from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { buildModel } from "@lina-engine/catalog/build";
+import { factoryDroidRegistry } from "@lina-engine/catalog/compat/factory-droid";
+import { buildFactoryDroidModel } from "@lina-engine/catalog/discovery";
+import { getModelMatchPreferences, parseModelPattern } from "@lina-engine/coding-agent/config/model-resolver";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AgentStorage } from "@lina-engine/coding-agent/session/agent-storage";
+import type { Agent } from "@lina-engine/agent-core";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { SessionTools, type SessionToolsHost } from "@lina-engine/coding-agent/session/session-tools";
+import { TaskTool } from "@lina-engine/coding-agent/task";
+import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { getProjectAgentDir, TempDir } from "@lina-engine/utils";
+import { parseAgent } from "@lina-engine/coding-agent/task/agents";
 import {
 	assertPerCallModelApproved,
 	getPerCallModelAdvertisement,
 	parentModelGrantPattern,
 	PerCallModelError,
 	type PerCallModelGrants,
-} from "@oh-my-pi/pi-coding-agent/task/model-approval";
-import { cfgTaskPerCallModelAllow, perCallModelEnabled } from "@oh-my-pi/pi-coding-agent/task/settings";
-import type { AgentSource } from "@oh-my-pi/pi-coding-agent/task/task-details";
+} from "@lina-engine/coding-agent/task/model-approval";
+import { cfgTaskPerCallModelAllow, perCallModelEnabled } from "@lina-engine/coding-agent/task/settings";
+import type { AgentSource } from "@lina-engine/coding-agent/task/task-details";
 import { YAML } from "bun";
 import { beginSettingsTest, restoreSettingsTestState, type SettingsTestState } from "../helpers/settings-test-state";
 

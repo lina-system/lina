@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 import { expectAllows } from "../helpers/tomptype1";
 
 const getPlaces = () =>

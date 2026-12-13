@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { closestEndpointType } from "@oh-my-pi/pi-coding-agent/config/provider-endpoint-type";
+import { closestEndpointType } from "@lina-engine/coding-agent/config/provider-endpoint-type";
 
 describe("closestEndpointType", () => {
 	test.each([

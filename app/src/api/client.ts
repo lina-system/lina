@@ -14,8 +14,16 @@ export type GoalItem = Goals["schemas"]["GoalItem"]; export type TaskItem = Goal
 export type TodoItem = Goals["schemas"]["TodoItem"]; export type Run = Goals["schemas"]["Run"];
 export type NewItem = Goals["schemas"]["NewItem"]; export type Notice = Talk["schemas"]["Notice"];
 export type NoticeUnread = Talk["schemas"]["NoticeUnread"]; export type NewTitle = Goals["schemas"]["NewTitle"];
+// Views (lina#26): the schemas are #26's, in docs/api/goals.yaml.
+export type ViewDefinitionDoc = Goals["schemas"]["ViewDefinition"]; export type DeskViewRead = Goals["schemas"]["DeskView"];
+export type ViewShownSource = Goals["schemas"]["ViewShown"]; export type DeskViewEditBody = Goals["schemas"]["DeskViewEdit"];
+export type DeskViewSavedBody = Goals["schemas"]["DeskViewSaved"]; export type DeskViewConflictBody = Goals["schemas"]["DeskViewConflict"];
+export type ViewChangeBody = Goals["schemas"]["ViewChange"]; export type ViewRecordBody = Goals["schemas"]["ViewRecord"];
+export type DeskViewsList = Goals["schemas"]["DeskViews"];
 export type Answer = Goals["schemas"]["Answer"]; export type CoreReportSummary = Goals["schemas"]["CoreReportSummary"];
 export type CoreReport = Goals["schemas"]["CoreReport"]; export type CoreReportList = Goals["schemas"]["CoreReportList"];
+export type AgentSettings = World["schemas"]["AgentSettings"];
+export type AgentChange = World["schemas"]["AgentChange"];
 export type AgentCard = World["schemas"]["AgentCard"]; export type AgentList = World["schemas"]["AgentList"];
 export type Settings = Platform["schemas"]["Settings"]; export type SettingsView = Platform["schemas"]["SettingsView"];
 export type SettingsDevice = Platform["schemas"]["Device"]; export type SettingsRunner = Platform["schemas"]["Runner"];
@@ -30,6 +38,7 @@ export type NodesView = Platform["schemas"]["NodesView"];
 export type MachineTool = Platform["schemas"]["RecordNode"]["tools"][number];
 export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
 export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
+export type PreviewAddress = Goals["schemas"]["PreviewAddress"];
 
 export type Routes = {
   items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
@@ -38,6 +47,7 @@ export type Routes = {
   devices: Json<PlatformPaths["/nodes"]["get"]>; status: Json<PlatformPaths["/status/checks"]["get"]>;
   reports: Json<GoalsPaths["/reports"]["get"]>; report: Json<GoalsPaths["/reports/{id}"]["get"]>;
   desk: Json<GoalsPaths["/desk/tree"]["get"]>; notices: Json<TalkPaths["/notices"]["get"]>;
+  previews: Json<GoalsPaths["/previews"]["get"]>;
 };
 export type RouteName = keyof Routes;
 
@@ -74,7 +84,8 @@ export type PushSubscriptionRequest = Platform["schemas"]["SubscriptionRequest"]
 export type PushRemoveRequest = Platform["schemas"]["RemoveRequest"]; export type PushRemoveResult = Platform["schemas"]["RemoveResult"];
 export type PushMessage = Platform["schemas"]["PushMessage"]; export type PushShowMessage = Platform["schemas"]["ShowMessage"];
 export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeURIComponent(itemId)}/talk`;
-export const agentTalkPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/talk`;
+export const agentPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}`;
+export const agentTalkPath = (agent: string) => `${agentPath(agent)}/talk`;
 export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
@@ -99,8 +110,15 @@ export function routePath(name: RouteName, id?: string): string {
     settingsHistory: `${SETTINGS_PATH}/history?limit=${encodeURIComponent(id ?? SETTINGS_HISTORY.recent)}`,
     settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
     reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`,
+    previews: `${BOARD_BASE}/previews`,
   }[name];
 }
 
+export const VIEWS_PATH = `${BOARD_BASE}/desk/views`, VIEW_EDIT_PATH = `${BOARD_BASE}/desk/view/edit`;
+export const viewPath = (id: string) => `${BOARD_BASE}/desk/view?${new URLSearchParams({ id })}`;
+// Access to one Desk file (#26, docs/api/permissions.yaml).
+export const accessPath = (repo: string, path: string) => `${BOARD_BASE}/desk/access?${new URLSearchParams({ repo, path })}`;
+export const ACCESS_ALLOW_PATH = `${BOARD_BASE}/desk/access/allow`, ACCESS_REVOKE_PATH = `${BOARD_BASE}/desk/access/revoke`;
 export const deskFilePath = (repo: string, path: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams({ repo, path })}`;
+export const previewPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/preview`;
 export const runFilePath = (run: string, name: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/artifacts/${name.split("/").map(encodeURIComponent).join("/")}`;

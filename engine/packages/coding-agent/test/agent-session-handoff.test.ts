@@ -1,32 +1,32 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
-import { Agent, type AgentOptions, type StreamFn } from "@oh-my-pi/pi-agent-core";
-import * as compactionModule from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, Message, Model } from "@oh-my-pi/pi-ai";
-import { createMockModel, type MockModel, type MockModelOptions } from "@oh-my-pi/pi-ai/providers/mock";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+import { type } from "@lina-engine/schema";
+import { Agent, type AgentOptions, type StreamFn } from "@lina-engine/agent-core";
+import * as compactionModule from "@lina-engine/agent-core/compaction";
+import type { AssistantMessage, Message, Model } from "@lina-engine/ai";
+import { createMockModel, type MockModel, type MockModelOptions } from "@lina-engine/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
 import {
 	type ExtensionFactory,
 	ExtensionRunner,
 	loadExtensionFromFactory,
 	loadExtensions,
-} from "@oh-my-pi/pi-coding-agent/extensibility/extensions";
-import { SecretObfuscator } from "@oh-my-pi/pi-coding-agent/secrets";
-import { AgentSession, type AgentSessionEvent } from "@oh-my-pi/pi-coding-agent/session/agent-session";
-import type { AgentSessionConfig } from "@oh-my-pi/pi-coding-agent/session/agent-session-types";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+} from "@lina-engine/coding-agent/extensibility/extensions";
+import { SecretObfuscator } from "@lina-engine/coding-agent/secrets";
+import { AgentSession, type AgentSessionEvent } from "@lina-engine/coding-agent/session/agent-session";
+import type { AgentSessionConfig } from "@lina-engine/coding-agent/session/agent-session-types";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
 import {
 	cfgCompactionEnabled,
 	cfgCompactionHandoffSaveToDisk,
 	cfgCompactionMethodOrder,
-} from "@oh-my-pi/pi-coding-agent/session/context-settings";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
-import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/context-settings";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
+import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
+import { TempDir } from "@lina-engine/utils";
 
 const HANDOFF_SECRET = "HANDOFF_SECRET_TOKEN_12345";
 const HANDOFF_ARTIFACTS = new Bun.Glob("**/handoff-*.md");

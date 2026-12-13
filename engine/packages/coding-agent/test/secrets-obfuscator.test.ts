@@ -7,23 +7,23 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { type } from "@oh-my-pi/omptype";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { buildOpenAiNativeHistory } from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, Context, ImageContent, Message } from "@oh-my-pi/pi-ai";
-import { buildParams } from "@oh-my-pi/pi-ai/providers/openai-responses";
+import { type } from "@lina-engine/schema";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { buildOpenAiNativeHistory } from "@lina-engine/agent-core/compaction";
+import type { AssistantMessage, Context, ImageContent, Message } from "@lina-engine/ai";
+import { buildParams } from "@lina-engine/ai/providers/openai-responses";
 import type {
 	ResponseFileSearchToolCall,
 	ResponseFunctionWebSearch,
 	ResponseInputItem,
 	ResponseToolSearchOutputItemParam,
-} from "@oh-my-pi/pi-ai/providers/openai-responses-wire";
-import { buildResponsesInput } from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { isJsonSchemaValueValid } from "@oh-my-pi/pi-ai/utils/schema/json-schema-validator";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { richTextFromProviderText, richTextToMarkdownView } from "@oh-my-pi/pi-coding-agent/atoms/format";
-import type { AsyncJob } from "@oh-my-pi/pi-coding-agent/async";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
+} from "@lina-engine/ai/providers/openai-responses-wire";
+import { buildResponsesInput } from "@lina-engine/ai/providers/openai-shared";
+import { isJsonSchemaValueValid } from "@lina-engine/ai/utils/schema/json-schema-validator";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import { richTextFromProviderText, richTextToMarkdownView } from "@lina-engine/coding-agent/atoms/format";
+import type { AsyncJob } from "@lina-engine/coding-agent/async";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
 import {
 	buildSecretObfuscator,
 	builtinCredentialSecretEntries,
@@ -32,7 +32,7 @@ import {
 	getSecretPlaceholderKey,
 	getSecretPlaceholderKeySync,
 	loadSecrets,
-} from "@oh-my-pi/pi-coding-agent/secrets";
+} from "@lina-engine/coding-agent/secrets";
 import {
 	collectNativeReplayRegexSecretValues,
 	deobfuscateToolArguments,
@@ -41,21 +41,21 @@ import {
 	obfuscateProviderContext,
 	obfuscateToolArguments,
 	obfuscateToolResult,
-} from "@oh-my-pi/pi-coding-agent/secrets/message-transform";
-import { type SecretEntry, SecretObfuscator } from "@oh-my-pi/pi-coding-agent/secrets/obfuscator";
+} from "@lina-engine/coding-agent/secrets/message-transform";
+import { type SecretEntry, SecretObfuscator } from "@lina-engine/coding-agent/secrets/obfuscator";
 import {
 	sanitizeSecretFriendlyName,
 	secretEntriesNeedPlaceholderKey,
 	secretEntryNeedsPlaceholderKey,
 	stripPendingSecretPlaceholderSuffix,
-} from "@oh-my-pi/pi-coding-agent/secrets/placeholder";
-import { compileSecretRegex } from "@oh-my-pi/pi-coding-agent/secrets/regex";
-import { regexRematchesInContext } from "@oh-my-pi/pi-coding-agent/secrets/replacement";
-import { cfgSecretsEnabled } from "@oh-my-pi/pi-coding-agent/secrets/settings";
-import { buildAsyncResultBatchMessage } from "@oh-my-pi/pi-coding-agent/session/async-job-delivery";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { TempDir } from "@oh-my-pi/pi-utils";
-import { getActiveProfile, getAgentDir, setProfile } from "@oh-my-pi/pi-utils/dirs";
+} from "@lina-engine/coding-agent/secrets/placeholder";
+import { compileSecretRegex } from "@lina-engine/coding-agent/secrets/regex";
+import { regexRematchesInContext } from "@lina-engine/coding-agent/secrets/replacement";
+import { cfgSecretsEnabled } from "@lina-engine/coding-agent/secrets/settings";
+import { buildAsyncResultBatchMessage } from "@lina-engine/coding-agent/session/async-job-delivery";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import { TempDir } from "@lina-engine/utils";
+import { getActiveProfile, getAgentDir, setProfile } from "@lina-engine/utils/dirs";
 
 type AssistantContent = AssistantMessage["content"][number];
 

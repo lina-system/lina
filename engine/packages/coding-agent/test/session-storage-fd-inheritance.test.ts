@@ -7,7 +7,7 @@ import { expect, test } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { TempDir } from "@lina-engine/utils";
 
 const sessionStorageUrl = pathToFileURL(path.join(import.meta.dir, "../src/session/session-storage.ts")).href;
 
@@ -17,8 +17,8 @@ test.skipIf(process.platform !== "linux")("bash tool children never inherit sess
 	const logsDir = root.join("logs");
 	const control = root.join("control.jsonl");
 
-	const script = `import { Shell } from "@oh-my-pi/pi-natives";
-import { RotatingFileSink } from "@oh-my-pi/pi-utils/logger/rotating-file";
+	const script = `import { Shell } from "@lina-engine/natives";
+import { RotatingFileSink } from "@lina-engine/utils/logger/rotating-file";
 import * as fsp from "node:fs/promises";
 import { FileSessionStorage } from ${JSON.stringify(sessionStorageUrl)};
 

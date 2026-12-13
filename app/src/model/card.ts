@@ -1,9 +1,23 @@
-import type { GoalItem, Item, Run } from "../api/client";
+import type { GoalItem, Item, Run, TaskItem } from "../api/client";
 import { imagesOnly } from "../markdown";
 import { dayLabel } from "../time";
 import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
+
+export interface Spend { readonly budget: string; readonly used: string; readonly left: string; readonly results: readonly { readonly label: string; readonly href: string }[] }
+
+const httpsHref = (url: string): string | null => {
+  try {
+    const { protocol, username, password, href } = new URL(url);
+    return protocol === "https:" && !username && !password ? href : null;
+  } catch {
+    return null;
+  }
+};
+
+const spendOf = ({ goal }: GoalItem): Spend | null =>
+  goal.spend ? { budget: goal.spend.budget, used: goal.spend.used, left: goal.spend.left, results: goal.spend.results.flatMap(({ label, url }) => { const href = httpsHref(url); return href ? [{ label, href }] : []; }) } : null;
 
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
 export const goalCounts = (goal: GoalItem): GoalCounts => ({ tasks_verified: goal.goal.tasks_verified, tasks_planned: goal.goal.tasks_planned });
@@ -16,12 +30,15 @@ export function optionOf(option: string): { label: string; picture: string | nul
 
 export interface ResultFile { readonly run: string; readonly name: string; }
 
+export function resultTasks(item: Item, rows: readonly Item[]): TaskItem[] {
+  if (item.kind === "task") return [item];
+  return rows.filter((row): row is TaskItem => row.kind === "task" && (item.kind === "goal" ? row.goal_id === item.id : row.id === item.task_id));
+}
+
 export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null {
-  const tasks = item.kind === "task" ? [item] : item.kind === "goal" ? rows.filter((row) => row.kind === "task" && row.goal_id === item.id) : [];
   let newest: Run | null = null;
-  for (const task of tasks) {
-    const runs = task.kind === "task" ? task.task.runs : [];
-    const last = runs.reduce<Run | null>((later, run) => (!later || run.attempt > later.attempt ? run : later), null);
+  for (const { task } of resultTasks(item, rows)) {
+    const last = task.runs.reduce<Run | null>((later, run) => (!later || run.attempt > later.attempt ? run : later), null);
     if (last?.artifacts.length && (!newest || last.at > newest.at)) newest = last;
   }
   return newest ? { run: newest.run, name: newest.artifacts[0] } : null;
@@ -30,8 +47,8 @@ export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null
 export type Mark =
   | { readonly kind: "checkbox"; readonly ticked: boolean }
   | { readonly kind: "question" }
-  /** `part`: tasks_verified out of tasks_planned, 0 while either is null. */
-  | { readonly kind: "ring"; readonly part: number }
+  /** `part`: tasks_verified out of tasks_planned; null while either is null, which is no count, not 0. */
+  | { readonly kind: "ring"; readonly part: number | null }
   | { readonly kind: "done" }
   /** A to-do its agent ended with no words of the person's from that turn: the agent's face. */
   | { readonly kind: "agent" }
@@ -43,6 +60,7 @@ export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
+  readonly spend: Spend | null;
 }
 
 export interface CardContext { readonly rows: readonly Item[]; readonly names: ReadonlyMap<string, string>; readonly today: string; readonly ticked: boolean }
@@ -51,14 +69,15 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
-    if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows) };
+    const spend = spendOf(item);
+    if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows), spend };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
-    const part = verified !== null && planned ? Math.min(1, verified / planned) : 0;
+    const part = verified !== null && planned ? Math.min(1, verified / planned) : null;
     const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;
-    return { ...card, mark: { kind: "ring", part }, status };
+    return { ...card, mark: { kind: "ring", part }, status, spend };
   }
   if (ownTodo(item)) {
     const done = closed(item);
@@ -94,12 +113,14 @@ export function cardOf(item: Item, context: CardContext): Card {
   const options = choices(item).map((value): CardOption => ({ value, ...optionOf(answerLabel(item, value)), recommended: value === recommend }));
   // Gone ahead, the card says what was taken and that it was taken by default; another option is the person's correction.
   const taken = wentAhead ? optionOf(answerLabel(item, item.todo.answer ?? recommend ?? "")).label.replace(/\s+/g, " ").trim() : "";
-  const waiting = context.rows.filter((row) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id && row.todo.options.length > 0 && !closed(row)).length;
+  const canTakeRest = (row: Item) => row.kind === "todo" && row.goal_id !== null && row.goal_id === item.goal_id
+    && !closed(row) && (row.on_person || row.todo.went_ahead) && !row.todo.approval && !row.todo.judgement
+    && row.todo.options.length > 0 && !!row.todo.recommend;
   return {
     ...card, mark, struck, title: todoTitle(item, goal?.title),
     status: wentAhead ? `${W.byDefault}${SEP}${taken}` : (asked && !item.line) || !goal?.title ? name : goal.title,
     options: [...options.filter((option) => option.recommended), ...options.filter((option) => !option.recommended)],
-    // An open goal question that went ahead still takes the rest as recommended; one a conversation ended does not.
-    pictures: options.every((option) => option.picture !== null), rest: !closed(item) && !!recommend && waiting >= 2,
+    pictures: options.every((option) => option.picture !== null),
+    rest: canTakeRest(item) && context.rows.some((row) => row.id !== item.id && canTakeRest(row)),
   };
 }

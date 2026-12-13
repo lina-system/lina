@@ -22,24 +22,24 @@ import {
 	type Tool,
 	type Usage,
 	withAuth,
-} from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { joinTextContent } from "@oh-my-pi/pi-ai/utils/text-content";
+} from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
+import { joinTextContent } from "@lina-engine/ai/utils/text-content";
 import {
 	buildResponsesInput,
 	calculateOpenAIUsageAccounting,
 	resolveOpenAICompatPolicy,
-} from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { isSurvivingAssistant } from "@oh-my-pi/pi-ai/providers/transform-messages";
+} from "@lina-engine/ai/providers/openai-shared";
+import { isSurvivingAssistant } from "@lina-engine/ai/providers/transform-messages";
 import {
 	stripOpenAIResponsesInternalMetadataForReplay,
 	stripOpenAIResponsesOutputOnlyStatusesForReplay,
-} from "@oh-my-pi/pi-ai/utils";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { calculateCost } from "@oh-my-pi/pi-catalog/models";
-import { preferredDialect } from "@oh-my-pi/pi-catalog/identity";
-import { clampThinkingLevelForModel } from "@oh-my-pi/pi-catalog/model-thinking";
-import { isRecord, logger, prompt, withLoopPhase } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai/utils";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { calculateCost } from "@lina-engine/catalog/models";
+import { preferredDialect } from "@lina-engine/catalog/identity";
+import { clampThinkingLevelForModel } from "@lina-engine/catalog/model-thinking";
+import { isRecord, logger, prompt, withLoopPhase } from "@lina-engine/utils";
 import { countContextOverrun } from "../output-budget";
 import { type AgentTelemetry, instrumentedCompleteSimple } from "../telemetry";
 import { ThinkingLevel } from "../thinking";
@@ -1991,7 +1991,7 @@ export async function compact(
 					? codexBody.tools
 					: undefined
 				: summaryOptions.tools
-					? (await import("@oh-my-pi/pi-ai/providers/openai-responses")).convertTools(
+					? (await import("@lina-engine/ai/providers/openai-responses")).convertTools(
 							summaryOptions.tools,
 							model.compat.supportsStrictMode,
 							model,

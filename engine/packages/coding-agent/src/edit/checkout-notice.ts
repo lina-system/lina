@@ -1,6 +1,6 @@
 import * as path from "node:path";
-import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import { logger, normalizePathForComparison, resolveEquivalentPath } from "@oh-my-pi/pi-utils";
+import * as vcs from "@lina-engine/natives/vcs";
+import { logger, normalizePathForComparison, resolveEquivalentPath } from "@lina-engine/utils";
 
 interface CheckoutNoticeTarget {
 	/** Absolute source or edited file path. */

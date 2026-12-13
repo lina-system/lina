@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 
 it.each([
 	["base definition", () => scope({ actual: { name: "string" } }), () => type({ name: "string" })],

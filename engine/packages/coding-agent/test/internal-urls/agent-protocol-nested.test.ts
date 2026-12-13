@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { TempDir } from "@lina-engine/utils";
 import { Settings } from "../../src/config/settings";
 import { AgentProtocolHandler } from "../../src/internal-urls/agent-protocol";
 import { InternalUrlRouter } from "../../src/internal-urls/router";
