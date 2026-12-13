@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use crate::common::*;
 use crate::opening;
+use tokio_postgres::NoTls;
 
 const CAPS: [(&str, usize); 3] = [
     ("Decided:", 12 * 1024),
@@ -93,12 +94,12 @@ async fn long_goal(name: &str, tight: bool) -> (String, Value) {
     if tight {
         let window = "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'";
         let prompt = "UPDATE talk.conversations SET system_prompt = repeat('Check the list. ', 3500) WHERE conversation_id = $1";
-        scoped(&s, "alpha", async |tx| {
-            tx.execute(window, &[&WINDOW]).await?;
-            tx.execute(prompt, &[&conv]).await?;
-            Ok(())
-        })
-        .await;
+        let (owner, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        assert_eq!(owner.execute(window, &[&WINDOW]).await.unwrap(), 1);
+        assert_eq!(owner.execute(prompt, &[&conv]).await.unwrap(), 1);
     }
     let mut replies = Vec::new();
     if !tight {
@@ -118,11 +119,8 @@ async fn long_goal(name: &str, tight: bool) -> (String, Value) {
     let requests = asked(&m, "goal");
     let request = &requests[0].body;
     let opening = opening::digest(&request["messages"][1]);
-    let (body, _) = opening
-        .strip_prefix("[LINA goal] ")
-        .unwrap()
-        .rsplit_once("\n\nWhy you are woken: ")
-        .unwrap();
+    let (_, wake) = opening.split_once("\n\n").unwrap();
+    let (body, _) = wake.rsplit_once("\n\nWhy you are woken: ").unwrap();
     let sql = "SELECT c.digest, c.usage FROM public.model_calls c JOIN talk.turns t USING (turn_id)
         WHERE t.conversation_id = $1 AND c.purpose = 'goal_turn' ORDER BY c.call_id";
     let rows = squery(&s, "alpha", sql, &[&conv]).await;

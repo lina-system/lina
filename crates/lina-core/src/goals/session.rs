@@ -364,8 +364,10 @@ async fn wake_turn(
     // At two bytes per token, leave half the window for tools, notes and replies.
     let window = usize::try_from(row.get::<_, i32>("context_window")).unwrap_or(0);
     let system: String = tx.query_one(STORED, &[&goal.conversation]).await?.get(0);
-    let budget = window
-        .saturating_sub(system.len() + why.len() + "[LINA goal] \n\nWhy you are woken: ".len());
+    let timezone: &str = row.get("timezone");
+    let header = "[LINA goal] YYYY-MM-DD HH:MM \n\n".len() + timezone.len();
+    let budget =
+        window.saturating_sub(system.len() + header + "\n\nWhy you are woken: ".len() + why.len());
     let (digest, sizes) = digest(tx, goal, turn.id, budget).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");
@@ -373,7 +375,7 @@ async fn wake_turn(
         tx,
         &turn,
         uid,
-        row.get("timezone"),
+        timezone,
         Said::Core(Opener::Goal, &body),
         Some(json!({"note": {}, "digest": sizes})),
     )
