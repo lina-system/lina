@@ -68,6 +68,7 @@ function itemWants(id: string, store: Store): Want {
     ...(item?.kind === "todo" && item.task_id ? ([["item", item.task_id]] as const) : []),
     ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []),
     ...(!WORK_ONLY && item?.kind === "task" ? ([["reports", id]] as const) : []),
+    ...(item?.kind === "task" ? ([["previews"]] as const) : []),
   ];
 }
 
