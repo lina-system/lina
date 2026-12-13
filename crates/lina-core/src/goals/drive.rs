@@ -27,7 +27,11 @@ use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::point;
 use crate::talk::{self, Opener, Said, Turn};
 
-const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
+/// A goal opened for a task handed to its agent waits while that task waits for the person's answer (lina#572).
+const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals g WHERE state IN ('open', 'stopped')
+      AND NOT EXISTS (SELECT FROM goals.tasks t JOIN goals.todos w ON w.todo_id = ANY(t.held_by)
+                      WHERE t.task_id = g.task_id AND w.state = 'open')
+    ORDER BY created_at, goal_id";
 const GOAL_STATE: &str = "SELECT state, wakes, title FROM goals.goals WHERE goal_id = $1";
 /// Whether the session has a turn on its way, and when its last turn began.
 pub(crate) const PENDING: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $1 AND state IN ('queued', 'running')),
@@ -48,6 +52,17 @@ pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause,
 const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
     WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
       AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
+          AND NOT goals.went_ahead(w.todo_id))
+      AND NOT EXISTS (SELECT FROM goals.todos h WHERE h.todo_id = ANY(t.held_by) AND h.state = 'open') ORDER BY t.n";
+
+/// Planned tasks whose run was lost and whose next run was held for the person's words on its vault items
+/// (crate::goals::grounds): queued again as the lost run would have been once the words are there.
+const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief
+    FROM goals.tasks t JOIN LATERAL (SELECT * FROM goals.runs WHERE task_id = t.task_id ORDER BY attempt DESC LIMIT 1) r ON true
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND r.cause = 'lost' AND r.state IN ('cancelled', 'rejected')
+      AND EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id AND d.at >= r.state_at
+          AND d.data #>> '{secret_grounds,task}' = t.n::text AND d.data #>> '{secret_grounds,verdict}' = 'held')
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
@@ -476,6 +491,13 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             )
             .await?,
         );
+    }
+    for r in tx.query(HELD_AGAIN, &[&goal.id.0]).await? {
+        if live >= LIMITS.live {
+            break;
+        }
+        let base = follow_base(r.get(1), r.get(3));
+        live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, None, home).await?);
     }
     for r in tx.query(READY, &[&goal.id.0]).await? {
         if live >= LIMITS.live {

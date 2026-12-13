@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{GoalId, Kind, RunId, TaskId, emit, exec_hit, goal_stop, lock, run};
+use super::{GoalId, Kind, RunId, TaskId, TodoId, emit, exec_hit, goal_stop, lock, run};
 use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
 use crate::nodes::{Grant, Os};
@@ -21,6 +21,8 @@ const DROP: &str =
     "UPDATE goals.tasks SET state = 'dropped', state_why = $3, state_at = now(), dropped_turn = $4
     WHERE task_id = $1 AND goal_id = $2 AND state = 'planned'";
 const LINKED: &str = "SELECT goal_id FROM goals.goals WHERE task_id = $1";
+const HOLD: &str =
+    "UPDATE goals.tasks SET held_by = held_by || $2::uuid[] WHERE task_id = ANY($1::uuid[])";
 const LIVE_RUN: &str =
     "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state IN ('queued','running')";
 
@@ -158,6 +160,18 @@ pub async fn plan_change(
     drop: &[(TaskId, &str)],
 ) -> Result<Vec<TaskId>, StoreError> {
     plan_change_in(transaction, goal, add, drop, None).await
+}
+
+/// Makes `tasks` wait until the person has answered each of `todos` (lina#572): no run of theirs is queued before.
+pub async fn tasks_hold(
+    transaction: &Transaction<'_>,
+    tasks: &[TaskId],
+    todos: &[TodoId],
+) -> Result<(), StoreError> {
+    let tasks: Vec<Uuid> = tasks.iter().map(|t| t.0).collect();
+    let todos: Vec<Uuid> = todos.iter().map(|t| t.0).collect();
+    transaction.execute(HOLD, &[&tasks, &todos]).await?;
+    Ok(())
 }
 
 /// [`plan_change`] saved by the goal turn `turn`, which each added and dropped task names.

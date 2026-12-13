@@ -36,6 +36,10 @@ const CONDITIONS: &str = "SELECT g.goal_id, g.agent, t.n,
     WHERE t.task_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND (t.branch_holder = 'run' OR ($3 = 'person' AND t.handed_head IS NOT NULL))
       AND NOT EXISTS (SELECT FROM goals.runs WHERE task_id = t.task_id AND state IN ('queued','running','checking','unverified'))";
+/// The task waits for the person's answer on a to-do opened in the plan call that added it (lina#572).
+const AWAITING: &str =
+    "SELECT EXISTS (SELECT FROM goals.tasks t JOIN goals.todos w ON w.todo_id = ANY(t.held_by)
+    WHERE t.task_id = $1 AND w.state = 'open')";
 const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n)
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5, $6,
         t.branch_n
@@ -448,7 +452,8 @@ pub(super) async fn cancel_taken(tx: &Transaction<'_>, run: RunId) -> Result<(),
 }
 
 /// Queues a run of a planned task. `None` when the task is not planned, has a run on its way, is handed to an agent,
-/// or waits for the person's words on the vault items it names (crate::goals::grounds).
+/// waits for the person's answer on a to-do opened with it, or waits for the person's words on the vault items it
+/// names (crate::goals::grounds).
 pub async fn run_queue(
     tx: &Transaction<'_>,
     task: TaskId,
@@ -458,6 +463,7 @@ pub async fn run_queue(
         Admission::Queued(run) => Some(run),
         Admission::Unchanged(_)
         | Admission::SkillsUnavailable
+        | Admission::Awaiting
         | Admission::Held
         | Admission::Unavailable => None,
     })
@@ -467,6 +473,8 @@ pub(crate) enum Admission {
     Queued(RunId),
     Unchanged(Option<TodoId>),
     SkillsUnavailable,
+    /// Waits for the person's answer on a to-do opened in the plan call that added it.
+    Awaiting,
     /// Waits for the person's words on a vault item it names (crate::goals::grounds).
     Held,
     Unavailable,
@@ -479,6 +487,9 @@ pub(crate) async fn queue_attempt(
     instruction: &str,
 ) -> Result<Admission, StoreError> {
     lock(tx).await?;
+    if tx.query_one(AWAITING, &[&task.0]).await?.get::<_, bool>(0) {
+        return Ok(Admission::Awaiting);
+    }
     // A task that names vault items is queued only on the person's own words for them (lina#572).
     if !super::grounds::clear(tx, task).await? {
         return Ok(Admission::Held);

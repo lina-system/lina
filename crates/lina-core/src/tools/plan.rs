@@ -11,7 +11,9 @@ use super::{
 use crate::events;
 use crate::goals::run_skills;
 use crate::goals::session;
-use crate::goals::{self, Content, Decision, NewTask, Origin, Outward, Proof, TaskKind};
+use crate::goals::{
+    self, Content, Decision, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind,
+};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
 use crate::store::{self, AgentId, Transaction};
@@ -348,7 +350,8 @@ async fn change(
         }
     }
     let mut kept_decided = Vec::new();
-    for (d, msg) in args.decided.iter().zip(cited) {
+    let mut grounds = Vec::new();
+    for (i, (d, msg)) in args.decided.iter().zip(cited).enumerate() {
         let held = !tried.is_empty()
             && tx
                 .query_one(KEPT_DECISION, &[&goal.id.0, &tried, &d.said])
@@ -379,6 +382,34 @@ async fn change(
             },
         )
         .await?;
+        // A decision on the person's ground that they did not say is theirs to answer, and the tasks this call adds
+        // wait for that answer (lina#572).
+        if msg.is_none() && d.tier == 3 {
+            let once = format!("ground:{}:{i}", ctx.turn);
+            let new = NewTodo {
+                goal: Some(goal.id),
+                task: None,
+                what: &d.said,
+                why: why.unwrap_or_default(),
+                recommend: "",
+                material: "",
+                once_key: Some(&once),
+                options: &[],
+                due: None,
+                judgement: true,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            };
+            if let Some(todo) = goals::todo_open(tx, &goal.agent, new).await? {
+                if let Some(chat) = session::chat(tx, &goal.agent).await? {
+                    point::card(tx, chat, todo.0).await?;
+                }
+                grounds.push(todo);
+            }
+        }
+    }
+    if !grounds.is_empty() {
+        goals::tasks_hold(tx, &added, &grounds).await?;
     }
     if let Some(line) = &args.line {
         goals::line_set(tx, goal.id.0, line).await?;
