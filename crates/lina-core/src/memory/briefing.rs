@@ -24,7 +24,7 @@ const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME Z
 const OWN_PAGE: &str =
     "SELECT slug, compiled_truth FROM memory.pages WHERE person = 'owner' AND agent_id <> '*'";
 const LINES: &str = "SELECT '- ' || text || ' (' || at || CASE WHEN grade = 'external' THEN ', from someone else, line:' ELSE ', line:' END || line_id || ')'
-    FROM memory.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed_by IS NOT NULL)
+    FROM memory.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed)
         AND state IN ('current', 'contested') AND strpos(memory.fold($2), memory.fold(text)) = 0 ORDER BY at DESC, line_id DESC LIMIT $3";
 const SHARED_PAGE: &str = "person:owner";
 

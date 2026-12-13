@@ -106,6 +106,7 @@ pub enum Purpose<'a> {
     GoalTurn {
         agent: &'a AgentId,
         turn: Uuid,
+        digest: Option<&'a Value>,
     },
     Summary {
         agent: &'a AgentId,

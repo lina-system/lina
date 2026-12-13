@@ -13,6 +13,7 @@ macro_rules! str_enum {
     };
 }
 
+pub(crate) mod activity;
 mod acts;
 mod artifact;
 pub(crate) mod attempts;
@@ -20,6 +21,7 @@ pub(crate) mod branch;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
+mod fit;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;

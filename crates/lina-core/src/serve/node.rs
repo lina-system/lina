@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
 use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
 use crate::artifacts::{self, KeepError};
+use crate::goals::activity::{self, Append, Line};
 use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
@@ -92,6 +93,9 @@ struct Note {
 struct Given {
     run: Uuid,
     claim: Uuid,
+    activity_after: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity_usage: Option<serde_json::Value>,
     task: Uuid,
     tool: Option<String>,
     /// Stored brief plus kind rules, added here so the record keeps only what the session/driver wrote.
@@ -257,9 +261,16 @@ async fn give(
             }
         }
     };
+    let activity_after = activity::cursor(tx, claimed.run).await?;
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
+        activity_after,
+        activity_usage: if activity_after > 0 {
+            Some(activity::usage(tx, claimed.run).await?)
+        } else {
+            None
+        },
         task: claimed.task.0,
         tool: claimed.tool,
         brief,
@@ -532,6 +543,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
+        .route("/runs/{run}/activity", post(append_activity))
         .route("/runs/{run}/end", post(end))
         .route("/runs/{run}/read", post(worker_read))
         .route("/runs/{run}/usage", post(usage::record))
@@ -708,6 +720,48 @@ async fn worker_read(
         return Err(stale_claim());
     }
     Ok(Json(result))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivityReport {
+    claim: Uuid,
+    lines: Vec<Line>,
+}
+
+async fn append_activity(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(run): Path<Uuid>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Res<StatusCode> {
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_activity",
+            "Expected consecutive activity lines for this run.",
+        )
+    };
+    let ActivityReport { claim, lines } = super::json_body(body).ok_or_else(invalid)?;
+    if lines
+        .iter()
+        .any(|l| l.seq <= 0 || !(0..=253402300799).contains(&l.at))
+        || lines
+            .windows(2)
+            .any(|pair| pair[0].seq.checked_add(1) != Some(pair[1].seq))
+    {
+        return Err(invalid());
+    }
+    match app
+        .shared(async |tx| activity::append(tx, RunId(run), machine.0, Claim(claim), &lines).await)
+        .await?
+    {
+        Append::Accepted => {
+            app.activity.notify_one();
+            Ok(StatusCode::NO_CONTENT)
+        }
+        Append::Stale => Err(stale_claim()),
+        Append::Invalid => Err(invalid()),
+    }
 }
 
 async fn end(

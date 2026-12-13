@@ -103,6 +103,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}/reopen", post(reopen))
         .route("/goals/items/{id}/take-over", post(take_over))
         .route("/goals/items/{id}/hand-back", post(hand_back))
+        .route("/runs/{run}/activity", get(activity))
         .route("/runs/{run}/cancel", post(cancel))
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))
@@ -621,6 +622,22 @@ async fn area(
         .await??;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
+}
+
+async fn activity(State(app): AppState, Path(run): Path<String>, uri: Uri) -> JsonRes {
+    let run = RunId(parse_uuid(&run, || unknown("run"))?);
+    let after = query(&uri, "after")
+        .map_or(Some(0), |n| n.parse::<i64>().ok().filter(|n| *n >= 0))
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_cursor",
+                "The cursor must be a nonnegative integer.",
+            )
+        })?;
+    app.shared(async |tx| goals::activity::after(tx, run, after).await)
+        .await?
+        .map(Json)
+        .ok_or_else(|| unknown("run"))
 }
 
 async fn cancel(

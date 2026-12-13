@@ -20,8 +20,8 @@ use crate::wire::frame::{TokenField, Usage};
 
 const RECORD: &str = "INSERT INTO public.model_calls
         (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts, run_id,
-         request_id, reasoning_effort, selection)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         request_id, reasoning_effort, selection, digest)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
     ON CONFLICT ON CONSTRAINT model_calls_run_request_key DO NOTHING
     RETURNING call_id";
 /// Whether the row a request already left under the same run and request id says what this one does. A row this
@@ -30,7 +30,7 @@ const SAME: &str = "SELECT agent_id IS NOT DISTINCT FROM $1 AND purpose = $2 AND
         AND model = $4
         AND usage IS NOT DISTINCT FROM $5 AND started_at = $6 AND duration_ms = $7
         AND first_token_ms IS NOT DISTINCT FROM $8 AND failed = $9 AND texts IS NOT DISTINCT FROM $10
-        AND reasoning_effort IS NOT DISTINCT FROM $13 AND selection IS NOT DISTINCT FROM $14
+        AND reasoning_effort IS NOT DISTINCT FROM $13 AND selection IS NOT DISTINCT FROM $14 AND digest IS NOT DISTINCT FROM $15
     FROM public.model_calls WHERE run_id = $11 AND request_id = $12";
 
 /// The one model a run's chat calls name, summaries left out; a run whose calls name several, or summaries only, has none
@@ -91,6 +91,7 @@ struct Row<'a> {
     key: Option<RunKey>,
     model: &'a str,
     choice: Option<(&'a str, &'a str)>,
+    digest: Option<&'a Value>,
 }
 
 /// What writing a request's row came to. Only a request sent under a node's id can find its row already there.
@@ -110,6 +111,10 @@ impl<'a> Row<'a> {
             purpose: purpose.name(),
             turn: purpose.turn(),
             key: purpose.key(),
+            digest: match purpose {
+                Purpose::GoalTurn { digest, .. } => digest,
+                _ => None,
+            },
             model,
             choice: None,
         }
@@ -146,6 +151,7 @@ impl Unended {
                 key,
                 model: &model,
                 choice: None,
+                digest: None,
             };
             write(&store, &row, &course).await;
         }))
@@ -522,7 +528,7 @@ async fn insert(
     let run = row.key.map(|key| key.run);
     let request = row.key.and_then(|key| key.request);
     let (effort, selection) = row.choice.unzip();
-    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 14] = [
+    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 15] = [
         &row.agent.map(AgentId::as_str),
         &row.purpose,
         &row.turn,
@@ -537,6 +543,7 @@ async fn insert(
         &request,
         &effort,
         &selection,
+        &row.digest,
     ];
     if transaction.query_opt(RECORD, &params).await?.is_some() {
         return Ok(Recorded::Written);
