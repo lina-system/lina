@@ -13,7 +13,8 @@ const NUMBER = /^[+-]?\d+(\.\d+)?$/;
 const NAME = /^[A-Za-z_]\w*$/;
 const TEXT_TYPES = /^(text\/(plain|markdown|csv)|application\/json)$/;
 const HTML_TYPES = /^(text\/html|application\/xhtml\+xml)$/;
-const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
+// Maps, not objects: a name read from the page must never reach Object.prototype (&constructor;, <constructor>).
+const ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"], ['nbsp', '\u00a0']]);
 
 const normalize = (text) => text.normalize('NFKC').replace(/\s+/g, ' ').trim();
 
@@ -207,7 +208,7 @@ function evaluate(node, vars) {
 // The page text, read left to right once, as a browser shows it. A comment or CDATA section is skipped to its end, a
 // tag to its closing > outside quotes, and the inside of a script or style to its end tag. Each runs to the end of the
 // page when its end is missing. A < that starts no tag is text. Entities are decoded last, so they never form a tag.
-const RAW = { script: /<\/script\s*>/gi, style: /<\/style\s*>/gi };
+const RAW = new Map([['script', /<\/script\s*>/gi], ['style', /<\/style\s*>/gi]]);
 function decode(html) {
   // Positions are taken on `html` itself: lowercasing can change a string's length (U+0130 becomes two characters).
   const past = (end, from) => {
@@ -248,7 +249,7 @@ function decode(html) {
     }
     text += ' ';
     at = end + 1;
-    const raw = RAW[/^[a-z][a-z0-9-]*/i.exec(html.slice(lt + 1, lt + 16))?.[0].toLowerCase()];
+    const raw = RAW.get(/^[^\s/>]*/.exec(html.slice(lt + 1, end))[0].toLowerCase());
     if (raw && end < html.length) {
       raw.lastIndex = at;
       const close = raw.exec(html);
@@ -256,7 +257,7 @@ function decode(html) {
     }
   }
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, ref) => {
-    if (ref[0] !== '#') return ENTITIES[ref.toLowerCase()] ?? whole;
+    if (ref[0] !== '#') return ENTITIES.get(ref.toLowerCase()) ?? whole;
     const code = ref[1] === 'x' || ref[1] === 'X' ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
     return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
   });
@@ -266,7 +267,7 @@ function decode(html) {
 // outcome; this script hands it the address and opens nothing itself.
 async function open(url, read) {
   let got;
-  try { got = await read(url); } catch (err) { got = { outcome: 'failed', reason: err.message }; }
+  try { got = await read(url); } catch (err) { got = { outcome: 'failed', reason: err?.message }; }
   const hops = Array.isArray(got?.hops) ? got.hops : [];
   if (got?.outcome === 'read' && typeof got.body === 'string') {
     const type = (typeof got.type === 'string' ? got.type : 'text/plain').split(';')[0].trim().toLowerCase();

@@ -181,6 +181,11 @@ test('the page is the text a browser shows: quoted attributes, comments and CDAT
   assert.equal(await found('<p>Cost < 50 million, and 3<4</p>', 'Cost < 50 million, and 3<4', '50 million'), true);
   // An escaped tag is text the page shows, so it is decoded after the scan, never read as markup.
   assert.equal(await found('<p>Write &lt;b&gt;bold&lt;/b&gt; here</p>', 'Write <b>bold</b> here', 'bold'), true);
+  // Names read from the page are never looked up on Object.prototype, and a tag name is read whole.
+  assert.equal(await found('<constructor><p>Rainfall in 2024 was 1,240 mm</p></constructor>', 'Rainfall in 2024 was 1,240 mm', '1,240 mm'), true);
+  assert.equal(await found('<p>See &constructor; and &toString; here</p>', 'See &constructor; and &toString; here', 'here'), true);
+  assert.equal(await found('<p>See &constructor; here</p>', 'native code', 'native code'), false);
+  assert.equal(await found('<script_note>x</script_note><p>Rainfall in 2024 was 1,240 mm</p>', 'Rainfall in 2024 was 1,240 mm', '1,240 mm'), true);
 });
 
 test('a source that does not open fails the claims resting on it', async () => {
@@ -383,6 +388,22 @@ test('only the final allowed original counts: a body sent with a refusal or a fa
     const { code, out } = await run(only('report', '/report.html'), read);
     assert.equal(code, 1, outcome);
     assert.equal(out.claims[0].evidence[0].found, false, outcome);
+  }
+});
+
+test('a read path that rejects or throws with no error object leaves the source unopened', async () => {
+  const reads = {
+    'rejects with null': async () => Promise.reject(null),
+    'rejects with undefined': async () => Promise.reject(undefined),
+    'throws null': () => { throw null; },
+    'throws undefined': () => { throw undefined; },
+  };
+  for (const [name, read] of Object.entries(reads)) {
+    const { code, out } = await run(only('report', '/report.html'), read);
+    assert.equal(code, 1, name);
+    assert.equal(out.sources[0].opens, false, name);
+    assert.equal(out.sources[0].reason, 'did not open: no reason given', name);
+    assert.equal(out.claims[0].verdict, 'failed', name);
   }
 });
 
