@@ -12,6 +12,7 @@ use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
 use lina_core::forge::Git;
+use lina_core::forge::sync::OutsideSync;
 use lina_core::grade::{self, GradeError};
 use lina_core::large_files::{self, Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
@@ -58,9 +59,11 @@ const USAGE: &str = "usage: lina-core --version
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
        lina-core secrets check --secrets <vault>
+       lina-core goal receipt <goal-id>
        lina-core turn failure <turn-id>
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
-                       [--app <web app folder>] [--forge <git url with {repo}>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
+                       [--app <web app folder>] [--forge <git url with {repo}>]
+                       [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
@@ -86,6 +89,8 @@ enum Error {
     NoApp(String),
     #[error("no agent has the id {0}")]
     NoAgent(String),
+    #[error("no goal has the id {0}")]
+    NoGoal(Uuid),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
@@ -124,6 +129,8 @@ enum Error {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     HalfOwner(#[from] lina_core::serve::HalfOwner),
+    #[error(transparent)]
+    HalfSync(#[from] lina_core::forge::sync::HalfSync),
 }
 
 fn owner_config() -> Result<Config, Error> {
@@ -312,8 +319,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
+    let mut preview_life = Duration::from_secs(30 * 60);
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let (mut sync_url, mut sync_repos) = (None, Vec::new());
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
@@ -321,6 +330,14 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--engine" => engine = Some(value),
             "--forge" => forge = Some(value),
+            "--forge-sync" => sync_url = Some(value),
+            "--forge-sync-repos" => {
+                sync_repos = value
+                    .split(',')
+                    .map(|repo| repo.trim().to_owned())
+                    .filter(|repo| !repo.is_empty())
+                    .collect();
+            }
             "--goal-driver" => goal_driver = switch(value)?,
             "--hold" => hold = secs(value)?,
             "--large-files" => lf_addr = Some(Address::parse(value).ok_or(Error::Usage)?),
@@ -337,6 +354,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--listen" => listen = Some(value),
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
+            "--preview-life" => preview_life = secs(value)?,
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
             "--tailscale" => value.clone_into(&mut tailscale),
@@ -349,6 +367,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
     let local = owner_login.is_empty() && owner_devices.is_empty();
     let owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
         && !Path::new(folder).join("index.html").is_file()
@@ -368,6 +387,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         (
             forge.is_none(),
             "no --forge: the files of runs stay staged and the Desk answers 502 forge_error",
+        ),
+        (
+            forge_sync.is_none(),
+            "no --forge-sync: the Forge is copied to no outside host",
         ),
         (spool.is_none(), "no --spool: the keep job stores nothing"),
         (
@@ -404,6 +427,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         cors,
         engine: PathBuf::from(engine),
         forge: forge.map(|u| Git::new(u, &home)),
+        forge_sync,
         goal_driver,
         hold,
         home,
@@ -412,6 +436,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         model,
         owner,
         owner_store,
+        preview_life,
         secrets,
         spool: spool.map(PathBuf::from),
         store,
@@ -752,6 +777,15 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["serve", flags @ ..] => serve(flags).await,
         ["storage", "backup", folder, flags @ ..] => storage_backup::run(folder, flags).await,
         ["storage", "check", flags @ ..] => storage_check::run(flags).await,
+        ["goal", "receipt", id] => {
+            let id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
+            let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+            let receipt = lina_core::serve::goal_receipt(&store, lina_core::goals::GoalId(id))
+                .await?
+                .ok_or(Error::NoGoal(id))?;
+            println!("{receipt}");
+            Ok(())
+        }
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["voice", "check", args @ ..] => voice_check(args).await,
         _ => Err(Error::Usage),

@@ -366,6 +366,38 @@ async fn a_goal_finishes_through_a_failed_run_and_a_restart() {
 }
 
 #[tokio::test]
+async fn a_new_verdict_note_alone_cannot_retry_a_failed_run_but_an_answer_can() {
+    let g = goal_box(
+        "goal_retry_same",
+        vec![
+            ("goal", ver(1, "retry", "Try the same list again.")),
+            ("goal", text("I need a different list.")),
+            ("goal", ver(1, "retry", "The person supplied another list.")),
+            ("goal", text("Reading the new list.")),
+        ],
+    )
+    .await;
+    let first = g.runner.take().await;
+    let report = json!({"cause": "authentication", "exit_code": 1, "result": null,
+        "head": null, "limit_until": 4102444800_i64, "line": "synthetic refusal 429"});
+    assert_eq!(g.runner.end(&first, report).await, StatusCode::NO_CONTENT);
+    let sql = "SELECT todo_id FROM goals.todos WHERE task_id = $1 AND state = 'open'";
+    let card = wait_id(&g.store, "missing retry question", sql, g.task.0).await;
+    wait_settled(&g.store, g.conv).await;
+    assert_eq!(pointing(&g.store, card).await, 1);
+    assert_eq!(runs(&g.store, g.task).await.len(), 1);
+    let goal = item(&g.core, g.goal.0).await;
+    let line = goal["line"].as_str().unwrap();
+    assert!(line.contains("authentication") && !line.contains("synthetic refusal"));
+    let answer = "Read the local list instead.";
+    answer_item(&g.core, card, answer).await;
+    wait_runs(&g.store, g.task, 2).await;
+    let next = g.runner.take().await;
+    assert_ne!(next.run, first.run);
+    assert!(next.brief.contains(answer));
+}
+
+#[tokio::test]
 async fn a_follow_up_keeps_the_brief_the_session_revised() {
     let revised = "Read shares/vendors-2024.csv and upload notes.md.";
     let v = json!({"task": 1, "verdict": "retry", "note": "The first list was the wrong year.", "brief": revised});
@@ -491,12 +523,22 @@ async fn a_red_required_check_is_followed_up_once_as_any_rejection_of_the_core()
     let core = driver(&db, &m);
     let r = Runner::new(&core, &tok);
     let first = r.take().await;
-    let report = json!({"cause": "exit", "exit_code": 0, "result": null, "head": "0123abcd"});
-    assert_eq!(r.end(&first, report).await, StatusCode::NO_CONTENT);
-    let checking = reads(&s, goal, Reading::Waiting, &["checks: Ship it"]).await;
-
-    let chk = Check::Rejected("required check red: ci");
-    assert!(shared(&s, async |tx| goals::run_check(tx, first.run, chk).await).await);
+    let checking = shared(&s, async |tx| {
+        let end = End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: None,
+            head: Some("0123456789abcdef0123456789abcdef01234567"),
+        };
+        assert!(goals::run_end(tx, first.run, Claim(first.claim), end).await?);
+        let checking = goals::stand(tx, goal).await?.unwrap();
+        let chk = Check::Rejected("required check red: ci");
+        assert!(goals::run_check(tx, first.run, chk).await?);
+        Ok(checking)
+    })
+    .await;
+    assert_eq!(checking.reading, Reading::Waiting);
+    assert_eq!(checking.detail, ["checks: Ship it"]);
     wait_runs(&s, tasks[0], 2).await;
     let both = runs(&s, tasks[0]).await;
     assert_eq!(both[0].verified_by.as_deref(), Some("core"));
@@ -1134,6 +1176,7 @@ async fn prepare_driver(
         cors: None,
         engine,
         forge: None,
+        forge_sync: None,
         goal_driver: true,
         hold: Duration::from_secs(1800),
         large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
@@ -1145,6 +1188,7 @@ async fn prepare_driver(
         secrets: None,
         spool: None,
         store: cs,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),

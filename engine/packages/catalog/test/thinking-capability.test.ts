@@ -1,11 +1,11 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { fetchOpenAICompatibleModels } from "@oh-my-pi/pi-catalog/discovery/openai-compatible";
-import { Effort, THINKING_EFFORTS } from "@oh-my-pi/pi-catalog/effort";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { clampThinkingLevelForModel, withoutUnverifiedThinking } from "@oh-my-pi/pi-catalog/model-thinking";
-import { toModelSpec } from "@oh-my-pi/pi-catalog/provider-models/bundled-references";
+import { buildModel } from "@lina-engine/catalog/build";
+import { fetchOpenAICompatibleModels } from "@lina-engine/catalog/discovery/openai-compatible";
+import { Effort, THINKING_EFFORTS } from "@lina-engine/catalog/effort";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
+import { clampThinkingLevelForModel, withoutUnverifiedThinking } from "@lina-engine/catalog/model-thinking";
+import { toModelSpec } from "@lina-engine/catalog/provider-models/bundled-references";
 import {
 	applyThinkingCapability,
 	readThinkingCapability,
@@ -13,9 +13,9 @@ import {
 	type ThinkingEnableCapability,
 	withThinkingCapability,
 	writeThinkingCapability,
-} from "@oh-my-pi/pi-catalog/thinking-capability";
-import type { Api, ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/thinking-capability";
+import type { Api, ModelSpec } from "@lina-engine/catalog/types";
+import { TempDir } from "@lina-engine/utils";
 import { fixtureModel } from "./helpers/ucatalog1";
 
 const baseUrl = "https://gateway.example/v1";

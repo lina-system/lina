@@ -208,3 +208,26 @@ test("search sends the current login and encodes the whole query", async () => {
   expect(await source.deskSearch("A&B + C")).toMatchObject({ kind: "failed", denied: true });
   expect(urls).toEqual(["/api/lina/desk/search?q=A%26B+%2B+C"]);
 });
+
+
+test("only a matching committed version links a source, and opening it rechecks the grant", async () => {
+  const source = new SyntheticSource();
+  const lookup = await source.deskLookup("inbox", "G3/contract.pdf");
+  if (lookup.kind !== "data") throw new Error("Missing fixture");
+  const [artifact] = lookup.data.artifacts;
+  const result = { ...artifact, commit: "CA1", version: "VA1", evidence: "sent" as const };
+  const origin = { file: { repo: "inbox", path: "private/news.txt" }, version: "S1", commit: "CS1" };
+  source.deskLookup = async () => ({ ...lookup, data: { ...lookup.data, artifacts: [result, { ...artifact, run: "staged", commit: null }] } });
+  source.goalSources = async (goal, instruction) => ({ kind: "data", at: 1, data: { goal, sources: [
+    { instruction: "I", ...(instruction ? {} : { origin }), files: [result, { ...result, version: "VA2", commit: "CA2", evidence: "cited" }] },
+  ] } });
+  const app = await openApp(file, { source });
+  const links = within(await app.findByTestId("file-context"));
+  expect(await links.findByText(/CA1.*VA1/)).toBeTruthy();
+  expect(links.getByText("작업자에게 전달")).toBeTruthy();
+  expect(links.queryByText(/CA2|VA2|작업자가 인용|private/)).toBeNull();
+  expect(links.getAllByRole("link").some((a) => a.getAttribute("href")?.includes("staged"))).toBe(false);
+  fireEvent.click(links.getByRole("button", { name: /출처 열기/ }));
+  expect(await links.findByText("출처를 열 수 없음")).toBeTruthy();
+  expect(links.queryByText(/private|S1/)).toBeNull();
+});

@@ -41,7 +41,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   const [panel, setPanel] = useState<Panel>({ kind: "closed" });
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const address = { repo, path }, preview = previewOf(path), text = preview === "text" || preview === "markdown";
-  const artifacts = lookup?.repo === repo && lookup.path === path ? lookup.artifacts : [];
+  const artifacts = lookup?.repo === repo && lookup.path === path ? lookup.artifacts.filter((a) => a.commit) : [];
   const draft = artifacts.some((a) => a.kind === "draft");
   function show(next: Panel) { setPanel(next); setError(""); }
   async function edit() {

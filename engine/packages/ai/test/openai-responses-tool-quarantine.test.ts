@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { buildParams, convertTools } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import type { Context, Tool, ToolChoice } from "@oh-my-pi/pi-ai/types";
-import { findStrictToolSchemaViolation } from "@oh-my-pi/pi-ai/utils/schema";
+import { type } from "@lina-engine/schema";
+import { buildParams, convertTools } from "@lina-engine/ai/providers/openai-responses";
+import type { Context, Tool, ToolChoice } from "@lina-engine/ai/types";
+import { findStrictToolSchemaViolation } from "@lina-engine/ai/utils/schema";
 import { responsesModel } from "./helpers/tai4";
 
 const openai = responsesModel();

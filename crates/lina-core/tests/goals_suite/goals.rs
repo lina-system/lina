@@ -249,6 +249,27 @@ async fn every_change_appends_its_events_and_the_reading_follows_the_rows() {
     eq! { (worked, failed, redos), (Some(vec!["small tasks".into()]), Some(vec!["flaky tests".into()]), json!([{"task": "two", "what": "task dropped", "cause": "not needed"}])) };
 }
 
+#[tokio::test]
+async fn a_stopped_task_keeps_its_run_history_without_running_until_a_retry() {
+    let r = Rec::new("task_run_history", 2).await;
+    let goal = r.goal("Paint the shed").await;
+    let (task, run) = r.q1(goal, "Pick a colour").await;
+    let machine = r.m("box").await;
+    assert_eq!(r.c(machine, "codex").await.run, run);
+    assert_eq!(r.item(task.0, HOLD).await["state"], "running");
+
+    assert!(sh! { &r.s, |tx| goals::goal_stop(tx, goal, "pause").await });
+    let stopped = r.item(task.0, HOLD).await;
+    assert_eq!(stopped["task"]["runs"][0]["state"], "cancelled");
+    assert_eq!(stopped["state"], "stopped");
+
+    assert!(sh! { &r.s, |tx| goals::goal_resume(tx, goal).await });
+    assert_ne!(r.item(task.0, HOLD).await["state"], "running");
+    let retry = r.q0(task).await;
+    assert_eq!(r.c(machine, "codex").await.run, retry);
+    assert_eq!(r.item(task.0, HOLD).await["state"], "running");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_writers_on_one_goal_leave_one_gapless_ordered_event_log() {
     const N: usize = 40;
@@ -374,6 +395,74 @@ async fn reading_the_record_changes_no_row() {
     eq! { fp().await, before };
 }
 
+#[tokio::test]
+async fn unchanged_retry_asks_once_and_a_note_never_starts_an_attempt() {
+    let r = Rec::new("retry_conditions", 2).await;
+    let goal = r.goal("Review").await;
+    let task = r.t(goal, "Read the draft").await;
+    let machine = r.m("box").await;
+    let first = r.end_q(task, machine).await;
+    assert!(r.chk(first, Check::Rejected("missing evidence")).await);
+    let attempt = async |brief| {
+        let new = goals::NewRun {
+            brief,
+            started_by: goals::StartedBy::Agent,
+            tool: Some("claude"),
+        };
+        sh! { &r.s, |tx| goals::run_queue(tx, task, new).await }
+    };
+    assert_eq!(attempt("go").await, None);
+    assert_eq!(attempt("go").await, None);
+    let cards: i64 = q1! { &r.s, "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'", task.0 };
+    assert_eq!(cards, 1);
+    let second = attempt("Read the new draft").await.unwrap();
+    assert_eq!(r.c(machine, "claude").await.run, second);
+    eq! { sh! { &r.s, |tx| goals::run_note(tx, second, "Read the new draft").await }, goals::Noted::Left };
+    let runs: i64 = q1! { &r.s, "SELECT count(*) FROM goals.runs WHERE task_id = $1", task.0 };
+    assert_eq!(runs, 2);
+    let open: i64 = q1! { &r.s, "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'", task.0 };
+    assert_eq!(open, 0);
+}
+
+#[tokio::test]
+async fn retry_conditions_follow_the_requested_model_kit_repository_and_access() {
+    let r = Rec::new("retry_snapshot", 2).await;
+    let goal = r.goal("Draft").await;
+    let task = r
+        .add(
+            goal,
+            &[NewTask {
+                kind: TaskKind::Code {
+                    repo: "draft".into(),
+                    base: Some("v1".into()),
+                },
+                ..new_task("Review", &[])
+            }],
+        )
+        .await[0];
+    let machine = r.m("box").await;
+    let reject = async || {
+        let run = r.end_q(task, machine).await;
+        assert!(r.chk(run, Check::Rejected("missing proof")).await);
+        assert!(r.q(task, None).await.is_none());
+    };
+    reject().await;
+    r.db.lina_core(&["agent", "set", "alpha", "--model", "revised-model"]);
+    reject().await;
+    for assignment in [
+        "skills = ARRAY['review']",
+        "needs = jsonb_set(needs, '{skills}', '\"v2\"')",
+        "base = 'v2'",
+        "repo = 'revised'",
+        "secrets = '[{\"item\":\"example\",\"field\":\"value\",\"env\":\"EXAMPLE\"}]'::jsonb",
+    ] {
+        ex! { &r.s, &format!("UPDATE goals.tasks SET {assignment} WHERE task_id = $1"), task.0 };
+        reject().await;
+    }
+    let snapshots: i64 = q1! { &r.s, "SELECT count(DISTINCT fingerprint) FROM goals.runs WHERE task_id = $1", task.0 };
+    assert_eq!(snapshots, 7);
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Case {
     Queued,
@@ -398,7 +487,14 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
     for (case, state, frees) in cases {
         let tool = format!("{case:?}");
         let goal = r.goal(&tool).await;
-        let task = r.t(goal, "one").await;
+        let mut spec = new_task("one", &[]);
+        if matches!(case, Checking) {
+            spec.kind = TaskKind::Code {
+                repo: "example/chairs".into(),
+                base: None,
+            };
+        }
+        let task = r.add(goal, &[spec]).await[0];
         let run = r.q(task, Some(&tool)).await.unwrap();
         if !matches!(case, Queued | Cancelled) {
             let cl = r
@@ -435,7 +531,29 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
             };
             ok! { r.verd(run, v, "seen").await, "{case:?}" };
         }
-        eq! { (r.rst(run).await, r.q(task, Some(&tool)).await.is_some()), (state.into(), frees), "{case:?}" };
+        let revised = goals::NewRun {
+            brief: "use the revised plan",
+            started_by: goals::StartedBy::Agent,
+            tool: Some(&tool),
+        };
+        let next = sh! { &r.s, |tx| goals::run_queue(tx, task, revised).await };
+        eq! { (r.rst(run).await, next.is_some()), (state.into(), frees), "{case:?}" };
+        match case {
+            Queued => assert_eq!(r.c(m, &tool).await.run, run),
+            Running => {
+                sh! { &r.s, |tx| goals::goal_stop(tx, goal, "stop").await };
+                assert_eq!(r.rst(run).await, "cancelled");
+            }
+            Checking => {
+                goals::verify::one(&r.s, run, None).await.unwrap();
+                assert_eq!(r.rst(run).await, "rejected");
+            }
+            Unverified => assert!(r.verd(run, Verdict::Accepted, "seen").await),
+            Proven | Accepted => assert_eq!(r.tst(task).await, "done"),
+            RejectedByCheck | RejectedByVerdict | Lost | Cancelled => {
+                assert_eq!(r.rst(next.unwrap()).await, "queued");
+            }
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it, spyOn } from "bun:test";
 import * as fs from "node:fs";
-import * as logger from "@oh-my-pi/pi-utils/logger";
-import { moduleLoadBuffer } from "@oh-my-pi/pi-utils/timing-buffer";
+import * as logger from "@lina-engine/utils/logger";
+import { moduleLoadBuffer } from "@lina-engine/utils/timing-buffer";
 
 /** Runs `fn` with PI_DEBUG_STARTUP set (or unset), capturing the `[startup]` markers written to stderr. */
 function withMarkerCapture<T>(fn: () => T, enabled = true): { result: T; markers: string[] } {

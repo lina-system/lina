@@ -8,6 +8,7 @@ import { useApp } from "../ui/parts";
 import { hiddenSources, sourceFiles, type ViewRead } from "../views/view-model";
 import { useViews } from "../views/view-route";
 import { FILE_VERSION_WORD, FILE_WORDS as F, SEP, VIEW_WORD, W } from "../words";
+import { GoalSourceLinks } from "./goal-sources";
 import "./file-context.css";
 
 export function FileContext({ lookup, marked }: { lookup: Lookup; marked: boolean }) {
@@ -17,7 +18,7 @@ export function FileContext({ lookup, marked }: { lookup: Lookup; marked: boolea
     if (ids.length) store.ensure(ids.map((id) => ["item", id]));
   }, [store, lookup]);
   if (store.denied) return null;
-  const { repo, path, artifacts } = lookup;
+  const { repo, path } = lookup, artifacts = lookup.artifacts.filter((a) => a.commit);
   const brain = store.get("desk")?.brain?.repo;
   const mixed = artifacts.some((a) => a.kind !== artifacts[0].kind);
   return (
@@ -79,6 +80,7 @@ function GoalLinks({ id, lookup }: { id: string; lookup: Lookup }) {
   const rows = conversation ? store.get("items", conversationItems(conversation))?.items : undefined;
   const todos = (rows ?? store.listed()).filter((row) => row.kind === "todo" && row.goal_id === id && (!row.task_id || tasks.includes(row.task_id)));
   return <>
+    <GoalSourceLinks goal={id} lookup={lookup} />
     {goal ? <div class="file-link"><span>{W.goals}</span><a href={href({ name: "goal", id })} onClick={linkClick}>{goal.title}</a></div> : null}
     {todos.map((todo) => <div key={todo.id} class="file-link"><span>{W.todo}</span><a href={href({ name: "item", id: todo.id })} onClick={linkClick}>{todoTitle(todo, goal?.title)}</a></div>)}
     {tasks.map((task) => {
@@ -125,7 +127,7 @@ function Citations({ repo, path, brain }: Address & { brain: string }) {
 }
 
 export function ResultSource({ run, path }: { run: string; path: string }) {
-  const { store } = useApp(), [source, setSource] = useState<Address | null>(null);
+  const { store } = useApp(), [source, setSource] = useState<{ goal: string; lookup: Lookup } | null>(null);
   const tree = store.get("desk");
   useEffect(() => { if (!WORK_ONLY) store.ensure([["desk"]]); }, [store]);
   useEffect(() => {
@@ -143,8 +145,8 @@ export function ResultSource({ run, path }: { run: string; path: string }) {
         if (abort.signal.aborted) return;
         if (result.kind === "failed" && result.denied) return store.credentialRefused();
         if (result.kind !== "data" || result.data.repo !== candidate.repo || result.data.path !== candidate.path) continue;
-        const found = result.data.artifacts.some((a) => a.repo === candidate.repo && a.path === candidate.path && a.run === run && a.path === `${a.goal}/${path}`);
-        if (found) return setSource(candidate);
+        const found = result.data.artifacts.find((a) => a.repo === candidate.repo && a.path === candidate.path && a.commit && a.run === run && a.path === `${a.goal}/${path}`);
+        if (found) return setSource({ goal: found.goal, lookup: { ...result.data, artifacts: [found] } });
       }
     }
     setSource(null);
@@ -152,5 +154,9 @@ export function ResultSource({ run, path }: { run: string; path: string }) {
     return () => abort.abort();
   }, [store, tree, run, path]);
   if (!source || store.denied) return null;
-  return <div class="file-context file-link"><span>{F.source}</span><a href={href({ name: "file", ...source })} onClick={linkClick}>{source.repo}/{source.path}</a></div>;
+  const { repo, path: file } = source.lookup;
+  return <>
+    <div class="file-context file-link"><span>{F.source}</span><a href={href({ name: "file", repo, path: file })} onClick={linkClick}>{repo}/{file}</a></div>
+    <GoalSourceLinks goal={source.goal} lookup={source.lookup} />
+  </>;
 }

@@ -1,20 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { EditTool } from "@lina-engine/coding-agent/edit";
 import {
 	InternalUrlRouter,
 	posixCksum,
 	RemoteEditConflictError,
 	RemoteEditMissingError,
-} from "@oh-my-pi/pi-coding-agent/internal-urls";
-import type { InternalResource, InternalUrl, ProtocolHandler } from "@oh-my-pi/pi-coding-agent/internal-urls/types";
-import { StreamingEditGuard, type StreamGuardsHost } from "@oh-my-pi/pi-coding-agent/session/stream-guards";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
-import type { EditMode } from "@oh-my-pi/pi-coding-agent/edit";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/internal-urls";
+import type { InternalResource, InternalUrl, ProtocolHandler } from "@lina-engine/coding-agent/internal-urls/types";
+import { StreamingEditGuard, type StreamGuardsHost } from "@lina-engine/coding-agent/session/stream-guards";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { ReadTool } from "@lina-engine/coding-agent/tools/read";
+import type { EditMode } from "@lina-engine/coding-agent/edit";
+import { TempDir } from "@lina-engine/utils";
 
 const text = (result: AgentToolResult<unknown>): string =>
 	result.content.map(part => (part.type === "text" ? part.text : "")).join("\n");

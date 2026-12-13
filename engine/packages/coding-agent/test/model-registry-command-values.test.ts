@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { streamSimple } from "@oh-my-pi/pi-ai";
-import { withAuth } from "@oh-my-pi/pi-ai/auth-retry";
-import type { FetchImpl, Model } from "@oh-my-pi/pi-ai/types";
-import { invalidateAllCommandConfigs, resolveConfigValue } from "@oh-my-pi/pi-coding-agent/config/resolve-config-value";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
-import * as piUtils from "@oh-my-pi/pi-utils";
-import { removeSyncWithRetries, Snowflake } from "@oh-my-pi/pi-utils";
+import { streamSimple } from "@lina-engine/ai";
+import { withAuth } from "@lina-engine/ai/auth-retry";
+import type { FetchImpl, Model } from "@lina-engine/ai/types";
+import { invalidateAllCommandConfigs, resolveConfigValue } from "@lina-engine/coding-agent/config/resolve-config-value";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
+import * as piUtils from "@lina-engine/utils";
+import { removeSyncWithRetries, Snowflake } from "@lina-engine/utils";
 
 function shellQuote(value: string): string {
 	return `'${value.replaceAll("'", "'\\''")}'`;

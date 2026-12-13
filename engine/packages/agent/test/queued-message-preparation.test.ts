@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { Agent, AgentBusyError, type AgentMessage, type AgentOptions, type AgentTool } from "@oh-my-pi/pi-agent-core";
-import { createMockModel, type MockModel } from "@oh-my-pi/pi-ai/providers/mock";
+import { type } from "@lina-engine/schema";
+import { Agent, AgentBusyError, type AgentMessage, type AgentOptions, type AgentTool } from "@lina-engine/agent-core";
+import { createMockModel, type MockModel } from "@lina-engine/ai/providers/mock";
 import { createAssistantMessage, createUserMessage as user } from "./helpers";
 
 function userTexts(messages: readonly AgentMessage[]): string[] {

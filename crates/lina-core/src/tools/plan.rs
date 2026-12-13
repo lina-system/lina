@@ -6,8 +6,9 @@ use uuid::Uuid;
 
 use super::{
     Ctx, Needs, Step, ToolErr, Tools, conv_goal, decision, err, goal_chat, goal_task, parse_args,
-    refuse,
+    refuse, refuse_unserved,
 };
+use crate::events;
 use crate::goals::run_skills;
 use crate::goals::session;
 use crate::goals::{self, Content, Decision, NewTask, Origin, TaskKind};
@@ -18,6 +19,16 @@ use crate::talk::attempts;
 use crate::talk::{self, Notice, point};
 
 const BUDGET: usize = 4_000;
+const DUPLICATE_TITLE: &str = "SELECT lower(btrim(title)) FROM unnest($1::text[]) AS title
+    GROUP BY 1 HAVING count(*) > 1
+    UNION ALL
+    SELECT lower(btrim(title)) FROM goals.tasks
+    WHERE goal_id = $2 AND state = 'planned' AND task_id <> ALL($3::uuid[])
+      AND lower(btrim(title)) IN (SELECT lower(btrim(name)) FROM unnest($4::text[]) AS name)
+      AND (added_turn = $5 OR $6 OR NOT EXISTS (
+          SELECT FROM talk.messages WHERE role = 'user' AND speaker = 'owner'
+              AND (turn_id = $5 OR native ->> 'told' = $5::text)))
+    LIMIT 1";
 const ADDED: &str = "SELECT t.n, t.title, g.goal_id
     FROM goals.tasks t LEFT JOIN goals.goals g ON g.task_id = t.task_id
     WHERE t.task_id = ANY($1) ORDER BY t.n";
@@ -136,7 +147,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                             "gpu_memory": {"type": "integer", "description": "The least memory of the one GPU the run holds, in MiB"},
                             "permissions": {"type": "array", "items": {"type": "string", "enum": ["screen_recording", "accessibility"]}},
                             "steady": {"type": "boolean", "description": "true for a run of hours: a machine that does not go away or restart without warning"},
-                            "fast_link": {"type": "boolean", "description": "true for work that moves large files"}
+                            "fast_link": {"type": "boolean", "description": "true for work that moves large files"},
+                            "preview": {"type": "boolean", "description": "Set to true only if the person asked to preview this task's web result during the run. Otherwise omit it."}
                         },
                         "additionalProperties": false
                     },
@@ -262,6 +274,25 @@ async fn change(
     }
     let add = fresh.as_slice();
     let takers = takers(tx, &goal.agent, add).await?;
+    if !args.add.is_empty() {
+        tx.execute(events::LOCK, &[]).await?;
+        let requested: Vec<_> = args.add.iter().map(|t| t.title.as_str()).collect();
+        let removed: Vec<_> = dropped.iter().map(|(id, _)| id.0).collect();
+        let titles: Vec<_> = add.iter().map(|t| t.title.as_str()).collect();
+        let retry = !tried.is_empty();
+        if let Some(row) = tx
+            .query_opt(
+                DUPLICATE_TITLE,
+                &[&requested, &goal.id.0, &removed, &titles, &ctx.turn, &retry],
+            )
+            .await?
+        {
+            let title: &str = row.get(0);
+            return refuse(format!(
+                "duplicate open task title '{title}': keep only one task with this title in the goal"
+            ));
+        }
+    }
     let (conv_s, goal_s) = (ctx.conv.to_string(), goal.id.0.to_string());
     let mut cited = Vec::new();
     for d in &args.decided {
@@ -369,16 +400,7 @@ async fn takers(
         let row = talk::agent(tx, agent).await?;
         store::scope(tx, own).await?;
         let Some(row) = row else {
-            let all = goals::agents(tx).await?;
-            let list = all
-                .into_iter()
-                .filter_map(|a| a.model.map(|_| a.id))
-                .collect::<Vec<_>>()
-                .join(", ");
-            return refuse(format!(
-                "the core serves no agent '{}'; it serves: {list}",
-                agent.as_str()
-            ));
+            return refuse_unserved(tx, agent).await;
         };
         takers.push(Some((agent.clone(), row, goal_chat(tx, own).await?)));
     }

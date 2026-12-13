@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import type { FetchImpl } from "@oh-my-pi/pi-ai";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { localeToKl, searchDuckDuckGo } from "@oh-my-pi/pi-coding-agent/web/search/providers/duckduckgo";
-import { parseSearchQuery } from "@oh-my-pi/pi-coding-agent/web/search/query";
+import type { FetchImpl } from "@lina-engine/ai";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { localeToKl, searchDuckDuckGo } from "@lina-engine/coding-agent/web/search/providers/duckduckgo";
+import { parseSearchQuery } from "@lina-engine/coding-agent/web/search/query";
 import { createInMemoryAuthStorage } from "../../helpers/agent-session-setup";
 
 const authStorage = createInMemoryAuthStorage();

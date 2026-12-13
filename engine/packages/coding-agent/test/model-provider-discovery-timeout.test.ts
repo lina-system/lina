@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { withModelDiscoveryTimeout } from "@oh-my-pi/pi-coding-agent/config/model-provider-discovery";
+import { withModelDiscoveryTimeout } from "@lina-engine/coding-agent/config/model-provider-discovery";
 
 describe("withModelDiscoveryTimeout", () => {
 	it("aborts the signal passed to run when the timeout expires", async () => {

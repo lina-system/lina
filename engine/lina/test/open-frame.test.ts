@@ -59,6 +59,8 @@ test.each([
 	["an unknown tool mode", { tools: [{ name: "notes", description: "", parameters: {}, load_mode: "hidden" }] }, '"load_mode"'],
 	["a reserved tool name", { tools: [{ name: "tool_search", description: "", parameters: {}, load_mode: "essential" }] }, "reserved"],
 	["no limits", { subagents: undefined }, '"subagents"'],
+	["a lowercase size", { subagents: { ...limits, models: { s: {} } } }, "size"],
+	["an absent model", { subagents: { ...limits, models: { M: { model: "model-a", reasoning_effort: "high" } } } }, "missing from models"],
 	["a limit of 0", { subagents: { ...limits, at_once: 0 } }, '"at_once"'],
 	["a part of a request", { subagents: { ...limits, answers: 1.5 } }, '"answers"'],
 	["a missing limit", { subagents: { depth: 1, at_once: 4, answers: 30 } }, '"turn_requests"'],
