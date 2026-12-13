@@ -4,16 +4,18 @@ pub(crate) mod code;
 
 use std::collections::HashMap;
 
-use serde::Deserialize;
 use tokio_postgres::types::Json;
 
 use crate::forge::Git;
+use crate::goals::check::record::{self, Evidence};
+use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::{self, Check, End, RunId};
 use crate::store::{Store, StoreError};
 
 const RUN: &str = "SELECT t.kind, t.repo, t.done_when, r.cause, r.exit_code, r.result,
+        t.proof @> '[{\"kind\":\"test\"}]'::jsonb AS needs_test,
         r.head, coalesce(r.head ~ $2, false) AS pushed,
         floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
         (SELECT coalesce(json_object_agg(a.name, a.bytes), '{}') FROM goals.artifacts a WHERE a.run_id = r.run_id) AS uploaded
@@ -35,12 +37,6 @@ impl Found {
             Found::Unverified(cause) => Check::Unverified(cause),
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Condition {
-    NonemptyFiles(Vec<String>),
 }
 
 fn blocked(cause: &str, needs: &str) -> Found {
@@ -77,6 +73,7 @@ fn check(
     report: Option<RunResult>,
     done_when: &str,
     uploaded: &HashMap<String, i64>,
+    evidence: &Evidence,
 ) -> Found {
     let rr = match reported(ended, report) {
         Ok(rr) => rr,
@@ -90,9 +87,6 @@ fn check(
         Some(c) => return Found::Unverified(format!("{ended}: the run exited with code {c}")),
         None => return Found::Unverified(format!("{ended}: the run has no exit code")),
     }
-    if rr.artifacts.is_empty() {
-        return Found::Unverified(format!("{ended}: RESULT.md names no files"));
-    }
     if let Some(name) = rr
         .artifacts
         .iter()
@@ -100,31 +94,63 @@ fn check(
     {
         return Found::Rejected(format!("{ended}: {name} was not uploaded"));
     }
-    let Ok(Condition::NonemptyFiles(files)) = serde_json::from_str(done_when) else {
+    let condition = check::parse_condition(done_when).ok().flatten();
+    if rr.artifacts.is_empty() && matches!(condition, None | Some(Condition::NonemptyFiles(_))) {
+        return Found::Unverified(format!("{ended}: RESULT.md names no files"));
+    }
+    let Some(condition) = condition else {
         return Found::Unverified(format!(
             "{ended}: done_when needs review by the goal session"
         ));
     };
-    if files.is_empty() {
-        return Found::Unverified(format!("{ended}: done_when names no files"));
-    }
-    for name in files {
-        if !rr.artifacts.contains(&name) {
-            return Found::Unverified(format!("{ended}: RESULT.md does not name {name}"));
+    let observation = match (evidence, &condition) {
+        (Evidence::Ready(reading), _) => Observation::Node(reading),
+        (_, Condition::NonemptyFiles(_)) => Observation::Uploads {
+            named: &rr.artifacts,
+            bytes: uploaded,
+        },
+        (_, Condition::Command { .. }) => {
+            Observation::Unavailable("no command result from the node")
         }
-        if uploaded[&name] <= 0 {
-            return Found::Unverified(format!("{ended}: {name} is empty"));
+        (_, Condition::File { .. }) => {
+            Observation::Unavailable("no file observation from the node")
         }
+        (_, Condition::Url { .. }) => Observation::Unavailable("no GET response from the node"),
+        (_, Condition::ForgeChecks(_)) => Observation::Unavailable("no Forge checks for this run"),
+    };
+    match check::evaluate(&condition, &observation) {
+        check::Outcome::Passed => Found::Proven,
+        check::Outcome::Failed(why) => Found::Rejected(format!("{ended}: {why}")),
+        check::Outcome::Unavailable(why) => Found::Unverified(format!("{ended}: {why}")),
     }
-    Found::Proven
+}
+
+pub(super) fn with_branch_check(found: Found, spec: &str, evidence: &Evidence) -> Found {
+    if let Found::Unverified(cause) = &found
+        && let Evidence::Ready(reading) = evidence
+        && let Ok(Some(condition)) = check::parse_condition(spec)
+    {
+        return match check::evaluate(&condition, &Observation::Node(reading)) {
+            check::Outcome::Failed(why) => Found::Rejected(why),
+            check::Outcome::Unavailable(why) => Found::Unverified(format!("{cause}. {why}")),
+            check::Outcome::Passed => found,
+        };
+    }
+    found
 }
 
 pub async fn one(store: &Store, run: RunId, forge: Option<&Git>) -> Result<(), StoreError> {
     store
         .shared(async |tx| {
+            goals::lock(tx).await?;
             let Some(r) = tx.query_opt(RUN, &[&run.0, &code::FULL_HEAD]).await? else {
                 return Ok(());
             };
+            let spec: &str = r.get("done_when");
+            let evidence = record::read(tx, run, spec).await?;
+            if matches!(evidence, Evidence::Pending) {
+                return Ok(());
+            }
             let end = End {
                 cause: r.get("cause"),
                 exit_code: r.get("exit_code"),
@@ -142,7 +168,7 @@ pub async fn one(store: &Store, run: RunId, forge: Option<&Git>) -> Result<(), S
                     // The Forge records the checks, pull request and decision in one transaction.
                     return Ok(());
                 } else {
-                    code::check(end, pushed)
+                    with_branch_check(code::check(end, pushed), spec, &evidence)
                 }
             } else if let Some(failure) = worker_failure(end.cause) {
                 failure
@@ -152,9 +178,18 @@ pub async fn one(store: &Store, run: RunId, forge: Option<&Git>) -> Result<(), S
                     end.cause,
                     end.exit_code,
                     end.result.and_then(RunResult::parse),
-                    r.get("done_when"),
+                    spec,
                     &uploaded,
+                    &evidence,
                 )
+            };
+            let found = if matches!(found, Found::Proven)
+                && r.get::<_, bool>("needs_test")
+                && let Some(why) = goals::proof_missing(tx, run).await?.first()
+            {
+                Found::Unverified(format!("{}: {why}", end.cause))
+            } else {
+                found
             };
             goals::run_check(tx, run, found.as_check()).await?;
             Ok(())

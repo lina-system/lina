@@ -41,7 +41,23 @@ paths:
       operationId: nodeEnd
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
-      responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+      responses:
+        '200': {description: Keep the task folder locked and collect the requested observation once., content: {application/json: {schema: {$ref: '#/components/schemas/CheckRequest'}}}}
+        '204': {description: No node observation requested.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/StaleClaim'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/check:
+    post:
+      operationId: nodeCheck
+      description: Submit the observation from the same node and locked task folder. Retry the same submission without repeating the check. A changed result, wrong node or wrong request conflicts. A first submission must arrive before the deadline while the run is checking.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CheckSubmission'}}}}
+      responses:
+        '204': {description: Observation stored or already recorded.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {$ref: '#/components/responses/StaleClaim'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /runs/{run}/activity:
     post:
       operationId: nodeActivity
@@ -246,10 +262,62 @@ components:
         selection: {type: string, enum: [subagent.S, subagent.M, subagent.L, 'inherit:omitted', 'inherit:unmapped:S', 'inherit:unmapped:M', 'inherit:unmapped:L'], description: The rule that selected the subagent model and reasoning effort.}
         compaction: {type: boolean, default: false, description: A summary cannot also be a subagent call.}
         failed: {type: boolean}
+    CheckRequest:
+      type: object
+      required: [check_id, deadline, spec, fingerprint, head]
+      properties:
+        check_id: {type: string, format: uuid}
+        deadline: {type: integer, format: int64, description: Unix time in seconds.}
+        spec: {type: string, description: The validated command or file or URL condition as a JSON string.}
+        fingerprint: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the UTF-8 spec.}
+        head: {type: string, nullable: true}
+    CheckSubmission:
+      type: object
+      additionalProperties: false
+      required: [check_id, fingerprint, head, observation]
+      properties:
+        check_id: {type: string, format: uuid}
+        fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+        head: {type: string, nullable: true}
+        observation:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [kind, exit_code, stdout_matches]
+              properties:
+                kind: {type: string, enum: [command]}
+                exit_code: {type: integer, nullable: true}
+                stdout_matches: {type: boolean}
+            - type: object
+              additionalProperties: false
+              required: [kind, sha256, json_matches]
+              properties:
+                kind: {type: string, enum: [file]}
+                sha256: {type: string, pattern: '^[0-9a-fA-F]{64}$'}
+                json_matches: {type: boolean}
+            - type: object
+              additionalProperties: false
+              required: [kind]
+              properties:
+                kind: {type: string, enum: [missing]}
+            - type: object
+              additionalProperties: false
+              required: [kind, status, body_matches]
+              properties:
+                kind: {type: string, enum: [get]}
+                status: {type: integer, minimum: 100, maximum: 599}
+                body_matches: {type: boolean}
+            - type: object
+              additionalProperties: false
+              required: [kind, reason]
+              properties:
+                kind: {type: string, enum: [unavailable]}
+                reason: {type: string, minLength: 1, maxLength: 256, description: A short reason without output or secrets. Maximum 256 UTF-8 bytes.}
     EndReport:
       type: object
       required: [claim, cause, exit_code, result, head]
       properties:
+        checks: {type: boolean, default: false, description: The node can keep the folder locked to check the result. Repeating the same claim while a check is pending returns the same request.}
         claim: {type: string, format: uuid}
         cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary, not_handed, round_limit], description: 'not_handed: the run of a hand-back did not find the branch on origin at branch_at; the run is cancelled and the person keeps the branch (lina#600).'}
         exit_code: {type: integer, nullable: true}
