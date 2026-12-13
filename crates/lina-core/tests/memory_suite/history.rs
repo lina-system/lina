@@ -1091,7 +1091,7 @@ async fn reverting_the_first_publication_after_upgrade_restores_the_pre_upgrade_
         INSERT INTO memory.lines (page_slug, at, grade, text) VALUES ('person:owner', current_date, 'agent', 'Existing knowledge');
         INSERT INTO memory.line_sources (line_id, message_id) SELECT line_id, message_id FROM memory.lines CROSS JOIN talk.messages WHERE uid = 'a:source';");
     db.migrate("lina");
-    let s = store(&db, 1).await;
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
     let root = tmp_dir("brain-upgrade-summary");
     let forge = repository(&root);
     let git = |args: &[&str]| git_cfg(&root, &[], args);
