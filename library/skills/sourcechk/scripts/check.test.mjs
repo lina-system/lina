@@ -140,6 +140,24 @@ test('a quoted value the source does not hold fails its claim', async () => {
   assert.equal(out.claims[1].evidence[0].found, false);
 });
 
+test('text left in an unclosed script, style, comment or tag at the end of a page is not the page', async () => {
+  const page = (body) => async () => ({ outcome: 'read', type: 'text/html', body });
+  const open = {
+    script: '<p>Visible report</p><script>Rainfall in 2024 was 1,240 mm',
+    style: '<p>Visible report</p><STYLE type="text/css">Rainfall in 2024 was 1,240 mm',
+    // A > inside the comment would end a tag, not the comment.
+    comment: '<p>Visible report</p><!-- old figure > Rainfall in 2024 was 1,240 mm',
+    tag: '<p>Visible report</p><a title="Rainfall in 2024 was 1,240 mm',
+  };
+  for (const [name, body] of Object.entries(open)) {
+    const { code, out } = await run(only('report', '/report.html'), page(body));
+    assert.equal(code, 1, name);
+    assert.equal(out.claims[0].evidence[0].found, false, name);
+  }
+  const closed = '<script>var a = 1;</script><style>p{}</style><!-- note --><p>Rainfall in 2024 was <b>1,240</b> mm</p>';
+  assert.equal((await run(only('report', '/report.html'), page(closed))).code, 0);
+});
+
 test('a source that does not open fails the claims resting on it', async () => {
   PAGES[`${SITE}/down`] = { status: 'down' };
   const { code, out } = await run({
