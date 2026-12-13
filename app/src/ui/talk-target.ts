@@ -1,0 +1,34 @@
+import { useEffect, useState } from "preact/hooks";
+import type { Store } from "../data/store";
+
+// What the chat's one write field sends its next message to, besides the agent itself (lina#793). Only the person's
+// press sets it: nothing the chat shows, the goal on the line above the field or a new question, moves it. One target
+// at a time, for one message; a refused send keeps it, and nothing turns it into another target.
+export type TalkTarget = { readonly kind: "goal"; readonly id: string };
+
+type Targets = { readonly by: Map<string, TalkTarget>; readonly heard: Set<() => void> };
+const stores = new WeakMap<Store, Targets>();
+
+function targetsOf(store: Store): Targets {
+  let targets = stores.get(store);
+  if (!targets) stores.set(store, (targets = { by: new Map(), heard: new Set() }));
+  return targets;
+}
+
+export function setTalkTarget(store: Store, agent: string, target: TalkTarget | null): void {
+  const targets = targetsOf(store);
+  if (target) targets.by.set(agent, target); else targets.by.delete(agent);
+  for (const tell of targets.heard) tell();
+}
+
+export const talkTarget = (store: Store, agent: string): TalkTarget | null => targetsOf(store).by.get(agent) ?? null;
+
+export function useTalkTarget(store: Store, agent: string): TalkTarget | null {
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    const { heard } = targetsOf(store), tell = () => redraw((n) => n + 1);
+    heard.add(tell);
+    return () => { heard.delete(tell); };
+  }, [store]);
+  return talkTarget(store, agent);
+}

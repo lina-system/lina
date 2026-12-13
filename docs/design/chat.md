@@ -66,6 +66,14 @@ All spacing is on an 8 px scale.
   most six rows of 44 px, scrolling inside. It is a solid surface, not glass, and it is drawn over the thread, over the
   docked approval card and over the button back to the latest (which hides while it is open), never over the composer.
   The chosen row is filled; the chip it adds goes to the attachments row and the `@word` leaves the text.
+- A goal's detail has `이 목표에 말하기`. Pressed, the next message from the same composer goes to that goal
+  (`POST /goals/items/{id}/talk`), once: a row right above the text field says `보낼 곳` and the goal's name, with a
+  mark that takes it back. While it is set it takes the progress row's place, so the composer names one goal only;
+  the progress row comes back once it is sent or taken back, and the panel button still opens the activity. Nothing else points the composer at a goal: not the progress row, not a new question, not
+  the goal open in the panel. Sent, cleared, or on leaving the agent's chat, the composer writes to the agent again; a
+  refused send brings the words and their goal back to an empty field and never sends them to the agent instead.
+- The message stays in the thread as the owner's line, with the goal's name under it in small grey type. The name opens
+  the goal. The goal's reply is read in the goal, not in the thread (lina#793).
 - The thread scrolls under the composer. Nothing of the thread shows at its rounded corners or in the strip below it.
 - The docked approval card with its kind label, the composer, and the button back to the latest are one floating layer.
   What scrolls under it fades out over its top edge (16 px), and the layer keeps 8 px of its own page above the docked
