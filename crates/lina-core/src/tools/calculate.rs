@@ -12,7 +12,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 "type": "object", "additionalProperties": false,
                 "properties": {
                     "value": {"type": "string", "description": "Decimal number as text"},
-                    "unit": {"type": "string", "description": "Such as 원, 억원, USD, % or ratio"},
+                    "unit": {"type": "string", "description": "Use KRW, a Korean unit of won, USD, % or ratio"},
                     "period": {"type": "string", "description": "Period covered, or unknown"},
                     "link": {"type": "string", "description": "From this turn: message:current for the person's words, tool:<call_id>, span:<id> or calc:<id>"}
                 },

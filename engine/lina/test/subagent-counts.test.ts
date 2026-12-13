@@ -1,6 +1,6 @@
 /** A subagent's next model request waits until the core counted each of its calls no gate saw (lina#844). */
 import { describe, expect, test } from "bun:test";
-import type { Agent } from "@oh-my-pi/pi-agent-core";
+import type { Agent } from "@lina-engine/agent-core";
 import { parseCoreFrame } from "../frames";
 import { SubagentGate } from "../subagents";
 

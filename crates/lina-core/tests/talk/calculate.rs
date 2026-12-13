@@ -6,14 +6,14 @@ use uuid::Uuid;
 async fn calculate_returns_a_link_for_the_growth_in_the_answer() {
     let r = rs! {
         rcall!("call_growth", calculate {"operation": "cagr", "inputs": [
-            {"value":"1", "unit":"억원", "period":"2022", "link":"message:current"},
-            {"value":"12100", "unit":"만원", "period":"2024", "link":"message:current"}
+            {"value":"1", "unit":"\u{c5b5}\u{c6d0}", "period":"2022", "link":"message:current"},
+            {"value":"12100", "unit":"\u{b9cc}\u{c6d0}", "period":"2024", "link":"message:current"}
         ]}), says("10% [calc:1]")
     };
     let (db, m, _core, _) = ask_ok(
         "calculate_growth",
         r,
-        "Sales went from 1억원 in 2022 to 12100만원 in 2024. What was the annual growth rate?",
+        "Sales went from 1\u{c5b5}\u{c6d0} in 2022 to 12100\u{b9cc}\u{c6d0} in 2024. What was the annual growth rate?",
     )
     .await;
     let result = result_of(&m.requests()[1].body, "call_growth");

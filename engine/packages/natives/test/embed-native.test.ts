@@ -30,7 +30,7 @@ describe("native addon embedding", () => {
 		const nativeDir = await nativeDirWith({ "pi_natives.win32-arm64.node": contents });
 		await expect(
 			embeddedAddonFiles({ platform: "win32", arch: "arm64", nativeDir, version: "18.1.1" }),
-		).rejects.toThrow("does not carry the @oh-my-pi/pi-natives@18.1.1 version stamp");
+		).rejects.toThrow("does not carry the @lina-engine/natives@18.1.1 version stamp");
 	});
 
 	it("embeds identical addon bytes identically", async () => {

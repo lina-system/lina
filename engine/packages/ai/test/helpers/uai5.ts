@@ -1,4 +1,4 @@
-import type { AssistantMessage, Usage } from "@oh-my-pi/pi-ai/types";
+import type { AssistantMessage, Usage } from "@lina-engine/ai/types";
 
 export function emptyUsage(): Usage {
 	return {

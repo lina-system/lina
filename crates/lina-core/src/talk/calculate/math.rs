@@ -10,17 +10,17 @@ const MAX_INTEGER_DIGITS: usize = 30;
 const MAX_FRACTION_DIGITS: usize = 12;
 const OUTPUT_SCALE: usize = 8;
 const SCALES: [(&str, usize); 11] = [
-    ("십만", 5),
-    ("백만", 6),
-    ("천만", 7),
-    ("십억", 9),
-    ("백억", 10),
-    ("천억", 11),
-    ("천", 3),
-    ("만", 4),
-    ("억", 8),
-    ("조", 12),
-    ("경", 16),
+    ("\u{c2ed}\u{b9cc}", 5),
+    ("\u{bc31}\u{b9cc}", 6),
+    ("\u{cc9c}\u{b9cc}", 7),
+    ("\u{c2ed}\u{c5b5}", 9),
+    ("\u{bc31}\u{c5b5}", 10),
+    ("\u{cc9c}\u{c5b5}", 11),
+    ("\u{cc9c}", 3),
+    ("\u{b9cc}", 4),
+    ("\u{c5b5}", 8),
+    ("\u{c870}", 12),
+    ("\u{acbd}", 16),
 ];
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -103,14 +103,14 @@ fn base_unit(text: &str) -> Result<String, &'static str> {
     if text.chars().count() > 16
         || !text
             .chars()
-            .all(|c| c.is_alphabetic() || matches!(c, '%' | '$' | '₩'))
+            .all(|c| c.is_alphabetic() || matches!(c, '%' | '$' | '\u{20a9}'))
         || scale(text).0 != 0
     {
         return Err("Unrecognized unit.");
     }
     Ok(match text.to_lowercase().as_str() {
-        "원" | "krw" | "won" | "₩" => "원",
-        "%" | "percent" | "pct" | "퍼센트" => "%",
+        "\u{c6d0}" | "krw" | "won" | "\u{20a9}" => "\u{c6d0}",
+        "%" | "percent" | "pct" | "\u{d37c}\u{c13c}\u{d2b8}" => "%",
         "ratio" => "ratio",
         "$" | "usd" => "USD",
         _ => text,
@@ -383,17 +383,17 @@ pub fn format_quantity(value: &str, unit: &str) -> String {
     match unit {
         "" => return value.to_owned(),
         "%" => return format!("{value}%"),
-        "원" => (),
+        "\u{c6d0}" => (),
         _ => return format!("{value} {unit}"),
     }
     let unsigned = value.strip_prefix('-').unwrap_or(value);
     let (mut whole, fraction) = unsigned.split_at(unsigned.find('.').unwrap_or(unsigned.len()));
     if whole.is_empty() || !whole.bytes().all(|b| b.is_ascii_digit()) {
-        return format!("{value} 원");
+        return format!("{value} \u{c6d0}");
     }
     let mut parts = Vec::new();
-    for word in ["", "만", "억", "조"] {
-        let cut = if word == "조" {
+    for word in ["", "\u{b9cc}", "\u{c5b5}", "\u{c870}"] {
+        let cut = if word == "\u{c870}" {
             0
         } else {
             whole.len().saturating_sub(4)
@@ -414,11 +414,11 @@ pub fn format_quantity(value: &str, unit: &str) -> String {
         whole = &whole[..cut];
     }
     if parts.is_empty() {
-        return "0원".to_owned();
+        return "0\u{c6d0}".to_owned();
     }
     parts.reverse();
     let sign = if value.starts_with('-') { "-" } else { "" };
-    format!("{sign}{}원", parts.join(" "))
+    format!("{sign}{}\u{c6d0}", parts.join(" "))
 }
 
 #[cfg(test)]

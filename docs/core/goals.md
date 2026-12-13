@@ -4,9 +4,23 @@
 
 Goals and tasks live in the `goals` schema (`crates/lina-core/src/goals.rs`, shared across agents without agent RLS; see [docs/api/goals.yaml](../api/goals.yaml) and [docs/api/platform.yaml](../api/platform.yaml)). Every committed state change appends an event to `public.events`.
 
+## Model cost per goal
+
+Run `lina-core goal receipt <goal-id>` with `LINA_STORE_DSN` set to the application connection string. The command prints the same JSON object as `goal.receipt` in `GET /goals/items` and `GET /goals/items/{id}`.
+
+The receipt sums `public.model_calls` for every run of the goal and every turn in its conversation. Each call counts once, including summaries and subagent calls. A linked goal has its own receipt. Paid tools and budget estimates are separate.
+
+- `tokens` includes calls without a price. The receipt uses `total_tokens` first. Otherwise, it adds the reported input and output. `prompt_tokens` already includes cache reads and writes. Only when both totals are absent does the receipt add reported cache counts separately. A missing breakdown leaves the split unknown.
+- `cost` sums the prices reported in `usage.cost`. A total is `null` when no call reports that measure. An explicit zero stays zero.
+- When `at_least` is true, read the cost as a lower bound. For example, if one run costs 2 and a second has no price, the goal cost is at least 2.
+- `missing_price` lists runs or turns with an unpriced call. `missing_sessions` lists those with no call record. Both lists use run IDs or turn IDs.
+- `failed_calls` counts failed requests. `missing_tokens` lists runs or turns with incomplete token counts on a successful call. If a call names missing counters in `usage.missing_tokens`, the receipt lists its run or turn ID even when it has a partial total. An input count of zero still contributes zero if the output is unknown.
+
 ## Goal sessions and the driver loop
 
 A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}.rs`) that plans tasks, reviews outcomes, and writes reports without executing work directly. Each goal wake opens an empty `lina-engine` session with a fresh `[LINA goal]` status digest (`goal_stand`, decisions, tasks/runs, proven node tools, open/answered to-dos, recent owner chat context, and `Why you are woken`).
+
+A plan change names the goal turn that saved it, in its own transaction: `goals.tasks.added_turn`, `goals.tasks.dropped_turn` and `goals.decisions.turn_id` (migration 0231, lina#827). What a turn saved is read from those, never from its words or its call results, so a turn that ended before it finished either saved a change, with its id, or did not. Its other calls are known only by their `talk.tool_calls` rows: one that ended `unknown`, whose result was never kept, or that returned an error (a tool may change something outside before it fails), may or may not have changed something; a `plan` that returned an error saved nothing, its change being one transaction. A turn stored before migration 0231 (`talk.turns.changes_named` false) left its plan changes naming no turn: its plan calls count among those whose changes are not known, never as calls that changed nothing. As the turn starts, a note (`talk::attempts::note`, after the words told to it are stored) lists, for the earlier attempts at the instruction the turn reads, what each saved, that nothing was saved, or that a call may or may not have run; and, for the conversation's turns since its last finished one that ended before they finished, the same. An earlier attempt reads the same instruction: the message the turn reads, the messages it retries (`native.retry_of`, set only by the client) and the messages that retry those, and each goal turn such a message was told to (`native.told`, and `native.tried` for the turns it was told to before). Words alike in two messages link nothing. In a turn with earlier attempts, `plan` adds no task an attempt saved under the same title, whatever became of it since, and records no decision an attempt saved in the same words; its result lists what it kept. A model that asks for the change again in a turn with no earlier attempt, such as a new message the client did not link, makes it again.
 
 `drive::pass` runs at startup, on commit events, and on a 10s tick (`--goal-driver off` disables it in tests):
 1. Verify `checking` runs, end each question whose wait is over with its recommendation (see [Questions nobody answers](#questions-nobody-answers)), and release due held judgements.
@@ -20,6 +34,47 @@ A goal owns a dedicated `goal` session (`crates/lina-core/src/goals/{goal,drive}
 
 A goal session does a short look-up itself with a `task` call, which starts a subagent held to reads like the session. Longer work is a task planned as a run on a machine. `plan` refuses a task with the tool `subagent`. Migration `0217` ended the runs and dropped the unstarted tasks of that tool that an older core left.
 
+## Run recovery
+
+The node classifies a failed worker before it chooses a reset time. The goal line names the cause. An authentication refusal takes precedence even when the same response mentions `429`.
+
+| Cause or state | Recovery rule |
+| --- | --- |
+| Authentication | Check the sign-in or credential reference. A quota reset cannot fix a refusal. |
+| Usage limit | Wait for the reset and resume the same run. This consumes no new attempt. |
+| Permission denied | Check the required access or narrow the work. A retry grants no permission. |
+| Stalled progress | Check what completed and revise the brief before retrying. |
+| Missing program | Restore the required program or revise the work to avoid it. |
+| Lost node | Follow the lease and reassignment rules. Losing a node does not count as a failed attempt. |
+| Other failure | Review the result. A failed core check can supply a new instruction for the automatic follow-up. |
+| Waiting for input | This is not a failure. Keep the question open and use the answer when it arrives. |
+| Stopped by the person | Leave the work stopped. |
+
+Each new run records the requested model and effort, task kind, skills and kit version, repository and base, and hashes of the instructions and access requirements. The model is the request known at queue time. The fingerprint contains no tool name or credential value. Earlier runs without a snapshot keep a null fingerprint.
+
+Before a retry, the core reads the installed skills and their dependencies again. It checks the agent's role and combines their requirements with the task's own requirements. An unreadable or disallowed skill prevents the retry. The previous run keeps its snapshot.
+
+The core compares the new attempt with the last failed attempt of that task in the same transaction that queues it. A person's answer and new core check evidence change the brief. Rewording the agent's verdict alone changes nothing. A match leaves one open card asking what should change. A note sent to the running worker stays on its run and skips this check.
+
+## What a goal's card reads behind its face
+
+A goal item (`GET /goals/items`, `crates/lina-core/src/goals/read.rs`) keeps its own `since`, the time of the record's last change, and carries in `goal` what the history behind the card shows. None of it is on the card's face.
+
+- **`since`.** When the goal was made.
+- **`workers`.** The run of each task that is running, else the goal's last run, as `{kit, model, node}`. Every worker is a `lina-engine` run, so a worker is told apart by these three, not by a tool. `node` is the node's name. `model` is the one model the run's chat calls in `public.model_calls` name, summaries left out; calls of several models, or summaries only, leave it null rather than a guess. The calls are rows of the goal's agent: the goals record's own read never names the ledger, and the owner's item routes read each agent's runs in that agent's own scope, as `/usage/agents` does, so no other agent's calls and no call of no agent count. `kit` is null while the record keeps no kit per run.
+- **`nowLine`.** The goal's stored `line` while the goal reads `running`, `waiting` or `stuck`. Otherwise it is null. The agent can write this line, and the core can record a worker failure or a request to change the retry conditions. The card shows the stored text unchanged.
+- **`flag`.** Null unless something is wrong; the first that holds of `limit` (an open `limit:<goal>` to-do), `stopped` (the goal stopped, or a planned task's last run was rejected or cancelled while no to-do of it is open and the drive does not take it up again), `stuck`, `overdue` (the goal's due day, or that of an open to-do of it, is before the person's own date: the date in the time zone of their LINA agent, UTC when none is set, as the to-do hold rule reads it; the owner's item routes set it, since the store's session date is not the person's) and `check_left` (a planned task's last run is `unverified`). A done goal has none. Time without news never sets it: a run that goes on for hours without a change leaves it null.
+
+## How the watcher checks area decisions
+
+When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages.
+
+The check runs locally. It recognizes a single required value for the same subject, a command and its direct prohibition, or an explicit replacement for the same use. For example, "The only output format is PDF" rules out "The only output format is PNG". A preference or a different subject does not establish a conflict. The check handles a limited set of English and Korean forms. It skips ambiguous evidence and does not infer paraphrases.
+
+A conflict with an agent or default decision adds one `goals.decisions` row. Its `area_correction` object points to the original decision, page path and line. The goal digest and `goal.decided` use the current sentence in the original position. `goal.decisions` keeps the history. If the source disappears, the original decision applies again and the history stops showing the withdrawn line.
+
+The current watcher can call `goals::drift::undo` with the open goal and the correction row ID. It restores the original decision once. The same line cannot reapply that correction. Neither operation changes the page, opens a to-do or sends a message.
+
 ## Questions nobody answers
 
 Every question an agent asks outside the gate carries a recommendation (lina#112). `clarify` refuses a question without one, and `todo_open` refuses a decision with options without one, judgements included. A to-do that asks the person to do something and offers no options needs none. When nobody answers, the work goes on with the recommendation:
@@ -31,6 +86,7 @@ Every question an agent asks outside the gate carries a recommendation (lina#112
 | An approval card, or a matching of people's accounts (`linking`) | never | The question waits for the person; the store refuses an `auto_at` on it (`todos_gated_wait`). | None. |
 
 - **The next message.** A clarification card is answered by a message sent as a reply to it, or one whose whole text is one of its options by label or number when no other open card has that option. Any other next message ends the wait: the question goes ahead on its recommendation, and the turn of that message is told so, to follow the message if it means another answer.
+- **A card at the gate**, an approval card or a matching of people's accounts (`linking`), ends only on the person's own answer on it (lina#134). The agent's `todo_close` refuses to end one, from any source, and an empty answer on a matching is refused with `400 not_endable`: its pairs are answered with `lina-core roster answer`. Such a to-do stays on the agent's list of open to-dos at the start of each turn (`LIVE_TODOS` in `crates/lina-core/src/goals/session.rs`).
 - **An approval card** ends only on its own `approve` or `reject` (lina#772). The next message leaves it open, whatever it says and whichever card it replies to, and words typed on the card are refused with `400 not_an_option`. Only `approve` grants the call.
 - **One card at a time.** A conversation shows one open clarification card at a time; a second is held (`shown_at IS NULL`) and shown when the first ends, its wait starting then.
 - **What waits on the person.** A goal's question that went ahead holds nothing, so it is not among what waits on the person (lina#787): its item reads `on_person: false` while `goals.went_ahead` holds for it, a judgement included. It is not in `GET /goals/items?on_person=true`, it is not counted or pushed, and a push already shown for it is closed once. In the whole list it is read with its agent's other open items, and `?agent=<its agent>` holds it; no other row moves. It is still open: its card, the history and the answer route are unchanged, and an answer that replaces the default ends it. An approval card and a matching of accounts never go ahead, so they wait as before.
@@ -47,11 +103,43 @@ A question the person already answered is not asked again (lina#766). The core c
 
 Never answered from the record: a `todo_open` the agent marks as another decision (`different: true`), a judgement, a question about an act (its yes grants the act only from the card, lina#610), a secret's question, an approval card and a matching of people's accounts. These ask each time. An answer by default (`ended_by = 'core'`) is not the person's answer and does not count; the person's later answer on that card corrects it (lina#112) and counts. When the same question was answered more than once, the latest answer counts. A reworded question is not caught here; the agent's briefing and memory are meant to avoid it.
 
+## An agent that prepares a to-do
+
+A to-do has two fields besides its keeper, the agent that asked (lina#60). Both read on the item as `todo.assignedAgent` and `todo.prepared`, and both are null until written.
+
+- **`assignedAgent`** is the agent that prepares the to-do before the person acts. The asking agent writes it with the `assigned_agent` argument of `todo_open`, on a new to-do, on one asked again and on one merged by `same_as`. The core refuses an id that is not a served agent, and writes nothing when it does. A call that leaves the argument out keeps the stored value; a call that names another agent replaces it. The keeper does not change.
+- **`prepared`** is one record of what the assigned agent has done: `line` (one sentence), `results` (the file, or null), `needs` (what still needs the person, or null), `by` (the agent that wrote it) and `at` (seconds since the epoch, from the store's clock). Only the assigned agent writes it, with `todo_prepare`, and only while the to-do is open. The line is one sentence, and it names no task or run by its number and counts no runs or attempts: that is the plan's own bookkeeping, and a sum, a date, a time, a size or an outside reference is not. The core refuses a line that breaks either rule and keeps the earlier record. A new record replaces the earlier one. A reassignment keeps the record, and its `by` says who wrote it.
+- **Nothing else moves.** `todo_prepare` raises no message, notice or push, does not mark the goal changed or wake its session, and leaves `shown_at`, `state`, `line` and `auto_at` as they were, so a held to-do stays held and a question that went ahead stays so. It appends one `todo` event, which is how a reader learns of the record.
+- **The file.** `file` is `<run id>/<name>`, as after `file:` in `open`. It must be a file of a proven or accepted run of a goal the calling agent keeps, so an agent links only what it can open itself, and it must not be the run's own `RESULT.md`. The item reads it as `{"kind": "desk", "repo", "path"}` once the file is committed to the Desk, and as `{"kind": "artifact", "run", "name"}` before that.
+- **An act the person owns.** An act that spends money, reaches people or services outside the person's machines, or cannot be undone is not done for the person: the record names it in `needs`.
+- **Lists.** `work_list` also returns the open to-dos assigned to the calling agent that another agent keeps, marked `Kept by <agent>, assigned to you.`. A to-do the agent keeps and assigned to another ends with `Assigned to <agent>.` and, when a record exists, `Prepared: <line>`. The to-do's own text is cut at 180 characters as before; the assignment and the prepared line follow it in up to 180 characters of their own, so a long title, choice list or goal never removes them.
+
 ## Held judgements and linked goals
 
 - **Held judgements.** Non-urgent goal `judgement` to-dos stay held (`shown_at IS NULL`, dependent tasks parked) while the goal still has active work, releasing up to the daily ceiling (`todos.ceiling`) at configured times (`todos.times`) or immediately once no other work remains.
 - **Linked goals (agent delegation).** Planning a non-`code` task with `agent` atomically opens a linked `goals.goals` row (`task_id`) owned by that agent, posts its card in the taking agent's conversation, sets the parent goal `waiting`, propagates `done`/`stopped` back on commit, and stops linked goals when the parent stops.
 - **Completion notice.** When a non-linked goal reaches `done` (or non-owner `stopped` within 24h), the core queues one conversation summary turn linking verified Desk files and reports. A core with a Forge queues it only once every proven or accepted run of the goal has its files committed to the Desk, so the turn never points at a file the Desk lacks; while a commit keeps failing the end is held and the `desk_failing` notice ([storage.md](storage.md)) says the files are not saved yet. An end held past the 24h is told within 24h of the commit that saved its last file (`goals.artifacts.committed_at`), whether a commit failed first or the core was stopped. A core without a Forge has no Desk to wait for and queues the turn at once.
+
+## Outward acts (`goals.acts`)
+
+`crates/lina-core/src/goals/acts.rs` keeps one row for each act a run declares before it sends, publishes, orders, posts or submits something outside (lina#165), so a later run of the task repeats none of it. A row belongs to a task and a key. The key is the sha256 of the act's kind and content with object keys in order (`goals::act_key`), so the same act of a later run has the same key. The record stores the kind, a summary and the result, never the content. `run_id` names the run that began the act last. The summary and the result pass `redact::stored` first.
+
+| State | Meaning | `act_begin` of the same key answers |
+| --- | --- | --- |
+| `started` | A running run declared the act and has not reported it. | `outcome_unknown` |
+| `done` | The act took effect. | `done` with the stored result. The run does not act. |
+| `failed` | The act did not happen. | A new attempt: Permissions is asked again. |
+| `outcome_unknown` | Nobody knows whether the act took effect. | `outcome_unknown`. The run does not act and ends as blocked. |
+
+- **`act_begin`** runs under the run's claim. A claim that does not hold the run declares nothing. An act the record holds as `done`, `started` or `outcome_unknown` is answered from the record, and Permissions is not asked. A new act, or one that `failed`, is put to Permissions with its key in the same transaction (lina#572, lina#607). `go` writes `started`. `wait` names the to-do the approval waits on and writes nothing. An approval is spent only in the transaction that writes `started`, and a spent approval lets no second attempt through.
+- **`act_end`** reports a started act of the run: `done` when it took effect, `failed` when it did not happen, and `outcome_unknown` when the run cannot tell. A call that timed out or was cut off may have arrived, so the run's word that an act failed is not proof that nothing went out.
+- **A run that leaves `running`** turns each act it left `started` into `outcome_unknown` in the same transaction. Every way out does so: the run's end, a lapsed lease, a silent node, a run that could not start, a usage-limit wait and a stopped goal.
+- **`drive::acts_settle`** runs in every pass. It reads each unknown outcome once (`read_at`) without repeating the act. Proof that the act took effect sets `done`. Proof that it did not happen sets `failed`. A reading that is unavailable, inconclusive or contradictory leaves `outcome_unknown`, and no run does the act again. The core has no place to read an outcome today, since its forge client speaks git alone, so every reading is unavailable.
+- **An unknown outcome on the approval floor** opens one to-do for the person with `once_key` `act:<act_id>`. The to-do offers `it was done` and `do it again` and carries no recommendation. `it was done` sets `done`. `do it again` sets `failed`, and the next attempt passes Permissions again. Any other answer leaves the outcome unknown, and the next pass asks again. A second pass, also after a restart, opens no second to-do while one is open.
+- **An unknown outcome off the floor** asks nobody. What the core settled or left unknown without asking is one `permissions.decisions` row of the kind `act` ([permissions.md](permissions.md#decision-rows)).
+- **Events.** Every write of a row appends one `goals` event of the kind `act` with the act's id.
+
+No route calls `act_begin` yet. The host tool `lina_act`, the draft on the approval card and the progress file are tracked in #165 with #163, #111 and #572.
 
 ## Run verification (`RESULT.md`)
 
@@ -59,6 +147,16 @@ Never answered from the record: a `todo_open` the agent marks as another decisio
 
 - **`RESULT.md` format.** Required header lines `result` (`done|blocked`), `stands`, and `next`; optional `title`, `artifacts`, and `needs`; followed by a blank line and notes.
 - **`result: blocked`** marks the run `unverified` (`cause: <end>: the run says it is blocked[, needs <needs>]`).
-- **`TaskKind::Code`.** `blocked` transitions here; `done` waits on Forge checks.
-- **`TaskKind::Other`.** Non-`"exit"` ending, non-zero exit code, or missing/unparseable `RESULT.md` -> `unverified`. `done` with a missing artifact upload -> `rejected`. `done` with all artifacts uploaded -> `proven` (marking the task `done` atomically).
+- **`TaskKind::Code`.** After five minutes in `checking`, the core rejects the run and records the actual wait in seconds. A stopped or timed-out worker and a missing or nonzero exit code cause rejection even if the report says `blocked`. The existing recovery rules handle authentication, permission and missing program errors. After a clean exit, a blocked run waits for the goal session. Other runs need a full lowercase SHA-1 or SHA-256 commit ID. The core rejects a missing or invalid ID. For a [Forge area repository](storage.md#current-storage-layout), the Forge records the pull request and checks for that run and commit before the decision. A run outside those repositories with a reported commit goes to the goal session as `unverified`. Core rejections use the existing follow-up limits.
+- **`TaskKind::Other`.** The core requires a clean exit with code zero and a readable `RESULT.md` that says `done`. A file named in `artifacts` but missing from the uploads makes the run `rejected`. For automatic verification, store a JSON object such as `{"nonempty_files":["vendors.csv"]}` in the task's `done_when` string. The list must contain at least one file. The report must name each required file, and each must have an upload of more than zero bytes for this run. A pass marks the run `proven` and the task `done` together. Other conditions, including free text and additional JSON fields, require the goal session to review the `unverified` run. A report with no files also requires review.
+- **Goal completion.** `goal_set` can end a goal only when every task is done or dropped and every run has a verdict. At least one completed task must have a `proven` or `accepted` run. A delegated task counts through its completed linked goal. The person can still end a goal without a verified result.
 - **Forge commit.** `crates/lina-core/src/forge.rs` commits `proven`/`accepted` non-code artifacts to `<goal id>/<name>` on the goal's `area` repo (or `inbox`), storing files above 8 MiB as `lina-large-file 1` pointers ([storage.md](storage.md)). `goals::goal_area` moves files byte-for-byte when a goal changes area.
+
+
+## Sources on a goal instruction
+
+An owner device can send `goal_source` with a message to the selected open goal. The source is a saved UTF-8 Desk file of up to 16 KiB in the inbox or an area. The file identity and blob must still match. The message keeps the file reference, creation commit, repository commit and blob in `talk.messages.native.desk_source`. The client reuses its message ID on transport retry. Reading the file or choosing it in the composer changes no work.
+
+The goal receives a note that the source is attached. For tasks with that message's `added_turn`, the core checks Desk read access for both the goal's agent and the claiming node's keeper. It reads the pinned revision and quotes the masked text only in the outgoing brief. `sent_sources` on the message maps each run to a random receipt. A worker can cite a file with a line `source <receipt> <artifact name>` in the body of `RESULT.md`. A citation records what the worker reported. Check the result content to confirm how it used the source.
+
+`GET /goals/items/{id}/sources` checks the owner device and current source access. It returns committed files of verified or accepted runs. Match a `/desk/lookup` entry by goal, task, run, repository, path and commit. Each version is the blob at that commit. Request one `instruction` to read the masked source. If access was withdrawn or the file was replaced, the instruction and result can remain visible without the source path, text or evidence.

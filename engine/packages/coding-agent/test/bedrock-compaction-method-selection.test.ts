@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgCompaction } from "@oh-my-pi/pi-coding-agent/session/context-settings";
-import { resolveSpeculationMethod } from "@oh-my-pi/pi-coding-agent/session/compaction-methods";
+import { buildModel } from "@lina-engine/catalog/build";
+import type { ModelSpec } from "@lina-engine/catalog/types";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgCompaction } from "@lina-engine/coding-agent/session/context-settings";
+import { resolveSpeculationMethod } from "@lina-engine/coding-agent/session/compaction-methods";
 
 /** Resolve Bedrock support from the authored identity and compat rules, not generated model data. */
 function getBedrockCompactionModel() {

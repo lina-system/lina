@@ -10,6 +10,7 @@ use crate::wire::frame::{Ask, Subagents, Tier};
 
 /// The same for a conversation turn and a goal turn, until the owner sets them.
 pub const LIMITS: Subagents = Subagents {
+    models: std::collections::BTreeMap::new(),
     // A subagent is one piece of work for its turn; one that splits its work again multiplies the spend out of sight.
     depth: 1,
     // Enough to look at a few sides of a question in parallel, few enough to keep the gateway's load and the spend in step.

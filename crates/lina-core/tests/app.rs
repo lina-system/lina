@@ -43,7 +43,9 @@ fn build(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("site/assets")).unwrap();
     fs::write(root.join("site/index.html"), INDEX).unwrap();
-    fs::write(root.join("site/assets/x.js"), BUNDLE).unwrap();
+    for name in ["x.js", "worker.mjs", "x.unknown"] {
+        fs::write(root.join("site/assets").join(name), BUNDLE).unwrap();
+    }
     fs::write(root.join("site/manifest.webmanifest"), MANIFEST).unwrap();
     fs::write(root.join("secret"), SECRET).unwrap();
     root
@@ -103,14 +105,19 @@ async fn the_app_folder_is_served_under_app_without_a_token() {
     let head = request(&core, "HEAD", "/app/").await;
     assert_eq!((head.status, head.body.len()), (200, 0));
 
-    let script = request(&core, "GET", "/app/assets/x.js").await;
-    assert_eq!((script.status, script.body.as_slice()), (200, BUNDLE));
-    assert!(
-        script
-            .header("content-type")
-            .unwrap()
-            .contains("javascript")
-    );
+    for (name, mime) in [
+        ("x.js", "text/javascript; charset=utf-8"),
+        ("x.unknown", "application/octet-stream"),
+        ("worker.mjs", "text/javascript; charset=utf-8"),
+    ] {
+        let asset = request(&core, "GET", &format!("/app/assets/{name}")).await;
+        assert_eq!(
+            (asset.status, asset.body.as_slice()),
+            (200, BUNDLE),
+            "{name}"
+        );
+        assert_eq!(asset.header("content-type"), Some(mime), "{name}");
+    }
 
     let manifest = request(&core, "GET", "/app/manifest.webmanifest").await;
     assert_eq!(manifest.body, MANIFEST);

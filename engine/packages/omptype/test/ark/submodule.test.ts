@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { scope, type } from "@oh-my-pi/omptype/ark";
+import { scope, type } from "@lina-engine/schema/ark";
 
 const subScope = () => scope({ a: "string", b: "sub.alias", sub: scope({ alias: "number" }).export() });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "bun:test";
-import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
+import type { AgentMessage } from "@lina-engine/agent-core";
 import { assistantMessage, useSessionHarness, userMessage } from "./helpers/agent-session-8";
 
 /**
