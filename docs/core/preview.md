@@ -29,7 +29,7 @@ Only a run whose task asked for it. The goal session sets `needs.preview: true` 
 - Every answer carries `Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-modals allow-downloads`, without `allow-same-origin`. The page runs at an opaque origin: it cannot read the app's stored token, and a call it makes to `/api/lina/*` carries no token and is refused.
 - Every answer also carries `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`. Of the run's own headers only `Accept-Ranges`, `Content-Disposition`, `Content-Language`, `Content-Range`, `Content-Type`, `ETag` and `Last-Modified` pass. A `Location` under the address or a relative one is kept, another one that starts with `/` is put under the address, and one that names another origin is dropped. `Set-Cookie`, `Clear-Site-Data`, `Service-Worker-Allowed` and every other header are dropped.
 - Of the owner's request only `Accept`, `Accept-Language`, `Content-Type`, `If-Modified-Since`, `If-None-Match` and `Range` reach the run. Cookies, `Authorization` and `X-Lina-*` headers never do.
-- The app opens the address in a new tab that cannot reach back to the app.
+- While a node offers the run, the task's card shows a `미리보기` button among the run's actions. The app opens the address in a new tab that cannot reach back to the app.
 
 ## Limits
 
