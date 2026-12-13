@@ -2,7 +2,7 @@
 
 > Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Core domain rules](../../ARCHITECTURE.md#core-domain-rules)
 
-Read-only external message ingestion and owner-confirmed identity linking live in the `memory` schema (`channel_accounts`, `channel_rooms`, `channel_messages`, `channel_passes`, `channel_silences`, `people`, `person_links`, `link_proposals`, `link_answers`, `people_joined`). Only the database owner connection (`LINA_STORE_OWNER_DSN`) writes these tables; `lina_app` gets `EXECUTE` only on `memory.channel_extract_next(text)`, `memory.add_channel_line(...)`, and `memory.channel_notices_due(now)`.
+Read-only external message ingestion and owner-confirmed identity linking live in the `memory` schema (`channel_accounts`, `channel_rooms`, `channel_messages`, `channel_passes`, `channel_silences`, `people`, `person_links`, `link_proposals`, `link_answers`, `people_joined`). Only the database owner connection (`LINA_STORE_OWNER_DSN`) writes these tables. `lina_app` uses `memory.channel_extract_next(text)`, `memory.add_channel_line(...)`, and `memory.channel_notices_due(now)` for intake and notices.
 
 ## Spool ingest (`lina-core keep <spool>`)
 
@@ -22,3 +22,5 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 - `lina-core roster answer <pair> same|different|later` and `lina-core roster split <channel> <account>`: confirm or split external accounts into owner-approved identities (`crates/lina-core/src/memory/people.rs`). Identity linking always waits for owner confirmation. Triggers keep `memory.pages.roster_person` synced (`owner` / `roster:<n>`).
 
 `memory.channel_extract_next` feeds unread `live` messages from rooms where the owner participated to the extract refiner, which inserts `external`-grade lines with `chan:<id>` sources ([pages.md](pages.md#background-refiners)).
+
+Nightly promotion uses `memory.promotion_sources(line)` to read message IDs and room references for an external line the agent can read. It includes live channel messages from participating rooms and kept messages from conversations. The function runs with the owner's rights and gives `lina_app` no table access or channel text. The model sees the fact and the sources with distinct `channel:` and `conversation:` room labels. `memory.confirm_line(line, id, true)` checks a channel source on the same page and records it in `confirmed_by_channel` and the confirmation event. Messages from one room and copied messages cannot confirm each other. Removing the confirming channel message clears its confirmation.
