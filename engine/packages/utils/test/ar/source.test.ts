@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { cachingByteSource, encodeArchive, httpByteSource, openArchive } from "@oh-my-pi/pi-utils/ar";
+import { cachingByteSource, encodeArchive, httpByteSource, openArchive } from "@lina-engine/utils/ar";
 
 // The remote-source contract: an archive served over HTTP with Range support is listable and member-readable through
 // ranged requests only, servers without Range support fall back to one bounded buffered download, and the block cache

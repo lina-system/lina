@@ -1,13 +1,13 @@
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
+import type { Effort } from "@lina-engine/catalog/effort";
 import {
 	defaultSupportedEffort,
 	mapEffortToAnthropicAdaptiveEffort,
 	requireSupportedEffort,
 	resolveWireModelId,
 	withoutUnverifiedThinking,
-} from "@oh-my-pi/pi-catalog/model-thinking";
-import { resolveSamplingParameters } from "@oh-my-pi/pi-catalog/compat/resolve";
-import { $env, logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/model-thinking";
+import { resolveSamplingParameters } from "@lina-engine/catalog/compat/resolve";
+import { $env, logger } from "@lina-engine/utils";
 import { getCustomApi } from "./api-registry";
 import {
 	type ApiKeyResolution,

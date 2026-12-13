@@ -1,5 +1,5 @@
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import type { TspText } from "@oh-my-pi/pi-wire";
+import type { AssistantMessage } from "@lina-engine/ai";
+import type { TspText } from "@lina-engine/wire";
 
 export interface Theme {
 	readonly name?: string;

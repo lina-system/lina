@@ -5,7 +5,7 @@ import {
 	isVertexRawPredictUrl,
 	modelMatchesHost,
 	resolveVertexEndpointHost,
-} from "@oh-my-pi/pi-catalog/hosts";
+} from "@lina-engine/catalog/hosts";
 
 type HostFamily = Parameters<typeof hostMatchesUrl>[1];
 

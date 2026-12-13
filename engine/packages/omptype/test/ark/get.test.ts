@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype/ark";
+import { type } from "@lina-engine/schema/ark";
 
 const indexed = () => type({ "[/^f/]": { a: "1" }, "[/f$/]": { b: "1" }, foof: { c: "1" } });
 const variadic = () => type(["1", "2", "...", "3[]", "4", "5"]);

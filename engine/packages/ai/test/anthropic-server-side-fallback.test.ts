@@ -5,9 +5,9 @@
  * `fallback` block replays only when the request opts in AND targets official Anthropic.
  */
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type AnthropicOptions, convertAnthropicMessages, streamAnthropic } from "@oh-my-pi/pi-ai/providers/anthropic";
-import { AnthropicMessages } from "@oh-my-pi/pi-ai/providers/anthropic-client";
-import type { MessageParam } from "@oh-my-pi/pi-ai/providers/anthropic-wire";
+import { type AnthropicOptions, convertAnthropicMessages, streamAnthropic } from "@lina-engine/ai/providers/anthropic";
+import { AnthropicMessages } from "@lina-engine/ai/providers/anthropic-client";
+import type { MessageParam } from "@lina-engine/ai/providers/anthropic-wire";
 import type {
 	AssistantMessage,
 	Context,
@@ -16,8 +16,8 @@ import type {
 	ModelSpec,
 	ProviderSessionState,
 	ToolResultMessage,
-} from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
+} from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
 
 const baseSpec: ModelSpec<"anthropic-messages"> = {
 	id: "claude-fable-5",

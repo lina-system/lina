@@ -2,12 +2,12 @@ import { expect, test, vi } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearCache as clearFsCache } from "@oh-my-pi/pi-coding-agent/capability/fs";
-import { clearClaudePluginRootsCache } from "@oh-my-pi/pi-coding-agent/discovery/helpers";
-import { discoverAndLoadMCPTools } from "@oh-my-pi/pi-coding-agent/mcp/loader";
-import { MCPManager } from "@oh-my-pi/pi-coding-agent/mcp/manager";
-import { setAgentDir, TempDir } from "@oh-my-pi/pi-utils";
-import "@oh-my-pi/pi-coding-agent/discovery";
+import { clearCache as clearFsCache } from "@lina-engine/coding-agent/capability/fs";
+import { clearClaudePluginRootsCache } from "@lina-engine/coding-agent/discovery/helpers";
+import { discoverAndLoadMCPTools } from "@lina-engine/coding-agent/mcp/loader";
+import { MCPManager } from "@lina-engine/coding-agent/mcp/manager";
+import { setAgentDir, TempDir } from "@lina-engine/utils";
+import "@lina-engine/coding-agent/discovery";
 import { beginSettingsTest, restoreEnvValue, restoreSettingsTestState } from "./helpers/settings-test-state";
 
 test("discovers MCP servers from session-provided extension roots", async () => {

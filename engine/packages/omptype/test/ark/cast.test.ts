@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype/ark";
+import { type } from "@lina-engine/schema/ark";
 
 it("as and readonly are type-only casts returning the same instance", () => {
 	const Pattern = type("/^foo.*$/");

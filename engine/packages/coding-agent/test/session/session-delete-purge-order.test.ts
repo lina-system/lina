@@ -7,9 +7,9 @@ import * as path from "node:path";
 import {
 	IndexedSessionStorage,
 	type SessionStorageBackend,
-} from "@oh-my-pi/pi-coding-agent/session/indexed-session-storage";
-import { FileSessionStorage, type SessionStorage } from "@oh-my-pi/pi-coding-agent/session/session-storage";
-import { isEnoent } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/indexed-session-storage";
+import { FileSessionStorage, type SessionStorage } from "@lina-engine/coding-agent/session/session-storage";
+import { isEnoent } from "@lina-engine/utils";
 
 const sessionId = "purge-order-session";
 const marker = "delete-me-marker";
