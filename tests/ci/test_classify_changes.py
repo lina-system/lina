@@ -29,7 +29,7 @@ pull_request_changed_files = _mod.pull_request_changed_files
 pull_request_labels = _mod.pull_request_labels
 main = _mod.main
 
-LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "engine", "library")
+LANES = ("helper", "macos", "ci_scripts", "core", "app", "contract", "engine", "library", "browser")
 
 
 def _lanes(*on: str) -> dict[str, bool]:
@@ -46,7 +46,7 @@ def _only(*on: str) -> dict[str, bool]:
 
 EVERY = _lanes(*LANES)
 # ci.yml and composite actions fan out to every lane. macos is main()'s to decide.
-GITHUB = ("helper", "macos", "ci_scripts", "app", "engine", "library")
+GITHUB = ("helper", "macos", "ci_scripts", "app", "engine", "library", "browser")
 
 CASES = {
     "plain docs → no lane": (["README.md", "docs/guide.md", "AGENTS.md", ".agents/skills/delivery/SKILL.md", "changelog.d/1.md"], _only()),
@@ -75,6 +75,9 @@ CASES = {
     # The engine lane runs engine builds/checks/tests alongside the contract jobs, without core.
     "engine → engine + contract": (["engine/crates/natives/src/desktop/macos/mod.rs", "engine/python/x.py",
                                     "engine/Cargo.lock"], _lanes("engine") | {"core": False}),
+    # The browser task suite is its own Node package: no Rust or engine contract run.
+    "browser suite → browser alone": (["tests/browser/src/tasks/tabs.ts", "tests/browser/package-lock.json"],
+                                      _only("browser")),
     # Fail open: empty / blank diffs run everything.
     "empty diff → all": ([], EVERY),
     "blank lines → all": (["", "  "], EVERY),
@@ -139,6 +142,13 @@ def test_main_runs_the_engine_contract_for_the_engine_and_for_every_core_change(
     out = _main_output(monkeypatch, capsys, paths)
     assert f"core={core}" in out
     assert f"contract={contract}" in out
+
+
+def test_a_browser_suite_path_named_for_macos_starts_no_macos_run(monkeypatch, capsys):
+    """tests/browser is its own Node package, whatever a file under it is called."""
+    out = _main_output(monkeypatch, capsys, ["tests/browser/src/desktop/macos.ts"])
+    assert "macos=false" in out
+    assert "browser=true" in out
 
 
 def test_an_app_change_starts_no_core_suite(monkeypatch, capsys):
