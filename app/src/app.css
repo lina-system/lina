@@ -298,6 +298,10 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 .settings-page.detail { padding-left: 0; padding-right: 0; }
 .settings-page .detail-head, .settings-page .settings-crumb { padding: 0 var(--inset); }
 .settings-sheet { position: fixed; z-index: 31; left: 50%; top: 50%; display: grid; gap: 8px; width: min(340px, calc(100vw - 24px)); padding: 16px; transform: translate(-50%, -50%); border-radius: var(--r-box); background: var(--bg); box-shadow: var(--shadow-float); }
+/* A long list scrolls inside the sheet so the sheet stays on screen and its buttons stay in reach. */
+.settings-sheet { max-height: calc(100dvh - 24px); display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior: contain; }
+.settings-sheet > * { flex: none; }
+.settings-sheet > .settings-sheet-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 .settings-sheet-text { padding: 0 4px 6px; font-size: var(--text-small); color: var(--label-2); text-align: center; }
 .settings-sheet-button { min-height: var(--hit, var(--row)); border-radius: var(--r-ctl); background: var(--fill); color: var(--accent); font-size: var(--text-body); font-weight: 600; }
 .settings-sheet-button.is-red { color: var(--red); }

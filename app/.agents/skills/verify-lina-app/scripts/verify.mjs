@@ -1218,6 +1218,34 @@ const drivers = {
       check(joined === true, "the record does not hold the node as joined");
       return command + "; " + measured;
     });
+    await step("a node's page renames it and moves to the new address, and a new token waits for the node's name before it shows the new command", async () => {
+      await page.getByTestId("node-close").click();
+      await rows().filter({ hasText: "새 노드" }).getByRole("link").click();
+      await page.getByTestId("node-rename").click();
+      const sheet = page.getByTestId("node-action-sheet");
+      await sheet.getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-save").click();
+      await page.waitForURL((url) => url.hash === "#/settings/device/" + encodeURIComponent("다른 노드"), { timeout: 3_000 });
+      await page.getByTestId("node-renew").click();
+      check((await page.getByTestId("node-confirm-text").innerText()) === "다른 노드 · 토큰 교체", "the confirmation does not name the node");
+      check(await page.getByTestId("node-confirm").isDisabled(), "the button is on before the name is typed");
+      await sheet.getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-confirm").click();
+      await waitCheck(page.getByTestId("node-command").waitFor({ timeout: 3_000 }), "no command after the new token");
+      const command = (await page.getByTestId("node-command").innerText()).trim();
+      check(COMMAND.test(command), "the command reads " + command);
+      return "renamed to 다른 노드; " + command;
+    });
+    await step("removal waits for the node's name and goes back to the list without the node", async () => {
+      await page.getByTestId("node-close").click();
+      await page.getByTestId("node-remove").click();
+      check((await page.getByTestId("node-confirm-text").innerText()) === "다른 노드 · 노드 제거", "the confirmation does not name the node");
+      await page.getByTestId("node-action-sheet").getByRole("textbox", { name: "노드 이름" }).fill("다른 노드");
+      await page.getByTestId("node-confirm").click();
+      await page.waitForURL((url) => url.hash === "#/nodes", { timeout: 3_000 });
+      await waitCheck(rows().filter({ hasText: "다른 노드" }).waitFor({ state: "detached", timeout: 3_000 }), "the removed node is still listed");
+      return "removed";
+    });
   },
 
   async talk(page, step) {
