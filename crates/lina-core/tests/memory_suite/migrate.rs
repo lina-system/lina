@@ -706,11 +706,19 @@ async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() 
                 CASE WHEN n = 3 THEN node_id END, CASE WHEN n = 3 THEN gen_random_uuid() END,
                 CASE WHEN n = 3 THEN now() + interval '90 seconds' END
             FROM goals.tasks CROSS JOIN public.nodes" };
-    let before: Vec<Value> = rows! { c, "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id" };
+    let runs = "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id";
+    let before: Vec<Value> = rows! { c, runs };
     eq! { before.len(), 3 };
     store.migrate("lina");
-    let kept: Vec<Value> = rows! { c, "SELECT to_jsonb(r) - ARRAY['limit_until', 'limit_waited', 'limit_spent'] FROM goals.runs r ORDER BY run_id" };
-    eq! { kept, before };
+    let after: Vec<Value> = rows! { c, runs };
+    eq! { after.len(), before.len() };
+    for (old, new) in before.iter().zip(&after) {
+        for (key, value) in old.as_object().unwrap() {
+            eq! { new.get(key.as_str()), Some(value), "column {key}" };
+        }
+        eq! { new.get("activity_at"), Some(&Value::Null) };
+        eq! { new.get("activity_notified_at"), Some(&Value::Null) };
+    }
     let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand" };
     let reset: i64 = q1! { c, "SELECT floor(extract(epoch FROM not_before))::bigint FROM goals.runs
     WHERE cause = 'usage limit' AND limit_until = not_before AND limit_waited = interval '1 hour' AND NOT limit_spent" };
