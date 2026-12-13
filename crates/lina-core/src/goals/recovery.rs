@@ -77,7 +77,6 @@ pub fn classify(status: Option<u16>, text: &str) -> Cause {
     }
 }
 
-/// A limit has its own reset field.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportCause {

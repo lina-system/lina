@@ -20,6 +20,8 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
   - `이어서` box, the earlier item's title as a link: only on a task that waits for a closed task of its goal, the latest of them by its place in the plan.
   - `할 일` box, the to-do's title as a link, then `<agent> · <prepared line>` under it: only on a done item that raised an open to-do of the person; one line at most.
   - `기록`, oldest first, one line each, `<time> · <what>`: each run of a task (its state word, and its line when it has one; no tool, machine or cause), each linked to-do's question while open (its title) or once answered (title and answer), and the close (`완료`, or `완료 안 됨` for a dropped item). No line reads `등록`. The box is absent when nothing happened. A goal's page has no lines for its tasks' runs.
+- Opening or restoring a goal keeps unshown questions out of history, the to-do list, counts and notifications. An already shown question stays in history even if work went ahead on its recommendation. Select `결정 보기` or `질문 보기` to read the current answer and correct it on the original card. Related corrections and reversals appear with the decision. Other decisions stay visible.
+- Work labels are the same for every agent. The person's answer keeps its punctuation. Chat previews keep the first line of the message.
 - A run's time shows in `기록` only. The record holds no model, and one time per run, not its start and end.
 - A closed item has no control that reopens it.
 - A to-do's detail has no answer field, no answer buttons and no `대화` box (lina-app#386). Its head reads the agent that keeps it, `<agent> 챙김`, and one button `<agent>와 대화 ›` (`과` after a final consonant), which opens that agent's chat at the to-do's card (`#/talk/<agent>?card=<id>`; in the 할 일 view its panel, `#/todos?chat=<agent>&card=<id>`). Beside that agent's chat at desktop width the button is not drawn. The chat's `메시지` is the one text box for talking.
@@ -33,6 +35,7 @@ An opened item (a goal, a task or a to-do) shows its detail in the one detail fr
 ## Sub-features
 
 - `item-head` shows the title, state and time
+- `item-results` lists the files produced by a goal's tasks or by the task linked to a to-do. Each link identifies the run and full file path. When several runs have files, their headings show the task title and verification state. Add the run number only when the same title, state and file path appear more than once.
 - `item-why` says why the item is
 - `item-follows` links the earlier item
 - `item-check` links the to-do to check
@@ -52,16 +55,19 @@ Preconditions:
 - A running instance of this run (`state.json`) and the page `/app/?source=synthetic`.
 - The driver opens each item by its address, at 1280 and 390 wide.
 
+- **Detail frame.** Open a goal, task, card, run result, report, device and to-do. Check that one frame contains each detail, aligned to the right at 1280 px and to the bottom at 390 px. Check the list's goal and to-do links too. A history row must fit one line at both widths.
 - **Running task.** `#/items/k-101`: `왜` reads its purpose `릴리스 노트에 바뀐 점을 빠짐없이 실으려고`, not its done condition; `기록` reads three timed runs, each its state word and its line with no worker or machine, and no `등록`. The first run reads `검증 통과`, the second `검증 실패` and its line, the last `진행 중`.
 - **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기열`; `#/items/k-108` (its run checking) reads `검증 중`; `#/items/G3` (waiting on the person's to-do) reads `결정 필요`. None reads `진행 중`.
 - **Goal line.** `#/items/G1`: the goal's own line under its state, its keeper and `<agent>와 대화 ›`, and no talk box, message or field; after a reload the same.
-- **Unchecked run.** `#/items/k-104`: the one run reads `검증 중` and never `완료`.
+- **Unchecked run.** `#/items/k-104`: the one run, delivered with nothing checked, reads `검증 안 됨`, never `검증 중` (a run being checked, as `k-108`) and never `완료`.
 - **Stopped task.** `#/items/k-103`: head `중단됨 · 52분 전`; the last `기록` line reads its time and `중단됨` alone.
 - **Closed task.** `#/items/k-105`: the `할 일` box reads `복구 연습에 쓸 두 시간 확인 필요` (a link), then `<agent> · 이번 주 후보 시간 두 개를 골라 둠`; its link opens `#/items/G3-ask`; the last `기록` line is `<time> · 완료 · 지난 한 달 백업이 모두 끝까지 돌았음`; no control reopens it.
 - **Follow-up.** `#/items/k-106`: the `이어서` box reads `백업: 지난 기록 살펴보기`; the link opens `#/items/k-105`; no `기록` box is drawn.
 - **Keeper, no box.** `#/items/T2` (choices), `#/items/T12` (a question with none), `#/items/T3` (the person's own): each reads `<agent> 챙김` and `<agent>와 대화 ›`, holds no text field, no `대화` box and no answer place; `T3` shows its due day and no `결정 필요`; `T2`'s `왜` reads `금요일 오후가 사용량이 가장 적어요.`.
 - **To the chat.** `<agent>와 대화 ›` on `#/items/T2` opens `#/talk/ag-1?card=T2`, whose one text box is `메시지`; on `#/todos?detail=T3` it opens `#/todos?chat=ag-1&card=T3`.
 - **Answer from the chat.** `&cards=demo#/talk/ag-1`: tap the title `가족 앨범을 누구까지 볼 수 있게 할까요?`. The detail in the sidebar has no way to the chat and the screen one text box, at 1280 and at 390. Tap the tile `친구까지`, open the card's title again: `기록` holds the question with `친구까지`.
+
+- **Choose a result.** Open `G3` and `G3-ask` in the main view and conversation panel at both widths. Choose the second file of the verified run and the same path on two rejected runs with the same timestamp. Only the rejected runs need numbers. Check that the list shows no times or internal IDs and that the task history retains its times. Each selection reads only the chosen file once and displays its own text.
 
 ## Gotchas
 

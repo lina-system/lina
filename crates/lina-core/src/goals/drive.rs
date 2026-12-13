@@ -46,12 +46,19 @@ const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
-/// Person answers after last admitted turn (missed by its digest) or agent answers after last turn ended; core ends ignored.
-const ANSWERED: &str = "SELECT EXISTS (SELECT FROM goals.todos w,
-        (SELECT coalesce(max(created_at), '-infinity') AS admitted, coalesce(max(coalesce(ended_at, created_at)), '-infinity') AS ended
-         FROM talk.turns WHERE conversation_id = $2) t
+const ANSWERED: &str = "SELECT w.state_at, (SELECT count(*) FROM talk.turns
+        WHERE conversation_id = $2 AND created_at >= w.state_at AND state IN ('failed', 'interrupted')) AS tries
+    FROM goals.todos w, (SELECT
+        coalesce(max(created_at) FILTER (WHERE state = 'complete'), '-infinity') AS last_complete_start,
+        coalesce(max(coalesce(ended_at, created_at)), '-infinity') AS last_turn_end
+        FROM talk.turns WHERE conversation_id = $2) t
     WHERE w.goal_id = $1 AND w.state = 'done'
-      AND (w.ended_by = 'person' AND w.state_at > t.admitted OR w.ended_by = 'agent' AND w.state_at > t.ended))";
+      AND (w.ended_by = 'person' AND w.state_at > t.last_complete_start
+        OR w.ended_by = 'agent' AND w.state_at > t.last_turn_end)
+    ORDER BY w.state_at DESC LIMIT 1";
+
+const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
+    WHERE goal_id = $1 AND wake_tries < $2::bigint AND changed_at <= $3";
 
 const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
 /// A to-do that went ahead on its recommendation (lina#112) no longer holds its task, which goes on with it.
@@ -369,18 +376,8 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     if !pending {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
-        } else if tx
-            .query_one(ANSWERED, &[&goal.id.0, &goal.conversation])
-            .await?
-            .get::<_, bool>(0)
-        {
-            Some(if goal.state == "open" {
-                ANSWERED_OPEN
-            } else {
-                ANSWER
-            })
         } else {
-            None
+            answer_wake(tx, goal).await?
         };
         if let Some(why) = wake {
             return Ok(Driven::Turn(
@@ -442,6 +439,37 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             .map_or(Driven::None, Driven::Say)),
         _ => Ok(Driven::None),
     }
+}
+
+async fn answer_wake(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+) -> Result<Option<&'static str>, StoreError> {
+    let Some(answer) = tx
+        .query_opt(ANSWERED, &[&goal.id.0, &goal.conversation])
+        .await?
+    else {
+        return Ok(None);
+    };
+    if answer.get::<_, i64>("tries") < LIMITS.tries {
+        return Ok(Some(if goal.state == "open" {
+            ANSWERED_OPEN
+        } else {
+            ANSWER
+        }));
+    }
+    if goal.state == "open" {
+        let at: SystemTime = answer.get("state_at");
+        goals::lock_exec_event(
+            tx,
+            STUCK_IF_UNCHANGED,
+            &[&goal.id.0, &LIMITS.tries, &at],
+            goals::Kind::Goal,
+            goal.id.0,
+        )
+        .await?;
+    }
+    Ok(None)
 }
 
 async fn limited(
@@ -621,10 +649,6 @@ impl Sentence<'_> {
             ),
             None => self.instruction.to_owned(),
         };
-        let messages = [model::Message::User {
-            content: self.content,
-            parts: Vec::new(),
-        }];
         let conv = self.id.to_string();
         let req = model::Request {
             purpose: model::Purpose::Sentence { agent: self.agent },
@@ -632,7 +656,7 @@ impl Sentence<'_> {
             effort: &effort,
             conversation: &conv,
             system: &system,
-            messages: &messages,
+            input: &self.content,
         };
         let text = services
             .model

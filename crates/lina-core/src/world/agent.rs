@@ -3,6 +3,11 @@ use std::collections::{HashMap, HashSet};
 use serde_json::Value;
 use tokio_postgres::Client;
 
+use crate::store::{AgentId, Store, StoreError, Transaction};
+
+const KNOWN: &str =
+    "SELECT EXISTS (SELECT FROM world.agents WHERE agent_id = $1 AND deleted_at IS NULL)";
+
 #[derive(Default)]
 pub struct Levels {
     listed: Option<HashSet<String>>,
@@ -31,6 +36,20 @@ impl Levels {
         }
     }
 
+    pub(crate) fn check(&self, model: &str, effort: &str) -> Result<(), Fault> {
+        if self.unlisted(model) {
+            return Err(Fault::Unlisted(model.to_owned()));
+        }
+        if let Some(taken) = self.refusing(model, effort) {
+            return Err(Fault::Effort {
+                model: model.into(),
+                effort: effort.into(),
+                levels: taken.join(", "),
+            });
+        }
+        Ok(())
+    }
+
     fn refusing(&self, model: &str, effort: &str) -> Option<&[String]> {
         self.efforts
             .get(model)
@@ -42,6 +61,8 @@ impl Levels {
         self.listed.as_ref().is_some_and(|ids| !ids.contains(model))
     }
 }
+
+pub(crate) const EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 #[derive(Default)]
 pub struct Settings<'a> {
@@ -148,6 +169,15 @@ pub enum SetError {
     Postgres(#[from] tokio_postgres::Error),
 }
 
+/// Whether the roster holds this agent. Asked in the agent's own scope, where the row of an agent is visible.
+pub async fn known(store: &Store, agent: &AgentId) -> Result<bool, StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            Ok(tx.query_one(KNOWN, &[&agent.as_str()]).await?.get(0))
+        })
+        .await
+}
+
 pub struct Committed {
     pub event: bool,
 }
@@ -162,12 +192,7 @@ pub async fn set(
     if s.display_name == Some("") {
         return Err(Fault::EmptyName.into());
     }
-    if s.reasoning_effort.is_some_and(|e| {
-        !matches!(
-            e,
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-        )
-    }) {
+    if s.reasoning_effort.is_some_and(|e| !EFFORTS.contains(&e)) {
         return Err(Fault::EffortWord.into());
     }
     if s.color.is_some_and(|c| {
@@ -230,17 +255,7 @@ pub async fn set(
         let row = tx.query_one(sql, &[&agent]).await?;
         let (model, effort): (Option<&str>, &str) = (row.get(0), row.get(1));
         if let Some(model) = model {
-            if levels.unlisted(model) {
-                return Err(Fault::Unlisted(model.to_owned()).into());
-            }
-            if let Some(taken) = levels.refusing(model, effort) {
-                return Err(Fault::Effort {
-                    model: model.into(),
-                    effort: effort.into(),
-                    levels: taken.join(", "),
-                }
-                .into());
-            }
+            levels.check(model, effort)?;
         }
     }
     if event {
@@ -251,17 +266,15 @@ pub async fn set(
     Ok(Committed { event })
 }
 
-pub(crate) async fn current_role(
-    tx: &crate::store::Transaction<'_>,
-) -> Result<String, crate::store::StoreError> {
+pub(crate) async fn current_role(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let sql = "SELECT role FROM world.agents WHERE agent_id = public.lina_current_agent()";
     Ok(tx.query_one(sql, &[]).await?.get(0))
 }
 
 pub(crate) async fn requested_model(
-    tx: &crate::store::Transaction<'_>,
+    tx: &Transaction<'_>,
     agent: &str,
-) -> Result<Option<(String, String)>, crate::store::StoreError> {
+) -> Result<Option<(String, String)>, StoreError> {
     let sql =
         "SELECT model, reasoning_effort FROM world.agent_list WHERE id = $1 AND model IS NOT NULL";
     Ok(tx
