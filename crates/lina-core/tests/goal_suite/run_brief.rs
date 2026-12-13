@@ -99,6 +99,98 @@ async fn reject_and_wake(
 }
 
 #[tokio::test]
+async fn a_retry_uses_the_installed_skills_before_comparing_conditions() {
+    use lina_core::goals::run_skills::{self, Folder};
+
+    for change in ["repaired", "revoked", "unreadable"] {
+        let name = format!("retry_skill_{change}");
+        let (db, s) = store(&name).await;
+        let (_, token) = invite_join(&s, "box").await;
+        let home = temp_dir(&name);
+        let root = home.join("skills");
+        let dir = root.join("review");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("SKILL.md");
+        fs::write(&file, "---\nname: review\n---\nRead the draft.").unwrap();
+        let mut spec = task("Review", other(), "Review the draft.", &["review"]);
+        let kit = Folder::read(&root)
+            .unwrap()
+            .gather(&spec.skills, |_, _| true)
+            .unwrap();
+        spec.needs.own.steady = true;
+        spec.needs = run_skills::join(&spec.needs.own, spec.tool.as_deref(), &kit).unwrap();
+        let (_, conv, tasks) = open_goal(&s, "alpha", "Review", "Check the draft", &[spec]).await;
+        let retry = if change == "repaired" {
+            ver(1, "retry", "Check the installed skill.")
+        } else {
+            call(
+                "verify",
+                json!({"task": 1, "verdict": "retry", "note": "The list changed.", "brief": "Review the second draft."}),
+            )
+        };
+        let m = keyed(vec![
+            ("goal", retry),
+            ("goal", text("I checked the skill.")),
+            ("goal", ver(1, "retry", "Try once more.")),
+            ("goal", text("Waiting for input.")),
+        ]);
+        let core = driver_home(&db, &m, &home);
+        let runner = Runner::new(&core, &token);
+        let first = runner.take().await;
+        match change {
+            "repaired" => fs::write(
+                &file,
+                "---\nname: review\nneeds:\n  memory: 128\n---\nRead the revised draft.",
+            )
+            .unwrap(),
+            "revoked" => fs::write(
+                &file,
+                "---\nname: review\nroles: [another_role]\n---\nRead the draft.",
+            )
+            .unwrap(),
+            _ => {
+                fs::rename(&root, home.join("previous")).unwrap();
+                fs::write(&root, "not a directory").unwrap();
+            }
+        }
+        runner.exit(&first, "unreadable result").await;
+        answered(&m, &s, conv, 2).await;
+        let attempts = runs(&s, tasks[0]).await;
+        if change == "repaired" {
+            assert_eq!(attempts.len(), 2, "a repaired skill changes the conditions");
+            let versions: Vec<String> = col1(&s, "SELECT fingerprint->>'version' FROM goals.runs WHERE task_id = $1 ORDER BY attempt", &[&tasks[0].0]).await;
+            assert_eq!(
+                versions,
+                [kit.version, Folder::read(&root).unwrap().version]
+            );
+            let needs: Value = q1::<String>(
+                &s,
+                "SELECT (needs->'joined')::text FROM goals.tasks WHERE task_id = $1",
+                &[&tasks[0].0],
+            )
+            .await
+            .parse()
+            .unwrap();
+            assert_eq!(needs["steady"], true);
+            assert_eq!(needs["memory"], 128);
+            runner.take_exit("unreadable result").await;
+            answered(&m, &s, conv, 4).await;
+            assert_eq!(runs(&s, tasks[0]).await.len(), 2);
+            let cards: i64 = q1(
+                &s,
+                "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'",
+                &[&tasks[0].0],
+            )
+            .await;
+            assert_eq!(cards, 1);
+        } else {
+            assert_eq!(attempts.len(), 1, "{change}");
+            assert!(runner.poll().await.is_none(), "{change}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
     let (db, s) = store("brief_rules").await;
     let (_, tok) = invite_join(&s, "box").await;
@@ -145,7 +237,10 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         "Only the person's answer under `The person's answers:` approves",
         "Commit your work",
     ];
-    let o_only = ["`artifacts`", "its source and the day you read it"];
+    let o_only = [
+        "Name each file you made for the person",
+        "its source and the day you read it",
+    ];
     let checks = [
         (
             &c_run.brief,
@@ -153,7 +248,7 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
             "Skills: tdd",
             "sources",
             &c_only[..],
-            "`artifacts`",
+            "Name each file you made for the person",
         ),
         (
             &o_run.brief,
@@ -165,7 +260,11 @@ async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
         ),
     ];
     for (given, pre, has_sk, no_sk, extra, absent) in checks {
-        assert!(given.starts_with(pre) && given.contains(has_sk), "{given}");
+        let stored = format!("\n\n{pre}\n\n{has_sk}");
+        assert!(
+            given.starts_with("Kind of work: ") && given.contains(&stored),
+            "{given}"
+        );
         assert!(!given.contains(no_sk) && !given.contains(absent), "{given}");
         assert_contains_all(given, &shared_rules);
         assert_contains_all(given, extra);
@@ -239,7 +338,8 @@ async fn a_result_without_one_of_the_three_fields_is_recorded_as_no_result() {
 
 #[tokio::test]
 async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_next_step() {
-    let spec = task("Collect vendors", other(), "Collect five vendors.", &[]);
+    let mut spec = task("Collect vendors", other(), "Collect five vendors.", &[]);
+    spec.done_when = r#"{"nonempty_files":["receipts.csv"]}"#.into();
     let todo_a = json!({"what": "Approve sending the five vendor emails?", "why": "The run stopped at its skill's approval step.", "recommend": "Approve", "task": 1});
     let m = Magpie::keyed(
         approved,
@@ -287,9 +387,15 @@ async fn a_stop_for_approval_ends_the_run_and_the_approved_run_goes_on_from_the_
     answer_item(&core, todo, APPROVAL).await;
     wait_runs(&s, task, 2).await;
     assert_eq!(runs(&s, task).await[1].started_by, "agent");
-    let done_res =
-        "result: done\nstands: The five emails are sent.\nnext: Wait for the vendors' replies.";
-    let second = r.take_exit(done_res).await;
+    let done_res = "result: done\nstands: The five emails are sent.\nnext: Wait for the vendors' replies.\nartifacts: receipts.csv";
+    let second = r.take().await;
+    r.upload(
+        &second,
+        "receipts.csv",
+        b"1,sent\n2,sent\n3,sent\n4,sent\n5,sent\n",
+    )
+    .await;
+    r.exit(&second, done_res).await;
     let ans_line = format!(
         "\n\nThe person's answers:\n- Approve sending the five vendor emails? -> {APPROVAL}"
     );
@@ -402,4 +508,55 @@ async fn a_runs_line_in_the_item_read_is_its_state_and_its_line_in_the_persons_l
             assert!(!raw.contains(word), "{word}: {raw}");
         }
     }
+}
+
+// The person's message to a goal reaches the goal's session at its next turn; the session changes the plan from it, and
+// the next run is given the changed brief, not the one before it (lina#793).
+#[tokio::test]
+async fn a_message_to_the_goal_changes_the_brief_its_next_run_is_given() {
+    const FIRST: &str = "Collect five chair vendors.";
+    const SAID: &str = "Only vendors that ship to Berlin, please.";
+    const REVISED: &str = "Collect five chair vendors that ship to Berlin.";
+    let add = |brief: &str| json!({"title": "Collect vendors", "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md", "proof": [{"kind": "file", "what": "notes.md"}], "kind": "other", "brief": brief});
+    let narrowed = json!({"drop": [{"task": 1, "why": "The person narrowed it to Berlin."}], "add": [add(REVISED)]});
+    let m = keyed(vec![
+        ("goal", call("plan", json!({"add": [add(FIRST)]}))),
+        ("goal", text("The plan is set.")),
+        ("goal", call("plan", narrowed)),
+        ("goal", text("The next run looks only at Berlin.")),
+    ]);
+    let (db, s) = store("brief_goal_talk").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find chair vendors", "do it well", &[]).await;
+    let core = driver(&db, &m);
+    let r = Runner::new(&core, &tok);
+    answered(&m, &s, conv, 2).await;
+
+    talk_item(&core, goal.0, SAID).await;
+    answered(&m, &s, conv, 4).await;
+    let turn = messages(&asked(&m, "goal")[2]);
+    assert!(turn.iter().any(|x| content(x).contains(SAID)), "{turn:?}");
+
+    let given = r.take().await;
+    assert!(
+        given.brief.contains(REVISED) && !given.brief.contains(FIRST),
+        "{}",
+        given.brief
+    );
+    assert!(
+        r.poll().await.is_none(),
+        "the dropped task's run was cancelled"
+    );
+    assert!(
+        asked(&m, "app").is_empty(),
+        "the chat's model never read it"
+    );
+    let chat = history(&core, "/agents/alpha/talk").await;
+    let lines: Vec<&Value> = chat.iter().filter(|x| x["text"] == SAID).collect();
+    assert_eq!(lines.len(), 1, "{chat:?}");
+    let to_goal = json!({"kind": "item", "id": goal.0.to_string()});
+    assert_eq!(
+        (&lines[0]["role"], &lines[0]["ref"]),
+        (&json!("user"), &to_goal)
+    );
 }

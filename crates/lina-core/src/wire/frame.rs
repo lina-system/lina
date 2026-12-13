@@ -192,8 +192,10 @@ pub struct Open {
 }
 
 /// The engine holds each as a hard stop.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Subagents {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, crate::settings::ModelChoice>,
     /// How deep subagents nest: a subagent at this depth starts no subagent.
     pub depth: u32,
     /// How many subagents of a turn run at the same time; more wait their turn.
@@ -319,9 +321,24 @@ pub struct Unasked {
     pub id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenField {
+    Input,
+    Output,
+    CacheRead,
+    CacheWrite,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub model: String,
+    #[serde(default)]
+    pub measured: bool,
+    #[serde(default)]
+    pub provided: Vec<TokenField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -331,6 +348,10 @@ pub struct Usage {
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
     pub failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<String>,
     #[serde(default)]
     pub subagent: bool,
 }
@@ -442,6 +463,14 @@ impl TryFrom<RawSettled> for Settled {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ReportCard {
+    pub call: String,
+    pub previous_call: Option<String>,
+    pub title: String,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[rustfmt::skip]
 pub enum FromEngine {
@@ -464,6 +493,7 @@ pub enum FromEngine {
         held: redact::Held,
     },
     Piece { answer: String, text: String },
+    ReportCard(ReportCard),
     Usage(Usage),
     Read(Read),
     Settled(Settled),
@@ -484,9 +514,9 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 14] = [
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "usage", "read", "settled", "held", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);

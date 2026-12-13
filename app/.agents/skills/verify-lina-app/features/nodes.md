@@ -11,7 +11,7 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 ## Intended behavior
 
 - The screen is `#/nodes`. It lists the work nodes, one row each: the node's name, and under it whether it is connected (`연결됨`) or not (`연결 끊김`), then each tool that fails, as the tool's name and what failed (`탐색 로그인 필요`, `글결 시간 초과`). A node that was invited and has not joined shows `참여 대기`. The screen opens no to-do and no card for a failing tool.
-- A node row opens the node's own page, `#/settings/device/<name>`. Back returns to the nodes screen.
+- A node row opens `#/settings/device/<name>` in the right pane on desktop and a bottom sheet on phones. The node list stays in place. Back closes the detail.
 - One button, `노드 추가`, opens a sheet over the screen. The sheet asks for a name. `코드 받기` asks the core for a single-use code and the sheet then shows the command `lina-node join <this origin> <code>`, a copy button (`복사`) and how long the code is good for (`10분 동안 유효`). The node is listed at once as `참여 대기`.
 - When the machine runs the command, the core says so and the sheet turns to the joined state: the node's name, `참여함`, and what the node measured: the operating system, the architecture, the processors, the memory and the GPUs. The node's row now reads as a connected node. No reload is needed.
 - A refusal is shown in words under the name and the sheet stays on the name: `이름이 올바르지 않음` (400), `이미 참여한 이름` (409, a node of that name has joined), `맡을 에이전트 없음` (409, no agent can keep the node), and `이 기기에서는 볼 수만 있습니다` (403, not the owner's device).

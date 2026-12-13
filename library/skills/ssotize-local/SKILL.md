@@ -9,7 +9,7 @@ Move duplicated files/trees to one canonical home and link every consumer path v
 
 ## Workflow
 Run deterministic checks with `node scripts/identity.mjs` (`probe`, `digest`, `compare`, `link`, `verify`, `unlink`; all accept `--json`).
-1. **Audit.** Run `skill_view` `"ssotize"` on the duplicates to produce the **inventory** (occurrences, canonical home/reason, contradictions, unique details, approval gate). Stop if `ssotize` is absent or stops.
+1. **Audit.** Run the **ssotize** skill steps 1 to 7 on the duplicates to produce the **inventory** (occurrences, canonical home/reason, contradictions, unique details); its gate is step 8 here, so one plan stops once. Stop if `ssotize` is absent.
 2. **Extend inventory for links.** Add consumers, aliases, trust boundaries, hidden/empty entries, and nested links (targets resolved explicitly).
 3. **Probe, never assume.** Run `node scripts/identity.mjs probe <path>...` on every candidate and destination parent; record command, exit code, output, and time. Separately probe destination permission, locality, filesystem, mount privilege, and ancestor links/mounts (temp probe is the only audit write).
 4. **Ask about writers.** Ask verbatim: `"Can every concurrent writer be excluded for the whole mutation and verification interval by a maintenance window or a lock every writer honors?"` Only explicit yes counts. Otherwise report `"Exclusive access unproven for <path>; no mutation"` and stop. Never kill unrelated processes.
@@ -18,7 +18,7 @@ Run deterministic checks with `node scripts/identity.mjs` (`probe`, `digest`, `c
    - Identical bytes + contract (`eligible`): approved linking, no backup.
    - Identical bytes, differing/unreadable contract (`unproven`): name deltas, stop or resolve preservation explicitly.
    - Divergent bytes (contradiction): stop for human choice/merge; never newest/largest wins.
-   - Present in one place (`fold`): run `skill_view` `"ssotize"` under own approval, then re-audit steps 1-6.
+   - Present in one place (`fold`): run the **ssotize** skill under own approval, then re-audit steps 1-6.
    - Already linked to canonical (`identity-proven no-op`): report and re-verify; never relink.
 7. **Report** per path beside the occurrence table: chosen rung, displaced names, preservation locations, proof, reverse actions.
 8. **Approve.** Request exact approval `"link if still identical at the mutation step"` (covers neither unresolved conflicts, later changes, folds, merges, nor copies). Confirm which timestamps must be kept and preserve any duplicate's required timestamp before linking.

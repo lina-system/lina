@@ -477,3 +477,31 @@ describe("todos, cards, goals, and agents", () => {
     expect(goalState(retried, goal)).toEqual({ state: "in_progress", reason: null, stateSince: goalSince });
   });
 });
+
+describe("what a run and a goal's count say", () => {
+  test("a checked run reads 검증 중 and a delivered run that nothing checked reads 검증 안 됨, in the reading and the history", () => {
+    const task = (state: Run["state"], fields: Partial<Omit<TaskItem, "task">> = {}) => makeTask({ ...fields, task: { runs: [makeRun({ state: "rejected" }), makeRun({ attempt: 2, state })] } });
+    expect(readingOf(task("checking"))).toEqual({ state: "in_progress", reason: "verifying" });
+    expect(readingOf(task("unverified"))).toEqual({ state: "in_progress", reason: "unchecked" });
+    // With no active run the record reads the task waiting; an open to-do on it, a stop and a retry keep their own reading.
+    expect(readingOf(task("unverified", { state: "waiting" }))).toEqual({ state: "waiting", reason: "unchecked" });
+    expect(readingOf(task("unverified", { state: "waiting", detail: ["보낼까요?"] })).reason).not.toBe("unchecked");
+    expect(readingOf(task("unverified", { state: "stopped" }))).toEqual({ state: "stopped", reason: null });
+    expect(readingOf(task("queued"))).toEqual({ state: "planned", reason: "queued" });
+    expect(stateLabel("in_progress", "verifying")).toBe("검증 중");
+    expect(stateLabel("in_progress", "unchecked")).toBe("검증 안 됨");
+    const runs = (state: Run["state"]) => story(task(state), []).history.filter((l) => l.kind === "run").map((l) => l.text);
+    expect(runs("checking").at(-1)).toBe("검증 중");
+    expect(runs("unverified").at(-1)).toBe("검증 안 됨");
+  });
+
+  test("a goal with no count shows no part, and a counted 0 shows an empty ring", () => {
+    const ring = (tasks_verified: number | null, tasks_planned: number | null) => cardOf(makeGoal({ goal: { tasks_verified, tasks_planned } }), ctx([])).mark;
+    expect(ring(null, null)).toEqual({ kind: "ring", part: null });
+    expect(ring(0, 3)).toEqual({ kind: "ring", part: 0 });
+    expect(ring(3, 3)).toEqual({ kind: "ring", part: 1 });
+    // Read aloud: no count is 진행률 미상, a counted 0 is 0%, and a share never rounds to 0% or 100% unless it is one.
+    expect(W.progressUnknown).toBe("진행률 미상");
+    expect([0, 1 / 3, 1 / 300, 299 / 300, 1].map(W.progressPercent)).toEqual(["0%", "33%", "1%", "99%", "100%"]);
+  });
+});

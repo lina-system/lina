@@ -1,14 +1,14 @@
-import { type AssistantMessage, type AssistantMessageEvent, type RawSseEvent, type ToolCall } from "@oh-my-pi/pi-ai";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import * as AIError from "@oh-my-pi/pi-ai/error";
+import { type AssistantMessage, type AssistantMessageEvent, type RawSseEvent, type ToolCall } from "@lina-engine/ai";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import * as AIError from "@lina-engine/ai/error";
 import {
 	clearStreamingPartialJson,
 	copyCursorExecResolved,
 	getStreamingPartialJson,
 	setStreamingPartialJson,
-} from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { parseReasoningDetailsSignature } from "@oh-my-pi/pi-ai/utils/reasoning-source";
-import { isRecord, parseStreamingJson, tryParseJson } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/ai/utils/block-symbols";
+import { parseReasoningDetailsSignature } from "@lina-engine/ai/utils/reasoning-source";
+import { isRecord, parseStreamingJson, tryParseJson } from "@lina-engine/utils";
 import { CostCapError } from "../session/cost-gate";
 import { obfuscateMessages, transformAssistantReplayText, transformNativeReplayText } from "./message-transform";
 import type { JsonValue, SecretObfuscator } from "./obfuscator";

@@ -4,11 +4,11 @@ import {
 	applyOpenAIExtraBody,
 	type OpenAICompletionsParams,
 	resolveOpenAICompatPolicy,
-} from "@oh-my-pi/pi-ai/providers/openai-shared";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { filterModelsDevCatalogRows } from "@oh-my-pi/pi-catalog/provider-models/models-dev-policies";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { defaultSupportedEffort } from "@oh-my-pi/pi-catalog/model-thinking";
+} from "@lina-engine/ai/providers/openai-shared";
+import { buildModel } from "@lina-engine/catalog/build";
+import { filterModelsDevCatalogRows } from "@lina-engine/catalog/provider-models/models-dev-policies";
+import { Effort } from "@lina-engine/catalog/effort";
+import { defaultSupportedEffort } from "@lina-engine/catalog/model-thinking";
 import { spec } from "./helpers/ucatalog2";
 
 const buildModular = (id: string) =>

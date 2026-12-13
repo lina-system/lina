@@ -5,14 +5,14 @@
  */
 import { describe, expect, it } from "bun:test";
 import * as path from "node:path";
-import type { AgentTool } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
-import { createMockModel } from "@oh-my-pi/pi-ai/providers/mock";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { EditTool } from "@oh-my-pi/pi-coding-agent/edit";
-import { convertToLlm } from "@oh-my-pi/pi-coding-agent/session/messages";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import type { AgentTool } from "@lina-engine/agent-core";
+import type { AssistantMessage } from "@lina-engine/ai";
+import { createMockModel } from "@lina-engine/ai/providers/mock";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { EditTool } from "@lina-engine/coding-agent/edit";
+import { convertToLlm } from "@lina-engine/coding-agent/session/messages";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 import { assistantMessage, useSessionHarness } from "./helpers/agent-session-8";
 
 /**

@@ -253,6 +253,7 @@ struct Setup {
     said: Words,
     model: String,
     effort: String,
+    subagent_models: BTreeMap<String, crate::settings::ModelChoice>,
     /// The folder the terminal starts in ([`folder`]).
     folder: PathBuf,
     window: i32,
@@ -285,6 +286,8 @@ struct Stream<'a> {
 /// Where a tool call stands on the stream. The engine asks the core before it runs one of its tools, and a call the core
 /// blocks or turns into a card never runs, so the stream does not show it as started until the core allows it.
 enum Shown {
+    Draft,
+    InterruptedDraft,
     /// Seen on a line of the answer, the verdict not in.
     Held(ToolCall),
     /// Shown as started, and not ended.
@@ -293,6 +296,11 @@ enum Shown {
     Allowed,
     /// Blocked or carded: shows nothing, started or ended.
     Refused,
+}
+
+enum DraftEnd {
+    Discarded,
+    Steered,
 }
 
 struct Answering {
@@ -316,7 +324,10 @@ pub(crate) fn tool_call(tools: &Tools, call: &Call) -> ToolCall {
             )
         }
         Some((_, step, key)) => (args[*key].as_str().map(preview).unwrap_or_default(), *step),
-        None => (tools.preview(&call.name, &args), tools.step(&call.name)),
+        None => (
+            tools.preview(&call.name, &args),
+            tools.step(&call.name, &args),
+        ),
     };
     ToolCall {
         call_id: call.id.clone(),
@@ -390,6 +401,66 @@ impl<'a> Stream<'a> {
         self.answer = Some(open);
     }
 
+    fn report_card(&mut self, card: frame::ReportCard, tools: &Tools) {
+        if self.late.is_some() || !tools.hosts("report") {
+            return;
+        }
+        if card
+            .previous_call
+            .as_ref()
+            .is_some_and(|id| matches!(self.calls.get(id), Some(Shown::InterruptedDraft)))
+        {
+            self.calls.insert(card.call, Shown::InterruptedDraft);
+            return;
+        }
+        if matches!(
+            self.calls.entry(card.call.clone()).or_insert(Shown::Draft),
+            Shown::Draft
+        ) {
+            send(self.frames, Frame::ReportCard(card));
+        }
+    }
+
+    fn end_drafts(&mut self, end: DraftEnd) {
+        self.calls.retain(|id, state| {
+            match state {
+                Shown::Draft => {}
+                Shown::InterruptedDraft => return matches!(end, DraftEnd::Steered),
+                _ => return true,
+            }
+            send(
+                self.frames,
+                Frame::ToolEnded {
+                    call: ToolCall {
+                        call_id: id.clone(),
+                        tool_name: "report".into(),
+                        preview: String::new(),
+                        step: Step::Report,
+                    },
+                    failed: true,
+                    found: None,
+                },
+            );
+            match end {
+                DraftEnd::Discarded => false,
+                DraftEnd::Steered => {
+                    *state = Shown::InterruptedDraft;
+                    true
+                }
+            }
+        });
+    }
+
+    fn interrupted_report(&self, call: &frame::Call, course: Course) -> bool {
+        !call.subagent
+            && call.tool == "report"
+            && (course != Course::Running
+                || matches!(
+                    self.calls.get(&call.call),
+                    Some(Shown::InterruptedDraft | Shown::Refused)
+                ))
+    }
+
     fn line(&mut self, line: &str, tools: &Tools) {
         if let Some(late) = &mut self.late {
             late.push(line.to_owned());
@@ -449,13 +520,14 @@ impl<'a> Stream<'a> {
             let call = tool_call(tools, call);
             let id = call.call_id.clone();
             let state = match self.calls.remove(&id) {
-                Some(Shown::Refused) => Shown::Refused,
+                Some(Shown::InterruptedDraft | Shown::Refused) => Shown::Refused,
                 Some(Shown::Allowed) => self.start(call),
                 _ if tools.hosts(&call.tool_name) => self.start(call),
                 _ => Shown::Held(call),
             };
             self.calls.insert(id, state);
         }
+        self.end_drafts(DraftEnd::Discarded);
     }
 
     fn start(&self, call: ToolCall) -> Shown {
@@ -613,6 +685,7 @@ pub async fn run(
             ended
         }
     };
+    stream.end_drafts(DraftEnd::Discarded);
     if !matches!(ended, Ended::Completed) {
         for call in stream.calls.into_values() {
             if let Shown::Open(call) = call {
@@ -729,10 +802,16 @@ async fn launch(
         .parse()
         .map_err(|e: UnknownEffort| fail(Cause::Store, format!("the turn's stored effort: {e}")))?;
     let window = u64::try_from(setup.window).unwrap_or(0);
+    let mut models = vec![services.model.engine_model(&setup.model, window, true)];
+    for choice in setup.subagent_models.values() {
+        if !models.iter().any(|m| m.id == choice.model) {
+            models.push(services.model.engine_model(&choice.model, window, true));
+        }
+    }
     let open = Open {
         system_prompt: setup.prompt.clone(),
         tools: tools.engine_tools(setup.kind),
-        models: vec![services.model.engine_model(&setup.model, window, true)],
+        models,
         model: setup.model.clone(),
         effort,
         session: turn.conversation.to_string(),
@@ -741,7 +820,10 @@ async fn launch(
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
         ended_lines: base,
-        subagents: subagent::LIMITS,
+        subagents: frame::Subagents {
+            models: setup.subagent_models.clone(),
+            ..subagent::LIMITS
+        },
         agents: Vec::new(),
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
@@ -826,6 +908,9 @@ async fn setup(
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
     session::note(tx, turn, kind, &timezone).await?;
+    if kind == Kind::Goal {
+        super::attempts::note(tx, turn, &timezone).await?;
+    }
     let mut head = format!(
         "{}\n{}",
         prompt::calendar(today, &timezone),
@@ -853,6 +938,7 @@ async fn setup(
         },
         model,
         effort,
+        subagent_models: crate::settings::subagent_models(tx).await?,
         folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
@@ -932,6 +1018,7 @@ impl<'a> Conversing<'a, '_> {
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
                     Ok(said) if said > 0 => {
+                        self.stream.end_drafts(DraftEnd::Steered);
                         pending += said;
                         let refused = matches!(length, Length::Refused { .. });
                         if refused { length = Length::Idle; }
@@ -980,6 +1067,10 @@ impl<'a> Conversing<'a, '_> {
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
                         let gate = if call.subagent { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
                         match gate {
+                            Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
+                                let text = "Skipped because the person interrupted the report.".to_owned();
+                                self.deliver(Answer::Result { id: call.id, text, is_error: true, note: None }, &mut length);
+                            }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
                                 Answer::Result { id: call.id, text, is_error, note }
@@ -1018,6 +1109,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Stopped)) => self.stream.stop(),
+                    Some(Report::Event(Event::ReportCard(card))) => self.stream.report_card(card, &host.tools),
                     Some(Report::Event(Event::Piece { answer, text })) => {
                         retries.piece(&answer, &text);
                         self.stream.piece(answer, &text);
@@ -1033,6 +1125,7 @@ impl<'a> Conversing<'a, '_> {
                         self.record(&usage).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {
+                        if usage.failed { self.stream.end_drafts(DraftEnd::Discarded); }
                         retries.usage(&usage);
                         *self.usage = self.record(&usage).await;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
@@ -1046,6 +1139,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
+                        self.stream.end_drafts(DraftEnd::Discarded);
                         pending = pending.saturating_sub(says);
                         if matches!(length, Length::Holding | Length::Long) { length = Length::Idle; }
                         if retries.stripped && matches!(outcome, Outcome::Completed) {
@@ -1342,7 +1436,12 @@ impl<'a> Conversing<'a, '_> {
         let res = self
             .turn
             .scoped(&self.services.store, async |tx| {
-                model::record(tx, purpose, &usage.model, &course).await
+                let choice = usage
+                    .reasoning_effort
+                    .as_deref()
+                    .zip(usage.selection.as_deref())
+                    .filter(|_| usage.subagent);
+                model::record(tx, purpose, &usage.model, &course, choice).await
             })
             .await;
         if let Err(error) = res {

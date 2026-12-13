@@ -1,12 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { type } from "@oh-my-pi/omptype";
-import { renderDemotedThinking } from "@oh-my-pi/pi-ai/dialect";
-import { convertMessages, streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import type { AssistantMessage, Context, FetchImpl, Model, ModelSpec, Tool, ToolCall } from "@oh-my-pi/pi-ai/types";
-import { removeDsmlToolMarkupLeak } from "@oh-my-pi/pi-ai/utils/dsml-leak";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { type } from "@lina-engine/schema";
+import { renderDemotedThinking } from "@lina-engine/ai/dialect";
+import { convertMessages, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import type { AssistantMessage, Context, FetchImpl, Model, ModelSpec, Tool, ToolCall } from "@lina-engine/ai/types";
+import { removeDsmlToolMarkupLeak } from "@lina-engine/ai/utils/dsml-leak";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { getBundledModel } from "@lina-engine/catalog/models";
 
 function deepseekModel(overrides: Partial<ModelSpec<"openai-completions">>): Model<"openai-completions"> {
 	const base = getBundledModel("openai", "gpt-4o-mini");

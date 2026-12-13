@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import type { AssistantMessage, Context, Message, Model } from "@oh-my-pi/pi-ai";
-import { transformMessages } from "@oh-my-pi/pi-ai/providers/transform-messages";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import type { AssistantMessage, Context, Message, Model } from "@lina-engine/ai";
+import { transformMessages } from "@lina-engine/ai/providers/transform-messages";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import {
 	countContextOverrun,
 	fitOutputTokensToContextWindow,

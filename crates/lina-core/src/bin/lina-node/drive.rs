@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
 use lina_core::goals::node_tools::{Brief, Mode, Tool};
+use lina_core::goals::recovery::{Cause as Failure, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
@@ -27,6 +28,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 
 use crate::PAUSE;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
 };
@@ -81,6 +83,7 @@ pub fn held_command(
     tool: &Tool,
     mode: Mode,
     folders: &[&Path],
+    allowed: Option<&Path>,
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
@@ -89,7 +92,7 @@ pub fn held_command(
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("HOME is not set"))?;
-    let writable = folders
+    let mut writable = folders
         .iter()
         .map(|f| f.to_path_buf())
         .chain([env::temp_dir(), PathBuf::from("/tmp")])
@@ -100,7 +103,30 @@ pub fn held_command(
             fs::canonicalize(d)
         })
         .collect::<io::Result<Vec<_>>>()?;
+    writable.extend(allowed.map(allowed_target).transpose()?);
     confinement_command(binary, &writable)
+}
+
+/// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
+/// there or that a link leads elsewhere is not the one the card named.
+fn allowed_target(path: &Path) -> io::Result<PathBuf> {
+    let real = fs::canonicalize(path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "the allowed path {} is not on this machine: {e}",
+                path.display()
+            ),
+        )
+    })?;
+    if real != path {
+        return Err(io::Error::other(format!(
+            "the allowed path {} leads to {} through a link; the run is not let write there",
+            path.display(),
+            real.display()
+        )));
+    }
+    Ok(real)
 }
 
 #[cfg(target_os = "linux")]
@@ -135,9 +161,6 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
     Ok(cmd)
 }
 
-static LIMIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b429\b|usage[ _-]limit|rate[ _-]limit|too many requests|exceeded your current quota|quota exceeded").unwrap()
-});
 static AT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)reset\w*[^0-9\n]{0,40}(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?").unwrap()
 });
@@ -158,12 +181,20 @@ fn parse_reset_at(found: &Captures) -> Option<i64> {
     Some(date.and_time(time).and_utc().timestamp() - off * 60)
 }
 
-fn reset_limit(text: &str, now: SystemTime) -> Option<i64> {
-    if !LIMIT.is_match(text) {
-        return None;
+fn failure(text: &str, now: SystemTime) -> (Cause, Option<i64>) {
+    match classify(None, text) {
+        Failure::Authentication => (Cause::Authentication, None),
+        Failure::Permission => (Cause::Permission, None),
+        Failure::MissingBinary => (Cause::MissingBinary, None),
+        Failure::Stalled => (Cause::Timeout, None),
+        Failure::Limit => (Cause::Exit, Some(reset_limit(text, now))),
+        Failure::Lost | Failure::Other => (Cause::Exit, None),
     }
+}
+
+fn reset_limit(text: &str, now: SystemTime) -> i64 {
     if let Some(at) = AT.captures(text).and_then(|c| parse_reset_at(&c)) {
-        return Some(at);
+        return at;
     }
     let now_s = now
         .duration_since(UNIX_EPOCH)
@@ -176,7 +207,7 @@ fn reset_limit(text: &str, now: SystemTime) -> Option<i64> {
         };
         c[1].parse::<i64>().ok()?.checked_mul(unit)
     });
-    Some(now_s.saturating_add(wait.unwrap_or(LIMIT_WAIT_SECS)))
+    now_s.saturating_add(wait.unwrap_or(LIMIT_WAIT_SECS))
 }
 
 fn stream_event(line: &[u8]) -> Option<Value> {
@@ -284,12 +315,54 @@ enum Ending {
     Leak(Leak),
 }
 
-async fn pushes(
-    checkout: Option<&Checkout>,
-    log: &File,
-    every: Duration,
-    secrets: &[Handed],
-) -> Leak {
+const ASK_AGAIN: Duration = Duration::from_secs(1);
+
+/// Pushes only while the core answers that the run holds its branch (lina#600): not after the person took it over,
+/// and not while the core cannot be asked. The core is told each commit before it is pushed, so it knows what origin
+/// may hold when the person takes the branch before the node reported the push, and the commit origin is at after it.
+async fn push(gate: Gate<'_>, checkout: &Checkout, log: &File) -> Option<Leak> {
+    let before = checkout.pushed();
+    let may = async |commit: &str| match gate
+        .core
+        .may_push(gate.held, before.as_deref(), Some(commit))
+        .await
+    {
+        Ok(true) => true,
+        Ok(false) => {
+            note(
+                log,
+                "the push was not made: the run does not hold its branch any more",
+            );
+            false
+        }
+        Err(e) => {
+            note(log, format_args!("the push was not made: {e}"));
+            false
+        }
+    };
+    let leak = checkout.push(log, gate.secrets, may).await;
+    let after = checkout.pushed();
+    if after != before
+        && let Err(e) = gate.core.may_push(gate.held, after.as_deref(), None).await
+    {
+        note(
+            log,
+            format_args!("the core was not told the commit pushed: {e}"),
+        );
+    }
+    leak
+}
+
+/// What a run's pushes need: the core that lets each one through, the claim it asks with, and the secrets every pushed
+/// commit is scanned for.
+#[derive(Clone, Copy)]
+struct Gate<'a> {
+    core: &'a Core,
+    held: Held,
+    secrets: &'a [Handed],
+}
+
+async fn pushes(gate: Gate<'_>, checkout: Option<&Checkout>, log: &File, every: Duration) -> Leak {
     let Some(checkout) = checkout else {
         return future::pending().await;
     };
@@ -297,7 +370,7 @@ async fn pushes(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        if let Some(leak) = checkout.push(log, secrets).await {
+        if let Some(leak) = push(gate, checkout, log).await {
             return leak;
         }
     }
@@ -447,7 +520,12 @@ fn last_line(text: &str) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io::Result<String> {
+fn appended(
+    folder: &Folder,
+    from: u64,
+    events: bool,
+    secrets: &[Handed],
+) -> io::Result<(String, Option<String>)> {
     let mut log = File::open(folder.root.join(LOG))?;
     let tail_start = from.max(log.metadata()?.len().saturating_sub(LOG_TAIL));
     // JSON escaping in secrets::mask expands up to 6x (`\u00xx`); overlap covers boundary splits.
@@ -474,16 +552,34 @@ fn appended(folder: &Folder, from: u64, events: bool, secrets: &[Handed]) -> io:
         out
     };
     let text = String::from_utf8_lossy(&masked);
-    if events {
-        Ok(text
-            .lines()
-            .skip(usize::from(tail_start > from))
-            .filter(|l| stream_event(l.as_bytes()).is_none())
-            .collect::<Vec<_>>()
-            .join("\n"))
-    } else {
-        Ok(text.into_owned())
+    if !events {
+        let line = last_line(&text);
+        return Ok((text.into_owned(), line));
     }
+    let mut visible = Vec::new();
+    let mut diagnostic = String::new();
+    for line in text.lines().skip(usize::from(tail_start > from)) {
+        let Some(event) = stream_event(line.as_bytes()) else {
+            visible.push(line);
+            continue;
+        };
+        if event["type"] != "error" && event["is_error"] != true && event["error"].is_null() {
+            continue;
+        }
+        for value in ["error", "errors", "message", "result"]
+            .into_iter()
+            .filter_map(|field| event.get(field))
+        {
+            match value {
+                Value::String(message) => diagnostic.push_str(message),
+                other => diagnostic.push_str(&other.to_string()),
+            }
+            diagnostic.push('\n');
+        }
+    }
+    let text = visible.join("\n");
+    diagnostic.push_str(&text);
+    Ok((diagnostic, last_line(&text)))
 }
 
 fn failed(cause: Cause) -> Report {
@@ -517,17 +613,52 @@ fn spawn_piped(
     ))
 }
 
+/// The run of a hand-back found the person's branch on origin at the commit they handed it back at; it starts its tool
+/// only once the core recorded that, which gives the branch back to runs (lina#600). An answer that does not come is
+/// asked for again: asking again after the core recorded it changes nothing, and until then the branch is the person's.
+async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), SetUp> {
+    loop {
+        match core.may_push(held, Some(at), None).await {
+            Ok(true) => {
+                note(
+                    log,
+                    format_args!("the person's branch is on origin at {at}; runs hold it again"),
+                );
+                return Ok(());
+            }
+            Ok(false) => return Err(SetUp::NotGiven),
+            Err(e) => {
+                note(
+                    log,
+                    format_args!(
+                        "the core did not answer that the branch was found; asked again: {e}"
+                    ),
+                );
+                time::sleep(ASK_AGAIN).await;
+            }
+        }
+    }
+}
+
 async fn start(
+    core: &Core,
     folder: &Folder,
     given: &Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
-    led: &OnceLock<Pid>,
-    noted: mpsc::UnboundedReceiver<String>,
+    ties: Ties<'_>,
+    port: Option<&preview::Port>,
 ) -> Result<(Process, Option<Checkout>), SetUp> {
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let prepared = folder.prepare(given, tool, disk).await?;
+    if let Some(at) = given.branch_at.as_deref() {
+        let held = Held {
+            run: given.run,
+            claim: given.claim,
+        };
+        handed(core, held, at, &folder.log).await?;
+    }
     let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
         _ if events => Stdio::piped(),
@@ -535,7 +666,25 @@ async fn start(
         Brief::After(_) => Stdio::null(),
     };
     let [tasks, files] = folder.shared();
-    let mut command = held_command(&binary, tool, mode, &[&folder.work, &tasks, &files])?;
+    let allowed = given.write.as_deref().map(Path::new);
+    if let Some(path) = allowed
+        && mode == Mode::Confined
+    {
+        note(
+            &folder.log,
+            format_args!(
+                "{} is allowed to this run; the tool's own sandbox decides whether it can write there",
+                path.display()
+            ),
+        );
+    }
+    let mut command = held_command(
+        &binary,
+        tool,
+        mode,
+        &[&folder.work, &tasks, &files],
+        allowed,
+    )?;
     command
         .args(tool.args(mode, &prepared.brief, prepared.continued))
         .args(tool.notes.unwrap_or_default())
@@ -548,6 +697,7 @@ async fn start(
             .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
             .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
     }
+    command.envs(preview::variables(port, given.run));
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
     let (mut child, copy) = if given.secrets.is_empty() && !events {
@@ -572,7 +722,7 @@ async fn start(
         tokio::spawn(hand_notes(
             input,
             prepared.brief,
-            noted,
+            ties.notes,
             resulted,
             writer_log,
         ));
@@ -580,7 +730,7 @@ async fn start(
     let group = child_group(&child);
     // No await since spawn, so a stop cannot interrupt between spawn and recording the group.
     if let Some(g) = group {
-        let _ = led.set(g);
+        let _ = ties.led.set(g);
     }
     Ok((
         Process {
@@ -594,16 +744,6 @@ async fn start(
     ))
 }
 
-async fn read_tail_and_last(
-    folder: &Folder,
-    tool: &Process,
-    secrets: &[Handed],
-) -> (Option<String>, Option<String>) {
-    let added = appended(folder, tool.log_from, tool.events, secrets).ok();
-    let line = added.as_deref().and_then(last_line);
-    (added, line)
-}
-
 async fn ended(
     folder: &Folder,
     mut tool: Process,
@@ -612,24 +752,24 @@ async fn ended(
 ) -> Option<Report> {
     tool.stop().await;
     let mut report = failed(Cause::Exit);
+    let output = || appended(folder, tool.log_from, tool.events, secrets).unwrap_or_default();
     match ending {
         Ending::Stop => return None,
         Ending::Leak(leak) => report.leak = Some(leak),
         Ending::Exit(code) => {
-            let (added, line) = read_tail_and_last(folder, &tool, secrets).await;
-            report.limit_until = (code != Some(0))
-                .then(|| {
-                    added
-                        .as_deref()
-                        .and_then(|t| reset_limit(t, SystemTime::now()))
-                })
-                .flatten();
+            let (text, line) = output();
             report.line = line;
+            if code != Some(0) {
+                (report.cause, report.limit_until) = failure(&text, SystemTime::now());
+                if report.cause != Cause::Exit {
+                    report.line = None;
+                }
+            }
             report.exit_code = code;
         }
         Ending::Wall => {
             // Read before the note below so `line` belongs to the tool rather than the node.
-            (_, report.line) = read_tail_and_last(folder, &tool, secrets).await;
+            (_, report.line) = output();
             note(&folder.log, "the tool reached the wall time; stopping it");
             report.cause = Cause::Timeout;
         }
@@ -638,27 +778,27 @@ async fn ended(
 }
 
 async fn watch(
+    gate: Gate<'_>,
     folder: &Folder,
     mut tool: Process,
     checkout: Option<Checkout>,
-    secrets: &[Handed],
     limits: Limits,
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
-    let before = checkout.as_ref().and_then(Checkout::pushed);
+    let (before, secrets) = (checkout.as_ref().and_then(Checkout::pushed), gate.secrets);
     let ending = tokio::select! {
         status = tool.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
         () = time::sleep_until(wall) => Ending::Wall,
         _ = &mut *stop => Ending::Stop,
-        leak = pushes(checkout.as_ref(), &folder.log, limits.push_every, secrets) => Ending::Leak(leak),
+        leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every) => Ending::Leak(leak),
     };
     let mut report = ended(folder, tool, ending, secrets).await?;
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
             tokio::select! {
-                leak = checkout.push(&folder.log, secrets) => report.leak = leak,
+                leak = push(gate, checkout, &folder.log) => report.leak = leak,
                 () = time::sleep(PUSH_LIMIT) => note(&folder.log, "the last push did not end; it is given up"),
                 _ = &mut *stop => return None,
             }
@@ -685,7 +825,7 @@ pub struct Ties<'a> {
 pub async fn drive(
     core: &Core,
     folder: &Path,
-    given: Given,
+    mut given: Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     limits: Limits,
     ties: Ties<'_>,
@@ -712,6 +852,16 @@ pub async fn drive(
             ..failed(Cause::Exit)
         });
     }
+    // The port is given back when this drive returns, after the tool's group is gone and the report is made.
+    let brief = given
+        .worker
+        .as_mut()
+        .map_or(&mut given.brief, |worker| &mut worker.brief);
+    let port = preview::grant(given.preview, brief, || {
+        preview::Port::reserve()
+            .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+    });
+    let led = ties.led;
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -721,31 +871,39 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(&folder, &given, tool, limits.disk, ties.led, ties.notes) => match res {
+        res = start(core, &folder, &given, tool, limits.disk, ties, port.as_ref()) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
-                return Some(failed(Cause::Exit));
+                let handed = matches!(e, SetUp::NotHanded { .. });
+                return Some(failed(if handed { Cause::NotHanded } else { Cause::Exit }));
             }
         },
     };
-    let mut report = watch(
-        &folder,
-        started.0,
-        started.1,
-        &given.secrets,
-        limits,
-        wall,
-        stop,
-    )
-    .await?;
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
+    let gate = Gate {
+        core,
+        held,
+        secrets: &given.secrets,
+    };
+    // The preview is carried only while the tool is watched: it ends with the tool's group.
+    let mut report = {
+        let watching = watch(gate, &folder, started.0, started.1, limits, wall, stop);
+        tokio::pin!(watching);
+        match &port {
+            Some(port) => tokio::select! {
+                report = &mut watching => report,
+                () = preview::carry(core, held, port.number(), led, &given.secrets) => watching.await,
+            },
+            None => watching.await,
+        }
+    }?;
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
-        let held = Held {
-            run: given.run,
-            claim: given.claim,
-        };
         let leak = tokio::select! {
             leak = upload_artifacts(core, held, &folder, text, &given.secrets) => leak,
             _ = &mut *stop => return None,
@@ -800,12 +958,45 @@ mod tests {
         base.extend_from_slice(secret);
         base.extend_from_slice(&vec![b'y'; LOG_TAIL as usize - (secret.len() - 5)]);
         fs::write(folder.root.join(LOG), &base).unwrap();
-        let line = last_line(&appended(&folder, 0, false, &secrets).unwrap()).map(|l| secrets::masked(&secrets, &l)).unwrap();
+        let line = appended(&folder, 0, false, &secrets).unwrap().1.map(|l| secrets::masked(&secrets, &l)).unwrap();
         assert!(!line.contains("secret-straddle-value") && line.contains("[secret API_KEY]"));
         base.extend_from_slice(b"\n{\"type\":\"assistant\",\"text\":\"ok\"}\nfinal line\n");
         fs::write(folder.root.join(LOG), base).unwrap();
-        let added = appended(&folder, 0, true, &secrets).unwrap();
+        let (added, line) = appended(&folder, 0, true, &secrets).unwrap();
         assert!(!added.contains("secret-straddle-value") && added == "final line");
+        assert_eq!(line.as_deref(), Some("final line"));
+    }
+
+    #[tokio::test]
+    async fn event_errors_take_precedence_over_quota_without_becoming_display_lines() {
+        let temp = TempDir::new("event_errors");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let refusal = r#"{"type":"result","is_error":true,"result":"authentication failed"}"#;
+        let nested = r#"{"type":"error","error":{"message":"authentication failed"}}"#;
+        let assistant = r#"{"type":"assistant","text":"authentication failed 429"}"#;
+        let unknown = r#"{"type":"error","error":"unclassified"}"#;
+        for (event, plain, cause, line) in [
+            (refusal, "", Cause::Authentication, None),
+            (refusal, "429 Too Many Requests", Cause::Authentication, None),
+            (nested, "429 Too Many Requests", Cause::Authentication, None),
+            (assistant, "last visible line", Cause::Exit, Some("last visible line")),
+            (unknown, "last visible line", Cause::Exit, Some("last visible line")),
+        ] {
+            fs::write(folder.root.join(LOG), format!("{plain}\n{event}\n")).unwrap();
+            let tool = Process {
+                child: Command::new("false").spawn().unwrap(),
+                group: None,
+                log_from: 0,
+                copy: None,
+                events: true,
+            };
+            let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
+            assert_eq!(
+                (report.cause, report.limit_until, report.line.as_deref()),
+                (cause, None, line),
+                "{event} {plain}"
+            );
+        }
     }
 
     #[test]
@@ -824,7 +1015,7 @@ mod tests {
             ("commit a429b1c", None),
             ("retry in 5 minutes", None),
         ] {
-            assert_eq!(reset_limit(text, now), expected, "{text}");
+            assert_eq!(failure(text, now).1, expected, "{text}");
         }
     }
 }

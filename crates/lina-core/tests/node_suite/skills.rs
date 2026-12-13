@@ -144,7 +144,10 @@ async fn a_run_finds_the_skills_its_task_names_in_its_tool_s_folder() {
     assert_eq!(files_in(&runner_home), Vec::<PathBuf>::new());
     let _runner = c.start_saves_prompt(&token);
 
-    assert_eq!(c.reaches(run, "checking").await.0, "exit");
+    assert_eq!(
+        c.reaches(run, "rejected").await.0,
+        "exit: no branch head was pushed"
+    );
     let tf = c.folder.join("tasks").join(task.0.to_string());
     let work = tf.join("work");
     let rendered = work.join(".claude/skills");
@@ -412,7 +415,9 @@ async fn worker_package_and_reads_belong_to_the_current_node_and_goal() {
         "follow-playbook",
         "tdd",
         "principle-prove-it-works",
-        "unrelated",
+        "extra-library-skill",
+        "arena",
+        "recall",
     ] {
         c.skill(
             &format!("{name}/SKILL.md"),
@@ -484,7 +489,13 @@ async fn worker_package_and_reads_belong_to_the_current_node_and_goal() {
         .iter()
         .map(|s| s["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"follow-playbook") && !names.contains(&"unrelated"));
+    assert!(names.contains(&"follow-playbook") && names.contains(&"extra-library-skill"));
+    assert!(!names.contains(&"arena") && !names.contains(&"recall"));
+    assert_eq!(given["brief"], worker["brief"]);
+    let prompt = worker["system_prompt"].as_str().unwrap();
+    assert!(prompt.contains("Read this.") && prompt.contains("LINA's rules for a code run"));
+    assert_eq!(worker["agents"][0]["name"], "code");
+    assert!(worker["agents"][0].get("route").is_none());
     let tools: Vec<_> = worker["tools"]
         .as_array()
         .unwrap()

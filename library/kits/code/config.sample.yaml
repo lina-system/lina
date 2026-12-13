@@ -1,0 +1,4 @@
+# The code kit's sample owner config. The owner's own config is owner data in core storage, never in this
+# repository. The code kit is general method only and reads no owner settings, so this empty sample is the
+# whole config a new owner needs.
+{}

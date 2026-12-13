@@ -1,6 +1,6 @@
-import type { AgentEvent, AgentMessage, ThinkingLevel } from "@oh-my-pi/pi-agent-core";
-import type { CompactionResult } from "@oh-my-pi/pi-agent-core/compaction";
-import type { Effort } from "@oh-my-pi/pi-ai";
+import type { AgentEvent, AgentMessage, ThinkingLevel } from "@lina-engine/agent-core";
+import type { CompactionResult } from "@lina-engine/agent-core/compaction";
+import type { Effort } from "@lina-engine/ai";
 import type { Rule } from "../capability/rule";
 import type { RetryErrorUpdate } from "../extensibility/shared-events";
 import type { ConfiguredThinkingLevel } from "../utils/render-utils";

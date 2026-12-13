@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { getBundledModels, getBundledProviders } from "@oh-my-pi/pi-catalog/models";
+import { getBundledModels, getBundledProviders } from "@lina-engine/catalog/models";
 import { call, HOST_SEARCH, makeLayout, modelSpec, say, textOf, toolResult, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 import { ambientSeeds, writeSeeds } from "./seeds";
 
 const h = useHarness();
-const instructions = (body: ChatBody) => body.messages.filter(m => m.role === "system" || m.role === "developer").map(m => textOf(m.content)).join("\n\n");
+const instructions = (body: ChatBody) =>
+	body.messages
+		.filter(m => m.role === "system" || m.role === "developer")
+		.map(m => textOf(m.content))
+		.join("\n\n");
 
 test("a worker and its subagent use the supplied kit and reads without loading the machine user's files", async () => {
 	const layout = await makeLayout();
@@ -23,24 +27,43 @@ test("a worker and its subagent use the supplied kit and reads without loading t
 	const prompt = `You are a LINA Worker. Today is 2030-01-02.\n${layout.project}\n${manual}\nRepository rule: keep every row.`;
 	const tools = [
 		{ ...HOST_SEARCH, name: "lina_recall", load_mode: "essential" },
-		{ name: "lina_open", load_mode: "essential", description: "Read a hit.", parameters: { type: "object", properties: { ref: { type: "string" } }, required: ["ref"] } },
+		{
+			name: "lina_open",
+			load_mode: "essential",
+			description: "Read a hit.",
+			parameters: { type: "object", properties: { ref: { type: "string" } }, required: ["ref"] },
+		},
 	];
 	const engine = await h.open(layout, { system_prompt: prompt, tools });
 	h.recorder.scriptOnlyFor(prompt);
-	h.recorder.script(call("read", { path: manual }), call("lina_recall", { query: "report" }),
-		call("task", { context: "Review the report.", tasks: [{ name: "Count", task: "Check the rows.", solutionSpace: "one check" }] }), { text: "Done." });
-	h.recorder.otherwise(body => body.messages.some(m => m.role === "tool") ? { text: "Checked." } : call("lina_open", { ref: "goal:report" }));
+	h.recorder.script(
+		call("read", { path: manual }),
+		call("lina_recall", { query: "report" }),
+		call("task", {
+			context: "Review the report.",
+			tasks: [{ name: "Count", task: "Check the rows.", solutionSpace: "one check" }],
+		}),
+		{ text: "Done." },
+	);
+	h.recorder.otherwise(body =>
+		body.messages.some(m => m.role === "tool") ? { text: "Checked." } : call("lina_open", { ref: "goal:report" }),
+	);
 	engine.send(say("Verify the report."));
 	const turn = await engine.driveTurn({ onCall: f => toolResult(f.id, "The report has three rows.") });
 	expect(turn.settled.outcome).toBe("completed");
-	expect(turn.calls.map(f => [f.tool, f.subagent])).toEqual([["lina_recall", undefined], ["lina_open", true]]);
+	expect(turn.calls.map(f => [f.tool, f.subagent])).toEqual([
+		["lina_recall", undefined],
+		["lina_open", true],
+	]);
 	const bodies = h.recorder.chatBodies;
 	expect(instructions(bodies[0]!)).toBe(prompt);
 	expect(JSON.stringify(bodies[1]!.messages)).toContain("Count the rows in the report.");
 	expect(bodies.some(b => instructions(b).includes("You are a subagent."))).toBe(true);
 	for (const body of bodies) {
 		expect(instructions(body)).toContain(manual);
-		expect(body.tools?.map(t => t.function.name)).toEqual(expect.arrayContaining(["read", "lina_recall", "lina_open"]));
+		expect(body.tools?.map(t => t.function.name)).toEqual(
+			expect.arrayContaining(["read", "lina_recall", "lina_open"]),
+		);
 	}
 	const recorded = JSON.stringify(bodies);
 	for (const seed of seeds) expect(recorded).not.toContain(seed.token);
@@ -49,14 +72,19 @@ test("a worker and its subagent use the supplied kit and reads without loading t
 }, 120_000);
 
 test("a worker whose model takes patches edits a file with a patch", async () => {
-	const row = getBundledProviders().flatMap(getBundledModels).find(m => m.applyPatchToolType === "freeform");
+	const row = getBundledProviders()
+		.flatMap(getBundledModels)
+		.find(m => m.applyPatchToolType === "freeform");
 	if (!row) throw new Error("The catalog has no patch model");
 	const layout = await makeLayout();
 	const engine = await h.open(layout, {
-		model: row.id, models: [modelSpec(h.recorder, { id: row.id })],
+		model: row.id,
+		models: [modelSpec(h.recorder, { id: row.id })],
 		tools: [{ ...HOST_SEARCH, name: "lina_recall", load_mode: "essential" }],
 	});
-	h.recorder.script(call("edit", { input: "*** Begin Patch\n*** Add File: fruit.txt\n+pear\n*** End Patch" }), { text: "Done." });
+	h.recorder.script(call("edit", { input: "*** Begin Patch\n*** Add File: fruit.txt\n+pear\n*** End Patch" }), {
+		text: "Done.",
+	});
 	engine.send(say("Create the fruit list."));
 	const { settled } = await engine.driveTurn();
 	expect(settled.outcome).toBe("completed");
@@ -68,6 +96,9 @@ test("a kit cannot replace a bundled agent", async () => {
 		tools: [{ ...HOST_SEARCH, name: "lina_recall", load_mode: "essential" }],
 		agents: [{ name: "task", description: "Review the report.", prompt: "Count rows." }],
 	});
-	expect(await engine.nextOfType("error")).toMatchObject({ name: "malformed", message: expect.stringContaining("task") });
+	expect(await engine.nextOfType("error")).toMatchObject({
+		name: "malformed",
+		message: expect.stringContaining("task"),
+	});
 	expect(h.recorder.chatBodies).toHaveLength(0);
 }, 120_000);

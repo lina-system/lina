@@ -1,0 +1,8 @@
+[
+  {"call": [{"name": "report", "arguments": {"title": "Weekly sales", "summary": "Sales rose each week.", "body": "Sales rose for five weeks.\n\n![Sales](chart.png)", "line": "See the weekly figures."}}]},
+  {"say": ["Here are the figures."]},
+  {"call": [{"name": "report", "arguments": {"title": "Weekly sales", "summary": "Sales rose each week.", "body": "Sales rose for five weeks.\n\n![Sales](chart.png)", "line": "See the weekly figures."}}]},
+  {"say": ["Here are the figures."]},
+  {"call": [{"name": "report", "arguments": {"title": "Weekly sales", "summary": "Sales rose each week.", "body": "Sales rose for five weeks.\n\n![Sales](chart.png)", "line": "See the weekly figures."}}]},
+  {"say": ["Here are the figures."]}
+]

@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as url from "node:url";
-import * as vcs from "@oh-my-pi/pi-natives/vcs";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import * as vcs from "@lina-engine/natives/vcs";
+import { TempDir } from "@lina-engine/utils";
 import { git } from "../helpers/ucodingagen14";
 
 // #1589: `git.clone({ sha })` hardcoded `--depth 1`, so a non-tip commit was missing and checkout failed.
