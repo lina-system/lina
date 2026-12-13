@@ -113,7 +113,7 @@ The host is a Node package with `playwright-core` 1.64.1, the version of the slo
 
 - Chromium always runs with its own sandbox (`chromiumSandbox: true`). The host has no switch that turns the sandbox off, and the daemon refuses to start as root.
 - `services/browser/Dockerfile` builds the image on Playwright's `v1.64.1-noble` image and runs as the unprivileged `pwuser`. The image holds no secret, and the run command mounts none. Run it with `--cap-drop=ALL --cap-add=SYS_CHROOT`, Playwright's seccomp profile, `--read-only` with a tmpfs for `/tmp`, and memory and process limits. The comment at the top of the Dockerfile gives the full command.
-- The engine of `POST /v1/tasks` starts with a cleared environment: no variable of the host reaches it. The model's address and key reach it only in the `open` frame.
+- The engine of `POST /v1/tasks` starts with a cleared environment: no variable of the host reaches it, and its `PATH` is `/usr/bin:/bin`. The model's address and key reach it only in the `open` frame. Its scratch folder lives under the host's own temporary folder, never in the run folder, and the host removes it when the engine exits. Each task opens its session under an id with a random suffix, so two tasks never share an engine session folder. The host answers the engine's `mask` frames as the core does for outside text: the first `quote.count` texts come back inside the `<external-data>` block.
 
 ### Endpoints
 
@@ -123,8 +123,8 @@ The host is a Node package with `playwright-core` 1.64.1, the version of the slo
 | --- | --- | --- |
 | `POST /v1/runs` | `{"id", "start"}` | `201 {"id"}`: a new run with an empty browser context |
 | `POST /v1/runs/<id>/call` | One tool call, `{"action", ...}` | `200 {"kind", "text", "value"?, "image"?}`, or `422 {"error"}` when the tool failed |
-| `POST /v1/runs/<id>/end` | `{}` | `200 {"steps", "observations"}`, after the host closed every tab that is not kept |
-| `POST /v1/release` | `{"id"}` | `200 {}`, after the host closed the run's contexts. An unknown id is already released. |
+| `POST /v1/runs/<id>/end` | `{}` | `200 {"steps", "observations"}`, after the host served the calls it had accepted and closed every tab that is not kept. A call that arrives once the end began is refused with `422`. |
+| `POST /v1/release` | `{"id"}` | `200 {}`, after the host served the calls it had accepted and closed the run's contexts. The run stays registered until then. An unknown id is already released. |
 | `POST /v1/tasks` | `{"id", "group", "prompt", "start"}` | `200` `TaskRun`, from the host's own agent. `501` when no agent is configured. |
 
 Every call counts as a step and adds one observation, an error or a malformed call included, because the model made it. `text` is all that the model reads of a result. `value` is the same result as data, for scripted drivers. `image` is a PNG in CSS pixels.
@@ -138,7 +138,7 @@ The engine offers one `browser` tool to a session whose `open` frame names a bro
 | `open` | `url`, `background?` | Opens a tab. A background tab does not become the active tab. |
 | `goto`, `tabs`, `use`, `close`, `keep` | `url` or `tab` | Navigates, lists tabs (with `origin`: `run`, `popup`, or `borrowed`), switches, closes, or marks a tab to stay open after the run. |
 | `snapshot` | `tab?`, `scope?`, `interactive?`, `diff?` | The accessibility tree of the page or of one element, only its controls, or only what changed since the previous snapshot of the same tab and scope. Text over 200 characters is cut and names the ref for `read_text`. |
-| `read_text`, `wait_for_text` | `ref`, or `text` and `timeout_ms?` | The full text of an element, or a wait until a text shows. |
+| `read_text`, `wait_for_text` | `ref`, or `text` and `timeout_ms?` | The full text of an element, or a wait until a text shows. `timeout_ms` is a whole number from 1 to 60000. |
 | `click`, `fill`, `select`, `press`, `upload` | `ref`, or `role` and `name` | Acts on one element, then waits until the page settles. |
 | `screenshot`, `click_at` | `ref?`, `full_page?`, `annotate?`, `save?`; `x`, `y` | A page or element screenshot, optionally with the visible refs drawn over it, and a click at a point inside the viewport. |
 | `downloads` | none | Files downloaded in this run, with their size and SHA-256. |
@@ -148,11 +148,11 @@ The engine offers one `browser` tool to a session whose `open` frame names a bro
 
 ### Rules the host enforces
 
-- **Refs.** A ref names one element of the snapshot that printed it. A main-frame navigation or a replaced frame makes the refs of that tab invalid, and the host refuses them. A ref that no longer resolves in the same document is used only when its role and name match exactly one element now, and the result says so. A role and name must match exactly one element. The host never acts on another element that shares a name.
+- **Refs.** The host prints its own refs, `e<n>`, unique within the run and never reused: Playwright's own refs repeat across tabs and restart in a new document. A ref names one element of the snapshot that printed it, on the tab it was printed for. The host refuses a ref of another tab and names that tab. A navigation of any frame of the tab, or a replaced frame, makes the refs of that tab invalid and the host refuses them, even after a new snapshot mints refs in the new document. A ref that no longer resolves in the same document is used only when its role and name were unique in the snapshot that printed it and match exactly one element now, and the result says so. A role and name must match exactly one element. The host never acts on another element that shares a name.
 - **Dialogs.** The host dismisses each JavaScript dialog and never accepts one. The result of the call during which the dialog showed names it.
 - **Files.** Downloads land in `<runDir>/staging/downloads` under a plain file name. Uploads take only files under `staging/uploads` or `staging/downloads`, resolved through symbolic links. An absolute path, a `..` segment, a link that leads out, and a file that is not regular are refused.
-- **HTTP.** `request` uses the run's `context.request`, so it carries the profile's cookies. The host follows redirects itself and only within the origin of the request: a redirect to another origin is refused before the second request. The model sees only `status`, `url`, `contentType`, and `body`, never a cookie or a `Set-Cookie` header. The host disposes each response as soon as it read the body.
-- **Vault values.** `sign_in` reads the item from the run's LINA services (`<control>/vault/<item>`). The host replaces the password in every later result with `[secret]`, so the model never reads it. Items that need a one-time code are refused until #169.
+- **HTTP.** `request` uses the run's `context.request`, so it carries the profile's cookies. The host follows redirects itself and only within the origin of the request: a redirect to another origin is refused before the second request. Only 301, 302, 303, 307, and 308 with a `Location` are redirects. A 303 becomes a GET without a body, a 301 or 302 becomes a GET only for a POST, and any other method is kept. The model sees only `status`, `url`, `contentType`, and `body`, never a cookie or a `Set-Cookie` header, and the host replaces each current cookie value of 8 or more characters in the body with `[cookie]`. The host disposes each response as soon as it read the body.
+- **Vault values.** `sign_in` reads the item from the run's LINA services (`<control>/vault/<item>`). The host replaces the password, and its JSON-escaped form, in every later result with `[secret]`, so the model never reads it. Items that need a one-time code are refused until #169.
 
 ### Run the host
 
