@@ -712,10 +712,6 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
         ("buildx", Some("build")) => ("buildx_build", &rest[2..]),
         _ => return None,
     };
-    if tail.iter().any(|a| a == "--help" || a == "-h") {
-        return None;
-    }
-
     match cmd {
         "create" | "run" => {
             let op = if cmd == "create" {
@@ -723,7 +719,7 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             } else {
                 ContainerOp::Run
             };
-            let (name, cleaned) = extract_flag_value(tail, &["--name"]);
+            let (name, cleaned) = parse_container_args(tail)?;
             let name =
                 name.unwrap_or_else(|| format!("lina-{}-{}", owner.run, Uuid::new_v4().simple()));
             Some(ParsedOci {
@@ -736,7 +732,10 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             })
         }
         "volume_create" => {
-            let (name, cleaned) = extract_last_positional(tail);
+            if has_help_flag(tail, true) {
+                return None;
+            }
+            let (name, cleaned) = extract_last_positional(tail, false);
             let name = name
                 .unwrap_or_else(|| format!("lina-vol-{}-{}", owner.run, Uuid::new_v4().simple()));
             Some(ParsedOci {
@@ -748,7 +747,10 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             })
         }
         "network_create" => {
-            let (name, cleaned) = extract_last_positional(tail);
+            if has_help_flag(tail, true) {
+                return None;
+            }
+            let (name, cleaned) = extract_last_positional(tail, false);
             let name = name
                 .unwrap_or_else(|| format!("lina-net-{}-{}", owner.run, Uuid::new_v4().simple()));
             Some(ParsedOci {
@@ -760,10 +762,13 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
             })
         }
         "build" | "buildx_build" => {
+            if has_help_flag(tail, true) {
+                return None;
+            }
             let (tag, without_tag) = extract_flag_value(tail, &["-t", "--tag"]);
             let tag = tag
                 .unwrap_or_else(|| format!("lina-img-{}:{}", owner.run, Uuid::new_v4().simple()));
-            let (context, cleaned) = extract_last_positional(&without_tag);
+            let (context, cleaned) = extract_last_positional(&without_tag, true);
             let context = PathBuf::from(context.unwrap_or_else(|| ".".to_owned()));
             let mut prefix_args = prefix;
             if cmd == "buildx_build" {
@@ -780,6 +785,91 @@ fn parse_oci_create(args: &[String], owner: &Owner) -> Option<ParsedOci> {
         }
         _ => None,
     }
+}
+
+fn has_help_flag(args: &[String], allow_short_h: bool) -> bool {
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--help" || (allow_short_h && arg == "-h") {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_container_args(args: &[String]) -> Option<(Option<String>, Vec<String>)> {
+    let mut name = None;
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--" || !arg.starts_with('-') || arg == "-" {
+            out.extend_from_slice(&args[i..]);
+            break;
+        }
+        if arg == "--help" {
+            return None;
+        }
+        if name.is_none() && arg == "--name" && i + 1 < args.len() {
+            name = Some(args[i + 1].clone());
+            i += 2;
+            continue;
+        }
+        if name.is_none()
+            && let Some(val) = arg.strip_prefix("--name=")
+        {
+            name = Some(val.to_owned());
+            i += 1;
+            continue;
+        }
+        out.push(arg.clone());
+        if container_flag_takes_value(arg) && i + 1 < args.len() {
+            out.push(args[i + 1].clone());
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    Some((name, out))
+}
+
+fn container_flag_takes_value(flag: &str) -> bool {
+    if flag.contains('=') {
+        return false;
+    }
+    if let Some(long) = flag.strip_prefix("--") {
+        return !matches!(
+            long,
+            "detach"
+                | "disable-content-trust"
+                | "init"
+                | "interactive"
+                | "no-healthcheck"
+                | "oom-kill-disable"
+                | "privileged"
+                | "publish-all"
+                | "quiet"
+                | "read-only"
+                | "rm"
+                | "sig-proxy"
+                | "tty"
+                | "use-api-socket"
+        );
+    }
+    let Some(short) = flag.strip_prefix('-') else {
+        return false;
+    };
+    let mut chars = short.chars();
+    let Some(last) = chars.next_back() else {
+        return false;
+    };
+    chars.all(|c| matches!(c, 'd' | 'i' | 't' | 'P' | 'q'))
+        && matches!(
+            last,
+            'a' | 'c' | 'e' | 'h' | 'l' | 'm' | 'p' | 'u' | 'v' | 'w'
+        )
 }
 
 fn extract_flag_value(args: &[String], names: &[&str]) -> (Option<String>, Vec<String>) {
@@ -812,9 +902,9 @@ fn extract_flag_value(args: &[String], names: &[&str]) -> (Option<String>, Vec<S
     (found, out)
 }
 
-fn extract_last_positional(args: &[String]) -> (Option<String>, Vec<String>) {
+fn extract_last_positional(args: &[String], allow_dash: bool) -> (Option<String>, Vec<String>) {
     if let Some(last) = args.last()
-        && !last.starts_with('-')
+        && (!last.starts_with('-') || (allow_dash && last == "-"))
     {
         return (Some(last.clone()), args[..args.len() - 1].to_vec());
     }
@@ -848,4 +938,89 @@ fn find_on_path(path_var: &std::ffi::OsStr, name: &str, skip_dir: &Path) -> Opti
 
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_owner() -> Owner {
+        Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), 1_900_000_000).unwrap()
+    }
+
+    fn strs(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn run_short_h_sets_hostname_not_help() {
+        let owner = test_owner();
+        let parsed = parse_oci_create(&strs(&["run", "-h", "worker", "alpine", "true"]), &owner)
+            .expect("docker run -h worker must not be treated as --help");
+        let (kind, _id, argv) = parsed.spec.build_args(&owner).unwrap();
+        assert_eq!(kind, ObjectKind::Container);
+        assert!(
+            argv.ends_with(&strs(&["-h", "worker", "alpine", "true"])),
+            "unexpected argv: {argv:?}"
+        );
+
+        let named = parse_oci_create(
+            &strs(&["run", "-h", "worker", "--name", "box1", "alpine", "true"]),
+            &owner,
+        )
+        .expect("named run with -h must parse");
+        let (_, id, argv) = named.spec.build_args(&owner).unwrap();
+        assert_eq!(id, "box1");
+        assert!(
+            argv.ends_with(&strs(&["-h", "worker", "alpine", "true"])),
+            "unexpected argv: {argv:?}"
+        );
+
+        assert!(parse_oci_create(&strs(&["run", "--help"]), &owner).is_none());
+        assert!(parse_oci_create(&strs(&["build", "-h"]), &owner).is_none());
+
+        let app_help = parse_oci_create(&strs(&["run", "alpine", "app", "--help"]), &owner)
+            .expect("--help after image belongs to the container command");
+        let (_, _, argv) = app_help.spec.build_args(&owner).unwrap();
+        assert!(
+            argv.ends_with(&strs(&["alpine", "app", "--help"])),
+            "unexpected argv: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn run_stops_option_parsing_at_image_boundary() {
+        let owner = test_owner();
+        let parsed = parse_oci_create(&strs(&["run", "alpine", "app", "--name", "alice"]), &owner)
+            .expect("docker run with app --name must parse");
+        let (kind, id, argv) = parsed.spec.build_args(&owner).unwrap();
+        assert_eq!(kind, ObjectKind::Container);
+        assert_ne!(id, "alice");
+        assert!(id.starts_with(&format!("lina-{}-", owner.run)));
+        assert!(
+            argv.ends_with(&strs(&["alpine", "app", "--name", "alice"])),
+            "unexpected argv: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn build_preserves_stdin_dash_context_without_appending_dot() {
+        let owner = test_owner();
+        let parsed = parse_oci_create(&strs(&["build", "-t", "demo", "-"]), &owner)
+            .expect("docker build -t demo - must parse");
+        match &parsed.spec {
+            ObjectSpec::Image { tag, context, args } => {
+                assert_eq!(tag, "demo");
+                assert_eq!(context, Path::new("-"));
+                assert!(args.is_empty(), "unexpected extra args: {args:?}");
+            }
+            other => panic!("expected image spec, got {other:?}"),
+        }
+        let (kind, id, argv) = parsed.spec.build_args(&owner).unwrap();
+        assert_eq!((kind, id.as_str()), (ObjectKind::Image, "demo"));
+        assert!(
+            argv.ends_with(&strs(&["-t", "demo", "-"])),
+            "unexpected argv: {argv:?}"
+        );
+    }
 }
