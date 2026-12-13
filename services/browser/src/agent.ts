@@ -135,7 +135,6 @@ async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, s
           answer = lastAnswer(String(frame.line)) ?? answer;
           break;
         case "settled": {
-          child.stdin.end();
           const error = frame.error as { message?: string } | undefined;
           return {
             answer,
@@ -150,10 +149,11 @@ async function converse(config: AgentConfig, host: RunHost, task: TaskRequest, s
     throw new Error(`the engine exited with ${await exited} before the turn settled: ${stderr.trim().split("\n").at(-1) ?? ""}`);
   } finally {
     signal.removeEventListener("abort", stop);
-    if (child.exitCode === null) {
-      child.stdin.end();
-      setTimeout(() => child.kill("SIGKILL"), 5_000).unref();
-    }
+    // The run ends only after its engine is gone, so no late call can reach a released run.
+    child.stdin.end();
+    const kill = setTimeout(() => child.kill("SIGKILL"), 5_000);
+    await exited;
+    clearTimeout(kill);
   }
 }
 
