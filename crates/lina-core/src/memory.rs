@@ -4,6 +4,7 @@ pub(crate) mod admission;
 pub(crate) mod briefing;
 pub(crate) mod channel_notice;
 pub mod keep;
+pub mod learn;
 pub mod pages;
 pub mod people;
 pub mod reads;

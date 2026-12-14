@@ -436,7 +436,7 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { left(&c).await, Vec::<String>::new() };
     let schemas: Vec<String> = rows! { c, "SELECT DISTINCT n.nspname::text FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1" };
-    eq! { schemas, ["goals", "memory", "permissions", "public", "talk", "world"] };
+    eq! { schemas, ["goals", "learning", "memory", "permissions", "public", "talk", "world"] };
 }
 
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,

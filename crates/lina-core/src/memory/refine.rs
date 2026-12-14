@@ -19,6 +19,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_postgres::Row;
 
+use crate::memory::learn;
 use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::quoted::{self, Quoted};
 use crate::services::Services;
@@ -96,6 +97,7 @@ pub async fn run(services: &Services, night: &Notify) {
         let wait = [
             person::quiet_wait(&services.store, opened).await,
             extract::due_wait(&services.store, opened).await,
+            learn::due_wait(&services.store, opened).await,
         ]
         .into_iter()
         .flatten()
@@ -108,7 +110,9 @@ pub async fn run(services: &Services, night: &Notify) {
     }
 }
 
-pub(super) async fn served_rows(tx: &Transaction<'_>) -> Result<Vec<AgentId>, StoreError> {
+pub(in crate::memory) async fn served_rows(
+    tx: &Transaction<'_>,
+) -> Result<Vec<AgentId>, StoreError> {
     Ok(tx
         .query(AGENTS, &[])
         .await?
@@ -117,7 +121,7 @@ pub(super) async fn served_rows(tx: &Transaction<'_>) -> Result<Vec<AgentId>, St
         .collect())
 }
 
-pub(super) async fn current_agent(
+pub(in crate::memory) async fn current_agent(
     tx: &Transaction<'_>,
 ) -> Result<Option<(AgentId, ModelSpec)>, StoreError> {
     let agent = AgentId::new(tx.query_one(CURRENT_AGENT, &[]).await?.get::<_, String>(0));
@@ -148,6 +152,7 @@ async fn pass(services: &Services) {
         drain(services, agent, &extract::Extract::Remaining).await;
         // Vectors run last so newly refined rows are embedded in the same pass.
         drain(services, agent, &embed::Vectors(&services.embed)).await;
+        learn::drain(services, agent).await;
     }
 }
 
@@ -301,7 +306,7 @@ pub(super) fn json_object(answer: &str) -> Option<Map<String, Value>> {
     serde_json::from_str(json).ok()
 }
 
-pub(super) fn parse_json<T: DeserializeOwned>(answer: &str) -> Option<T> {
+pub(in crate::memory) fn parse_json<T: DeserializeOwned>(answer: &str) -> Option<T> {
     serde_json::from_str(answer.get(answer.find('{')?..=answer.rfind('}')?)?).ok()
 }
 

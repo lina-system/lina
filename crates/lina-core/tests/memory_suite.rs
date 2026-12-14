@@ -57,6 +57,8 @@ mod channels;
 mod data_report;
 #[path = "memory_suite/history.rs"]
 mod history;
+#[path = "memory_suite/learn.rs"]
+mod learn;
 #[path = "memory_suite/linking.rs"]
 mod linking;
 #[path = "memory_suite/migrate.rs"]

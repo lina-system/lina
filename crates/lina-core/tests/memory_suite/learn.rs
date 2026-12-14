@@ -1,0 +1,425 @@
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
+
+use lina_core::memory::learn::{
+    self, COOLDOWN, EvidenceInput, MAX_INPUT_CHARS, ROLLING_DAY, ReviewStatus, StepOutcome,
+};
+use lina_core::store::AgentId;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::magpie::{Magpie, Reply};
+use crate::{db_init, open_conv, owner, store};
+
+fn reply(outcome: &str, reason_code: &str, rationale: &str, finding: Option<Value>) -> Reply {
+    let body = json!({
+        "outcome": outcome,
+        "reason_code": reason_code,
+        "rationale": rationale,
+        "finding": finding,
+    })
+    .to_string();
+    let usage = json!({"prompt_tokens": 50, "completion_tokens": 20, "total_tokens": 70});
+    Reply::Stream(vec![body], Some(usage))
+}
+
+fn user_prompt(body: &Value) -> String {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["role"] == "user")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn add_evidence(
+    s: &lina_core::store::Store,
+    agent: &str,
+    event_key: &str,
+    session_id: &str,
+    sources: &[&str],
+    subjects: &[&str],
+    summary: &str,
+) -> bool {
+    let srcs: Vec<String> = sources.iter().map(|v| (*v).to_owned()).collect();
+    let subjs: Vec<String> = subjects.iter().map(|v| (*v).to_owned()).collect();
+    sc! { s, agent, |tx| {
+        learn::record_evidence(tx, &EvidenceInput {
+            kind: "page_change",
+            event_key,
+            session_id,
+            sources: &srcs,
+            subjects: &subjs,
+            summary,
+            goal_id: None,
+            page_slug: None,
+        }).await
+    }}
+}
+
+#[tokio::test]
+async fn one_session_queues_nothing_two_independent_sessions_settle_once_and_dedup_evidence() {
+    let db = db_init("learn_gate_and_dedup", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+
+    let magpie = Magpie::start(vec![
+        reply(
+            "kept",
+            "pattern_kept",
+            "Two independent sessions showed the same check.",
+            Some(
+                json!({"title": "Verify totals", "summary": "Cross-check line totals before reporting."}),
+            ),
+        ),
+        reply(
+            "deferred",
+            "no_reusable_pattern",
+            "Second batch had no reusable pattern.",
+            None,
+        ),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_770_000_000);
+
+    // One session: no review queued.
+    let queued = add_evidence(
+        &s,
+        "alpha",
+        "ev-1",
+        "sess-1",
+        &["source:file:111"],
+        &["org:acme"],
+        "Session 1 check on Acme.",
+    )
+    .await;
+    assert!(!queued);
+    eq!(cnt!(o, "learning.review_queue"), 0);
+    eq!(
+        learn::step_at(&s, &gateway, &agent, t0).await.unwrap(),
+        StepOutcome::Idle
+    );
+    eq!(magpie.requests().len(), 0);
+
+    // Second session citing the same source or overlapping subject: still no review queued.
+    assert!(
+        !add_evidence(
+            &s,
+            "alpha",
+            "ev-same-src",
+            "sess-2",
+            &["source:file:111"],
+            &["org:beta"],
+            "Same source."
+        )
+        .await
+    );
+    assert!(
+        !add_evidence(
+            &s,
+            "alpha",
+            "ev-overlap-subj",
+            "sess-3",
+            &["source:file:222"],
+            &["org:acme"],
+            "Overlapping subject."
+        )
+        .await
+    );
+    eq!(cnt!(o, "learning.review_queue"), 0);
+
+    // Independent second session on a non-overlapping subject with a distinct source: queues!
+    assert!(
+        add_evidence(
+            &s,
+            "alpha",
+            "ev-2",
+            "sess-4",
+            &["source:file:333"],
+            &["org:gamma"],
+            "Session 4 check on Gamma."
+        )
+        .await
+    );
+    eq!(cnt!(o, "learning.review_queue WHERE settled_at IS NULL"), 1);
+
+    let StepOutcome::Settled(rec) = learn::step_at(&s, &gateway, &agent, t0).await.unwrap() else {
+        panic!("expected first review to settle");
+    };
+    eq!(rec.status, ReviewStatus::Kept);
+    eq!(rec.reason_code, "pattern_kept");
+    assert!(rec.reached_model);
+    assert!(rec.evidence_ids.len() >= 2);
+    eq!(magpie.requests().len(), 1);
+
+    // Recorded in public.model_calls under purpose 'learning_review'.
+    let calls: i64 = q1!(
+        o,
+        "SELECT count(*) FROM public.model_calls WHERE purpose = 'learning_review' AND agent_id = 'alpha'"
+    );
+    eq!(calls, 1);
+
+    // Evidence shown to review 1 is marked shown and cannot be reused with a single new session.
+    assert!(
+        !add_evidence(
+            &s,
+            "alpha",
+            "ev-5",
+            "sess-5",
+            &["source:file:555"],
+            &["org:delta"],
+            "Fresh delta evidence."
+        )
+        .await
+    );
+    eq!(cnt!(o, "learning.review_queue WHERE settled_at IS NULL"), 0);
+
+    // Adding a second fresh independent session queues review 2, which sees ONLY fresh evidence.
+    assert!(
+        add_evidence(
+            &s,
+            "alpha",
+            "ev-6",
+            "sess-6",
+            &["source:file:666"],
+            &["org:epsilon"],
+            "Fresh epsilon evidence."
+        )
+        .await
+    );
+    let t1 = t0 + COOLDOWN;
+    let StepOutcome::Settled(rec2) = learn::step_at(&s, &gateway, &agent, t1).await.unwrap() else {
+        panic!("expected second review to settle after cooldown");
+    };
+    eq!(rec2.status, ReviewStatus::Deferred);
+    eq!(rec2.reason_code, "no_reusable_pattern");
+    assert!(rec2.reached_model);
+
+    let second_prompt = user_prompt(&magpie.requests()[1].body);
+    assert!(second_prompt.contains("Fresh delta evidence."));
+    assert!(second_prompt.contains("Fresh epsilon evidence."));
+    assert!(!second_prompt.contains("Session 1 check on Acme."));
+    assert!(!second_prompt.contains("Session 4 check on Gamma."));
+}
+
+#[tokio::test]
+async fn rate_limits_enforce_six_hour_cooldown_and_four_per_rolling_day_for_model_calls_only() {
+    let db = db_init("learn_rate_limits", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+
+    let magpie = Magpie::start(vec![
+        reply("deferred", "no_reusable_pattern", "first", None),
+        reply("refined", "pattern_refined", "second", None),
+        reply("kept", "pattern_kept", "fifth after window", None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_771_000_000);
+
+    // First review at t0.
+    add_evidence(&s, "alpha", "r1-a", "s1", &["src:1"], &["sub:1"], "E1").await;
+    assert!(add_evidence(&s, "alpha", "r1-b", "s2", &["src:2"], &["sub:2"], "E2").await);
+    let StepOutcome::Settled(r1) = learn::step_at(&s, &gateway, &agent, t0).await.unwrap() else {
+        panic!("expected review 1");
+    };
+    assert!(r1.reached_model);
+
+    // Queue second review; within 6 hours it must wait.
+    add_evidence(&s, "alpha", "r2-a", "s3", &["src:3"], &["sub:3"], "E3").await;
+    assert!(add_evidence(&s, "alpha", "r2-b", "s4", &["src:4"], &["sub:4"], "E4").await);
+    let before_cooldown = t0 + COOLDOWN - Duration::from_secs(60);
+    eq!(
+        learn::step_at(&s, &gateway, &agent, before_cooldown)
+            .await
+            .unwrap(),
+        StepOutcome::Waiting {
+            next_due: t0 + COOLDOWN
+        }
+    );
+    eq!(magpie.requests().len(), 1);
+
+    // Non-model reviews (reached_model = false) do not extend cooldown or count toward the daily cap.
+    let non_model_at = t0 + Duration::from_secs(5 * 3600);
+    ex!(
+        o,
+        "INSERT INTO learning.reviews (agent_id, status, reason_code, evidence, rationale, reached_model, started_at, finished_at)
+         VALUES ('alpha', 'deferred', 'insufficient_sessions', '[]'::jsonb, 'no pair', false, $1, $1)",
+        non_model_at
+    );
+
+    // At exactly t0 + 6h, review 2 runs despite the non-model review at t0 + 5h.
+    let StepOutcome::Settled(r2) = learn::step_at(&s, &gateway, &agent, t0 + COOLDOWN)
+        .await
+        .unwrap()
+    else {
+        panic!("expected review 2 at +6h");
+    };
+    eq!(r2.status, ReviewStatus::Refined);
+    eq!(magpie.requests().len(), 2);
+
+    // Now test the 4-per-rolling-day cap independently of the 6h cooldown:
+    // Seed 4 model-reaching reviews at t_day + 0h, +5h, +10h, +15h (and 2 non-model reviews at +16h, +17h).
+    let t_day = t0 + Duration::from_secs(48 * 3600);
+    for h in [0u64, 5, 10, 15] {
+        let ts = t_day + Duration::from_secs(h * 3600);
+        ex!(
+            o,
+            "INSERT INTO learning.reviews (agent_id, status, reason_code, evidence, rationale, reached_model, started_at, finished_at)
+             VALUES ('alpha', 'deferred', 'no_reusable_pattern', '[]'::jsonb, 'seeded', true, $1, $1)",
+            ts
+        );
+    }
+    for h in [16u64, 17] {
+        let ts = t_day + Duration::from_secs(h * 3600);
+        ex!(
+            o,
+            "INSERT INTO learning.reviews (agent_id, status, reason_code, evidence, rationale, reached_model, started_at, finished_at)
+             VALUES ('alpha', 'deferred', 'insufficient_sessions', '[]'::jsonb, 'non-model', false, $1, $1)",
+            ts
+        );
+    }
+
+    add_evidence(&s, "alpha", "r5-a", "s5", &["src:5"], &["sub:5"], "E5").await;
+    assert!(add_evidence(&s, "alpha", "r5-b", "s6", &["src:6"], &["sub:6"], "E6").await);
+
+    // At t_day + 22h (7h after the 4th review, so past 6h cooldown), 4 model reviews are still in the
+    // rolling 24h window -> must wait until t_day + 24h.
+    let at_22h = t_day + Duration::from_secs(22 * 3600);
+    eq!(
+        learn::step_at(&s, &gateway, &agent, at_22h).await.unwrap(),
+        StepOutcome::Waiting {
+            next_due: t_day + ROLLING_DAY
+        }
+    );
+    eq!(magpie.requests().len(), 2);
+
+    // At t_day + 24h, the oldest review rolls out of the 24h window -> 5th review runs.
+    let StepOutcome::Settled(r5) = learn::step_at(&s, &gateway, &agent, t_day + ROLLING_DAY)
+        .await
+        .unwrap()
+    else {
+        panic!("expected 5th review once rolling day window opens");
+    };
+    eq!(r5.status, ReviewStatus::Kept);
+    eq!(magpie.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn input_is_bounded_with_fixed_rules_first_and_rules_changed_or_bad_json_are_recorded() {
+    let db = db_init("learn_input_and_outcomes", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("alpha");
+
+    // Seed an active fixed conduct rule owned by the person.
+    let conv = open_conv(&o, "alpha", "app").await;
+    let turn = Uuid::new_v4();
+    ex!(
+        o,
+        "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'medium')",
+        turn,
+        conv
+    );
+    ex!(
+        o,
+        "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, speaker, grade, ts, turn_id)
+         VALUES ('owner-rule-1', 'agent', 'alpha', 'user', 'Always verify totals.', 'x', 'owner', 'owner', now(), $1),
+                ('owner-rule-2', 'agent', 'alpha', 'user', 'Always verify totals twice.', 'y', 'owner', 'owner', now(), $1)",
+        turn
+    );
+    let rule_id = Uuid::new_v4();
+    sc! { &s, "alpha", |tx| {
+        tx.execute(
+            "SELECT memory.record_standing_rule($1::uuid, 'owner-rule-1', 'conduct', 'all', '*', NULL, 'Always verify totals.')",
+            &[&rule_id],
+        ).await?;
+        Ok(())
+    }};
+
+    let (release, gate) = mpsc::channel();
+    let magpie = Magpie::start(vec![
+        Reply::Stream(vec!["not json at all".to_owned()], None),
+        Reply::Gated(
+            vec![
+                json!({
+                    "outcome": "kept",
+                    "reason_code": "pattern_kept",
+                    "rationale": "would keep",
+                    "finding": null
+                })
+                .to_string(),
+            ],
+            gate,
+        ),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key")
+        .unwrap()
+        .recording(s.clone());
+    let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_772_000_000);
+
+    // 1. Oversized evidence summaries still stay within 12,000 chars with fixed rules first.
+    let long_a = "A".repeat(9_000);
+    let long_b = "B".repeat(9_000);
+    add_evidence(&s, "alpha", "big-1", "s1", &["src:a"], &["sub:a"], &long_a).await;
+    assert!(add_evidence(&s, "alpha", "big-2", "s2", &["src:b"], &["sub:b"], &long_b).await);
+
+    let StepOutcome::Settled(bad) = learn::step_at(&s, &gateway, &agent, t0).await.unwrap() else {
+        panic!("expected failed review for invalid JSON");
+    };
+    eq!(bad.status, ReviewStatus::Failed);
+    eq!(bad.reason_code, "invalid_response");
+
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    assert!(prompt.starts_with("## The person's fixed rules"));
+    assert!(prompt.contains("Always verify totals."));
+    assert!(
+        prompt.chars().count() <= MAX_INPUT_CHARS,
+        "input was {} chars, max is {MAX_INPUT_CHARS}",
+        prompt.chars().count()
+    );
+
+    // 2. Fixed rules changing mid-review records deferred / rules_changed.
+    add_evidence(&s, "alpha", "rc-1", "s3", &["src:c"], &["sub:c"], "Check C").await;
+    assert!(add_evidence(&s, "alpha", "rc-2", "s4", &["src:d"], &["sub:d"], "Check D").await);
+
+    let s_bg = s.clone();
+    let agent_bg = agent.clone();
+    let t1 = t0 + COOLDOWN;
+    let task = tokio::spawn(async move { learn::step_at(&s_bg, &gateway, &agent_bg, t1).await });
+
+    // Wait until the gated request has arrived at mock Magpie.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while magpie.requests().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("second review request arrived");
+
+    // Change the person's fixed rule while the review call is in flight.
+    sc! { &s, "alpha", |tx| {
+        tx.execute(
+            "SELECT memory.record_standing_rule($1::uuid, 'owner-rule-2', 'conduct', 'all', '*', NULL, 'Always verify totals twice.')",
+            &[&rule_id],
+        ).await?;
+        Ok(())
+    }};
+    release.send(()).unwrap();
+
+    let StepOutcome::Settled(changed) = task.await.unwrap().unwrap() else {
+        panic!("expected rules_changed review to settle");
+    };
+    eq!(changed.status, ReviewStatus::Deferred);
+    eq!(changed.reason_code, "rules_changed");
+    assert!(changed.reached_model);
+}
