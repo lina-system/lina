@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
@@ -75,21 +75,24 @@ struct RecordedCall {
     query: Option<String>,
 }
 
+fn parse_query(uri: &Uri) -> HashMap<String, String> {
+    url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .into_owned()
+        .collect()
+}
+
 async fn start_mock<S>(
     state: S,
-    handler: fn(State<S>, Method, Uri, HeaderMap, Query<HashMap<String, String>>) -> Response,
+    handler: fn(State<S>, Method, Uri, HeaderMap, HashMap<String, String>) -> Response,
 ) -> String
 where
     S: Clone + Send + Sync + 'static,
 {
     let app = Router::new()
         .fallback(any(
-            move |st: State<S>,
-                  m: Method,
-                  uri: Uri,
-                  headers: HeaderMap,
-                  q: Query<HashMap<String, String>>| async move {
-                handler(st, m, uri, headers, q)
+            move |st: State<S>, m: Method, uri: Uri, headers: HeaderMap| async move {
+                let query = parse_query(&uri);
+                handler(st, m, uri, headers, query)
             },
         ))
         .with_state(state);
@@ -209,7 +212,7 @@ fn handle_discord(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    query: HashMap<String, String>,
 ) -> Response {
     let auth = headers
         .get("authorization")
@@ -423,7 +426,7 @@ fn handle_mail(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    query: HashMap<String, String>,
 ) -> Response {
     let auth = headers
         .get("authorization")
@@ -647,7 +650,7 @@ fn handle_slack(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    query: HashMap<String, String>,
 ) -> Response {
     let auth = headers
         .get("authorization")
