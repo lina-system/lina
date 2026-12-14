@@ -956,21 +956,16 @@ async fn a_routine_reply_does_not_answer_the_persons_failed_message() {
     let later = Magpie::start(vec![
         text("The check is done."),
         text("Here is the answer."),
-        text("Here is the answer."),
     ]);
-    let core = Core::start(&db, &later);
-    let done = "SELECT count(*) FROM talk.turns WHERE state = 'complete'";
-    until("the routine's turn completed", async || {
-        sq1::<i64>(&s, "alpha", done, &[]).await >= 1
-    })
+    let _core = Core::start(&db, &later);
+    until(
+        "a turn after the routine carried the failed message",
+        async || {
+            later.requests().get(1).is_some_and(|r| {
+                let body = r.body["messages"].to_string();
+                body.contains(LABEL) && body.contains("First question.")
+            })
+        },
+    )
     .await;
-    talk(&core, "Second question.").await;
-    let carried = later.requests().iter().skip(1).any(|r| {
-        let body = r.body["messages"].to_string();
-        body.contains(LABEL) && body.contains("First question.")
-    });
-    assert!(
-        carried,
-        "no turn after the routine carried the failed message"
-    );
 }
