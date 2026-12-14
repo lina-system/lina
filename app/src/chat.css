@@ -193,8 +193,8 @@
 .talk-controls .agent-talk-form > .note.is-inline { order: 1; flex: 1 0 calc(100% - var(--touch-min) - 8px); }
 .talk-controls .talk-send { order: 2; width: var(--touch-min); }
 .stack .talk-form .note.is-inline textarea { padding: 10px 12px; font-size: var(--text-body); }
-.stack .phone-main:has(> .agent-talk) { overflow-anchor: none; padding-bottom: 0; scroll-padding-bottom: calc(var(--chat-controls) + var(--touch-min)); }
-.stack .phone-main:has(> .agent-talk .talk-waiting) { scroll-padding-top: calc(var(--touch-min) + 8px); }
+.stack .phone-main:has(> .agent-talk) { overflow-anchor: none; padding-bottom: 0; scroll-padding-bottom: 0; }
+.stack .agent-talk-turns .talk :is(button, a, [data-item], [data-search-hit]) { scroll-margin-block: calc(var(--touch-min) + 8px) calc(var(--chat-controls) + var(--touch-min)); }
 .stack .agent-talk-form > button.doing-line { min-height: var(--hit); }
 .talk-controls > .talk-jump-bar { position: absolute; top: -8px; right: 0; bottom: auto; }
 .stack .talk-jump { width: 44px; height: 44px; margin-top: -44px; transform: none; }
