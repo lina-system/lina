@@ -17,7 +17,7 @@ async fn checks_figures_on_turn_completion_and_carries_unlinked_to_next_turn() {
         }})),
         {"type": "read", "tool": "read", "call": "f1", "kind": "file", "source": "report.md", "text": filing},
         {"type": "line", "line": result_line("r1", "f1", "read", false)},
-        answer_frame("t2", Some(2), "Source had 1.2\u{c5b5}\u{c6d0} [tool:f1] and unlinked 777 USD.")
+        answer_frame("t2", Some(2), "Source had 1.2\u{c5b5}\u{c6d0} [tool:f1] and bare 777 USD.")
     ]);
     c.post(&awaiting(&turn1_frames)).await;
     let settled1 = c.settled(1).await;

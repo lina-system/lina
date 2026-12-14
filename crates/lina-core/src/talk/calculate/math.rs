@@ -38,7 +38,7 @@ pub enum Operation {
     DiscountedCashFlow,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quantity {
     pub value: String,
     pub unit: String,

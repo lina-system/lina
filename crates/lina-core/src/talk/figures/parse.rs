@@ -521,9 +521,8 @@ fn scan_figure_at(text: &str, start: usize, end: usize) -> Option<(usize, Quanti
     }
 
     // Scan one or more number (+ optional Korean scale) segments.
-    let mut last_end = body_start;
     let mut had_scale = false;
-    loop {
+    let last_end = loop {
         let num_end = scan_number_token(text, pos, end)?;
         pos = num_end;
         let has_dot = text[body_start..num_end].contains('.');
@@ -533,7 +532,6 @@ fn scan_figure_at(text: &str, start: usize, end: usize) -> Option<(usize, Quanti
         if let Some(scale_word) = match_scale(&text[scale_probe..end]) {
             pos = scale_probe + scale_word.len();
             had_scale = true;
-            last_end = pos;
 
             // Compound Korean amount continuation (e.g., 3jo 2,000eok or 1eok 3cheonman or 1eok 0.25won).
             if !has_dot {
@@ -541,24 +539,22 @@ fn scan_figure_at(text: &str, start: usize, end: usize) -> Option<(usize, Quanti
                 if next_probe < end
                     && starts_number(&text[next_probe..end])
                     && date_or_time_len(&text[next_probe..end]).is_none()
+                    && let Some(next_num_end) = scan_number_token(text, next_probe, end)
                 {
                     // Only continue if the next number is followed by a scale or won.
-                    if let Some(next_num_end) = scan_number_token(text, next_probe, end) {
-                        let after_next = skip_inline_spaces(text, next_num_end, end);
-                        let continues = match_scale(&text[after_next..end]).is_some()
-                            || text[after_next..end].starts_with('\u{c6d0}');
-                        if continues {
-                            pos = next_probe;
-                            continue;
-                        }
+                    let after_next = skip_inline_spaces(text, next_num_end, end);
+                    let continues = match_scale(&text[after_next..end]).is_some()
+                        || text[after_next..end].starts_with('\u{c6d0}');
+                    if continues {
+                        pos = next_probe;
+                        continue;
                     }
                 }
             }
-            break;
+            break pos;
         }
-        last_end = pos;
-        break;
-    }
+        break pos;
+    };
 
     // Optional trailing unit (attached or space-separated known unit).
     let fig_end = scan_trailing_unit(text, last_end, end, had_scale);
