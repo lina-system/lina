@@ -215,7 +215,7 @@ export class Desktop {
 
   #lookup(id: string): Minted {
     const found = this.#ids.get(id);
-    if (!found) throw new ToolError(`no node ${id} on the desktop; read the tree with desktop_tree`);
+    if (!found) throw new ToolError(`no node ${JSON.stringify(id)} on the desktop: "node" and "window" take an id such as d4 that desktop_tree printed after "id="`);
     if (found.epoch !== this.#epoch) throw new ToolError(`${id} is from before the desktop was handed to a person; read the tree again with desktop_tree`);
     return found;
   }
@@ -281,7 +281,7 @@ function render(node: AccessibleNode, depth: number): string {
   const text = node.text === undefined ? "" : ` text=${JSON.stringify(node.text.length > CUT_TEXT_AT ? `${node.text.slice(0, CUT_TEXT_AT)}...` : node.text)}`;
   const { x, y, width, height } = node.bounds;
   const line =
-    `${"  ".repeat(depth)}- ${node.role} ${JSON.stringify(node.name)} ${node.id}` +
+    `${"  ".repeat(depth)}- ${node.role} ${JSON.stringify(node.name)} [id=${node.id}]` +
     `${states.length ? ` [${states.join(" ")}]` : ""}${node.actions.length ? ` {${node.actions.join(" ")}}` : ""}${text} @${x},${y} ${width}x${height}`;
   return [line, ...node.children.map((c) => render(c, depth + 1))].join("\n");
 }

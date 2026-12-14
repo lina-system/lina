@@ -109,7 +109,7 @@ describe("a run's desktop", () => {
     });
     return run;
   }
-  const idOf = (text: string, role: string, name: string) => new RegExp(`${role} "${name}" (d\\d+)`).exec(text)![1]!;
+  const idOf = (text: string, role: string, name: string) => new RegExp(`${role} "${name}" \\[id=(d\\d+)\\]`).exec(text)![1]!;
 
   it("refuses an input that arrives while the person holds the desktop, and sends nothing to the backend", async () => {
     await open();
