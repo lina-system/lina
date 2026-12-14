@@ -900,8 +900,9 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
             CASE WHEN p = 'subagent' THEN 'explicit' END
         FROM unnest(ARRAY['turn', 'goal_turn', 'summary', 'extraction', 'promotion', 'consolidation',
             'person', 'sentence', 'subagent', 'comparison', 'index', 'search', 'probe', 'worker', 'judge']) p"# };
-    let rows =
-        "SELECT jsonb_agg(to_jsonb(c) - 'digest' ORDER BY call_id) FROM public.model_calls c";
+    // Later migrations add columns of their own, null on these rows.
+    let rows = "SELECT jsonb_agg(to_jsonb(c) - 'digest' - 'conversation_id' - 'cache_evidence' ORDER BY call_id)
+        FROM public.model_calls c";
     let before: Value = q1! { c, rows };
     eq! { before.as_array().unwrap().len(), 15 };
     store.migrate("lina");
@@ -920,6 +921,78 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
     ] {
         let error = c.execute(insert, &[&purpose, &digest]).await.unwrap_err();
         eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_digest_check") };
+    }
+}
+
+#[tokio::test]
+async fn the_cache_evidence_migration_keeps_every_call_and_only_conversation_rows_take_evidence() {
+    let (store, c) = store_below(&number_of("_model_call_cache_evidence.sql")).await;
+    batch! { c, r#"INSERT INTO public.model_calls (purpose, turn_id, model, usage, started_at, duration_ms, failed)
+        SELECT p, CASE WHEN p IN ('turn', 'goal_turn', 'subagent') THEN gen_random_uuid() END, 'test-model',
+            '{"total_tokens": 12, "prompt_tokens_details": {"cached_tokens": 3}}', now(), 10, false
+        FROM unnest(ARRAY['turn', 'goal_turn', 'subagent', 'summary', 'judge']) p"# };
+    let rows = "SELECT jsonb_agg(to_jsonb(c) ORDER BY call_id) FROM public.model_calls c";
+    let before: Value = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    let kept: Vec<Value> = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            let row = row.as_object_mut().unwrap();
+            eq! { (row.remove("conversation_id"), row.remove("cache_evidence")), (Some(Value::Null), Some(Value::Null)) };
+            Value::Object(row.clone())
+        })
+        .collect();
+    eq! { Value::Array(kept), before };
+    let insert = "INSERT INTO public.model_calls
+            (purpose, turn_id, model, started_at, duration_ms, failed, conversation_id, cache_evidence)
+        VALUES ($1, $2, 'test-model', now(), 10, false, $3, $4)";
+    let (turn, conversation) = (Some(Uuid::new_v4()), Some(Uuid::new_v4()));
+    let evidence = Some(serde_json::json!({"eligible_prefix_tokens": 8192}));
+    for purpose in ["turn", "goal_turn", "subagent"] {
+        eq! { c.execute(insert, &[&purpose, &turn, &conversation, &evidence]).await.unwrap(), 1 };
+    }
+    let none: Option<Uuid> = None;
+    for (purpose, turn, conversation, evidence, constraint) in [
+        (
+            "summary",
+            turn,
+            conversation,
+            None,
+            "model_calls_conversation_check",
+        ),
+        (
+            "turn",
+            none,
+            conversation,
+            None,
+            "model_calls_conversation_check",
+        ),
+        (
+            "turn",
+            turn,
+            none,
+            evidence.clone(),
+            "model_calls_cache_evidence_check",
+        ),
+        (
+            "turn",
+            turn,
+            conversation,
+            Some(serde_json::json!([])),
+            "model_calls_cache_evidence_check",
+        ),
+    ] {
+        let error = c
+            .execute(insert, &[&purpose, &turn, &conversation, &evidence])
+            .await
+            .unwrap_err();
+        eq! { error.as_db_error().unwrap().constraint(), Some(constraint) };
     }
 }
 
