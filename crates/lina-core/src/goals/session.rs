@@ -20,6 +20,7 @@ use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
+use crate::world::others::{Other, others};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";
 const STORED: &str =
@@ -174,6 +175,21 @@ pub(crate) fn from_row(r: &Row) -> Goal {
     }
 }
 
+/// An agent the core serves: the only kind that can take handed work (`goals::handoff`).
+pub struct Taker {
+    pub(super) agent: AgentId,
+    pub(super) row: Row,
+}
+
+/// `None` when the core does not serve the agent. Reads the agent's own row, so the caller's scope is the agent's.
+pub async fn taker(tx: &Transaction<'_>, agent: &AgentId) -> Result<Option<Taker>, StoreError> {
+    let row = talk::agent(tx, agent).await?;
+    Ok(row.map(|row| Taker {
+        agent: agent.clone(),
+        row,
+    }))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the goal's agent row, and the title, direction, task, purpose and area it opens with"
@@ -209,15 +225,17 @@ async fn system(
     row: &Row,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     let b = briefing::render(tx, agent).await?;
-    let text = render_prompt(prompt::goal_system, agent, row, &b);
+    let others = others(tx, agent).await?;
+    let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
     Ok((text, b.rule_receipts().to_vec()))
 }
 
 pub(crate) fn render_prompt(
-    p: fn(&str, &str, &str, &str, &briefing::Briefing) -> String,
+    p: fn(&str, &str, &str, &str, &briefing::Briefing, &[Other]) -> String,
     agent: &AgentId,
     row: &Row,
     b: &briefing::Briefing,
+    others: &[Other],
 ) -> String {
     p(
         agent.as_str(),
@@ -225,6 +243,7 @@ pub(crate) fn render_prompt(
         row.get("specialty"),
         row.get("persona"),
         b,
+        others,
     )
 }
 

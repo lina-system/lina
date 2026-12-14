@@ -1,15 +1,16 @@
 import {
-  agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
-  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, takeOverPath, handBackPath, reportImagePath,
-  routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
-  type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
-  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest,
+  agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
+  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
+  routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
+  type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
+  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
-  type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
+  type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
+import { activityBatch } from "../activity/lines";
 import { pointerSize } from "../model/desk";
-import type { DeskViewConflictBody, DeskViewSavedBody } from "../api/client";
+import type { DeskViewConflictBody, DeskViewSavedBody, TalkSearch } from "../api/client";
 import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen, ViewRead, ViewRecord, ViewSummary } from "../views/view-model";
 import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
@@ -103,6 +104,7 @@ export class HttpSource implements Source {
   deskSearch = (q: string, signal?: AbortSignal) => this.get<DeskSearch>(`${BOARD_BASE}/desk/search?${new URLSearchParams({ q })}`, signal, false);
   deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
+  searchWork = (query: string, signal?: AbortSignal) => this.post<WorkSearch>(`${BOARD_BASE}/goals/search`, { query }, { signal });
 
   // Views (#26 contract v0.1): opened by an id that survives moves; every write is one edit over the version shown.
   async views(): Promise<ViewList> {
@@ -181,6 +183,7 @@ export class HttpSource implements Source {
 
   addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
   answer = (id: string, body: Answer) => this.post<Items>(answerPath(id), body, { client: true });
+  check = (ids: readonly string[]) => this.post<Items>(ITEMS_CHECK_PATH, { items: ids });
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
   takeOver = (id: string) => this.post<Item>(takeOverPath(id), {});
   handBack = (id: string, head: string) => this.post<Item>(handBackPath(id), { head });
@@ -191,18 +194,37 @@ export class HttpSource implements Source {
   openPreview = (run: string) => this.post<PreviewAddress>(previewPath(run), {});
   talk = (id: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(talkPath(id), body, signal);
   agentTalk = (agent: string, body: TalkRequest, signal?: AbortSignal) => this.turn<AgentTalkEvent>(agentTalkPath(agent), body, signal);
+  async searchTalk(query: string, signal?: AbortSignal): Promise<ReadResult<TalkSearch>> {
+    const result = await this.request(`${BOARD_BASE}/talk/search`, { method: "POST", accept: "application/json", body: { query }, signal });
+    const at = nowSeconds();
+    if ("err" in result) return { kind: "failed", at, offline: result.err.status === 0, denied: result.err.status === 401 };
+    const { response } = result;
+    if (!response.ok) return { kind: "failed", at, offline: false, denied: response.status === 401 || response.status === 403 };
+    try { return { kind: "data", at, data: await response.json() }; }
+    catch { return { kind: "failed", at, offline: false }; }
+  }
   itemTalkHistory = (id: string) => this.freshGet<AgentTalkHistory>(talkPath(id));
   agentTalkHistory = (agent: string) => this.freshGet<AgentTalkHistory>(agentTalkPath(agent));
   // Each @ query is its own address and is never cached: a 304 would carry no list.
   talkReferences = (agent: string, q: string, signal?: AbortSignal) => this.get<TalkReferences>(talkReferencesPath(agent, q), signal, false);
+  talkSources = (agent: string, signal?: AbortSignal) => this.freshGet<TalkSources>(talkSourcesPath(agent), signal);
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   updateNode = (name: string, change: NodeUpdate) => this.post<NodeDetails>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}`, change, { method: "PATCH" });
   removeNode = (name: string, renew: boolean) => this.post<NodeChange>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/remove`, renew ? { renew } : {});
-  private freshGet<T>(url: string): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url); }
+  private freshGet<T>(url: string, signal?: AbortSignal): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url, signal); }
 
-  async stopAgentTalk(agent: string): Promise<WriteResult<null>> {
-    const res = await this.request(agentTalkStopPath(agent), { method: "POST", accept: "application/json", keepalive: true });
+  async runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {
+    const result = await this.get<unknown>(runActivityPath(run, after), signal, false);
+    if (result.kind !== "data") return result;
+    return activityBatch(result.data, after) ? { ...result, data: result.data } : { kind: "failed", at: result.at, offline: false };
+  }
+
+  cancelRun = (run: string) => this.postEmpty(runCancelPath(run));
+  stopAgentTalk = (agent: string) => this.postEmpty(agentTalkStopPath(agent));
+
+  private async postEmpty(path: string): Promise<WriteResult<null>> {
+    const res = await this.request(path, { method: "POST", accept: "application/json", keepalive: true });
     if ("err" in res) return res.err;
     if (res.response.status === 204) return { ok: true, data: null };
     return { ok: false, status: res.response.ok ? 0 : res.response.status, detail: (await readJsonError(res.response)).detail };
@@ -236,8 +258,8 @@ export class HttpSource implements Source {
     try { return { response: await this.fetchImpl(path, { method: opt.method, headers, body: opt.body === undefined ? undefined : JSON.stringify(opt.body), credentials: "same-origin", signal: opt.signal, keepalive: opt.keepalive }) }; }
     catch { return { err: { ok: false, status: 0, detail: null } }; }
   }
-  private async post<T>(path: string, body: unknown, options: { method?: "POST" | "PATCH"; contentType?: string; ifMatch?: string; client?: boolean } = {}): Promise<WriteResult<T>> {
-    const res = await this.request(path, { method: options.method ?? "POST", accept: "application/json", body, contentType: options.contentType, ifMatch: options.ifMatch, keepalive: true, client: options.client });
+  private async post<T>(path: string, body: unknown, options: { method?: "POST" | "PATCH"; contentType?: string; ifMatch?: string; client?: boolean; signal?: AbortSignal } = {}): Promise<WriteResult<T>> {
+    const res = await this.request(path, { method: options.method ?? "POST", accept: "application/json", body, contentType: options.contentType, ifMatch: options.ifMatch, keepalive: !options.signal, signal: options.signal, client: options.client });
     if ("err" in res) return res.err;
     const { json, code, detail } = await readJsonError(res.response);
     return res.response.ok && json !== null ? { ok: true, data: json as T } : { ok: false, status: res.response.ok ? 0 : res.response.status, detail, code };

@@ -11,6 +11,7 @@ import { request } from "./http.ts";
 import { type Call, firstLineOf, isDesktopInput, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
 import { Refs } from "./refs.ts";
 import { Secrets } from "./secrets.ts";
+import { type Redirect, watchSent } from "./sent.ts";
 import { settle } from "./settle.ts";
 import { cutLongText, diffLines, interactiveOnly, isRef } from "./text.ts";
 import { msLeft, totp } from "./totp.ts";
@@ -79,6 +80,8 @@ export class Run {
   readonly #guarded = new WeakSet<BrowserContext>();
   /** Navigations to the safe part of a blocked URL, still in flight. */
   readonly #follows = new Set<Promise<void>>();
+  /** Navigation requests the host aborted to follow their redirect itself, with the redirect's status and target. */
+  readonly #redirects = new WeakMap<Request, Redirect>();
   #followCount = 0;
   readonly #tabs = new Map<string, Tab>();
   readonly #refs = new Refs();
@@ -362,10 +365,23 @@ export class Run {
     const tab = this.#tab();
     const found = await this.#locate(tab, target, verb, true);
     await gate?.(tab, found);
-    await action(found.locator);
-    await settle(tab.page);
-    await this.#followed();
-    return { kind: "result", text: `${found.verb} ${found.label}` };
+    return this.#perform(tab, `${found.verb} ${found.label}`, () => action(found.locator));
+  }
+
+  /** Runs an action on the tab and waits until the page settles. The result names each request that sent data
+   * meanwhile, with its answer. */
+  async #perform(tab: Tab, done: string, action: () => Promise<void>): Promise<Result> {
+    const stop = watchSent(tab.page, (request) => this.#redirects.get(request));
+    try {
+      await action();
+      await settle(tab.page);
+      await this.#followed();
+    } catch (error) {
+      void stop(true);
+      throw error;
+    }
+    const sent = await stop(tab.vault === "protected");
+    return { kind: "result", text: [done, ...sent].join("\n") };
   }
 
   async #open(url: string): Promise<Tab> {
@@ -485,10 +501,7 @@ export class Run {
         const tab = this.#tab();
         const page = tab.page;
         await this.#typingGate(tab, focusIn(page.mainFrame()), "the focused element");
-        await page.keyboard.press(call.key);
-        await settle(page);
-        await this.#followed();
-        return { kind: "result", text: `pressed ${call.key}` };
+        return this.#perform(tab, `pressed ${call.key}`, () => page.keyboard.press(call.key));
       }
       case "upload": {
         const files = await resolveUploads(this.start.runDir, call.files);
@@ -502,10 +515,7 @@ export class Run {
         checkPoint(page, call.x, call.y);
         const hit = await hitAt(page, call.x, call.y);
         if (hit) await this.#confirm(tab, await clickFollows(hit));
-        await page.mouse.click(call.x, call.y);
-        await settle(page);
-        await this.#followed();
-        return { kind: "result", text: `clicked at ${call.x},${call.y}` };
+        return this.#perform(tab, `clicked at ${call.x},${call.y}`, () => page.mouse.click(call.x, call.y));
       }
       case "downloads": {
         const errors = (await Promise.all(this.#saving)).filter((e) => e !== null);
@@ -639,6 +649,7 @@ export class Run {
       const frame = frameOf(request);
       const keepsBody = (status === 307 || status === 308) && !["GET", "HEAD"].includes(request.method());
       if (frame === null || keepsBody) return await route.fulfill({ response });
+      this.#redirects.set(request, { status, to: next });
       this.#follow(frame, next);
       await route.abort("aborted");
     } finally {

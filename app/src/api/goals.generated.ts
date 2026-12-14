@@ -414,6 +414,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person's one check on several to-dos with evidence (`todo.evidence`). Each ends as an empty answer of the person's does on its own card. All of the listed ones end or none does, and no other to-do ends with them, not even one that asks the same: 409 `no_evidence` names the first listed item that is not an open to-do with shown evidence the person ends by a check. A keyed to-do and an approval card are answered on their own cards, never here. */
+        post: operations["checkItems"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Search visible work by literal substring. Exact titles come first, then prefixes, other titles and related text. Ties show the newest first. */
+        post: operations["searchWork"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/previews": {
         parameters: {
             query?: never;
@@ -1361,6 +1395,12 @@ export interface components {
                 /** Format: int64 */
                 decision?: number;
                 endable: boolean;
+                /** @description A stored message that settles the to-do, and one line of what was seen in it (lina#56). Evidence never ends a to-do: only the person does, on its card or with others at `POST /goals/items/check`. Absent when the to-do has none, while the to-do is still held back from the person, and while its source does not stand: its room was left out or its channel is held. */
+                evidence?: {
+                    /** @enum {string} */
+                    kind: "approval_mail" | "sent_mail" | "approval_notice";
+                    line: string;
+                };
                 judgement: boolean;
                 material: string;
                 note: string | null;
@@ -1556,6 +1596,35 @@ export interface components {
             label?: string;
             of: string;
             source: string;
+        };
+        WorkMatch: {
+            agent: string;
+            id: string;
+            /** @enum {string} */
+            kind: "goal" | "todo" | "card" | "task" | "report";
+            title: string;
+        } | {
+            /** @enum {string} */
+            kind: "run";
+            run: string;
+            task: string;
+            title: string;
+        } | {
+            /** @enum {string} */
+            kind: "file";
+            path: string;
+            run: string;
+            /** @description Goal and task that produced this file and the attempt number. */
+            source: string;
+            title: string;
+        } | {
+            /** @enum {string} */
+            kind: "idea";
+            path: string;
+            title: string;
+        };
+        WorkSearch: {
+            matches: components["schemas"]["WorkMatch"][];
         };
     };
     responses: {
@@ -2510,6 +2579,63 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    checkItems: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    items: string[];
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Items"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    searchWork: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    query: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkSearch"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

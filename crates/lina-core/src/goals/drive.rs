@@ -27,6 +27,7 @@ use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::point;
 use crate::talk::{self, Opener, Said, Turn};
+use crate::world::others::Other;
 
 /// The open and stopped goals, each with the task it was opened for when it was handed to its agent.
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, task_id FROM goals.goals
@@ -872,7 +873,7 @@ async fn ask(
     }))
 }
 
-type Prompt = fn(&str, &str, &str, &str, &Briefing) -> String;
+type Prompt = fn(&str, &str, &str, &str, &Briefing, &[Other]) -> String;
 
 const TODO_SENTENCE: &str = "Write one sentence for the person about this goal, in the language of the goal's title. Reply with that sentence alone.";
 const NOTICE_SENTENCE: &str = "Write one sentence for the person about what the data says happened, in the language of the goal's title, or of the person's last words when there is no goal. Reply with that sentence alone.";
@@ -897,7 +898,7 @@ impl Sentence<'_> {
         let system = match self.prompt {
             Some(p) => format!(
                 "{}\n\n{}",
-                session::render_prompt(p, self.agent, &row, &Briefing::default()),
+                session::render_prompt(p, self.agent, &row, &Briefing::default(), &[]),
                 self.instruction
             ),
             None => self.instruction.to_owned(),

@@ -179,7 +179,10 @@ macro_rules! item_select {
                                   THEN jsonb_build_object('decision', substr(w.once_key, 10)::bigint)
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.approval IS NOT NULL THEN jsonb_build_object('approval', w.approval)
-                                  ELSE '{}'::jsonb END)::json
+                                  ELSE '{}'::jsonb END
+                          || coalesce((SELECT jsonb_build_object('evidence',
+                                           jsonb_build_object('kind', e.kind, 'line', e.line))
+                                       FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb))::json
                       FROM goals.todos w
                       LEFT JOIN goals.goals g ON g.goal_id = w.goal_id
                       WHERE w.todo_id = i.item_id)
@@ -397,18 +400,12 @@ impl Item {
             .into_iter()
             .flatten()
         {
-            let kept = run
-                .get("line")
-                .and_then(Value::as_str)
-                .filter(|l| !l.is_empty())
-                .map(str::to_owned);
             let result = run.as_object_mut().and_then(|run| run.remove("result"));
-            let stands = result
-                .as_ref()
-                .and_then(Value::as_str)
-                .and_then(RunResult::parse)
-                .map(|r| r.stands);
-            run["line"] = kept.or(stands).into();
+            run["line"] = RunResult::line(
+                run["line"].as_str(),
+                result.as_ref().and_then(Value::as_str),
+            )
+            .into();
         }
         // An approval to-do carries its words, so every client shows the same line (lina#323).
         if let Some(approval) = row.pointer_mut("/todo/approval")

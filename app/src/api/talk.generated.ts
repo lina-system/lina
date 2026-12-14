@@ -64,6 +64,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/talk/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        /** @description Preview up to twelve recent web pages saved by this agent. This reads stored text only and sends no message. */
+        get: operations["listTalkSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk/stop": {
         parameters: {
             query?: never;
@@ -159,6 +178,23 @@ export interface paths {
         put?: never;
         /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The bytes go to the signed address and never in a message. */
         post: operations["askTalkFileUpload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/talk/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read visible chat messages. The search text stays out of the URL. Returns up to 50 matches, newest first. */
+        post: operations["searchTalk"];
         delete?: never;
         options?: never;
         head?: never;
@@ -538,6 +574,8 @@ export interface components {
              * @description The id of an earlier message of the person's in the same conversation, which this new message tries again (lina#827): one instruction with it. A goal's turn that reads the new message is told what every earlier attempt at that instruction saved, and its plan does not add again a task an attempt saved under the same title, nor a decision of the same words. Without retry_of a message is a new instruction, whatever its words. A message with retry_of is never steered into a running turn. A retry_of that names no message of the person's in this conversation is refused with 409 retry_of_unknown, and nothing is stored.
              */
             retry_of?: string;
+            /** @description One reference from listTalkSources. Only for agent chat with typed text and no forwarded parts. The server checks the source again before queuing the message. A missing or changed source returns 422 source_unavailable without posting. */
+            source_quote?: string;
         };
         TalkScreenCapture: {
             /**
@@ -548,6 +586,27 @@ export interface components {
             /** @description A data URL of the client's screen, data:image/<type>;base64,<data>. */
             url: string;
         };
+        TalkSearch: {
+            matches: {
+                agent: string;
+                id: components["schemas"]["SentMessageId"];
+                preview: string;
+                /** Format: uuid */
+                session_id: string;
+                /** @description Unix time in seconds. */
+                timestamp: number;
+            }[];
+        };
+        TalkSource: {
+            /** @description The masked text to quote, up to 600 characters. */
+            excerpt: string;
+            origin: string;
+            /** @description Opaque reference for this agent and page. Select the page again after a server restart. */
+            reference: string;
+            /** @description The first line of the saved text, up to 80 characters. */
+            title: string;
+        };
+        TalkSources: components["schemas"]["TalkSource"][];
         TalkText: {
             text: string;
             /**
@@ -739,6 +798,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TalkReferences"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+        };
+    };
+    listTalkSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TalkSources"];
                 };
             };
             401: components["responses"]["ErrorResponse"];
@@ -956,6 +1038,33 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    searchTalk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    query: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TalkSearch"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
         };
     };
 }

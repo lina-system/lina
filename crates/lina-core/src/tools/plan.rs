@@ -519,6 +519,9 @@ async fn takers(
             takers.push(None);
             continue;
         };
+        if let Err(bucket) = goals::GoalTitle::parse(&task.title) {
+            return refuse(bucket.to_string());
+        }
         ensure!(
             agent != own,
             "you cannot hand a part to yourself: plan it with no agent"
