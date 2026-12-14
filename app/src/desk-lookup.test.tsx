@@ -143,7 +143,7 @@ test("a stale restore shows the latest file with a warning until the reader rest
   expect(files).toHaveBeenCalledTimes(2);
   expect(lookups).toHaveBeenCalledTimes(2);
   expect(attempts).toEqual([first]);
-  expect(within(app.getByTestId("screen-file")).getByRole("alert").textContent).toContain("복원하지 못했어요");
+  expect(within(app.getByTestId("screen-file")).getByRole("alert").textContent).toContain("복원하지 못함");
   await restore();
   await app.findByText("Restored verse");
   expect(attempts).toEqual([first, latest]);

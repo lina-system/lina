@@ -237,7 +237,7 @@ test("a refused change says why in the sheet: 400, 409, 403 and 404", async ({ p
   const owner = ownerDevice();
   writeFileSync(deviceFile!, STRANGER);
   try {
-    await refused(`${node.name}other`, 403, "not_owner_device", "이 기기에서는 볼 수만 있습니다", "error-403");
+    await refused(`${node.name}other`, 403, "not_owner_device", "이 기기에서는 보기만 가능", "error-403");
   } finally {
     writeFileSync(deviceFile!, owner);
   }
