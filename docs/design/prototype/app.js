@@ -48,7 +48,7 @@ const views = {
 const common = {
   attach: (i) => chooseNote(files[i].name),
   assign: (i) => chooseNote('목표 · ' + (i === 'topic' ? agents[agent][1] : tasks[i].title)),
-  cite: () => chooseNote('“' + agents[agent][2] + '”'),
+  cite: () => attachments[agent].push('“' + agents[agent][2] + '”'),
   detach: (i) => attachments[agent].splice(i, 1),
   wait: () => (pinned = !pinned),
   jump: (i) => talk(tasks[i].a, +i),
