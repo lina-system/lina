@@ -470,6 +470,78 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { schemas, ["goals", "learning", "memory", "permissions", "public", "talk", "world"] };
 }
 
+#[tokio::test]
+async fn a_dump_restored_into_a_fresh_cluster_gives_lina_app_rights_on_every_schema() {
+    let source = support::unmigrated();
+    source.migrate("lina");
+    let src = connect_pg(&source.owner_dsn("lina")).await;
+    batch! { src, "INSERT INTO world.agents (agent_id, model) VALUES ('ada', 'test-model'), ('ben', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+            ('00000000-0000-4000-8000-0000000000a1', 'ada', 'app', 'You are ada.');
+        INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('ada:m1', 'agent', 'ada', '00000000-0000-4000-8000-0000000000a1', 'user', 'owner', 'agent', 'Meet at noon.', 'x', now());
+        INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES
+            ('peach', 'ada', 'concept', 'Peach', 'A fruit.'),
+            ('plum', 'ben', 'concept', 'Plum', 'Another fruit.'),
+            ('shared-note', '*', 'concept', 'Shared', 'Visible to every agent.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+            ('00000000-0000-4000-8000-0000000000b1', 'ada', '00000000-0000-4000-8000-0000000000a1', 'Chairs', 'Find chairs');
+        INSERT INTO public.settings (rev, by, base, settings) VALUES (1, '{\"agent\": \"ada\"}', 0, '{\"theme\": \"dark\"}')" };
+    drop(src);
+    let dump = source.dump("lina");
+
+    // Brand-new cluster initialized only by 10-lina-store.sh: never migrated, so only lina and lina_app exist.
+    let target = support::unmigrated();
+    let fresh = connect_pg(&target.owner_dsn("lina")).await;
+    let fresh_roles: Vec<String> = rows! { fresh, "SELECT rolname::text FROM pg_roles WHERE rolname NOT LIKE 'pg\\_%' ORDER BY 1" };
+    eq! { fresh_roles, ["lina", "lina_app"] };
+    drop(fresh);
+
+    target.restore("lina", &dump);
+
+    let owner = connect_pg(&target.owner_dsn("lina")).await;
+    let schema_rights: Vec<(String, bool)> = rows! { owner, "SELECT nspname::text, has_schema_privilege('lina_app', nspname, 'USAGE')
+        FROM pg_namespace
+        WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg\\_%'
+        ORDER BY 1" => |r| (r.get(0), r.get(1)) };
+    eq! {
+        schema_rights,
+        [
+            ("goals".to_owned(), true),
+            ("learning".to_owned(), true),
+            ("memory".to_owned(), true),
+            ("permissions".to_owned(), true),
+            ("public".to_owned(), true),
+            ("talk".to_owned(), true),
+            ("world".to_owned(), true),
+        ]
+    };
+    drop(owner);
+
+    let app = Store::connect(&target.app_dsn("lina"), 2).await.unwrap();
+    let ada_pages: Vec<String> =
+        srows! { &app, "ada", "SELECT slug FROM memory.pages ORDER BY slug" };
+    eq! { ada_pages, ["peach", "shared-note"] };
+    let ada_messages: Vec<String> =
+        srows! { &app, "ada", "SELECT uid FROM talk.messages ORDER BY uid" };
+    eq! { ada_messages, ["ada:m1"] };
+    let ben_messages: Vec<String> =
+        srows! { &app, "ben", "SELECT uid FROM talk.messages ORDER BY uid" };
+    eq! { ben_messages, Vec::<String>::new() };
+    let ada_agents: Vec<String> =
+        srows! { &app, "ada", "SELECT agent_id FROM world.agents ORDER BY agent_id" };
+    eq! { ada_agents, ["ada"] };
+    let (shared_agents, goals, settings, decisions, reviews): (i64, i64, i64, i64, i64) = sh! { &app, |tx| {
+        let shared_agents: i64 = tx.query_one("SELECT count(*) FROM world.agents", &[]).await?.get(0);
+        let goals: i64 = tx.query_one("SELECT count(*) FROM goals.goals", &[]).await?.get(0);
+        let settings: i64 = tx.query_one("SELECT count(*) FROM public.settings", &[]).await?.get(0);
+        let decisions: i64 = tx.query_one("SELECT count(*) FROM permissions.decisions", &[]).await?.get(0);
+        let reviews: i64 = tx.query_one("SELECT count(*) FROM learning.reviews", &[]).await?.get(0);
+        Ok((shared_agents, goals, settings, decisions, reviews))
+    }};
+    eq! { (shared_agents, goals, settings, decisions, reviews), (0, 1, 1, 0, 0) };
+}
+
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
 const PLATFORM_TABLES: [&str; 10] = [
