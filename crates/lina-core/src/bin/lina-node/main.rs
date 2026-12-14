@@ -205,6 +205,7 @@ struct Runner {
     unconfined: bool,
     container: Option<slot::ContainerConfig>,
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    sweep_gate: Arc<tokio::sync::Mutex<()>>,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
     batches: Vec<Batch>,
@@ -233,17 +234,22 @@ async fn run_sweep(
     folder: PathBuf,
     container: Option<slot::ContainerConfig>,
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    sweep_gate: Arc<tokio::sync::Mutex<()>>,
 ) {
     let Some(container) = container else {
         return;
     };
-    let active = active_runs
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let _gate = sweep_gate.lock().await;
     let _ = tokio::task::spawn_blocking(move || {
         let runtime = container.resolve_runtime().ok();
-        let report = slot::sweep_once(&folder, runtime.as_ref(), &active, slot::unix_now());
+        let is_active = |run: Uuid| {
+            active_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&run)
+        };
+        let report =
+            slot::sweep_once_with_active(&folder, runtime.as_ref(), &is_active, slot::unix_now());
         for err in report.errors {
             eprintln!("lina-node: sweep: {err}");
         }
@@ -309,6 +315,7 @@ impl Runner {
             self.folder.clone(),
             self.container.clone(),
             Arc::clone(&self.active_runs),
+            Arc::clone(&self.sweep_gate),
         )
         .await;
     }
@@ -361,7 +368,7 @@ impl Runner {
             }
         }
         if let Some(given) = answer.run {
-            self.start(given);
+            self.start(given).await;
         }
         if let Some(given) = answer.probe {
             self.run_probe(given);
@@ -399,7 +406,7 @@ impl Runner {
         eprintln!("lina-node: took probe {}", given.probe);
     }
 
-    fn start(&mut self, given: Given) {
+    async fn start(&mut self, given: Given) {
         let (run, task) = (given.run, given.task);
         let tool = self
             .tools
@@ -425,10 +432,16 @@ impl Runner {
         let (folder, limits, container) =
             (self.folder.clone(), self.limits, self.container.clone());
         let active_runs = Arc::clone(&self.active_runs);
-        active_runs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(run);
+        let sweep_gate = Arc::clone(&self.sweep_gate);
+        {
+            // Serialize run registration with any in-flight sweep so newly started runs cannot be
+            // reclaimed by a concurrent after-run sweep.
+            let _gate = sweep_gate.lock().await;
+            active_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(run);
+        }
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
         self.drives.retain(|_, d| !d.is_finished());
@@ -451,7 +464,7 @@ impl Runner {
             let report =
                 drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
             drop(guard);
-            run_sweep(folder, container, active_runs).await;
+            run_sweep(folder, container, active_runs, sweep_gate).await;
             let Some(report) = report else {
                 return;
             };
@@ -790,6 +803,7 @@ async fn run(
         unconfined: state.unconfined,
         container,
         active_runs: Arc::new(Mutex::new(HashSet::new())),
+        sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
         held: HashMap::new(),
         batches: Vec::new(),

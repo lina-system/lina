@@ -534,7 +534,7 @@ async fn container_http_request(
             raw_resp.extend_from_slice(&chunk[..n]);
         }
         let _ = child.wait().await;
-        parse_http_response(&raw_resp, ANSWER_LIMIT)
+        parse_http_response(&raw_resp, ANSWER_LIMIT, method)
     };
     tokio::time::timeout_at(deadline, io_fut)
         .await
@@ -573,7 +573,11 @@ fn build_http_request(
     out
 }
 
-fn parse_http_response(raw: &[u8], limit: usize) -> Option<ParsedHttpResponse> {
+fn parse_http_response(
+    raw: &[u8],
+    limit: usize,
+    request_method: &str,
+) -> Option<ParsedHttpResponse> {
     let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     if header_end > HEADER_LIMIT {
         return None;
@@ -605,7 +609,11 @@ fn parse_http_response(raw: &[u8], limit: usize) -> Option<ParsedHttpResponse> {
         headers.push((key, val));
     }
     let rest = &raw[header_end + 4..];
-    let body = if chunked {
+    let no_body =
+        request_method.eq_ignore_ascii_case("HEAD") || matches!(status, 100..=199 | 204 | 304);
+    let body = if no_body {
+        Vec::new()
+    } else if chunked {
         decode_chunked(rest, limit)?
     } else if let Some(len) = content_length {
         if len > limit || rest.len() < len {
@@ -918,7 +926,7 @@ mod tests {
         assert!(!req_str.contains("evil.example"));
 
         let fixed = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello";
-        let (st, hdrs, body) = parse_http_response(fixed, 1024).unwrap();
+        let (st, hdrs, body) = parse_http_response(fixed, 1024, "GET").unwrap();
         assert_eq!(st, 200);
         assert_eq!(body, b"hello");
         assert!(
@@ -927,10 +935,32 @@ mod tests {
         );
 
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-        let (st, _, body) = parse_http_response(chunked, 1024).unwrap();
+        let (st, _, body) = parse_http_response(chunked, 1024, "GET").unwrap();
         assert_eq!(st, 200);
         assert_eq!(body, b"hello world");
 
-        assert!(parse_http_response(fixed, 3).is_none());
+        assert!(parse_http_response(fixed, 3, "GET").is_none());
+
+        // HEAD and bodyless status codes (204/304) must parse cleanly with an empty body even when
+        // Content-Length advertises a non-zero entity length.
+        let head_resp =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 123\r\n\r\n";
+        let (st, hdrs, body) = parse_http_response(head_resp, 1024, "HEAD").unwrap();
+        assert_eq!(st, 200);
+        assert!(body.is_empty());
+        assert!(
+            hdrs.iter()
+                .any(|(k, v)| k == "content-length" && v == "123")
+        );
+
+        let no_content = b"HTTP/1.1 204 No Content\r\n\r\n";
+        let (st, _, body) = parse_http_response(no_content, 1024, "GET").unwrap();
+        assert_eq!(st, 204);
+        assert!(body.is_empty());
+
+        let not_modified = b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n";
+        let (st, _, body) = parse_http_response(not_modified, 1024, "GET").unwrap();
+        assert_eq!(st, 304);
+        assert!(body.is_empty());
     }
 }

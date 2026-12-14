@@ -1082,7 +1082,9 @@ pub async fn drive(
             return Some(failed(Cause::Exit));
         }
     };
-    let owner = match Owner::for_run(given.run, given.goal, limits.wall) {
+    let owner = match Owner::for_run(given.run, given.goal, limits.wall)
+        .map(|o| o.with_node(owner::node_id_for_folder(&node_root)))
+    {
         Ok(owner) => owner,
         Err(error) => {
             let line = error.to_string();

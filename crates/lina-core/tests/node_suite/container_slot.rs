@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use lina_core::goals::{self, TaskKind};
 
 use super::lina_node::{self, Runner, Scratch};
-use super::owner::{EXPIRES_LABEL, GOAL_LABEL, Ledger, ObjectKind, RUN_LABEL, Runtime};
+use super::owner::{EXPIRES_LABEL, GOAL_LABEL, Ledger, NODE_LABEL, ObjectKind, RUN_LABEL, Runtime};
 use super::slot::{container_name, sweep_once, unix_now};
 use super::{Harness, LEASE, TaskOpts, eventually};
 
@@ -47,6 +47,7 @@ case "$cmd" in
     name=""
     run_id=""
     expires="0"
+    node_id=""
     workdir=""
     env_file="$STATE/.env.$$"
     : > "$env_file"
@@ -58,6 +59,7 @@ case "$cmd" in
           case "$2" in
             {run_lbl}=*) run_id="${{2#{run_lbl}=}}" ;;
             {exp_lbl}=*) expires="${{2#{exp_lbl}=}}" ;;
+            {node_lbl}=*) node_id="${{2#{node_lbl}=}}" ;;
           esac
           shift 2 ;;
         -e)
@@ -80,7 +82,7 @@ case "$cmd" in
           ;;
       esac
     done
-    printf '%s\t%s\t%s\n' "$name" "$run_id" "$expires" > "$STATE/$name.meta"
+    printf '%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" > "$STATE/$name.meta"
     printf '%s\n' "$workdir" > "$STATE/$name.workdir"
     mv "$env_file" "$STATE/$name.env"
     : > "$STATE/$name.cmd"
@@ -123,8 +125,23 @@ case "$cmd" in
     exec "$@"
     ;;
   ps)
+    want_node=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --filter)
+          case "$2" in
+            label={node_lbl}=*) want_node="${{2#label={node_lbl}=}}" ;;
+          esac
+          shift 2 ;;
+        *) shift ;;
+      esac
+    done
     for f in "$STATE"/*.meta; do
       [ -f "$f" ] || continue
+      if [ -n "$want_node" ]; then
+        row_node=$(awk -F '\t' '{{print $4}}' "$f")
+        [ "$row_node" = "$want_node" ] || continue
+      fi
       cat "$f"
     done
     ;;
@@ -146,6 +163,7 @@ esac
         log = log_file.display(),
         run_lbl = RUN_LABEL,
         exp_lbl = EXPIRES_LABEL,
+        node_lbl = NODE_LABEL,
     );
     write_executable(&bin, &script);
     bin
@@ -224,6 +242,10 @@ async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_an
     );
     assert!(
         create_line.contains(&format!("--label {EXPIRES_LABEL}=")),
+        "{create_line}"
+    );
+    assert!(
+        create_line.contains(&format!("--label {NODE_LABEL}=")),
         "{create_line}"
     );
     let container_opts = create_line

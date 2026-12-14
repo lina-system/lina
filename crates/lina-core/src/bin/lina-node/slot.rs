@@ -9,7 +9,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::owner::{
-    ContainerOp, EXPIRES_LABEL, Ledger, ObjectKind, ObjectSpec, Owner, OwnerError, RUN_LABEL,
-    RUNS_DIR, RunTemp, Runtime,
+    ContainerOp, EXPIRES_LABEL, Ledger, NODE_LABEL, ObjectKind, ObjectSpec, Owner, OwnerError,
+    RUN_LABEL, RUNS_DIR, RunTemp, Runtime, node_id_for_folder,
 };
 
 pub const DEFAULT_SLOT_MEMORY_MIB: u64 = 4096;
@@ -265,7 +265,17 @@ impl SlotContainer {
     ) -> Result<Self, SlotError> {
         let runtime = config.resolve_runtime()?;
         let ledger = Ledger::in_folder(node_folder);
-        runtime.create_object_with_env(&ledger, owner, &spec.to_object_spec(), &spec.secret_env)?;
+        let owned = if owner.node.is_some() {
+            owner.clone()
+        } else {
+            owner.clone().with_node(node_id_for_folder(node_folder))
+        };
+        runtime.create_object_with_env(
+            &ledger,
+            &owned,
+            &spec.to_object_spec(),
+            &spec.secret_env,
+        )?;
         Ok(Self {
             runtime,
             name: spec.name.clone(),
@@ -354,32 +364,48 @@ pub fn sweep_once(
     active_runs: &HashSet<Uuid>,
     now: i64,
 ) -> SweepReport {
+    sweep_once_with_active(node_folder, runtime, &|run| active_runs.contains(&run), now)
+}
+
+/// One-sweep reclaim that re-checks `is_active(run)` both during discovery and right before each
+/// removal so a run registered concurrently cannot have its resources removed.
+pub fn sweep_once_with_active<F>(
+    node_folder: &Path,
+    runtime: Option<&Runtime>,
+    is_active: &F,
+    now: i64,
+) -> SweepReport
+where
+    F: Fn(Uuid) -> bool,
+{
     let mut report = SweepReport::default();
     let ledger = Ledger::in_folder(node_folder);
+    let node_id = node_id_for_folder(node_folder);
 
-    let mut containers = BTreeSet::new();
-    let mut volumes = BTreeSet::new();
-    let mut networks = BTreeSet::new();
-    let mut temp_dirs = BTreeSet::new();
+    let mut containers: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
+    let mut volumes: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
+    let mut networks: BTreeMap<String, (Uuid, i64)> = BTreeMap::new();
+    let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64)> = BTreeMap::new();
 
     match ledger.read_all() {
         Ok(entries) => {
             for entry in entries {
-                if !should_reclaim(entry.owner.run, entry.owner.expires, active_runs, now) {
+                if !should_reclaim_with(entry.owner.run, entry.owner.expires, is_active, now) {
                     continue;
                 }
+                let meta = (entry.owner.run, entry.owner.expires);
                 match entry.kind {
                     ObjectKind::Container => {
-                        containers.insert(entry.id);
+                        containers.insert(entry.id, meta);
                     }
                     ObjectKind::Volume => {
-                        volumes.insert(entry.id);
+                        volumes.insert(entry.id, meta);
                     }
                     ObjectKind::Network => {
-                        networks.insert(entry.id);
+                        networks.insert(entry.id, meta);
                     }
                     ObjectKind::TempDir => {
-                        temp_dirs.insert(PathBuf::from(entry.id));
+                        temp_dirs.insert(PathBuf::from(entry.id), meta);
                     }
                     ObjectKind::Image => {}
                 }
@@ -391,19 +417,19 @@ pub fn sweep_once(
     }
 
     if let Some(rt) = runtime {
-        for (name, run, expires) in query_labelled_containers(rt) {
-            if should_reclaim(run, expires, active_runs, now) {
-                containers.insert(name);
+        for (name, run, expires) in query_labelled_containers(rt, &node_id) {
+            if should_reclaim_with(run, expires, is_active, now) {
+                containers.insert(name, (run, expires));
             }
         }
-        for (name, run, expires) in query_labelled_volumes(rt) {
-            if should_reclaim(run, expires, active_runs, now) {
-                volumes.insert(name);
+        for (name, run, expires) in query_labelled_volumes(rt, &node_id) {
+            if should_reclaim_with(run, expires, is_active, now) {
+                volumes.insert(name, (run, expires));
             }
         }
-        for (name, run, expires) in query_labelled_networks(rt) {
-            if should_reclaim(run, expires, active_runs, now) {
-                networks.insert(name);
+        for (name, run, expires) in query_labelled_networks(rt, &node_id) {
+            if should_reclaim_with(run, expires, is_active, now) {
+                networks.insert(name, (run, expires));
             }
         }
     }
@@ -415,16 +441,18 @@ pub fn sweep_once(
             if !path.is_dir() {
                 continue;
             }
-            let reclaim = match RunTemp::read_owner(&path) {
-                Ok(owner) => should_reclaim(owner.run, owner.expires, active_runs, now),
+            let meta = match RunTemp::read_owner(&path) {
+                Ok(owner) => Some((owner.run, owner.expires)),
                 Err(_) => path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .and_then(|s| Uuid::parse_str(s).ok())
-                    .is_some_and(|run| !active_runs.contains(&run)),
+                    .map(|run| (run, 0)),
             };
-            if reclaim {
-                temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path));
+            if let Some((run, expires)) = meta
+                && should_reclaim_with(run, expires, is_active, now)
+            {
+                temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path), (run, expires));
             }
         }
     }
@@ -433,7 +461,10 @@ pub fn sweep_once(
 
     // Remove containers first so volumes and networks attached to them can be removed in this sweep.
     if let Some(rt) = runtime {
-        for name in containers {
+        for (name, (run, expires)) in containers {
+            if !should_reclaim_with(run, expires, is_active, now) {
+                continue;
+            }
             match remove_container(rt, &name) {
                 Ok(()) => {
                     reclaimed_keys.insert((ObjectKind::Container, name.clone()));
@@ -444,7 +475,10 @@ pub fn sweep_once(
                     .push(format!("remove container {name}: {err}")),
             }
         }
-        for name in volumes {
+        for (name, (run, expires)) in volumes {
+            if !should_reclaim_with(run, expires, is_active, now) {
+                continue;
+            }
             match remove_volume(rt, &name) {
                 Ok(()) => {
                     reclaimed_keys.insert((ObjectKind::Volume, name.clone()));
@@ -453,7 +487,10 @@ pub fn sweep_once(
                 Err(err) => report.errors.push(format!("remove volume {name}: {err}")),
             }
         }
-        for name in networks {
+        for (name, (run, expires)) in networks {
+            if !should_reclaim_with(run, expires, is_active, now) {
+                continue;
+            }
             match remove_network(rt, &name) {
                 Ok(()) => {
                     reclaimed_keys.insert((ObjectKind::Network, name.clone()));
@@ -464,7 +501,10 @@ pub fn sweep_once(
         }
     }
 
-    for dir in temp_dirs {
+    for (dir, (run, expires)) in temp_dirs {
+        if !should_reclaim_with(run, expires, is_active, now) {
+            continue;
+        }
         match fs::remove_dir_all(&dir) {
             Ok(()) => {
                 reclaimed_keys.insert((ObjectKind::TempDir, dir.to_string_lossy().into_owned()));
@@ -495,62 +535,84 @@ pub fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn should_reclaim(run: Uuid, expires: i64, active_runs: &HashSet<Uuid>, now: i64) -> bool {
-    !active_runs.contains(&run) || (expires > 0 && expires <= now)
+fn should_reclaim_with<F>(run: Uuid, expires: i64, is_active: &F, now: i64) -> bool
+where
+    F: Fn(Uuid) -> bool,
+{
+    !is_active(run) || (expires > 0 && expires <= now)
 }
 
-fn query_labelled_containers(runtime: &Runtime) -> Vec<(String, Uuid, i64)> {
+fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
     let format = format!(
-        "{{{{.Names}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}"
+        "{{{{.Names}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
     );
+    let run_filter = format!("label={RUN_LABEL}");
+    let node_filter = format!("label={NODE_LABEL}={node_id}");
     query_labelled(
         runtime,
         &[
             "ps",
             "-a",
             "--filter",
-            &format!("label={RUN_LABEL}"),
+            &run_filter,
+            "--filter",
+            &node_filter,
             "--format",
             &format,
         ],
+        node_id,
     )
 }
 
-fn query_labelled_volumes(runtime: &Runtime) -> Vec<(String, Uuid, i64)> {
+fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
     let format = format!(
-        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}"
+        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
     );
+    let run_filter = format!("label={RUN_LABEL}");
+    let node_filter = format!("label={NODE_LABEL}={node_id}");
     query_labelled(
         runtime,
         &[
             "volume",
             "ls",
             "--filter",
-            &format!("label={RUN_LABEL}"),
+            &run_filter,
+            "--filter",
+            &node_filter,
             "--format",
             &format,
         ],
+        node_id,
     )
 }
 
-fn query_labelled_networks(runtime: &Runtime) -> Vec<(String, Uuid, i64)> {
+fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64)> {
     let format = format!(
-        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}"
+        "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}"
     );
+    let run_filter = format!("label={RUN_LABEL}");
+    let node_filter = format!("label={NODE_LABEL}={node_id}");
     query_labelled(
         runtime,
         &[
             "network",
             "ls",
             "--filter",
-            &format!("label={RUN_LABEL}"),
+            &run_filter,
+            "--filter",
+            &node_filter,
             "--format",
             &format,
         ],
+        node_id,
     )
 }
 
-fn query_labelled(runtime: &Runtime, args: &[&str]) -> Vec<(String, Uuid, i64)> {
+fn query_labelled(
+    runtime: &Runtime,
+    args: &[&str],
+    expected_node: &str,
+) -> Vec<(String, Uuid, i64)> {
     let Ok(output) = Command::new(&runtime.binary)
         .args(args)
         .stdin(Stdio::null())
@@ -561,10 +623,10 @@ fn query_labelled(runtime: &Runtime, args: &[&str]) -> Vec<(String, Uuid, i64)> 
     if !output.status.success() {
         return Vec::new();
     }
-    parse_labelled_rows(&String::from_utf8_lossy(&output.stdout))
+    parse_labelled_rows(&String::from_utf8_lossy(&output.stdout), expected_node)
 }
 
-fn parse_labelled_rows(stdout: &str) -> Vec<(String, Uuid, i64)> {
+fn parse_labelled_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64)> {
     let mut rows = Vec::new();
     for line in stdout.lines() {
         let mut parts = line.split('\t');
@@ -583,6 +645,10 @@ fn parse_labelled_rows(stdout: &str) -> Vec<(String, Uuid, i64)> {
             .map(str::trim)
             .and_then(|s| s.parse::<i64>().ok())
             .unwrap_or(0);
+        let node = parts.next().map(str::trim).unwrap_or_default();
+        if node != expected_node {
+            continue;
+        }
         rows.push((name.to_owned(), run, expires));
     }
     rows
@@ -694,11 +760,35 @@ if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
   exit 0
 fi
 printf '%s\n' "$*" >> "$LOG"
+filter_rows() {{
+  ext="$1"
+  shift
+  want_node=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --filter)
+        case "$2" in
+          label={node_lbl}=*) want_node="${{2#label={node_lbl}=}}" ;;
+        esac
+        shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  for f in "$STATE"/*."$ext"; do
+    [ -f "$f" ] || continue
+    if [ -n "$want_node" ]; then
+      row_node=$(awk -F '\t' '{{print $4}}' "$f")
+      [ "$row_node" = "$want_node" ] || continue
+    fi
+    cat "$f"
+  done
+}}
 case "${{1:-}}" in
   create)
     name=""
     run_id=""
     expires="0"
+    node_id=""
     shift
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -707,26 +797,43 @@ case "${{1:-}}" in
           case "$2" in
             {run_lbl}=*) run_id="${{2#{run_lbl}=}}" ;;
             {exp_lbl}=*) expires="${{2#{exp_lbl}=}}" ;;
+            {node_lbl}=*) node_id="${{2#{node_lbl}=}}" ;;
           esac
           shift 2 ;;
         *) shift ;;
       esac
     done
-    printf '%s\t%s\t%s\n' "$name" "$run_id" "$expires" > "$STATE/$name.container"
+    printf '%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" > "$STATE/$name.container"
     ;;
   ps)
-    for f in "$STATE"/*.container; do
-      [ -f "$f" ] || continue
-      cat "$f"
-    done
+    shift
+    filter_rows container "$@"
     ;;
   rm)
     shift
     [ "${{1:-}}" = "-f" ] && shift
     rm -f "$STATE/$1.container"
     ;;
-  volume|network)
-    exit 0
+  volume)
+    sub="${{2:-}}"
+    shift 2 || true
+    case "$sub" in
+      ls) filter_rows volume "$@" ;;
+      rm)
+        [ "${{1:-}}" = "-f" ] && shift
+        rm -f "$STATE/$1.volume"
+        ;;
+    esac
+    ;;
+  network)
+    sub="${{2:-}}"
+    shift 2 || true
+    case "$sub" in
+      ls) filter_rows network "$@" ;;
+      rm)
+        rm -f "$STATE/$1.network"
+        ;;
+    esac
     ;;
 esac
 "#,
@@ -734,6 +841,7 @@ esac
             log = log.display(),
             run_lbl = RUN_LABEL,
             exp_lbl = EXPIRES_LABEL,
+            node_lbl = NODE_LABEL,
         );
         write_exec(&bin, &script);
         bin
@@ -902,5 +1010,168 @@ esac
         // Second sweep is a no-op.
         let second = sweep_once(&node, Some(&runtime), &active_set, now);
         assert_eq!(second.total_removed(), 0);
+    }
+
+    #[test]
+    fn sweep_once_ignores_other_nodes_resources_on_shared_runtime() {
+        let temp = TestDir::new("slot_shared_runtime");
+        let node = temp.path().join("node-a");
+        fs::create_dir_all(&node).unwrap();
+        let state_dir = temp.path().join("rt_state");
+        let log = temp.path().join("rt.log");
+        let rt_bin = fake_slot_runtime(temp.path(), &state_dir, &log);
+        let runtime = Runtime::new(&rt_bin);
+
+        let now = unix_now();
+        let this_node_id = node_id_for_folder(&node);
+        let other_node_id = "other-node";
+        let own_run = Uuid::new_v4();
+        let other_run = Uuid::new_v4();
+
+        // Seed ended objects belonging to this node (container, volume, network).
+        fs::write(
+            state_dir.join("own-c.container"),
+            format!("own-c\t{own_run}\t{}\t{this_node_id}\n", now + 3600),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("own-v.volume"),
+            format!("own-v\t{own_run}\t{}\t{this_node_id}\n", now + 3600),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("own-n.network"),
+            format!("own-n\t{own_run}\t{}\t{this_node_id}\n", now + 3600),
+        )
+        .unwrap();
+
+        // Seed objects belonging to another node on the same shared runtime.
+        fs::write(
+            state_dir.join("other-c.container"),
+            format!("other-c\t{other_run}\t{}\t{other_node_id}\n", now + 3600),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("other-v.volume"),
+            format!("other-v\t{other_run}\t{}\t{other_node_id}\n", now + 3600),
+        )
+        .unwrap();
+        fs::write(
+            state_dir.join("other-n.network"),
+            format!("other-n\t{other_run}\t{}\t{other_node_id}\n", now + 3600),
+        )
+        .unwrap();
+
+        let report = sweep_once(&node, Some(&runtime), &HashSet::new(), now);
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(report.removed_containers, vec!["own-c".to_owned()]);
+        assert_eq!(report.removed_volumes, vec!["own-v".to_owned()]);
+        assert_eq!(report.removed_networks, vec!["own-n".to_owned()]);
+
+        // Other node's container, volume, and network must remain untouched.
+        assert!(state_dir.join("other-c.container").exists());
+        assert!(state_dir.join("other-v.volume").exists());
+        assert!(state_dir.join("other-n.network").exists());
+        assert!(!state_dir.join("own-c.container").exists());
+        assert!(!state_dir.join("own-v.volume").exists());
+        assert!(!state_dir.join("own-n.network").exists());
+
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(
+            log_text.contains(&format!("label={NODE_LABEL}={this_node_id}")),
+            "runtime discovery must filter by lina.node: {log_text}"
+        );
+    }
+
+    #[test]
+    fn sweep_once_rechecks_active_runs_before_removing_newly_started_run() {
+        use std::sync::{Arc, Mutex};
+
+        let temp = TestDir::new("slot_sweep_race");
+        let node = temp.path().join("node");
+        fs::create_dir_all(&node).unwrap();
+        let state_dir = temp.path().join("rt_state");
+        let log = temp.path().join("rt.log");
+        let rt_bin = fake_slot_runtime(temp.path(), &state_dir, &log);
+        let config = ContainerConfig {
+            image: "lina-slot:test".to_owned(),
+            runtime: Some(rt_bin),
+            memory_mib: 4096,
+            cpus: 2.0,
+        };
+        let runtime = config.resolve_runtime().unwrap();
+
+        let ended_run = Uuid::new_v4();
+        let newly_active_run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let now = unix_now();
+        let node_id = node_id_for_folder(&node);
+
+        let ended_owner = Owner::new(ended_run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id.clone());
+        let new_owner = Owner::new(newly_active_run, Some(goal), now + 3600)
+            .unwrap()
+            .with_node(node_id);
+
+        let ended_temp = prepare_run_temp(&node, &ended_owner).unwrap();
+        let new_temp = prepare_run_temp(&node, &new_owner).unwrap();
+
+        for (run, owner) in [(ended_run, &ended_owner), (newly_active_run, &new_owner)] {
+            let spec = SlotSpec {
+                name: container_name(run),
+                image: config.image.clone(),
+                memory_mib: config.memory_mib,
+                cpus: config.cpus,
+                workdir: temp.path().to_path_buf(),
+                mounts: Vec::new(),
+                env: Vec::new(),
+                secret_env: Vec::new(),
+                gpu: None,
+                user: None,
+                command: vec!["true".to_owned()],
+            };
+            let slot = SlotContainer::create(&node, &config, owner, &spec).unwrap();
+            slot.removed.store(true, Ordering::Release);
+        }
+
+        // Simulate newly_active_run becoming active after discovery has already seen it, right
+        // before removal executes.
+        let active = Arc::new(Mutex::new(HashSet::<Uuid>::new()));
+        let seen_discovery = Arc::new(AtomicBool::new(false));
+        let active_ref = Arc::clone(&active);
+        let seen_ref = Arc::clone(&seen_discovery);
+
+        let report = sweep_once_with_active(
+            &node,
+            Some(&runtime),
+            &move |run| {
+                let mut set = active_ref.lock().unwrap();
+                if run == newly_active_run && !seen_ref.swap(true, Ordering::AcqRel) {
+                    // First check (discovery) misses the run, then it registers as active.
+                    set.insert(newly_active_run);
+                    return false;
+                }
+                set.contains(&run)
+            },
+            now,
+        );
+
+        assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        assert_eq!(report.removed_containers, vec![container_name(ended_run)]);
+        assert!(!ended_temp.root.exists());
+        assert!(
+            new_temp.root.exists(),
+            "newly active run temp dir must not be removed"
+        );
+        assert!(
+            state_dir
+                .join(format!("{}.container", container_name(newly_active_run)))
+                .exists(),
+            "newly active run container must not be removed"
+        );
+        let remaining = Ledger::in_folder(&node).read_all().unwrap();
+        assert!(remaining.iter().all(|e| e.owner.run == newly_active_run));
+        assert_eq!(remaining.len(), 2);
     }
 }

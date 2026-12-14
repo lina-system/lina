@@ -20,11 +20,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 pub const RUN_LABEL: &str = "lina.run";
 pub const GOAL_LABEL: &str = "lina.goal";
 pub const EXPIRES_LABEL: &str = "lina.expires";
+pub const NODE_LABEL: &str = "lina.node";
 
 pub const LEDGER_FILE: &str = "ledger.jsonl";
 pub const RUNS_DIR: &str = "runs";
@@ -32,7 +34,7 @@ pub const OWNER_FILE: &str = "owner.json";
 pub const TEMP_SUBDIR: &str = "tmp";
 pub const BIN_SUBDIR: &str = "bin";
 
-const RESERVED_LABELS: [&str; 3] = [RUN_LABEL, GOAL_LABEL, EXPIRES_LABEL];
+const RESERVED_LABELS: [&str; 4] = [RUN_LABEL, GOAL_LABEL, EXPIRES_LABEL, NODE_LABEL];
 const OCI_BINARIES: [&str; 4] = ["docker", "podman", "docker-compose", "podman-compose"];
 
 #[derive(Debug, thiserror::Error)]
@@ -91,12 +93,27 @@ impl fmt::Display for ObjectKind {
     }
 }
 
+/// Returns a stable, filesystem-derived node identifier for `lina.node` ownership labels.
+pub fn node_id_for_folder(node_folder: &Path) -> String {
+    let canonical = fs::canonicalize(node_folder).unwrap_or_else(|_| node_folder.to_path_buf());
+    let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+    let mut out = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owner {
     pub run: Uuid,
     pub goal: Uuid,
     /// Unix timestamp in seconds (UTC) after which the object is reclaimable.
     pub expires: i64,
+    /// Stable node identifier restricting runtime discovery to this node's owned resources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 impl Owner {
@@ -116,7 +133,12 @@ impl Owner {
                 reason: "expiry timestamp must be positive".to_owned(),
             });
         }
-        Ok(Self { run, goal, expires })
+        Ok(Self {
+            run,
+            goal,
+            expires,
+            node: None,
+        })
     }
 
     pub fn for_run(run: Uuid, goal: Option<Uuid>, ttl: Duration) -> Result<Self, OwnerError> {
@@ -130,17 +152,29 @@ impl Owner {
         Self::new(run, goal, expires)
     }
 
-    pub fn labels(&self) -> [(&'static str, String); 3] {
-        [
-            (RUN_LABEL, self.run.to_string()),
-            (GOAL_LABEL, self.goal.to_string()),
-            (EXPIRES_LABEL, self.expires.to_string()),
-        ]
+    pub fn with_node(mut self, node: impl Into<String>) -> Self {
+        let node = node.into();
+        self.node = (!node.is_empty()).then_some(node);
+        self
+    }
+
+    pub fn labels(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::with_capacity(4);
+        out.push((RUN_LABEL, self.run.to_string()));
+        out.push((GOAL_LABEL, self.goal.to_string()));
+        out.push((EXPIRES_LABEL, self.expires.to_string()));
+        if let Some(node) = &self.node
+            && !node.is_empty()
+        {
+            out.push((NODE_LABEL, node.clone()));
+        }
+        out
     }
 
     pub fn label_args(&self) -> Vec<String> {
-        let mut args = Vec::with_capacity(6);
-        for (key, value) in self.labels() {
+        let labels = self.labels();
+        let mut args = Vec::with_capacity(labels.len() * 2);
+        for (key, value) in labels {
             args.push("--label".to_owned());
             args.push(format!("{key}={value}"));
         }
