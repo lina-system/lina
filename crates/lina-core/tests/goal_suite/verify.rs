@@ -226,8 +226,9 @@ async fn the_files_of_a_run_go_up_with_their_hash_and_the_run_result_that_names_
 async fn run_verify_with_end(name: &str, cause: &str, exit_code: Option<i32>) -> (String, String) {
     let (db, s) = store(name).await;
     let (machine, _) = invite_join(&s, "box").await;
-    let (_, run) = finish_with_notes(&s, machine, &temp_dir(name), cause, exit_code).await;
-    verify::one(&s, run, None).await.unwrap();
+    let home = temp_dir(name);
+    let (_, run) = finish_with_notes(&s, machine, &home, cause, exit_code).await;
+    verify::one(&s, &home, run, None).await.unwrap();
     let st = states(&s, run).await;
     drop(db);
     st
@@ -280,7 +281,7 @@ async fn evidence_requires_every_file_in_the_stored_condition() {
             );
         }
         end(&s, &cl, &format!("artifacts: {files}\n{RUN_RESULT}")).await;
-        verify::one(&s, run, None).await.unwrap();
+        verify::one(&s, &home, run, None).await.unwrap();
         assert_eq!(
             states(&s, run).await.0,
             expected,
@@ -320,7 +321,7 @@ async fn a_claimed_test_pass_cannot_prove_a_task_or_allow_acceptance() {
             ),
         )
         .await;
-        verify::one(&s, run, None).await.unwrap();
+        verify::one(&s, &home, run, None).await.unwrap();
         assert_eq!(
             states(&s, run).await,
             ("unverified".into(), "planned".into())
@@ -387,5 +388,93 @@ async fn evidence_the_session_cannot_end_an_empty_or_discarded_plan_but_the_pers
         let url = format!("/goals/items/{}/done", goal.0);
         assert_eq!(post_json(&core, &url, None, true).await.0, 200);
         assert_eq!(goal_state(&s, goal).await, "done");
+    }
+}
+
+/// The research kit's uploads: a report, its sources file and the kept copy of its one source, quoting `figure`.
+fn research_uploads(figure: &str) -> [(&'static str, Vec<u8>); 3] {
+    let quote = format!("Rainfall in 2024 was {figure} mm");
+    let sources = json!({
+        "sources": [{"id": "s1", "title": "Harbor Town Water Report", "url": "https://reports.example/water",
+            "published_on": null, "period_start": null, "period_end": null,
+            "read_at": "2026-12-10T09:30:00+09:00", "capture": "page.html"}],
+        "claims": [{"id": "c1", "evidence": [{"source": "s1", "quote": quote, "value": figure}]}]
+    });
+    [
+        ("report.md", format!("{quote}.").into_bytes()),
+        ("sources.json", sources.to_string().into_bytes()),
+        (
+            "page.html",
+            b"<p>Rainfall in 2024 was 1,240 mm</p>".to_vec(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn the_research_kits_source_check_decides_a_research_run_the_upload_check_proves() {
+    let (_db, s) = store("verify_research").await;
+    let home = temp_dir("verify-research");
+    fs::create_dir_all(home.join("skills")).unwrap();
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills/sourcechk"))
+        .arg(home.join("skills"))
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
+    for (skills, figure, state, cause) in [
+        (
+            &["research-report"][..],
+            "1,420",
+            "rejected",
+            "exit: sourcechk/scripts/check.mjs failed: c1 on s1: the quote is not in the source",
+        ),
+        (
+            &["research-report"][..],
+            "1,240",
+            "proven",
+            "exit: sourcechk/scripts/check.mjs passed: 1 claim verified against 1 source in page.html, report.md, sources.json",
+        ),
+        // A task that names no research skill is not the kit's: its upload check alone proves it.
+        (&[][..], "1,420", "proven", "exit"),
+    ] {
+        let mut spec = new_task("Report the rainfall", other());
+        spec.done_when = r#"{"nonempty_files":["report.md","sources.json"]}"#.into();
+        spec.skills = skills.iter().map(|s| (*s).to_owned()).collect();
+        spec.tool = Some("lina-engine".into());
+        let (_, _, tasks) = open_goal(&s, "alpha", "Rainfall", "Report it", &[spec]).await;
+        let nr = NewRun {
+            brief: "report the rainfall",
+            started_by: StartedBy::Plan,
+            tool: Some("lina-engine"),
+        };
+        let run = shared(&s, async |tx| {
+            Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
+        })
+        .await;
+        let cl = try_claim(&s, machine, "lina-engine").await.unwrap();
+        assert_eq!(cl.run, run);
+        for (name, bytes) in research_uploads(figure) {
+            assert!(
+                artifacts::keep(&s, &home, run, cl.claim, name, bytes)
+                    .await
+                    .unwrap()
+            );
+        }
+        let named = format!("artifacts: report.md, sources.json, page.html\n{RUN_RESULT}");
+        end(&s, &cl, &named).await;
+        verify::one(&s, &home, run, None).await.unwrap();
+        let stored: (String, String, Option<String>) = shared(&s, async |tx| {
+            let sql = "SELECT state, cause, verified_by FROM goals.runs WHERE run_id = $1";
+            let r = tx.query_one(sql, &[&run.0]).await?;
+            Ok((r.get(0), r.get(1), r.get(2)))
+        })
+        .await;
+        assert_eq!(
+            (stored.0.as_str(), stored.1.as_str(), stored.2.as_deref()),
+            (state, cause, Some("core")),
+            "{skills:?} {figure}"
+        );
     }
 }

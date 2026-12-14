@@ -161,14 +161,14 @@ impl Check {
         match (code, out["result"].as_str()) {
             (Some(0), Some("passed")) => Verdict::Passed,
             (Some(1), Some("failed")) => Verdict::Failed(bounded((self.failed)(&out))),
-            (Some(2), Some("invalid")) => Verdict::Refused(
+            (Some(2), Some("invalid")) => Verdict::Refused(bounded(
                 out["problems"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned))
                     .collect(),
-            ),
+            )),
             _ => Verdict::Broken(match code {
                 Some(code) => format!("the check exited {code} with no result that agrees"),
                 None => "the check ended on a signal".to_owned(),
@@ -218,8 +218,8 @@ pub(super) fn stage(
     Ok(())
 }
 
-/// The most reasons a failed check reports, and the longest each is. The reasons quote the run's own text, so what
-/// the core keeps of them is bounded here.
+/// The most reasons a failed or refusing check reports, and the longest each is. The reasons quote the run's own
+/// text, so what the core keeps of them is bounded here.
 pub(super) const REASONS: usize = 50;
 pub(super) const REASON_CHARS: usize = 300;
 

@@ -134,6 +134,27 @@ pub async fn rerun(
     check().rerun(skills, uploaded, limit).await
 }
 
+/// The kit's rerun proof, a script's path in the folder of one of its skills: `sourcechk/scripts/check.mjs`.
+pub fn checker() -> &'static str {
+    kit()
+        .checks
+        .proof
+        .iter()
+        .find_map(|proof| match proof {
+            kits::Proof::Rerun(script) => Some(script.as_str()),
+            _ => None,
+        })
+        .expect("library/kits/research names its rerun, as the kit tests check")
+}
+
+/// How many sources and claims a run's `sources.json` lists. The check refuses a file it cannot parse or that uses
+/// an id twice, so after a pass these are the sources it was given and the claims it verified.
+pub fn listed(sources_file: &[u8]) -> (usize, usize) {
+    let file: Value = serde_json::from_slice(sources_file).unwrap_or(Value::Null);
+    let count = |key: &str| file[key].as_array().map_or(0, Vec::len);
+    (count("sources"), count("claims"))
+}
+
 /// Each claim the check did not verify, with why: a source that did not open, a quote not in its source, or a
 /// computed value that differs.
 fn unverified(out: &Value) -> Vec<String> {

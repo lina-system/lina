@@ -471,7 +471,7 @@ pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
 
 pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
     let store = &services.store;
-    verify::drive(store, services.forge.as_deref()).await;
+    verify::drive(store, &services.home, services.forge.as_deref()).await;
     // The core reads no pull request or comment yet: its forge client speaks git alone (lina#165).
     acts_settle(store, async |_| Seen::Unavailable).await;
     let now = SystemTime::now().into();

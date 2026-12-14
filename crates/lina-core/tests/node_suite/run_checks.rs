@@ -291,7 +291,7 @@ async fn a_pending_check_survives_restart_and_expires_without_accepting_late_pro
     core.terminate();
     core = Core::start(&db, &model);
     let node = ScriptedRunner::of(&core, &token);
-    verify::one(&store, run, None).await.unwrap();
+    verify::one(&store, &core.home, run, None).await.unwrap();
     assert_eq!(run_state(&store, run).await, "checking");
     assert_eq!(request(&node, run, &end, COMMAND).await, check);
     let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
@@ -303,7 +303,7 @@ async fn a_pending_check_survives_restart_and_expires_without_accepting_late_pro
     assert_eq!(owner.execute(expire, &[&run.0]).await.unwrap(), 1);
     let late = reply(&check, passed());
     post(&node, run, "check", &late, StatusCode::CONFLICT).await;
-    verify::one(&store, run, None).await.unwrap();
+    verify::one(&store, &core.home, run, None).await.unwrap();
     assert_eq!(run_state(&store, run).await, "unverified");
     post(&node, run, "check", &late, StatusCode::CONFLICT).await;
     assert!(
