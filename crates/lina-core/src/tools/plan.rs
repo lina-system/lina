@@ -12,13 +12,14 @@ use super::{
 };
 use crate::events;
 use crate::goals::guidance::Task;
+use crate::goals::handoff::{self, Taker};
 use crate::goals::node_tools;
 use crate::goals::run_skills::{self, GatherError};
 use crate::goals::session;
 use crate::goals::worker;
 use crate::goals::{
-    self, Content, Decision, GoalId, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind,
-    TodoId,
+    self, Content, Decision, GoalId, GoalTitle, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof,
+    TaskKind, TodoId,
 };
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::skills;
@@ -362,10 +363,9 @@ async fn change(
     }
     let added = goals::plan_change_in(tx, goal.id, add, &dropped, Some(ctx.turn)).await?;
     for ((task, taker), id) in add.iter().zip(&takers).zip(&added) {
-        if let Some((agent, row, chat)) = taker {
-            store::scope(tx, agent).await?;
-            let (t, b) = (&task.title, &task.brief);
-            let linked = session::open(tx, agent, row, t, b, Some(*id), None, None).await?;
+        if let Some((taker, title, chat)) = taker {
+            store::scope(tx, taker.agent()).await?;
+            let linked = handoff::hand_part(tx, taker, *id, *title, &task.brief).await?;
             let dec = decision(
                 Content::Sentence(&task.done_when),
                 Origin::Agent,
@@ -491,12 +491,12 @@ async fn change(
     Ok(out)
 }
 
-async fn takers(
+async fn takers<'a>(
     tx: &Transaction<'_>,
     goal: GoalId,
     own: &AgentId,
-    add: &[NewTask],
-) -> Result<Vec<Option<(AgentId, tokio_postgres::Row, Uuid)>>, ToolErr> {
+    add: &'a [NewTask],
+) -> Result<Vec<Option<(Taker, GoalTitle<'a>, Uuid)>>, ToolErr> {
     let handed = add
         .iter()
         .any(|t| matches!(t.kind, TaskKind::Other { doer: Some(_) }));
@@ -512,9 +512,10 @@ async fn takers(
             takers.push(None);
             continue;
         };
-        if let Err(bucket) = goals::GoalTitle::parse(&task.title) {
-            return refuse(bucket.to_string());
-        }
+        let title = match GoalTitle::parse(&task.title) {
+            Ok(title) => title,
+            Err(bucket) => return refuse(bucket.to_string()),
+        };
         ensure!(
             agent != own,
             "you cannot hand a part to yourself: plan it with no agent"
@@ -534,12 +535,12 @@ async fn takers(
             )
         );
         store::scope(tx, agent).await?;
-        let row = talk::agent(tx, agent).await?;
+        let taker = handoff::taker(tx, agent).await?;
         store::scope(tx, own).await?;
-        let Some(row) = row else {
+        let Some(taker) = taker else {
             return refuse_unserved(tx, agent).await;
         };
-        takers.push(Some((agent.clone(), row, goal_chat(tx, own).await?)));
+        takers.push(Some((taker, title, goal_chat(tx, own).await?)));
     }
     Ok(takers)
 }
