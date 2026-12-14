@@ -64,10 +64,11 @@ async fn forget_talk_path_explicit_deictic_and_refusals() {
             .len();
         assert_eq!(hits, 0, "forgotten line must not appear in search");
 
+        let order_text = format!("Forget {line_ref}.");
         let order_kept: i64 = q1(
             &db,
-            "SELECT count(*) FROM talk.messages WHERE agent_id = 'alpha' AND content LIKE 'Forget line:%' AND forgotten_at IS NULL",
-            &[],
+            "SELECT count(*) FROM talk.messages WHERE agent_id = 'alpha' AND role = 'user' AND strpos(content, $1) > 0 AND forgotten_at IS NULL",
+            &[&order_text],
         )
         .await;
         assert_eq!(order_kept, 1, "requesting message must be preserved");
