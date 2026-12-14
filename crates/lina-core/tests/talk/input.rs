@@ -65,7 +65,7 @@ async fn post_as(core: &Core, client: Option<&str>, path: &str, body: &Value) ->
     (status, r.json().await.unwrap_or(Value::Null))
 }
 
-async fn talk_as(core: &Core, client: &str, body: &Value) -> reqwest::Response {
+pub(crate) async fn talk_as(core: &Core, client: &str, body: &Value) -> reqwest::Response {
     let r = sender(Some(client))
         .post(format!("{}/alpha/talk", core.agents))
         .json(body)

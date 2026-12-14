@@ -707,7 +707,23 @@ pub struct Given {
     pub claim: Uuid,
     pub task: TaskId,
     pub brief: String,
+    /// The person's answers the claim gives apart from the brief (lina#573), as the node reads them.
+    pub answers: Vec<goals::RunAnswer>,
     pub repo: Option<String>,
+}
+fn answer_line(a: &goals::RunAnswer) -> String {
+    format!("{} -> {}", a.question, a.answer)
+}
+impl Given {
+    /// Each answer of the claim as `question -> answer`.
+    pub fn answered(&self) -> Vec<String> {
+        self.answers.iter().map(answer_line).collect()
+    }
+}
+/// Each answer a claim of a run of `task` would give now, as `question -> answer` (lina#573).
+pub async fn task_answered(s: &Store, task: TaskId) -> Vec<String> {
+    let given = shared(s, async |tx| goals::task_answers(tx, task).await).await;
+    given.iter().map(answer_line).collect()
 }
 impl Runner {
     /// A node that offers an outside coding app only: it takes work queued on that app and work that names no tool.
@@ -742,6 +758,7 @@ impl Runner {
             claim: id("claim"),
             task: TaskId(id("task")),
             brief: run["brief"].as_str().unwrap().into(),
+            answers: serde_json::from_value(run["answers"].clone()).unwrap(),
             repo: run["repo"].as_str().map(str::to_owned),
         })
     }

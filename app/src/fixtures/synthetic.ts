@@ -3,6 +3,7 @@ import { localDay } from "../model";
 import type { GoalCounts } from "../model/card";
 import { diffSettings } from "../model/settings";
 import type { SceneReport } from "./reports";
+import { RUN_ARTIFACTS } from "./run-files";
 
 export const SYNTHETIC_SEED = 0x5eed, SYNTHETIC_OWNER = { id: "owner", name: "도윤" } as const;
 const AGENT_NAMES = ["Mirel", "Tavo", "Quenna", "Orli", "Pesk"] as const, MACHINE_NAMES = ["솔방울", "징검돌", "모래톱", "물레방아"] as const;
@@ -18,7 +19,7 @@ function shuffle<T>(rng: Rng, values: readonly T[]): T[] {
 }
 
 export interface SceneOptions { readonly now: number; readonly delegatedTodos?: boolean; readonly manyTodos?: boolean; readonly settings?: SettingsVariant | null; readonly manyFinished?: boolean; readonly todoList?: boolean; readonly cards?: boolean; readonly chats?: boolean; }
-export const CARD_IDS = { goals: ["G6", "G7", "G8", "G9"], todo: "c-todo", ended: "c-ended", answered: "c-answered", questions: ["c-ask-1", "c-ask-2", "c-ask-3"] } as const;
+export const CARD_IDS = { goals: ["G6", "G7", "G8", "G9"], todo: "c-todo", ended: "c-ended", answered: "c-answered", questions: ["c-ask-1", "c-ask-2", "c-ask-3"], closedGoal: { id: "G9", question: "c-g9-ask", merge: "c-g9-merge" } } as const;
 const picture = (label: string, svg: string) => `![${label}](data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 30">${svg}</svg>`).replace(/\(/g, "%28").replace(/\)/g, "%29")})`;
 const SEA = picture("바다", '<rect width="40" height="30" fill="#bfe3f5"/><circle cx="31" cy="8" r="4" fill="#f7d36b"/><rect y="18" width="40" height="12" fill="#3a8fc4"/>');
 const HILL = picture("산", '<rect width="40" height="30" fill="#dcefd9"/><polygon points="0,30 14,10 26,30" fill="#4f9a5a"/><polygon points="16,30 28,14 40,30" fill="#2f7a45"/>');
@@ -63,25 +64,25 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_node: noMachine, silent_since: null, line, node: machine, at: Math.round(at), pull_request: null, branch: null, artifacts });
 
   const goals: GoalItem[] = [
-    goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), purpose: "배포 뒤에 무엇이 바뀌었는지 다시 묻지 않으려고", direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에서 보고 싶어요.", decisions: [{ sentence: "노트는 기능별로 묶는다", data: null, origin: "person", tier: 3 }, { sentence: "내부 변경은 노트에서 뺀다", data: null, origin: "agent", tier: 1 }, { sentence: "노트는 문서 폴더에 올린다", data: null, origin: "default", tier: null }] }),
-    goalRow({ id: "G2", owner: agentId(1), title: options.delegatedTodos ? "릴리스 노트 정리" : options.manyTodos ? "결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리" : "결제 화면 개편", state: "running", since: now - 5 * DAY, due: day(now, -2), direction: "새 결제 화면이 모든 카드사에서 통과", line: "결제 중에 이탈이 많다는 말을 들었어요." }),
-    goalRow({ id: "G3", owner: agentId(2), title: "백업 주기 점검", state: "waiting", since: now - 3 * DAY, detail: ["person: 복구 연습에 쓸 두 시간 확인 필요"], waits: [{ kind: "todo", todo: "복구 연습에 쓸 두 시간 확인 필요" }], direction: "복구 연습을 한 번 마침", line: "백업이 실제로 복구되는지 확인하고 싶어요." }),
-    goalRow({ id: "G4", owner: agentId(0), title: "온보딩 문서 갱신", state: "done", since: now - DAY, direction: "새 가이드가 문서 사이트에 올라감", line: "처음 온 사람이 혼자 시작할 수 있게요." }),
-    goalRow({ id: "G5", owner: agentId(1), title: "검색 속도 개선", state: "running", since: now - 4 * DAY, due: day(now, 20), direction: "느린 질의 상위 열 개 1초 안에 완료", line: "검색이 느리다는 의견이 많아요." }),
-    goalRow({ id: "G10", owner: agentId(2), title: "월간 통계 정리", state: "waiting", since: now - 30 * MIN, detail: ["queued: 통계: 월별 합계 만들기"], waits: [{ kind: "queued", task: "통계: 월별 합계 만들기" }], direction: "월별 합계가 한 표에 모임", line: "월별 합계를 한곳에서 보고 싶어요." }),
-    goalRow({ id: "G11", owner: agentId(2), title: "분기 보고서 정리", state: "waiting", since: now - 20 * MIN, detail: ["queued: 보고서: 분기 표 만들기"], waits: [{ kind: "queued", task: "보고서: 분기 표 만들기" }], direction: "분기 표가 보고서에 들어감", line: "분기 숫자를 한 장에 보고 싶어요." }),
+    goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), purpose: "배포 뒤에 무엇이 바뀌었는지 다시 묻지 않으려고", direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에 모으는 중", decisions: [{ sentence: "노트는 기능별로 묶는다", data: null, origin: "person", tier: 3 }, { sentence: "내부 변경은 노트에서 뺀다", data: null, origin: "agent", tier: 1 }, { sentence: "노트는 문서 폴더에 올린다", data: null, origin: "default", tier: null }] }),
+    goalRow({ id: "G2", owner: agentId(1), title: options.delegatedTodos ? "릴리스 노트 정리" : options.manyTodos ? "결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리" : "결제 화면 개편", state: "running", since: now - 5 * DAY, due: day(now, -2), direction: "새 결제 화면이 모든 카드사에서 통과", line: "결제 중 이탈이 많다는 의견을 확인함" }),
+    goalRow({ id: "G3", owner: agentId(2), title: "백업 주기 점검", state: "waiting", since: now - 3 * DAY, detail: ["person: 복구 연습에 쓸 두 시간 확인 필요"], waits: [{ kind: "todo", todo: "복구 연습에 쓸 두 시간 확인 필요" }], direction: "복구 연습을 한 번 마침", line: "백업이 실제로 복구되는지 확인하는 중" }),
+    goalRow({ id: "G4", owner: agentId(0), title: "온보딩 문서 갱신", state: "done", since: now - DAY, direction: "새 가이드가 문서 사이트에 올라감", line: "처음 온 사람이 혼자 시작할 수 있게 정리함" }),
+    goalRow({ id: "G5", owner: agentId(1), title: "검색 속도 개선", state: "running", since: now - 4 * DAY, due: day(now, 20), direction: "느린 질의 상위 열 개 1초 안에 완료", line: "검색이 느리다는 의견이 많음" }),
+    goalRow({ id: "G10", owner: agentId(2), title: "월간 통계 정리", state: "waiting", since: now - 30 * MIN, detail: ["queued: 통계: 월별 합계 만들기"], waits: [{ kind: "queued", task: "통계: 월별 합계 만들기" }], direction: "월별 합계가 한 표에 모임", line: "월별 합계를 한곳에 모으는 중" }),
+    goalRow({ id: "G11", owner: agentId(2), title: "분기 보고서 정리", state: "waiting", since: now - 20 * MIN, detail: ["queued: 보고서: 분기 표 만들기"], waits: [{ kind: "queued", task: "보고서: 분기 표 만들기" }], direction: "분기 표가 보고서에 들어감", line: "분기 숫자를 한 장에 모으는 중" }),
     goalRow({ id: "G12", owner: agentId(1), title: "환불 문의 답장 정리", state: "not_started", since: now - 10 * MIN, detail: ["judgement to-dos are at the ceiling"], direction: "밀린 환불 문의에 모두 답함", line: "" }),
   ];
 
   const tasks: TaskItem[] = [
     taskRow({ id: "k-101", goal: "G1", owner: agentId(0), doer: delegate ?? agentId(0), title: options.delegatedTodos ? "Review invoices" : "릴리스 변경 목록 정리", state: options.delegatedTodos ? "done" : "running", since: options.delegatedTodos ? now : now - 12 * MIN, line: "변경마다 한 줄 요약을 붙이는 중", n: 1, purpose: "릴리스 노트에 바뀐 점을 빠짐없이 실으려고", doneWhen: options.delegatedTodos ? "변경 목록의 항목마다 근거가 있음" : "병합된 변경이 빠짐없이 목록에 있음", runs: [run(1, "accepted", now - 2 * HOUR - 40 * MIN, machines[0], "초안을 남김"), run(2, "rejected", now - 40 * MIN, machines[1], "변경마다 한 줄 요약이 빠짐"), run(3, options.delegatedTodos ? "accepted" : "running", options.delegatedTodos ? now : now - 12 * MIN, machines[0])] }),
     taskRow({ id: "k-102", goal: "G2", owner: agentId(1), doer: agentId(1), title: "위키: 결제 화면 문서 정리", state: "running", since: now - 2 * HOUR, n: 1, doneWhen: "입력 폼이 모든 화면 폭에서 맞음", runs: [{ ...run(1, "running", now - 2 * HOUR, machines[1]), branch: syntheticBranch("k-102") }] }),
-    taskRow({ id: "k-103", goal: "G2", owner: agentId(1), doer: agentId(1), title: "결제: 오류 문구 바꾸기", state: "stopped", since: now - 52 * MIN, detail: ["응답이 없어 멈췄어요"], n: 2, doneWhen: "오류 문구가 새 문체로 바뀜", runs: [run(1, "accepted", now - 2 * HOUR, machines[2], "오류 문구 초안을 남김"), run(2, "accepted", now - 90 * MIN, machines[2]), run(3, "cancelled", now - 52 * MIN, machines[2])] }),
+    taskRow({ id: "k-103", goal: "G2", owner: agentId(1), doer: agentId(1), title: "결제: 오류 문구 바꾸기", state: "stopped", since: now - 52 * MIN, detail: ["응답이 없어 중단됨"], n: 2, doneWhen: "오류 문구가 새 문체로 바뀜", runs: [run(1, "accepted", now - 2 * HOUR, machines[2], "오류 문구 초안을 남김"), run(2, "accepted", now - 90 * MIN, machines[2]), run(3, "cancelled", now - 52 * MIN, machines[2])] }),
     taskRow({ id: "k-104", goal: "G2", owner: agentId(1), doer: agentId(1), title: "결제: 실패 화면 검토", state: "waiting", since: now - 3 * HOUR, detail: ["검토를 기다리는 중"], line: "실패 화면 세 곳의 문구와 버튼을 비교함", n: 3, doneWhen: "실패 화면 검토를 마침", runs: [run(1, "unverified", now - 3 * HOUR, machines[0])] }),
     taskRow({ id: "k-105", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 지난 기록 살펴보기", state: "done", since: now - 2 * HOUR, line: "지난 한 달 백업이 모두 끝까지 돌았음", n: 1, doneWhen: "지난 한 달 백업 기록을 확인함", runs: [run(1, "accepted", now - 2 * HOUR - 9 * MIN, machines[1], "지난 한 달 기록을 살펴봄", ["백업 기록 요약", "contract.pdf"])] }),
     taskRow({ id: "k-106", goal: "G3", owner: agentId(2), doer: agentId(2), title: "백업: 복구 연습 준비하기", state: "not_started", since: now - 5 * MIN, n: 2, after: [1], doneWhen: "복구 연습 날짜가 정해짐", runs: [] }),
     taskRow({ id: "T10", goal: "G4", owner: agentId(0), doer: agentId(0), title: "가이드 초안 쓰기", state: "done", since: now - DAY, line: "새 가이드를 문서 사이트에 올리고 첫 화면에 연결함", n: 1, doneWhen: "초안이 검토를 통과함", runs: [run(1, "accepted", now - DAY - 20 * MIN, machines[1])] }),
-    taskRow({ id: "T11", goal: "G5", owner: agentId(1), doer: agentId(1), title: "색인 구조 비교", state: "stuck", since: now - 5 * HOUR, detail: ["두 색인 구조의 속도를 비교하지 못했어요"], n: 1, doneWhen: "두 색인 구조의 속도를 비교함", runs: [run(1, "rejected", now - 5 * HOUR, machines[0], "두 구조 모두 시간 안에 끝나지 않음")] }),
+    taskRow({ id: "T11", goal: "G5", owner: agentId(1), doer: agentId(1), title: "색인 구조 비교", state: "stuck", since: now - 5 * HOUR, detail: ["두 색인 구조의 속도를 비교하지 못함"], n: 1, doneWhen: "두 색인 구조의 속도를 비교함", runs: [run(1, "rejected", now - 5 * HOUR, machines[0], "두 구조 모두 시간 안에 끝나지 않음")] }),
     taskRow({ id: "k-107", goal: "G10", owner: agentId(2), doer: agentId(2), title: "통계: 월별 합계 만들기", state: "running", since: now - 30 * MIN, n: 1, doneWhen: "월마다 합계가 있음", runs: [run(1, "queued", now - 30 * MIN, null)] }),
     taskRow({ id: "k-111", goal: "G11", owner: agentId(2), doer: agentId(2), title: "보고서: 분기 표 만들기", state: "running", since: now - 20 * MIN, n: 1, doneWhen: "분기마다 합계가 있음", runs: [run(1, "queued", now - 20 * MIN, null, null, [], true)] }),
     taskRow({ id: "k-108", owner: agentId(0), doer: agentId(0), title: "통계: 지난달 합계 맞춰 보기", state: "running", since: now - 25 * MIN, n: 1, doneWhen: "지난달 합계가 원본과 같음", runs: [run(1, "checking", now - 8 * MIN, machines[0])] }),
@@ -112,15 +113,20 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     const keeper = agentId(0), done = (at: number, artifacts: string[] = []) => ({ ...run(1, "accepted", at, machines[1]), artifacts });
     const ended = todoRow({ id: CARD_IDS.ended, goal: "G7", owner: keeper, title: "사진은 몇 년치까지 넣을까요?", since: now - 50 * MIN, recommend: "최근 5년", reason: "오래된 사진은 화질이 낮아요." });
     const answered = todoRow({ id: CARD_IDS.answered, goal: "G7", owner: keeper, title: "앨범 이름은 뭐로 할까요?", since: now - 45 * MIN, reason: "공유 링크에 이름이 보여요." });
+    // The ended goal G9's record: a question, then the merge the person allowed, then its close (lina#68).
+    const byPerson = (row: TodoItem, answer: string): TodoItem => ({ ...row, state: "done", on_person: false, todo: { ...row.todo, answer, answered_by: "person", answer_source: "this_turn" } });
+    const movingDay = byPerson(todoRow({ id: CARD_IDS.closedGoal.question, goal: "G9", owner: keeper, title: "이사 날짜 결정 필요", since: now - 3 * HOUR - 50 * MIN, options: ["이번 달 말", "다음 달 첫 주"] }), "다음 달 첫 주");
+    const merge = byPerson(todoRow({ id: CARD_IDS.closedGoal.merge, goal: "G9", owner: keeper, title: "병합 승인", since: now - 3 * HOUR - 20 * MIN }), "검사 통과 후 병합");
     rows.push(
-      goalRow({ id: "G6", owner: keeper, title: "견적서 양식 정리", state: "running", since: now - 2 * HOUR, detail: ["plan"], direction: "견적서를 한 양식으로 씀", line: "지난 견적서부터 모아 볼게요." }),
-      goalRow({ id: "G7", owner: keeper, title: "가족 사진첩 정리", state: "running", since: now - 2 * DAY, direction: "가족 앨범을 날짜별로 나눠 공유함", line: "사진을 날짜별로 나누고 있어요.", counts: { tasks_verified: 1, tasks_planned: 3 }, spend: { budget: "50", used: "12", left: "38", reserved: "0", results: [{ label: "앨범", url: "https://example.org/album" }] } }),
-      goalRow({ id: "G8", owner: keeper, title: "가계부 자동 정리", state: "stuck", since: now - 5 * HOUR, direction: "카드 내역이 매달 가계부에 들어감", line: "은행 파일이 안 열려 다른 내보내기를 찾고 있어요.", counts: { tasks_verified: 1, tasks_planned: 3 } }),
-      goalRow({ id: "G9", owner: keeper, title: "이사 체크리스트", state: "done", since: now - 3 * HOUR, direction: "이사 전에 할 일이 한 장에 정리됨", line: "새 집 체크리스트가 공유 폴더에 있어요.", counts: { tasks_verified: 3, tasks_planned: 3 } }),
-      taskRow({ id: "k-201", goal: "G7", owner: keeper, doer: keeper, title: "앨범 목록 만들기", state: "done", since: now - DAY, line: "앨범 목록을 만들었어요.", n: 1, doneWhen: "앨범마다 날짜와 장수가 있음", runs: [done(now - DAY - 10 * MIN)] }),
-      taskRow({ id: "k-202", goal: "G7", owner: keeper, doer: keeper, title: "날짜별로 나누기", state: "running", since: now - HOUR, line: "사진을 날짜별로 나누고 있어요.", n: 2, doneWhen: "사진이 모두 날짜별 앨범에 있음", runs: [run(1, "running", now - HOUR, machines[0])] }),
+      goalRow({ id: "G6", owner: keeper, title: "견적서 양식 정리", state: "running", since: now - 2 * HOUR, detail: ["plan"], direction: "견적서를 한 양식으로 씀", line: "지난 견적서부터 모으는 중" }),
+      goalRow({ id: "G7", owner: keeper, title: "가족 사진첩 정리", state: "running", since: now - 2 * DAY, direction: "가족 앨범을 날짜별로 나눠 공유함", line: "사진을 날짜별로 나누는 중", counts: { tasks_verified: 1, tasks_planned: 3 }, spend: { budget: "50", used: "12", left: "38", reserved: "0", results: [{ label: "앨범", url: "https://example.org/album" }] } }),
+      goalRow({ id: "G8", owner: keeper, title: "가계부 자동 정리", state: "stuck", since: now - 5 * HOUR, direction: "카드 내역이 매달 가계부에 들어감", line: "은행 파일이 안 열려 다른 내보내기를 찾는 중", counts: { tasks_verified: 1, tasks_planned: 3 } }),
+      goalRow({ id: "G9", owner: keeper, title: "이사 체크리스트", state: "done", since: now - 3 * HOUR, direction: "이사 전에 할 일이 한 장에 정리됨", line: "새 집 체크리스트를 공유 폴더에 올림", counts: { tasks_verified: 3, tasks_planned: 3 } }),
+      taskRow({ id: "k-201", goal: "G7", owner: keeper, doer: keeper, title: "앨범 목록 만들기", state: "done", since: now - DAY, line: "앨범 목록을 만듦", n: 1, doneWhen: "앨범마다 날짜와 장수가 있음", runs: [done(now - DAY - 10 * MIN)] }),
+      taskRow({ id: "k-202", goal: "G7", owner: keeper, doer: keeper, title: "날짜별로 나누기", state: "running", since: now - HOUR, line: "사진을 날짜별로 나누는 중", n: 2, doneWhen: "사진이 모두 날짜별 앨범에 있음", runs: [run(1, "running", now - HOUR, machines[0])] }),
       taskRow({ id: "k-203", goal: "G7", owner: keeper, doer: keeper, title: "공유 링크 만들기", state: "not_started", since: now - HOUR, n: 3, doneWhen: "가족이 앨범을 열어 봄", runs: [] }),
-      taskRow({ id: "k-204", goal: "G9", owner: keeper, doer: keeper, title: "체크리스트 쓰기", state: "done", since: now - 3 * HOUR, line: "체크리스트를 공유 폴더에 올렸어요.", n: 1, doneWhen: "할 일이 날짜순으로 한 장에 있음", runs: [done(now - 3 * HOUR - 10 * MIN, ["이사 체크리스트.pdf"])] }),
+      taskRow({ id: "k-204", goal: "G9", owner: keeper, doer: keeper, title: "체크리스트 쓰기", state: "done", since: now - 3 * HOUR, line: "체크리스트를 공유 폴더에 올림", n: 1, doneWhen: "할 일이 날짜순으로 한 장에 있음", runs: [{ ...done(now - 3 * HOUR - 10 * MIN, [...RUN_ARTIFACTS]), pull_request: "/forge/pulls/0b9c1f4e-8f3a-4c2e-9d1b-7a6e5f4d3c2b", branch: syntheticBranch("k-204") }] }),
+      movingDay, merge,
       todoRow({ id: CARD_IDS.todo, owner: keeper, title: "세탁소 옷 찾기", since: now - DAY, due: day(now, weekOffset) }),
       { ...ended, state: "done", on_person: false, line: "지난번에 최근 5년만 넣자고 하셨어요.", todo: { ...ended.todo, note: "지난번에 최근 5년만 넣자고 하셨어요.", answered_by: "agent", answer_source: "earlier" } },
       { ...answered, state: "done", on_person: false, line: "우리 가족 앨범으로 정했어요.", todo: { ...answered.todo, answer: "우리 가족 앨범", note: "우리 가족 앨범으로 정했어요.", answered_by: "agent", answer_source: "this_turn" } },

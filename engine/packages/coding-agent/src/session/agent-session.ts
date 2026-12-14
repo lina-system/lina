@@ -319,7 +319,6 @@ import {
 	type AsyncResultEntry,
 	buildAsyncResultBatchMessage,
 	buildTanResultMessages,
-	longReplyMask,
 } from "./async-job-delivery";
 import { type AsyncNotifyEntry, type AsyncNotifySource, buildAsyncNotifyBatchMessage } from "./async-notify";
 import { type BashExecuteOptions, BashRunner, type BashRunnerHost } from "./bash-runner";
@@ -3857,14 +3856,12 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (result.length <= ASYNC_INLINE_RESULT_MAX_CHARS) {
 			return result;
 		}
-		const mask = longReplyMask();
-		if (mask) {
-			let masked: string;
-			try {
-				masked = await mask(result);
-			} catch {
-				return "The reply is not shown: the core did not redact it.";
-			}
+		// A folder that keeps text only as its host answers it: the reply reaches the model outside any tool result, so
+		// it is masked whole and then cut, and no file holds it.
+		const artifacts = this.sessionManager.getArtifactManager();
+		if (!artifacts.streams) {
+			const masked = await artifacts.keep(result);
+			if (masked === undefined) return "The reply is not shown: the core did not redact it.";
 			return `${masked.slice(0, ASYNC_PREVIEW_MAX_CHARS)}\n\n[Output truncated. Showing first ${ASYNC_PREVIEW_MAX_CHARS.toLocaleString()} characters.]`;
 		}
 		// Strip the already-rendered source notice before taking the smaller preview,
@@ -4032,10 +4029,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			startedAt: new Date().toISOString(),
 		};
 		// The assistant message already persists the full arguments; store only
-		// the command/path projection the resume warning renders.
-		const args = summarizeToolArguments(event.args);
-		if (args) data.args = args;
-		if (event.intent) data.intent = event.intent;
+		// the command/path projection the resume warning renders, taken from the
+		// call as that message keeps it rather than from the arguments it runs with.
+		const call = this.#findLastAssistantMessage()?.content.find(
+			block => block.type === "toolCall" && block.id === event.toolCallId,
+		);
+		if (call?.type === "toolCall") {
+			const args = summarizeToolArguments(call.arguments);
+			if (args) data.args = args;
+			if (call.intent) data.intent = call.intent;
+		}
 		this.sessionManager.appendCustomEntry(TOOL_EXECUTION_START_CUSTOM_TYPE, data);
 	}
 

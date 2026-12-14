@@ -17,6 +17,8 @@ const PAGES: Record<string, string> = {
   "/swap": `<button onclick="document.title='wiped'">Wipe</button><button>Keep</button>`,
   "/rows": `<div id="a"><button onclick="document.title='first'">Archive</button></div><div><button onclick="document.title='second'">Archive</button></div><button onclick="a.remove()">Remove first</button>`,
   "/other": `<h1>Other</h1>`,
+  "/expired": `<form method="post" action="/moved"><button>Send</button></form>`,
+  "/silent": `<button onclick="fetch('/other'); fetch('/save', { method: 'POST', body: 'x' })">Save</button>`,
   "/confirm": `<button onclick="document.title = confirm('Delete everything?') ? 'deleted' : 'kept'">Delete</button>`,
 };
 
@@ -29,7 +31,10 @@ describe("a run", () => {
 
   before(async () => {
     browser = await chromium.launch({ chromiumSandbox: true });
-    server = http.createServer((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<title>t</title>${PAGES[req.url!] ?? ""}`));
+    server = http.createServer((req, res) => {
+      if (req.method === "POST" && req.url === "/moved") return res.writeHead(303, { location: "/other?token=abc" }).end();
+      res.writeHead(200, { "content-type": "text/html" }).end(`<title>t</title>${PAGES[req.url!] ?? ""}`);
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     runDir = await fs.mkdtemp(path.join(os.tmpdir(), "host-run-"));
@@ -126,6 +131,22 @@ describe("a run", () => {
     const result = await run.call({ action: "click", role: "button", name: "Delete" });
     assert.match(result.text, /dialog: confirm "Delete everything\?" was dismissed/);
     assert.match((await run.call({ action: "tabs" })).text, /kept/);
+    await run.release();
+  });
+
+  it("names the request a click sent and its answer when the page shows nothing new, and no read", async () => {
+    run = await Run.create("sent", start(), browser);
+    await run.call({ action: "open", url: `${base}/silent` });
+    const result = await run.call({ action: "click", role: "button", name: "Save" });
+    assert.equal(result.text, `clicked button "Save"\nthe page sent POST ${base}/save: 200`);
+    await run.release();
+  });
+
+  it("names where a form post's redirect leads, without its query", async () => {
+    run = await Run.create("redirect", start(), browser);
+    await run.call({ action: "open", url: `${base}/expired` });
+    const result = await run.call({ action: "click", role: "button", name: "Send" });
+    assert.equal(result.text, `clicked button "Send"\nthe page sent POST ${base}/moved: 303 to ${base}/other`);
     await run.release();
   });
 

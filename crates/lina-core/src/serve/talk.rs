@@ -55,6 +55,7 @@ const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TalkRequest {
+    source_quote: Option<String>,
     #[serde(default)]
     parts: Vec<Sent>,
     goal_source: Option<super::goal_sources::Selection>,
@@ -68,6 +69,7 @@ struct TalkRequest {
 /// How a message asks to be taken: behind the running turn or into it, under the id the client made or a new one,
 /// and as a new try of an earlier message or not.
 struct Posting {
+    source_quote: Option<String>,
     after_this: bool,
     id: Option<Uuid>,
     retry_of: Option<Uuid>,
@@ -80,12 +82,14 @@ pub(super) fn routes() -> Router<Arc<App>> {
     let limit = DefaultBodyLimit::max(MAX_BODY_BYTES + input::MAX_BYTES);
     Router::new()
         .route("/agents/{agent}/talk", post(talk).layer(limit).get(history))
+        .route("/agents/{agent}/talk/sources", get(sources))
         .route("/agents/{agent}/talk/stop", post(stop))
         .route("/agents/{agent}/talk/references", get(references))
         .route(
             "/agents/{agent}/talk/messages/{message}/images/{position}",
             get(picture),
         )
+        .route("/talk/search", post(search))
         .route("/talk/files", post(ask_file))
         .route(
             "/goals/items/{id}/talk",
@@ -193,6 +197,15 @@ async fn talk(
         item: None,
     };
     said(&app, AgentId::new(agent), target, client, None, body).await
+}
+
+async fn sources(State(app): AppState, Path(agent): Path<String>) -> Res {
+    let agent = AgentId::new(agent);
+    let pages = talk::source_quote::list(&app.services.store, &agent)
+        .await
+        .map_err(Refusal::store)?
+        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+    Ok(([("cache-control", "no-store")], Json(pages)).into_response())
 }
 
 async fn item_talk(
@@ -310,6 +323,22 @@ async fn said(
             duplicate(&agent, conversation, id)
         }
         None => {
+            if request.source_quote.is_some()
+                && (target.item.is_some()
+                    || !request
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, Sent::Text { text } if !text.trim().is_empty()))
+                    || request
+                        .parts
+                        .iter()
+                        .any(|p| matches!(p, Sent::Forwarded { .. })))
+            {
+                return Err(Refusal::bad_request(
+                    "invalid_source_quote",
+                    "send a saved source with your own question in an agent chat",
+                ));
+            }
             let (mut input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
                 .await
                 .map_err(refusal)?;
@@ -317,7 +346,8 @@ async fn said(
                 input.source = Some(selection.pin(app, &agent).await?);
             }
             let posting = Posting {
-                after_this: request.after_this,
+                after_this: request.after_this || request.source_quote.is_some(),
+                source_quote: request.source_quote,
                 id: request.id,
                 retry_of: request.retry_of,
             };
@@ -349,7 +379,7 @@ async fn enqueue(
     app: &Arc<App>,
     agent: AgentId,
     target: Target,
-    input: Input,
+    mut input: Input,
     pin: Option<UsingGuard>,
     posting: Posting,
     stops: broadcast::Receiver<AgentId>,
@@ -380,6 +410,18 @@ async fn enqueue(
                 }
                 Seen::Other => return Err(id_in_use()),
             }
+        }
+        if let Some(reference) = &posting.source_quote {
+            let quote = talk::source_quote::resolve(&app.services.store, &agent, reference)
+                .await
+                .map_err(Refusal::store)?
+                .ok_or_else(|| {
+                    Refusal::unprocessable(
+                        "source_unavailable",
+                        "select an available source for this agent",
+                    )
+                })?;
+            input.add_quote(quote);
         }
         let alive = waiting.contains_key(&conversation);
         // A message with a stored file is never steered: its row commits here, under the pin.
@@ -775,13 +817,32 @@ async fn references(State(app): AppState, Path(agent): Path<String>, uri: Uri) -
     ))
 }
 
-async fn history(State(app): AppState, Path(agent): Path<String>) -> JsonRes<History> {
+async fn search(State(app): AppState, body: Result<Bytes, BytesRejection>) -> Res {
+    let invalid = || Refusal::bad_request("invalid_search", "Enter 1 to 256 characters.");
+    let text = super::json_field(body, "query")
+        .filter(|text| !text.trim().is_empty() && text.chars().count() <= 256)
+        .ok_or_else(invalid)?;
+    let query = regex::RegexBuilder::new(&regex::escape(text.trim()))
+        .case_insensitive(true)
+        .build()
+        .map_err(|_| invalid())?;
+    let matches = talk::history::search::search(&app.services.store, &query)
+        .await
+        .map_err(Refusal::store)?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(json!({"matches": matches})),
+    )
+        .into_response())
+}
+
+async fn history(State(app): AppState, Path(agent): Path<String>) -> Res {
     let agent = AgentId::new(agent);
-    talk::history::history(&app.services, &agent)
+    let history = talk::history::history(&app.services, &agent)
         .await
         .map_err(Refusal::store)?
-        .map(Json)
-        .ok_or_else(|| Refusal::unknown_agent(&agent))
+        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+    Ok(([("cache-control", "no-store")], Json(history.for_client())).into_response())
 }
 
 fn unknown_automation() -> Refusal {

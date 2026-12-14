@@ -29,7 +29,7 @@ use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{Folder, Skills};
 use crate::goals::worker::{self, Engine, Worker};
-use crate::goals::{self, AfterRow, Claim, Claimed, Handoff, RunId, Wait, guidance};
+use crate::goals::{self, AfterRow, Claim, Claimed, Handoff, RunAnswer, RunId, Wait, guidance};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
@@ -48,6 +48,10 @@ const AGENT: &str = "SELECT goals.agent FROM goals.runs AS runs
     JOIN goals.tasks USING (task_id) JOIN goals.goals AS goals USING (goal_id) WHERE runs.run_id = $1";
 const KIND: &str =
     "SELECT t.kind FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
+const KIT_CHANGED: &str = "skills: the skills folder changed while the run waited at a usage limit";
+/// Whether a run that waited at a usage limit read its kit at another version than `$2` before it stopped.
+const KIT_MOVED: &str = "SELECT EXISTS (SELECT FROM memory.reads m JOIN goals.runs r USING (run_id)
+    WHERE m.run_id = $1 AND m.via = 'skill' AND m.skill_version <> $2 AND r.pin IS NOT NULL)";
 
 #[derive(Deserialize)]
 struct Join {
@@ -97,6 +101,9 @@ struct Note {
     /// in `read` once the run took the note in.
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<Uuid>,
+    /// The answer the note hands, which the node writes to the run's answers file before it hands the note (lina#573).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answered: Option<RunAnswer>,
 }
 
 #[derive(Serialize)]
@@ -111,6 +118,9 @@ struct Given {
     tool: Option<String>,
     /// Stored brief plus kind rules, added here so the record keeps only what the session/driver wrote.
     brief: String,
+    /// The person's answers on the task, apart from the brief: the node writes them to the run's answers file
+    /// (lina#573).
+    answers: Vec<RunAnswer>,
     repo: Option<String>,
     base: Option<String>,
     skills: Option<Skills>,
@@ -209,8 +219,7 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
         .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
     {
         if run.resumes {
-            let cause = "skills: the skills folder changed while the run waited at a usage limit";
-            goals::run_unjoined(tx, run.run, cause).await?;
+            goals::run_unjoined(tx, run.run, KIT_CHANGED).await?;
             continue;
         }
         let role = agent_role(tx, run.run.0).await?;
@@ -296,6 +305,20 @@ async fn give(
             }
         }
     };
+    if let Some(kit) = worker.as_ref().map(|w| &w.kit) {
+        tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+            .await?;
+        let moved: bool = tx
+            .query_one(KIT_MOVED, &[&claimed.run.0, &kit.version])
+            .await?
+            .get(0);
+        tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+            .await?;
+        if moved {
+            goals::run_unstarted(tx, claimed.run, claimed.claim, KIT_CHANGED).await?;
+            return Ok(None);
+        }
+    }
     let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
     if !rule_receipts.is_empty() || run_skills.is_some_and(|s| !s.skills.is_empty()) {
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
@@ -334,6 +357,7 @@ async fn give(
         goal: claimed.goal.0,
         tool: claimed.tool,
         brief,
+        answers: claimed.answers,
         worker,
         engine: None,
         repo: claimed.repo,
@@ -703,10 +727,14 @@ async fn poll(
             let notes = goals::run_notes_hand(tx, &kept)
                 .await?
                 .into_iter()
-                .map(|n| Note {
-                    run: n.run,
-                    words: n.words,
-                    answer: n.answer,
+                .map(|n| {
+                    let (answer, answered) = n.answer.unzip();
+                    Note {
+                        run: n.run,
+                        words: n.words,
+                        answer,
+                        answered,
+                    }
                 })
                 .collect();
             let (mut claimed, mut folder) = (None, None);

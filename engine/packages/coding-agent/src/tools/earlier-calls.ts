@@ -40,7 +40,7 @@ export interface FileTouchingTool {
 	touchedFiles(args: unknown): readonly string[] | undefined;
 }
 
-function isFileTouching(tool: unknown): tool is FileTouchingTool {
+export function isFileTouching(tool: unknown): tool is FileTouchingTool {
 	return typeof (tool as Partial<FileTouchingTool> | undefined)?.touchedFiles === "function";
 }
 

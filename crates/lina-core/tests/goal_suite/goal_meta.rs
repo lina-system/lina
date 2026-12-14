@@ -243,6 +243,30 @@ async fn goal_open_refuses_a_goal_with_no_purpose() {
 }
 
 #[tokio::test]
+async fn goal_open_flags_a_catch_all_title_and_opens_nothing() {
+    let bucket = json!({"title": "Misc tasks", "purpose": PURPOSE, "direction": DIRECTION});
+    let replies = vec![
+        ("app", call_id("call_bucket", "goal_open", bucket)),
+        ("app", text("Nothing was opened.")),
+    ];
+    let (_db, s, m, core) =
+        boot_talk("goal_catch_all_flagged", replies, "Buy a chair.", "app", 2).await;
+
+    let app = asked(&m, "app");
+    let flagged = tool_result(&app[1], "call_bucket");
+    assert_eq!(
+        flagged["error"],
+        "'Misc tasks' names a bucket for work, not one piece of work: open a goal for each item, titled by what it does",
+        "{flagged}"
+    );
+    drop(core);
+    assert_eq!(
+        q1::<i64>(&s, "SELECT count(*) FROM goals.goals", &[]).await,
+        0
+    );
+}
+
+#[tokio::test]
 async fn a_goal_its_session_ends_is_told_once_in_the_keepers_conversation() {
     let (db, s) = store("goal_end_told").await;
     reviewed_goal(&s, "Paint the shed").await;

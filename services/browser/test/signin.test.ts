@@ -65,6 +65,7 @@ const PAGES: Record<string, string> = {
     o.onsubmit = async (e) => { e.preventDefault(); const r = await (await fetch("/api/otp", { method: "POST", body: JSON.stringify({ c: o.c.value }) })).json(); if (r.ok) location.href = "/account"; else msg.textContent = "That code is not valid"; };</script>`,
   "/account": `<title>account</title><h1>Account of ada</h1>`,
   "/other": `<title>other</title><h1>Other</h1>`,
+  "/post-form": `<title>post</title><form method="post" action="/saved"><button>Save</button></form>`,
 };
 
 describe("sign_in and profile", () => {
@@ -115,6 +116,7 @@ describe("sign_in and profile", () => {
       if (req.url === "/me") sent.push(req.headers.cookie ?? "");
       if (req.url === "/me") return json(200, { cookie: req.headers.cookie ?? "" });
       // A redirect chain whose second hop carries the password, and whose first sets a cookie.
+      if (req.method === "POST" && req.url === "/saved") return res.writeHead(303, { location: "/account" }).end();
       if (req.url?.startsWith("/go")) return res.writeHead(302, { location: "/hop", "set-cookie": "hop=1; Path=/" }).end();
       if (req.url === "/hop") return res.writeHead(302, { location: `/account?token=${encodeURIComponent(PASSWORD)}&ok=1` }).end();
       res.writeHead(200, { "content-type": "text/html" }).end(PAGES[new URL(req.url!, base).pathname.replace(/^\/bank/, "/spa")] ?? "");
@@ -217,6 +219,16 @@ describe("sign_in and profile", () => {
     noLeak(run, clicked);
     await run.release();
     assert.ok(!asked.some((url) => url.includes(encodeURIComponent(PASSWORD)) || url.includes(PASSWORD)), "the site received the password in a URL");
+  });
+
+  it("names the status of a form post whose redirect the host followed after a sign-in", async () => {
+    const run = await Run.create("post-redirect", start(), browser);
+    await run.call({ action: "open", url: `${base}/spa` });
+    await run.call({ action: "sign_in", item: "shop" });
+    await run.call({ action: "goto", url: `${base}/post-form` });
+    const saved = await run.call({ action: "click", role: "button", name: "Save" });
+    assert.equal(saved.text, `clicked button "Save"\nthe page sent POST ${base}/saved: 303 to ${base}/account`);
+    await run.release();
   });
 
   it("protects a page again when it prints the password after the sign-in ended clean", async () => {

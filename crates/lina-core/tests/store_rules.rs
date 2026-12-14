@@ -39,6 +39,8 @@ mod stored_files;
 mod support;
 #[path = "store_rules/vectors.rs"]
 mod vectors;
+#[path = "store_rules/withdrawn.rs"]
+mod withdrawn;
 
 use tokio_postgres::error::SqlState;
 use tokio_postgres::types::{FromSqlOwned, ToSql};

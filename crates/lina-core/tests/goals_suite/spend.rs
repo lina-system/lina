@@ -95,7 +95,7 @@ fn kit(priced: bool) -> Manifest {
     ]})).unwrap()
 }
 
-fn call(goal: GoalId, tool: &str, units: i64) -> Call<'_> {
+pub(crate) fn call(goal: GoalId, tool: &str, units: i64) -> Call<'_> {
     Call {
         id: Uuid::new_v4(),
         goal,
@@ -127,7 +127,7 @@ async fn item(core: &Core, id: Uuid) -> Value {
         .unwrap()
 }
 
-async fn answer(core: &Core, todo: TodoId, option: &str) {
+pub(crate) async fn answer(core: &Core, todo: TodoId, option: &str) {
     let (status, body) = api_json(
         core,
         Method::POST,
@@ -139,7 +139,7 @@ async fn answer(core: &Core, todo: TodoId, option: &str) {
     assert_eq!(status, 200, "{body}");
 }
 
-async fn propose(s: &Store, g: GoalId, p: Proposal) -> TodoId {
+pub(crate) async fn propose(s: &Store, g: GoalId, p: Proposal) -> TodoId {
     shared(s, async |tx| spend::propose(tx, g, p).await)
         .await
         .unwrap()

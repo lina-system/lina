@@ -3,6 +3,8 @@ import type { components as Goals, paths as GoalsPaths } from "./goals.generated
 import type { components as World, paths as WorldPaths } from "./world.generated";
 import type { components as Platform, paths as PlatformPaths } from "./platform.generated";
 
+export type WorkSearch = Json<GoalsPaths["/goals/search"]["post"]>;
+export type WorkMatch = WorkSearch["matches"][number];
 export type WorkState = "planned" | "in_progress" | "waiting" | "done" | "stopped";
 export type SourceError = Platform["schemas"]["SourceError"];
 export type ChangeEvent = Platform["schemas"]["ChangeEvent"]; export type ChangeBatch = Platform["schemas"]["ChangeBatch"];
@@ -42,6 +44,7 @@ export type NodeUpdate = Platform["schemas"]["NodeUpdate"]; export type NodeDeta
 export type Automation = Platform["schemas"]["Automation"];
 export type AutomationAction = "pause" | "resume" | "run";
 export type PreviewAddress = Goals["schemas"]["PreviewAddress"];
+export type ActivityLine = Json<GoalsPaths["/runs/{run}/activity"]["get"]>[number];
 
 export type Routes = {
   items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
@@ -55,7 +58,7 @@ export type Routes = {
 };
 export type RouteName = keyof Routes;
 
-export const BOARD_BASE = "/api/lina", NOTICE_PAGE = 100, FINAL_LIMIT = 50, ITEMS_PATH = `${BOARD_BASE}/goals/items`;
+export const BOARD_BASE = "/api/lina", NOTICE_PAGE = 100, FINAL_LIMIT = 50, ITEMS_PATH = `${BOARD_BASE}/goals/items`, ITEMS_CHECK_PATH = `${ITEMS_PATH}/check`;
 export const SETTINGS_PATH = `${BOARD_BASE}/settings`, SETTINGS_ROLLBACK_PATH = `${SETTINGS_PATH}/rollback`;
 export const SETTINGS_HISTORY = { recent: "5", all: "500" } as const;
 export const EVENTS_PATH = `${BOARD_BASE}/events`, EVENTS_TICKET_PATH = `${BOARD_BASE}/events/ticket`;
@@ -70,6 +73,7 @@ export const automationPath = (agent: string, id: string, action: AutomationActi
 export const noticeReadPath = (id: string) => `${BOARD_BASE}/notices/${encodeURIComponent(id)}/read`, noticesBefore = (id: string) => `before:${id}`;
 export const answerPath = (id: string) => itemAction(id, "answer"), reopenPath = (id: string) => itemAction(id, "reopen"), takeOverPath = (id: string) => itemAction(id, "take-over"), handBackPath = (id: string) => itemAction(id, "hand-back"), titlePath = (id: string) => itemAction(id, "title");
 export type EventsTicket = { ticket: string; expires_in: number };
+export type TalkSearch = Talk["schemas"]["TalkSearch"];
 export type TalkRequest = JsonBody<TalkPaths["/goals/items/{item_id}/talk"]["post"]>;
 export type ClientName = Talk["parameters"]["Client"];
 export const CLIENT_HEADER = "X-Lina-Client";
@@ -87,6 +91,7 @@ export function newMessageId(): string {
 export const talkText = (body: TalkRequest): string => body.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n\n");
 export type AgentTalkEvent = Talk["schemas"]["AgentTalkEvent"]; export type ToolStep = Talk["schemas"]["ToolStep"]; export type UsedTool = Talk["schemas"]["UsedTool"];
 export type AgentTalkHistory = Talk["schemas"]["AgentTalkHistory"]; export type TalkPart = Talk["schemas"]["TalkPart"];
+export type TalkSource = Talk["schemas"]["TalkSource"]; export type TalkSources = Talk["schemas"]["TalkSources"];
 export type MessagePart = Talk["schemas"]["MessagePart"]; export type TalkReferences = Talk["schemas"]["TalkReferences"]; export type PushKey = Platform["schemas"]["PushKey"];
 export type PushSubscriptionRequest = Platform["schemas"]["SubscriptionRequest"]; export type PushSubscriptionResult = Platform["schemas"]["SubscriptionResult"];
 export type PushRemoveRequest = Platform["schemas"]["RemoveRequest"]; export type PushRemoveResult = Platform["schemas"]["RemoveResult"];
@@ -96,6 +101,7 @@ export const agentPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURICom
 export const agentTalkPath = (agent: string) => `${agentPath(agent)}/talk`;
 export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;
+export const talkSourcesPath = (agent: string) => `${agentTalkPath(agent)}/sources`;
 export const agentTalkStopPath = (agent: string) => `${agentTalkPath(agent)}/stop`;
 export const reportKey = (id: string, version?: number) => (version === undefined ? id : `${id}@${version}`);
 export const reportImagePath = (id: string, position: number, version: number) => `${BOARD_BASE}/reports/${encodeURIComponent(id)}/images/${position}?version=${version}`;
@@ -132,4 +138,6 @@ export const accessPath = (repo: string, path: string) => `${BOARD_BASE}/desk/ac
 export const ACCESS_ALLOW_PATH = `${BOARD_BASE}/desk/access/allow`, ACCESS_REVOKE_PATH = `${BOARD_BASE}/desk/access/revoke`;
 export const deskFilePath = (repo: string, path: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams({ repo, path })}`;
 export const previewPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/preview`;
+export const runActivityPath = (run: string, after: number) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/activity?after=${after}`;
+export const runCancelPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/cancel`;
 export const runFilePath = (run: string, name: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/artifacts/${name.split("/").map(encodeURIComponent).join("/")}`;

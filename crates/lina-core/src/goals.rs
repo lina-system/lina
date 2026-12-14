@@ -24,11 +24,12 @@ pub mod check;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
+mod evidence;
 mod fit;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;
-mod handoff;
+pub mod handoff;
 pub mod kit;
 pub mod node_tools;
 mod outward;
@@ -69,15 +70,17 @@ pub use artifact::{
 };
 pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwrap();
 pub(crate) use answers::unread as run_unread;
+pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
+pub use evidence::{TodosChecked, todos_check};
 pub use goal::{
-    AreaSet, Closed, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add,
-    goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,
-    goal_done_by_person, goal_expect, goal_folders, goal_follow, goal_known, goal_open,
-    goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake, item_has_active_run,
-    line_set, valid_area,
+    AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
+    decision_add, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
+    goal_done_and_verified, goal_done_by_person, goal_expect, goal_folders, goal_follow,
+    goal_known, goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake,
+    item_has_active_run, line_set, valid_area,
 };
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};

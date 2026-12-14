@@ -5,11 +5,12 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::LazyLock;
 
-use serde::de::{self, IgnoredAny, Visitor};
+use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::goals::Needs;
 use crate::permissions::policy::private_host;
+use crate::permissions::spend;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
@@ -21,6 +22,9 @@ pub struct Manifest {
     pub outbound: Vec<Host>,
     pub secrets: Vec<Name>,
     pub spend_limit: SpendLimit,
+    /// The paid tools in the spend gate's own form. A declared tool is only priced: whether a call runs is the gate's
+    /// decision.
+    pub paid_tools: spend::Manifest,
     /// Steps a run takes only when its task allows them.
     pub ask_first: Vec<Name>,
     pub checks: Checks,
@@ -338,11 +342,27 @@ struct Declared {
     outbound: Vec<Host>,
     secrets: Vec<Name>,
     spend_limit: SpendLimit,
-    paid_tools: Vec<IgnoredAny>,
+    #[serde(deserialize_with = "paid_tools")]
+    paid_tools: spend::Manifest,
     ask_first: Vec<Name>,
     checks: Checks,
     result: ResultShape,
     origin: OriginText,
+}
+
+/// `paid_tools` read by the spend gate's own rules. A price is a YAML map such as `{per_call: 1}`, which the YAML
+/// reader takes for a variant only when asked to.
+fn paid_tools<'de, D: Deserializer<'de>>(deserializer: D) -> Result<spend::Manifest, D::Error> {
+    struct List(spend::Manifest);
+
+    impl<'de> Deserialize<'de> for List {
+        fn deserialize<E: Deserializer<'de>>(deserializer: E) -> Result<Self, E::Error> {
+            spend::Manifest::from_list(deserializer).map(List)
+        }
+    }
+
+    serde_norway::with::singleton_map_recursive::deserialize::<List, D>(deserializer)
+        .map(|list| list.0)
 }
 
 /// The manifest of the kit `kind`, from the text the build holds for it.
@@ -397,6 +417,7 @@ pub fn parse(kind: &str, manifest: &str) -> Result<Manifest, Error> {
         outbound: declared.outbound,
         secrets: declared.secrets,
         spend_limit: declared.spend_limit,
+        paid_tools: declared.paid_tools,
         ask_first: declared.ask_first,
         checks: declared.checks,
         result: declared.result,

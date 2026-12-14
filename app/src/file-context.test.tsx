@@ -224,8 +224,8 @@ test("only a matching committed version links a source, and opening it rechecks 
   const app = await openApp(file, { source });
   const links = within(await app.findByTestId("file-context"));
   expect(await links.findByText(/CA1.*VA1/)).toBeTruthy();
-  expect(links.getByText("작업자에게 전달")).toBeTruthy();
-  expect(links.queryByText(/CA2|VA2|작업자가 인용|private/)).toBeNull();
+  expect(links.getByText("워커에게 전달")).toBeTruthy();
+  expect(links.queryByText(/CA2|VA2|워커가 인용|private/)).toBeNull();
   expect(links.getAllByRole("link").some((a) => a.getAttribute("href")?.includes("staged"))).toBe(false);
   fireEvent.click(links.getByRole("button", { name: /출처 열기/ }));
   expect(await links.findByText("출처를 열 수 없음")).toBeTruthy();

@@ -64,6 +64,7 @@ import {
 import { convertMessageToLlm } from "@lina-engine/agent-core/compaction/messages";
 import type { AssistantMessage, ImageContent, Message, Model, TextContent, UserMessage } from "@lina-engine/ai";
 import { copyPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
+import { providerErrorForLog } from "@lina-engine/ai/utils/http-inspector";
 import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
 import { isRecord, logger, prompt } from "@lina-engine/utils";
 import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@lina-engine/wire";
@@ -97,7 +98,7 @@ export function logProviderTurnError(msg: AssistantMessage): void {
 	logger.warn("agent turn ended with provider error", {
 		provider: msg.provider,
 		model: msg.model,
-		errorMessage: msg.errorMessage,
+		errorMessage: providerErrorForLog(msg),
 		errorStatus: msg.errorStatus,
 		errorId: msg.errorId,
 		requestId: msg.requestId,
