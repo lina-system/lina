@@ -62,7 +62,7 @@ async fn add_evidence(
 
 #[tokio::test]
 async fn one_session_queues_nothing_two_independent_sessions_settle_once_and_dedup_evidence() {
-    let db = db_init("learn_gate_and_dedup", &["alpha"]);
+    let db = db_init("learn_gate_and_dedup", &["alpha", "beta"]);
     let o = owner(&db).await;
     let s = store(&db, 2).await;
     let agent = AgentId::new("alpha");
@@ -107,32 +107,47 @@ async fn one_session_queues_nothing_two_independent_sessions_settle_once_and_ded
     );
     eq!(magpie.requests().len(), 0);
 
-    // Second session citing the same source or overlapping subject: still no review queued.
-    assert!(
-        !add_evidence(
-            &s,
-            "alpha",
-            "ev-same-src",
-            "sess-2",
-            &["source:file:111"],
-            &["org:beta"],
-            "Same source."
-        )
-        .await
-    );
+    // Second session on overlapping subject ('org:acme'): still no review queued on alpha.
     assert!(
         !add_evidence(
             &s,
             "alpha",
             "ev-overlap-subj",
-            "sess-3",
+            "sess-2",
             &["source:file:222"],
             &["org:acme"],
             "Overlapping subject."
         )
         .await
     );
-    eq!(cnt!(o, "learning.review_queue"), 0);
+    eq!(cnt!(o, "learning.review_queue WHERE agent_id = 'alpha'"), 0);
+
+    // Two sessions on non-overlapping subjects citing the exact same source: still no review queued on beta.
+    assert!(
+        !add_evidence(
+            &s,
+            "beta",
+            "ev-beta-1",
+            "beta-sess-1",
+            &["source:file:111"],
+            &["org:acme"],
+            "Beta session 1."
+        )
+        .await
+    );
+    assert!(
+        !add_evidence(
+            &s,
+            "beta",
+            "ev-beta-2",
+            "beta-sess-2",
+            &["source:file:111"],
+            &["org:beta"],
+            "Beta session 2 sharing source."
+        )
+        .await
+    );
+    eq!(cnt!(o, "learning.review_queue WHERE agent_id = 'beta'"), 0);
 
     // Independent second session on a non-overlapping subject with a distinct source: queues!
     assert!(

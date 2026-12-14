@@ -71,14 +71,14 @@ async fn learning_tables_keep_agents_isolated_and_lock_shown_evidence() {
 
 #[tokio::test]
 async fn goal_end_trigger_queues_review_only_after_two_independent_sessions() {
-    let (db, owner) = open_owner("learning_goal_end_trigger").await;
+    let (_db, owner) = open_owner("learning_goal_end_trigger").await;
     exec(
         &owner,
-        "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test')",
+        "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test'), ('beta', 'test')",
     )
     .await;
 
-    let end_goal = async |title: &str, area: &str, sha: &str| {
+    let end_goal = async |who: &str, title: &str, area: &str, sha: &str| {
         let conv = uuid::Uuid::new_v4();
         let goal = uuid::Uuid::new_v4();
         let turn = uuid::Uuid::new_v4();
@@ -86,36 +86,36 @@ async fn goal_end_trigger_queues_review_only_after_two_independent_sessions() {
         run(
             &owner,
             "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-             VALUES ($1, 'alpha', 'goal', 'Goal prompt')",
-            &[&conv],
+             VALUES ($1, $2, 'goal', 'Goal prompt')",
+            &[&conv, &who],
         )
         .await;
         run(
             &owner,
             "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area)
-             VALUES ($1, 'alpha', $2, $3, 'Do work', $4)",
-            &[&goal, &conv, &title, &area],
+             VALUES ($1, $2, $3, $4, 'Do work', $5)",
+            &[&goal, &who, &conv, &title, &area],
         )
         .await;
         run(
             &owner,
             "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-             VALUES ($1, 'alpha', $2, 'complete', 'test', 'medium')",
-            &[&turn, &conv],
+             VALUES ($1, $2, $3, 'complete', 'test', 'medium')",
+            &[&turn, &who, &conv],
         )
         .await;
         let msg_id: i64 = one(
             &owner,
             "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id)
-             VALUES ($1, 'agent', 'alpha', 'tool', 'body', $2, $3) RETURNING message_id",
-            &[&uid, &sha, &turn],
+             VALUES ($1, 'agent', $2, 'tool', 'body', $3, $4) RETURNING message_id",
+            &[&uid, &who, &sha, &turn],
         )
         .await;
         run(
             &owner,
             "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
-             VALUES ('alpha', $1, $2, 'file', $3, $4, 4, 'body')",
-            &[&turn, &msg_id, &title, &sha],
+             VALUES ($1, $2, $3, 'file', $4, $5, 4, 'body')",
+            &[&who, &turn, &msg_id, &title, &sha],
         )
         .await;
         run(
@@ -130,31 +130,38 @@ async fn goal_end_trigger_queues_review_only_after_two_independent_sessions() {
     let sha_b = "b".repeat(64);
     let sha_c = "c".repeat(64);
 
-    // 1 session -> no review queued.
-    end_goal("Goal 1", "billing", &sha_a).await;
+    // Agent alpha: 1 session -> no review queued; 2nd session with overlapping subject -> still 0;
+    // 3rd session with distinct source and non-overlapping subject -> queues 1 review.
+    end_goal("alpha", "Goal 1", "billing", &sha_a).await;
     check! {
-        count_of(&owner, "SELECT count(*) FROM learning.evidence", &[]).await => 1;
-        count_of(&owner, "SELECT count(*) FROM learning.review_queue", &[]).await => 0;
+        count_of(&owner, "SELECT count(*) FROM learning.evidence WHERE agent_id = 'alpha'", &[]).await => 1;
+        count_of(&owner, "SELECT count(*) FROM learning.review_queue WHERE agent_id = 'alpha'", &[]).await => 0;
     }
 
-    // 2nd session citing the exact same source -> still not independent.
-    end_goal("Goal 2", "shipping", &sha_a).await;
+    end_goal("alpha", "Goal 2", "billing", &sha_b).await;
     check! {
-        count_of(&owner, "SELECT count(*) FROM learning.evidence", &[]).await => 2;
-        count_of(&owner, "SELECT count(*) FROM learning.review_queue", &[]).await => 0;
+        count_of(&owner, "SELECT count(*) FROM learning.evidence WHERE agent_id = 'alpha'", &[]).await => 2;
+        count_of(&owner, "SELECT count(*) FROM learning.review_queue WHERE agent_id = 'alpha'", &[]).await => 0;
     }
 
-    // 3rd session with a distinct source but overlapping subject ('billing') -> still not independent.
-    end_goal("Goal 3", "billing", &sha_b).await;
+    end_goal("alpha", "Goal 3", "onboarding", &sha_c).await;
     check! {
-        count_of(&owner, "SELECT count(*) FROM learning.evidence", &[]).await => 3;
-        count_of(&owner, "SELECT count(*) FROM learning.review_queue", &[]).await => 0;
+        count_of(&owner, "SELECT count(*) FROM learning.evidence WHERE agent_id = 'alpha'", &[]).await => 3;
+        count_of(&owner, "SELECT count(*) FROM learning.review_queue WHERE agent_id = 'alpha' AND settled_at IS NULL", &[]).await => 1;
     }
 
-    // 4th session with a distinct source AND non-overlapping subject -> queues 1 review.
-    end_goal("Goal 4", "onboarding", &sha_c).await;
+    // Agent beta: 2 sessions on non-overlapping subjects citing the exact same source -> still 0;
+    // 3rd session with a distinct source -> queues 1 review.
+    end_goal("beta", "Goal B1", "billing", &sha_a).await;
+    end_goal("beta", "Goal B2", "shipping", &sha_a).await;
     check! {
-        count_of(&owner, "SELECT count(*) FROM learning.evidence", &[]).await => 4;
-        count_of(&owner, "SELECT count(*) FROM learning.review_queue WHERE settled_at IS NULL", &[]).await => 1;
+        count_of(&owner, "SELECT count(*) FROM learning.evidence WHERE agent_id = 'beta'", &[]).await => 2;
+        count_of(&owner, "SELECT count(*) FROM learning.review_queue WHERE agent_id = 'beta'", &[]).await => 0;
+    }
+
+    end_goal("beta", "Goal B3", "onboarding", &sha_b).await;
+    check! {
+        count_of(&owner, "SELECT count(*) FROM learning.evidence WHERE agent_id = 'beta'", &[]).await => 3;
+        count_of(&owner, "SELECT count(*) FROM learning.review_queue WHERE agent_id = 'beta' AND settled_at IS NULL", &[]).await => 1;
     }
 }
