@@ -27,8 +27,8 @@ mod support;
 
 use harness::{
     Core, Database, Duration, Frame, Instant, Magpie, Path, PathBuf, Reply, Request, Value, alpha,
-    database, db_batch, ev_s, fs, json, more, results, settled, source_facts, talk, text_of, tmp,
-    typed,
+    database, db_batch, ev_s, fs, json, more, results, says, settled, source_facts, talk, text_of,
+    tmp, typed,
 };
 
 /// Agent whose own memory holds the seeded corpus: its turns time a whole tool turn and a search that finds hits.
@@ -338,9 +338,9 @@ fn table(report: &Value) -> String {
             out,
             "{:<18} {:>4} {:>7} {:>6} {:>9} {:>9} {:>9} {:>9} {:>9}  {}",
             m["name"].as_str().unwrap(),
-            m["n"],
-            m["work"],
-            m["errors"],
+            m["n"].to_string(),
+            m["work"].to_string(),
+            m["errors"].to_string(),
             ms(&m["min_ms"]),
             ms(&m["p50_ms"]),
             ms(&m["p95_ms"]),
@@ -510,7 +510,7 @@ fn engine_starts(o: &Options, m: &mut Metrics) -> usize {
 /// requests.
 fn gateway(stamps: Arc<Mutex<Vec<Instant>>>, word: Arc<Mutex<String>>) -> Magpie {
     let mut calls = 0u64;
-    Magpie::answering_with_background(source_facts, move |req: &Request| {
+    Magpie::answering_with_background(refiners, move |req: &Request| {
         stamps.lock().unwrap().push(Instant::now());
         let last = req.body["messages"].as_array().and_then(|m| m.last());
         let said = |text: &str| Reply::Stream(vec!["One ".into(), text.into()], None);
@@ -527,6 +527,18 @@ fn gateway(stamps: Arc<Mutex<Vec<Instant>>>, word: Arc<Mutex<String>>) -> Magpie
                 )])
             }
         }
+    })
+}
+
+/// Requests no turn makes, kept out of the turn script and its stamps: the extract refiner's for a read source, and
+/// the person refiner's once a conversation holds enough of the person's words (`memory::refine::person`'s `DUE`).
+/// Both are told there is nothing to keep, so the refiner moves its mark on and does not ask again for that text.
+fn refiners(req: &Request) -> Option<Reply> {
+    source_facts(req).or_else(|| {
+        let system = req.body["messages"][0]["content"].as_str()?;
+        system
+            .contains("explicit atomic facts")
+            .then(|| says(r#"{"conclusions":[]}"#))
     })
 }
 

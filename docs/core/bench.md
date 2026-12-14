@@ -54,6 +54,7 @@ A sample that fails a check is not timed. It counts as an error, and the run pri
 ## Limits
 
 - The mock gateway has no embedding model, so `search` runs its full-text leg only. A search's request for an embedding is still sent and refused, as on an install whose embedding model is off.
+- The core's refiners still run beside the turns, as on an install. The mock tells each of them there is nothing to keep, outside the turn's script. The person refiner reads a conversation once it holds about 1500 characters of the person's messages, near round 25 with the defaults, so a turn of that round can wait a moment for the mock.
 - Turns of one scenario share one conversation, so a later turn carries a longer history. The history grows the same way in every run.
 - An engine home is cold for the engine's own state, not for the operating system's file cache. The report gives the number of files in the cold home's `natives` folder after a cold start. That number shows whether a cold start included unpacking the native add-on.
 - One run gives one sample set. To decide whether a change made a difference, run each side at least 5 times, alternating the two sides, and compare the medians with their range. A gap smaller than the spread between runs of the same commit is no difference.
