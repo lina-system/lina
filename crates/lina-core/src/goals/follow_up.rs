@@ -113,6 +113,12 @@ const ASKS_WHAT: &str = "what which who whom whose where when why how whether if
 /// What the result rests on: showing it tells, it does not change the result.
 const GROUNDS: &str =
     "source sources reference references citation citations evidence reasoning link links";
+/// Words that open no instruction: they start a noun phrase, a question or a clause of telling
+/// (`Tell me the sources and the dates`, `Explain why you chose March and how you calculated it`).
+const OPENS_NO_INSTRUCTION: &str = "the a an this that these those my your our its their his her it them all both each \
+    every in on of for to with from by about as at not no more less other another some any i you we they he she me us";
+/// Words that, second after a verb, show it acts on something (`and update the chart`, `and switch to April`).
+const ACTS_ON: &str = "the a an it them this that these those my your our its their all to";
 /// First words of a question. `do`, `have`, `don't` and `haven't` open one only before who does it, since they also open
 /// an instruction (`Don't include cancelled orders`).
 const OPENS_QUESTION: &str = "what which who whom whose where when why how did does is are was were has had am can \
@@ -256,9 +262,48 @@ fn skip_soft<'a, 'w>(words: &'a [&'w str]) -> &'a [&'w str] {
     &words[soft..]
 }
 
+/// A request, read by its first clause, unless a later clause asks for a change (`Please explain why you chose March and
+/// update the chart`).
+fn request(words: &[&str]) -> Option<Says> {
+    let says = first_request(words);
+    if says == Some(Says::Asks) && then_instructs(words) {
+        return Some(Says::Wants);
+    }
+    says
+}
+
+/// Whether a clause after `and` or `but` tells the agent to change something (`... and update the chart to April`).
+fn then_instructs(words: &[&str]) -> bool {
+    words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| matches!(**w, "and" | "but"))
+        .any(|(at, _)| instructs(skip_soft(&words[at + 1..])))
+}
+
+fn instructs(clause: &[&str]) -> bool {
+    if request(clause) == Some(Says::Wants) {
+        return true;
+    }
+    match clause {
+        ["don't", next, ..] | ["do", "not", next, ..] => !listed(WHO, next),
+        [first, ..]
+            if listed(ASKS_WHAT, first)
+                || verb_in(TELLS, first)
+                || verb_in(SHOWS, first)
+                || listed(GROUNDS, first)
+                || listed(OPENS_NO_INSTRUCTION, first) =>
+        {
+            false
+        }
+        [_, second, ..] => listed(ACTS_ON, second) || clause.contains(&"instead"),
+        _ => false,
+    }
+}
+
 /// `could you ...`, `can we ...`, and an instruction to tell or show. Asking to be told something, or what is or was, asks;
 /// asking `you` or `we` to do anything else wants it. A modal before any other subject asks (`Can it handle April?`).
-fn request(words: &[&str]) -> Option<Says> {
+fn first_request(words: &[&str]) -> Option<Says> {
     let (modal, verb) = match skip_soft(words) {
         [modal, "you" | "we", rest @ ..] if listed(MODALS, modal) => (true, skip_soft(rest)),
         rest => (false, rest),
