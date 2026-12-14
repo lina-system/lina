@@ -11,7 +11,7 @@ Answer a research question with a report whose every claim a reader can trace to
 2. Search the owner's preferred sources first, then the open web. Open and read each source; a search result is not a source.
 3. Check each claim against its sources in both directions with [factchk](../factchk/SKILL.md): could the claim be false, and could its opposite be true.
 4. Write `report.md`: each claim with the document's name, its publication date or "unknown", and the day it was read. A figure you computed states the inputs and the arithmetic.
-5. Write `sources.json` beside it in the format of [sourcechk](../sourcechk/SKILL.md), and run sourcechk until it no longer exits `2`. The core reruns it to judge the report.
+5. Write `sources.json` beside it in the format of [sourcechk](../sourcechk/SKILL.md), with each source's kept copy under `capture`, and run sourcechk until it no longer exits `2`. Name `report.md`, `sources.json` and each copy under `artifacts`: the core reruns sourcechk on them to judge the report.
 
 ## Rules
 

@@ -288,6 +288,8 @@ async fn a_goal_its_session_ends_is_told_once_in_the_keepers_conversation() {
     let hist = history(&core, "/agents/alpha/talk").await;
     let shown: Vec<String> = hist.iter().map(content).collect();
     assert_eq!(shown, [TOLD], "{hist:?}");
+    let told = "SELECT agent || ' ' || kind FROM public.outgoing";
+    assert_eq!(q1::<String>(&s, told, &[]).await, "alpha goal_end");
 
     drop(core);
     let core = driver(&db, &m);

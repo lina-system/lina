@@ -24,6 +24,18 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {description: The node no longer holds this claim, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/act:
+    post:
+      operationId: nodeWorkerAct
+      description: A worker engine run's `lina_act` call (lina#165). `begin` declares an outward act before the run does it, and `end` reports how it ended, each in one transaction while the node, the claim, the lease and the engine hold the run. Send each call once; a lost answer is not asked again. Stop the run on a stale claim.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorkerAct'}}}}
+      responses:
+        '200': {description: 'begin: answer go, done, outcome_unknown or wait, with the act key, or refused for a kind Permissions does not list. end: recorded done, failed or outcome_unknown, or null with why.', content: {application/json: {schema: {$ref: '#/components/schemas/WorkerActAnswer'}}}}
+        '400': {description: 'Code invalid_act: the arguments are not a begin or an end.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: The node no longer holds this claim, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
   /runs/{run}/usage:
     post:
       operationId: nodeUsage
@@ -101,6 +113,13 @@ paths:
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}, pushing: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}}}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/sends:
+    post:
+      operationId: nodeSend
+      description: 'A node''s outbound gate asks where a run may send when a request sends to a host not listed for the run (lina#619). The gate holds the request until this answers and treats no answer as refuse. This decides the destination only, never an act on the approval floor.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Send'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SendAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/StaleClaim'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
       operationId: nodeArtifactPut
@@ -235,6 +254,26 @@ components:
         secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
         write: {type: string, description: "The one absolute path outside its folders that the person allowed this run, and only this run, to write on this node. Left out when nothing was allowed; a node that does not read it holds the run to its folders."}
+        outbound: {$ref: '#/components/schemas/Outbound'}
+    Outbound:
+      type: object
+      description: 'Destinations a run may send to besides the core (lina#619).'
+      properties:
+        model: {type: string, nullable: true, description: 'Optional model gateway address when distinct from the core origin.'}
+        files: {type: string, nullable: true, description: 'Optional large-file store address when distinct from the core origin.'}
+        hosts: {type: array, default: [], items: {type: string}, description: 'Lowercase host names declared by the task work kit.'}
+    Send:
+      type: object
+      required: [host, size]
+      properties:
+        host: {type: string, description: 'The destination origin: scheme, host and port, such as https://api.example.com:443.'}
+        size: {type: integer, minimum: 0, nullable: true, description: 'The bytes of the request body; null when the gate cannot count them before sending.'}
+    SendAnswer:
+      type: object
+      required: [answer, reason]
+      properties:
+        answer: {type: string, enum: [allow, refuse]}
+        reason: {type: string}
     Worker:
       type: object
       required: [system_prompt, brief, tools, kit]
@@ -322,6 +361,39 @@ components:
               properties:
                 ref: {type: string, minLength: 1, description: A search hit reference}
                 at: {type: integer, minimum: 0}
+    WorkerAct:
+      type: object
+      additionalProperties: false
+      required: [claim, args]
+      properties:
+        claim: {type: string, format: uuid}
+        args:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [call, kind, summary, content]
+              properties:
+                call: {type: string, enum: [begin]}
+                kind: {type: string, description: 'One of the kinds Permissions lists for a run (docs/core/permissions.md, Outward acts of a run). Any other kind answers refused and records nothing.'}
+                summary: {type: string, minLength: 1, maxLength: 500}
+                content: {description: Everything the act sends. Its key is the sha256 of the kind and this content with object keys in order; it is not stored.}
+            - type: object
+              additionalProperties: false
+              required: [call, key, result]
+              properties:
+                call: {type: string, enum: [end]}
+                key: {type: string, pattern: '^[0-9a-f]{64}$'}
+                ok: {type: boolean, description: 'true: it took effect. false: it did not happen. Left out: the run cannot tell.'}
+                result: {type: string, maxLength: 4000}
+    WorkerActAnswer:
+      type: object
+      properties:
+        answer: {type: string, enum: [go, done, outcome_unknown, wait, refused]}
+        key: {type: string}
+        result: {type: string, nullable: true}
+        todo: {type: string, format: uuid}
+        recorded: {type: string, nullable: true, enum: [done, failed, outcome_unknown, null]}
+        why: {type: string}
     Skills:
       type: object
       required: [version, skills]

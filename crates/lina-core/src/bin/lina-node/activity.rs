@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::{CallError, Core, Given, Held, Posted};
 use lina_core::goals::activity::{Activity, Line, Number, Phase};
+use lina_core::goals::progress;
 use lina_core::wire::frame::{Body, Read, Retry, Subagent, Usage};
 use lina_core::wire::session::Event;
 use masker::Masker;
@@ -192,6 +193,23 @@ impl Reducer {
             Event::Retry(retry) => self.retry(retry, now),
             Event::ReportCard(_) | Event::Settled { .. } | Event::Held | Event::Stopped => {}
         }
+    }
+
+    /// The run's progress file as one text of the activity, which each version replaces at the core
+    /// (lina_core::goals::progress). It is checked for a secret value like any upload, and masked.
+    pub fn progress(&mut self, text: &str, now: Stamp) {
+        if self.closing.is_some() {
+            return;
+        }
+        self.scan(text.as_bytes());
+        let shown = cap(self.masker.mask(text), TEXT_CHARS);
+        self.push(
+            now,
+            Activity::Text {
+                message: progress::FILE.to_owned(),
+                text: shown,
+            },
+        );
     }
 
     pub fn due(&self) -> Option<Instant> {

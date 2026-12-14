@@ -30,8 +30,8 @@ const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, st
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
-/// A goal that follows another was opened by the person's correction, whose pictures and forwarded text its first
-/// turns read.
+/// A goal that follows another was opened by the person's correction, whose pictures and forwarded or pasted text its
+/// first turns read.
 const FOLLOWS: &str = "SELECT follows IS NOT NULL FROM goals.goals WHERE goal_id = $1";
 /// The person's decisions on the goal said in a message.
 const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisions
@@ -185,6 +185,12 @@ pub struct Taker {
     pub(super) row: Row,
 }
 
+impl Taker {
+    pub fn agent(&self) -> &AgentId {
+        &self.agent
+    }
+}
+
 /// `None` when the core does not serve the agent. Reads the agent's own row, so the caller's scope is the agent's.
 pub async fn taker(tx: &Transaction<'_>, agent: &AgentId) -> Result<Option<Taker>, StoreError> {
     let row = talk::agent(tx, agent).await?;
@@ -194,11 +200,12 @@ pub async fn taker(tx: &Transaction<'_>, agent: &AgentId) -> Result<Option<Taker
     }))
 }
 
+/// Outside the goals domain a goal opens through `handoff`, which takes only a title that names one piece of work.
 #[expect(
     clippy::too_many_arguments,
     reason = "the goal's agent row, and the title, direction, task, purpose and area it opens with"
 )]
-pub async fn open(
+pub(super) async fn open(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,

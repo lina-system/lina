@@ -19,7 +19,8 @@ pub use rules::{
     select_work_plan,
 };
 
-use crate::goals::{self, GoalId, NewTodo, OpenedBy};
+use crate::goals::handoff::{self, Handed};
+use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy};
 use crate::model::Magpie;
 use crate::permissions::redact;
 use crate::settings;
@@ -186,6 +187,11 @@ pub async fn receive_with_model(
                 Some(target) if store::entity_exists(tx, target).await? => Some(target),
                 _ => None,
             };
+            let open_goals = if config.model_enabled && model.is_some() {
+                store::list_open_goals(tx, &agent, model::MAX_OPEN_GOAL_CANDIDATES).await?
+            } else {
+                Vec::new()
+            };
             Ok(PreCheck::Ready(PreContext {
                 thread_key,
                 open_thread_goal,
@@ -193,6 +199,7 @@ pub async fn receive_with_model(
                 sender,
                 sender_on_roster,
                 explicit_valid,
+                open_goals,
             }))
         })
         .await?;
@@ -317,6 +324,7 @@ pub async fn receive_with_model(
                         source: request.source,
                         sender: &ctx.sender,
                         text: &text,
+                        open_goals: &ctx.open_goals,
                     },
                 )
                 .await
@@ -324,7 +332,7 @@ pub async fn receive_with_model(
                     Some(m) => (
                         m.route,
                         format!("model:{}", m.model_name),
-                        None,
+                        m.target_id,
                         m.reason,
                         None,
                         m.kind.or_else(|| request.kind.clone()),
@@ -390,6 +398,19 @@ pub async fn receive_with_model(
         }
     }
 
+    // Work opens under the item's first line. A line made only of bucket words would title a goal that gathers
+    // unrelated work (lina#67), so the item goes to the session, which opens a goal for each piece of work in it.
+    let title = summarize_title(&text);
+    if route.opens_work()
+        && let Err(bucket) = GoalTitle::parse(&title)
+    {
+        would_route = Some(route);
+        route = Route::Pass;
+        decided_by = "rule:catch_all_title".to_owned();
+        target_id = None;
+        reason = bucket.to_string();
+    }
+
     let (work_kind, work_size, work_kit) =
         rules::select_work_plan(&text, kind_hint.as_deref(), size_hint, config);
     let mut assigned_agent: Option<String> = None;
@@ -397,7 +418,6 @@ pub async fn receive_with_model(
     let mut linked_goal_id: Option<Uuid> = None;
 
     // 5. Commit side effects and the intake decision record.
-    let title = summarize_title(&text);
     let source_id = request
         .outside
         .as_ref()
@@ -433,7 +453,7 @@ pub async fn receive_with_model(
 
             match route {
                 Route::NewGoal => {
-                    let Some(row) = talk::agent(tx, &agent).await? else {
+                    let Some(taker) = handoff::taker(tx, &agent).await? else {
                         return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
                     };
                     let direction = if speaker_kind == SpeakerKind::Owner {
@@ -447,17 +467,13 @@ pub async fn receive_with_model(
                             &text,
                         )
                     };
-                    let goal = goals::session::open(
-                        tx,
-                        &agent,
-                        &row,
-                        &title,
-                        &direction,
-                        None,
-                        Some(work_kind.as_str()),
-                        None,
-                    )
-                    .await?;
+                    let item = Handed {
+                        title: GoalTitle::parse(&title).expect("a catch-all title passes the item"),
+                        direction: &direction,
+                        purpose: Some(work_kind.as_str()),
+                        area: None,
+                    };
+                    let goal = handoff::hand(tx, &taker, item).await?;
                     goals::goal_set_work_plan(
                         tx,
                         goal,
@@ -643,22 +659,13 @@ pub async fn receive_with_model(
                             })
                             .flatten();
                         if assignee.as_str() == agent.as_str() {
-                            let Some(row) = talk::agent(tx, &agent).await? else {
+                            let Some(taker) = handoff::taker(tx, &agent).await? else {
                                 return Ok(Err(IntakeError::UnknownAgent(
                                     agent.as_str().to_owned(),
                                 )));
                             };
-                            let prep = goals::session::open(
-                                tx,
-                                &agent,
-                                &row,
-                                &prep_title,
-                                &prep_direction,
-                                None,
-                                Some("todo_prep"),
-                                None,
-                            )
-                            .await?;
+                            let prep = handoff::hand(tx, &taker, prep_item(&prep_title, &prep_direction))
+                                .await?;
                             goals::goal_set_work_plan(
                                 tx,
                                 prep,
@@ -861,20 +868,10 @@ async fn complete_pending_cross_agent(
                             }
                             return Ok(Ok(found));
                         }
-                        let Some(row) = talk::agent(tx, &assignee_id).await? else {
+                        let Some(taker) = handoff::taker(tx, &assignee_id).await? else {
                             return Ok(Err(IntakeError::UnknownAgent(assignee.clone())));
                         };
-                        let goal = goals::session::open(
-                            tx,
-                            &assignee_id,
-                            &row,
-                            &title,
-                            &direction,
-                            None,
-                            Some("todo_prep"),
-                            None,
-                        )
-                        .await?;
+                        let goal = handoff::hand(tx, &taker, prep_item(&title, &direction)).await?;
                         goals::goal_set_work_plan(
                             tx,
                             goal,
@@ -1156,6 +1153,16 @@ fn effective_thread_key(request: &IntakeRequest) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The goal that prepares an owner to-do. Its title starts with "Prepare:", which names work, so it always parses.
+fn prep_item<'a>(title: &'a str, direction: &'a str) -> Handed<'a> {
+    Handed {
+        title: GoalTitle::parse(title).expect("a prep title names work"),
+        direction,
+        purpose: Some("todo_prep"),
+        area: None,
+    }
+}
+
 fn summarize_title(text: &str) -> String {
     let first = text
         .lines()
@@ -1183,4 +1190,5 @@ struct PreContext {
     sender: String,
     sender_on_roster: bool,
     explicit_valid: Option<ExplicitTarget>,
+    open_goals: Vec<model::OpenGoalCandidate>,
 }

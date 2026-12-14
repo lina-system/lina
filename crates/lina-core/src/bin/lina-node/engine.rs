@@ -1,11 +1,12 @@
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::goals::activity::Number;
+use lina_core::goals::progress;
 use lina_core::goals::recovery::{Cause as Kind, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict};
@@ -24,6 +25,7 @@ use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::answers;
 use crate::folder::Prepared;
 use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
+use crate::outbound;
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
 use crate::slot::{self, SlotContainer, SlotMount, SlotSpec};
@@ -51,7 +53,17 @@ pub(super) struct Session {
     slot: Option<SlotContainer>,
     mac_slot: Option<MacAccountSlot>,
     pub updates: Updates,
+    progress: Progress,
 }
+
+/// The run's `PROGRESS.md` and the version of it the activity last carried (lina#165).
+struct Progress {
+    path: PathBuf,
+    sent: Option<Vec<u8>>,
+}
+
+/// More than a progress file of a few lines each needs; the activity shows its start.
+const PROGRESS_READ: u64 = 64 * 1024;
 
 pub(super) struct Updates {
     reducer: Reducer,
@@ -193,6 +205,10 @@ impl Session {
             if let Some(fetch_server) = dirs.fetch {
                 mounts.push(fetch_server.container_mount());
             }
+            if let Some(sock_mount) = dirs.outbound.container_socket_mount() {
+                mounts.push(sock_mount);
+            }
+            mounts.push(dirs.outbound.container_ca_mount());
             if let Some(allowed) = allowed {
                 let allowed = slot::absolute_mount_path(&allowed);
                 mounts.push(SlotMount {
@@ -228,6 +244,9 @@ impl Session {
             for (k, v) in preview::variables(port, given.run) {
                 container_env.push((k.to_owned(), v));
             }
+            for (k, v) in dirs.outbound.container_env() {
+                container_env.push((k.to_owned(), v));
+            }
             if let Some(fetch_server) = dirs.fetch {
                 container_env.push(fetch_server.container_socket_env());
             }
@@ -237,6 +256,7 @@ impl Session {
             if let Some(fetch_server) = dirs.fetch {
                 secret_env.push(fetch_server.container_token_env());
             }
+            let command = outbound::bridge_command(vec![cmd_bin, "lina".to_owned()]);
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),
@@ -248,7 +268,7 @@ impl Session {
                 secret_env,
                 gpu: container_gpu,
                 user: Some(slot::current_uid_gid()),
-                command: vec![cmd_bin, "lina".to_owned()],
+                command,
             };
             let node_root = dirs.node_root.to_path_buf();
             let cfg = container_cfg.clone();
@@ -284,6 +304,7 @@ impl Session {
             let tmp_for_grant = run_tmp.clone();
             let allowed_for_grant = allowed.clone();
             let answers_for_grant = answers::dir(&dirs.temp.root);
+            let ca_for_grant = dirs.outbound.ca_path().to_path_buf();
             let mac_slot =
                 tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
                     let slot = MacAccountSlot::create(&node_root, &cfg, &owner)
@@ -296,6 +317,7 @@ impl Session {
                     slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
                     slot.grant_read(&answers_for_grant)
                         .map_err(io::Error::other)?;
+                    slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
                     Ok(slot)
                 })
                 .await
@@ -305,8 +327,27 @@ impl Session {
             if let Some(ref extra) = allowed {
                 safe_dirs.push(extra.as_path());
             }
-            let account_env =
+            let mut account_env =
                 mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+            for (k, v) in dirs.outbound.host_env() {
+                account_env.push((k.to_owned(), v));
+            }
+            let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "macOS account slot outbound gate has no loopback port",
+                )
+            })?;
+            if matches!(
+                mac_slot.backend(),
+                crate::mac_slot::AccountBackend::NativeMacos
+            ) && !Path::new("/usr/bin/sandbox-exec").is_file()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "macOS account slot outbound gate requires /usr/bin/sandbox-exec",
+                ));
+            }
             let spec = AccountSpec {
                 workdir: task_work,
                 env: account_env,
@@ -317,12 +358,19 @@ impl Session {
                         .into_owned(),
                     "lina".to_owned(),
                 ],
+                outbound_port: Some(outbound_port),
             };
             let (launch_bin, launch_args) = mac_slot.engine_launch(&spec);
             let worker =
                 Worker::start_contained(&launch_bin, launch_args, &folder.root, open, start)?;
             (worker, None, Some(mac_slot))
         } else {
+            let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "whole-device outbound gate has no loopback port",
+                )
+            })?;
             let mut variables = preview::variables(port, given.run);
             if dirs
                 .temp
@@ -343,13 +391,15 @@ impl Session {
             if let Some(gpu) = gpu {
                 variables.extend(gpu.env_vars());
             }
-            let worker = Worker::start_with_env(
+            variables.extend(dirs.outbound.host_env());
+            let worker = Worker::start_with_outbound(
                 program,
                 &folder.root,
                 open,
                 start,
                 variables,
                 Some(&dirs.temp.tmp),
+                vec![outbound_port, dirs.ledger.port()],
             )?;
             (worker, None, None)
         };
@@ -360,6 +410,10 @@ impl Session {
             updates: Updates {
                 reducer,
                 outbox: Outbox::default(),
+            },
+            progress: Progress {
+                path: folder.work.join(progress::FILE),
+                sent: None,
             },
         })
     }
@@ -402,14 +456,39 @@ impl Session {
         record(gate.core, gate.held, &mut self.worker.journal).await
     }
 
+    /// Sends the progress file with the run's activity whenever a step left it changed, so a later run of the task on
+    /// any node starts from it.
+    fn send_progress(&mut self) {
+        let mut text = Vec::new();
+        let read = fs::File::open(&self.progress.path)
+            .and_then(|file| file.take(PROGRESS_READ).read_to_end(&mut text));
+        if read.is_err() || self.progress.sent.as_deref() == Some(&text[..]) {
+            return;
+        }
+        self.updates
+            .reducer
+            .progress(&String::from_utf8_lossy(&text), now());
+        self.progress.sent = Some(text);
+    }
+
     async fn read(&self, gate: Gate<'_>, call: Call) -> Result<(), Failure> {
         let handle = &self.worker.handle;
-        if !matches!(call.tool.as_str(), "lina_recall" | "lina_open") {
-            handle.tool_result(call.id, "Unknown worker tool.", true, None);
-            return Ok(());
-        }
         let args = Value::Object(call.arguments);
-        match gate.core.worker_read(gate.held, &call.tool, &args).await {
+        let (answer, failed) = match call.tool.as_str() {
+            "lina_recall" | "lina_open" => (
+                gate.core.worker_read(gate.held, &call.tool, &args).await,
+                "The worker read failed.",
+            ),
+            "lina_act" => (
+                gate.core.worker_act(gate.held, &args).await,
+                "The core did not answer, so the act may or may not be recorded. Do not do it.",
+            ),
+            _ => {
+                handle.tool_result(call.id, "Unknown worker tool.", true, None);
+                return Ok(());
+            }
+        };
+        match answer {
             Ok(value) => {
                 let text = secrets::masked(gate.secrets, &value.to_string());
                 handle.tool_result(call.id, text, false, None);
@@ -418,7 +497,11 @@ impl Session {
                 handle.tool_result(call.id, "The run's claim expired.", true, None);
                 return Err(Failure::Stale);
             }
-            Err(_) => handle.tool_result(call.id, "The worker read failed.", true, None),
+            Err(CallError::Status(StatusCode::BAD_REQUEST)) if call.tool == "lina_act" => {
+                let wrong = "Pass call begin with kind, summary and content, or call end with key, result and ok.";
+                handle.tool_result(call.id, wrong, true, None);
+            }
+            Err(_) => handle.tool_result(call.id, failed, true, None),
         }
         Ok(())
     }
@@ -441,6 +524,9 @@ impl Session {
                 Frame::End(end) => return Err(Failure::Engine(end.name())),
             };
             self.updates.reducer.event(&event, now());
+            if matches!(event, Event::Line(_)) {
+                self.send_progress();
+            }
             if let Some(item) = self.updates.reducer.leaked() {
                 return Ok(Report {
                     leak: Some(Leak {

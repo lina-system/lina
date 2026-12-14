@@ -108,9 +108,10 @@ const OPENED_IMAGES: &str = "SELECT p.part #>> '{image_url,url}' FROM talk.messa
     CROSS JOIN LATERAL jsonb_array_elements(m.native -> 'parts') WITH ORDINALITY AS p (part, n)
     WHERE m.message_id = $1 AND jsonb_typeof(m.native -> 'parts') = 'array' AND p.part ->> 'type' = 'image_url'
     ORDER BY p.n";
-/// The forwarded text of the owner's message `$1`: the `outside` row right after it in its turn.
-const OPENED_OUTSIDE: &str = "SELECT o.content, o.native -> 'forwarded' FROM talk.messages o
-    WHERE o.speaker = 'outside' AND o.native ? 'forwarded' AND o.message_id = (
+/// The forwarded or pasted text of the owner's message `$1`: the `outside` row right after it in its turn.
+const OPENED_OUTSIDE: &str =
+    "SELECT o.content, o.native -> 'forwarded', o.native -> 'pasted' FROM talk.messages o
+    WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted'] AND o.message_id = (
         SELECT min(n.message_id) FROM talk.messages n WHERE n.turn_id = $2 AND n.message_id > $1)";
 
 /// What the store holds under a message id a client made.
@@ -148,6 +149,7 @@ pub struct Turn {
     pub id: Uuid,
     pub message: String,
     pub content: String,
+    pub(crate) routine: bool,
 }
 
 impl Turn {
@@ -380,6 +382,7 @@ pub(crate) async fn queue_turn_with_model(
         id,
         message: opening(agent, id),
         content: String::new(),
+        routine: false,
     })
 }
 
@@ -395,6 +398,7 @@ pub(crate) async fn queue(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let mut turn = queue_turn(tx, agent, row, conversation, id).await?;
+    turn.routine = matches!(said, Said::Core(Opener::Routine, _));
     let tz = row.get("timezone");
     turn.content = insert_message(tx, &turn, &turn.message, tz, said, native).await?;
     Ok(turn)
@@ -426,7 +430,7 @@ async fn add_user_msg(
 }
 
 /// The one writer of a user-role row. Its native column is the image parts, then `native`, then an owner's input. An
-/// owner's forwarded text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
+/// owner's forwarded or pasted text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
 /// for the model. An owner's correction on a done goal's item opens the goal that follows it with the row, which names
 /// that goal in `opened` (crate::goals::follow_up).
 pub(crate) async fn insert_message(
@@ -524,12 +528,18 @@ pub(crate) async fn insert_note(
     .await
 }
 
-/// What the model read of an owner's message besides its words: its pictures and its forwarded text, kept as the
-/// quoted outside block with where each piece came from.
+struct CarriedOutside {
+    block: String,
+    forwarded: Option<Value>,
+    pasted: Option<Value>,
+}
+
+/// What the model read of an owner's message besides its words: its pictures and its forwarded or pasted text, kept as
+/// the quoted outside block with where each piece came from.
 #[derive(Default)]
 pub(crate) struct Carried {
     pub(crate) images: Vec<String>,
-    outside: Option<(String, Value)>,
+    outside: Option<CarriedOutside>,
 }
 
 /// What the owner's message that opened `goal` (its `native.opened`) carried besides its words, while no turn of
@@ -552,22 +562,41 @@ pub(crate) async fn carried(
     let outside = tx.query_opt(OPENED_OUTSIDE, &[&message, &turn]).await?;
     Ok(Carried {
         images: images.iter().map(|r| r.get(0)).collect(),
-        outside: outside.map(|r| (r.get(0), r.get(1))),
+        outside: outside.map(|r| CarriedOutside {
+            block: r.get(0),
+            forwarded: r.get(1),
+            pasted: r.get(2),
+        }),
     })
 }
 
-/// Writes the forwarded text `carried` holds into `turn` as an `outside` row, as the owner's message had it. The row is
-/// a note, so the history of `turn`'s conversation shows only what was said there.
+/// Writes the forwarded or pasted text `carried` holds into `turn` as an `outside` row, as the owner's message had it.
+/// The row is a note, so the history of `turn`'s conversation shows only what was said there.
 pub(crate) async fn insert_carried(
     tx: &Transaction<'_>,
     turn: &Turn,
     carried: &Carried,
 ) -> Result<(), StoreError> {
-    let Some((block, forwarded)) = &carried.outside else {
+    let Some(outside) = &carried.outside else {
         return Ok(());
     };
-    let native = Some(json!({"forwarded": forwarded, "note": {}}));
-    add_user_msg(tx, &uid(&turn.agent), turn, "outside", block, &native).await
+    let mut native = Map::new();
+    if let Some(forwarded) = &outside.forwarded {
+        native.insert("forwarded".into(), forwarded.clone());
+    }
+    if let Some(pasted) = &outside.pasted {
+        native.insert("pasted".into(), pasted.clone());
+    }
+    native.insert("note".into(), json!({}));
+    add_user_msg(
+        tx,
+        &uid(&turn.agent),
+        turn,
+        "outside",
+        &outside.block,
+        &Some(Value::Object(native)),
+    )
+    .await
 }
 
 /// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,

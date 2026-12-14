@@ -17,6 +17,8 @@ mod support;
 
 #[path = "node_suite/activity.rs"]
 mod activity;
+#[path = "node_suite/acts.rs"]
+mod acts;
 #[path = "node_suite/built_in_store.rs"]
 mod built_in_store;
 #[path = "node_suite/button.rs"]
@@ -48,6 +50,8 @@ mod routing;
 mod run_checks;
 #[path = "node_suite/secrets.rs"]
 mod secrets;
+#[path = "node_suite/sends.rs"]
+mod sends;
 #[path = "node_suite/skills.rs"]
 mod skills;
 #[path = "node_suite/staging.rs"]
