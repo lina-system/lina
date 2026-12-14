@@ -1,13 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { applyAnthropicUsageExtras } from "@lina-engine/ai/providers/anthropic";
-import { parseChunkUsage } from "@lina-engine/ai/providers/openai-completions";
+import { parseChunkUsage, streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
 import {
 	calculateOpenAIUsageAccounting,
 	populateResponsesUsageFromResponse,
 } from "@lina-engine/ai/providers/openai-shared";
 import type { Model } from "@lina-engine/ai/types";
 import { buildModel } from "@lina-engine/catalog/build";
-import { assistant, emptyUsage } from "./helpers/uai5";
+import { assistant, emptyUsage, sseResponse } from "./helpers/uai5";
 
 const OPENAI_MODEL: Model<"openai-completions"> = buildModel({
 	id: "gpt-5",
@@ -68,6 +68,67 @@ describe("OpenAI-compatible usage attribution", () => {
 		]) {
 			expect(measured(raw)).toBe(false);
 		}
+	});
+
+	it("keeps only the prompt cache evidence the gateway reported", () => {
+		const cacheOf = (prompt_cache: unknown) =>
+			parseChunkUsage({ prompt_tokens: 100, completion_tokens: 3, prompt_cache }, OPENAI_MODEL, undefined).cache;
+		expect(
+			cacheOf({
+				provider: "upstream-a",
+				eligible_prefix_tokens: 90,
+				new_suffix_write_tokens: 0,
+				write_micro_usd_per_mtok: 3_750_000,
+				expires_at: "2030-01-02T12:04:05+09:00",
+			}),
+		).toStrictEqual({
+			provider: "upstream-a",
+			eligiblePrefixTokens: 90,
+			newSuffixWriteTokens: 0,
+			writeMicroUsdPerMtok: 3_750_000,
+			expiresAt: Date.UTC(2030, 0, 2, 3, 4, 5),
+		});
+		expect(
+			cacheOf({
+				provider: "",
+				eligible_prefix_tokens: -1,
+				new_suffix_write_tokens: 1.5,
+				write_micro_usd_per_mtok: 0,
+				expires_at: "soon",
+			}),
+		).toStrictEqual({ writeMicroUsdPerMtok: 0 });
+		for (const raw of [undefined, null, "cached", {}, { eligible_prefix_tokens: "90", expires_at: 1 }]) {
+			expect(cacheOf(raw)).toBeUndefined();
+		}
+	});
+
+	it("keeps the evidence when a later usage chunk does not repeat it", async () => {
+		const chunk = (fields: object) => ({
+			id: "c",
+			object: "chat.completion.chunk",
+			created: 0,
+			model: "gpt-5",
+			...fields,
+		});
+		const result = await streamOpenAICompletions(
+			OPENAI_MODEL,
+			{ messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+			{
+				apiKey: "test-key",
+				fetch: async () =>
+					sseResponse([
+						chunk({
+							choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+							usage: { prompt_tokens: 10, completion_tokens: 1, prompt_cache: { provider: "upstream-a" } },
+						}),
+						chunk({
+							choices: [],
+							usage: { prompt_tokens: 10, completion_tokens: 1, prompt_tokens_details: { cached_tokens: 4 } },
+						}),
+					]),
+			},
+		).result();
+		expect(result.usage).toMatchObject({ cacheRead: 4, cache: { provider: "upstream-a" } });
 	});
 
 	it("counts cache reads without inventing a prompt count or a cache write", () => {
