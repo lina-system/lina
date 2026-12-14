@@ -862,7 +862,10 @@ async fn receive_inner(
                 timeline_line: &timeline_line,
                 pending_cross_agent: pending_cross_agent.as_ref(),
             };
-            let (stored, _) = store::insert_decision(tx, &new).await?;
+            // Ordinary owner chat that passes through to the chat handler already emits its own
+            // `talk`/`message` change event, so skip a duplicate `intake`/`decision` stream event.
+            let emit_event = !(pass_delivery == PassDelivery::CallerDelivers && route == Route::Pass);
+            let (stored, _) = store::insert_decision(tx, &new, emit_event).await?;
             Ok(Ok((stored, queued_turn)))
         })
         .await??;
