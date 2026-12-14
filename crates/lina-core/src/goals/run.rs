@@ -225,9 +225,9 @@ pub(crate) fn machine_can_take(
     needs: &str,
 ) -> String {
     let rows = tool_rows();
-    let names = rows
+    let names = explicit_only_tools()
         .iter()
-        .map(|(n, _)| format!("'{n}'"))
+        .map(|n| format!("'{n}'"))
         .collect::<Vec<_>>()
         .join(", ");
     let plain = format!(
@@ -255,6 +255,14 @@ pub(crate) fn machine_can_take(
     format!(
         "(CASE WHEN {run_tool} IS NULL THEN {plain} ELSE {offered} END AND goals.node_has({facts}, {needs}) AND {gpu_fit} AND {os_fit} AND ({row}))"
     )
+}
+
+fn explicit_only_tools() -> Vec<&'static str> {
+    node_tools::TOOLS
+        .iter()
+        .filter(|t| t.kind == node_tools::Kind::Machine || !t.needs.is_empty())
+        .map(|t| t.name)
+        .collect()
 }
 
 fn tool_rows() -> Vec<(&'static str, String)> {

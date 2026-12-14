@@ -26,6 +26,7 @@ pub(crate) mod drive;
 pub(crate) mod end;
 mod evidence;
 mod fit;
+pub(crate) mod follow_up;
 mod goal;
 mod grounds;
 pub(crate) mod guidance;

@@ -57,9 +57,9 @@ fn engine() -> Session {
         result_max: 1_000,
         env: CommandEnv::default(),
         write: None,
-        ended_lines: 0,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: vec![],
+        compaction: false,
     };
     let (mut session, _) = Session::start(open, vec![]);
     session.frame(FromEngine::Hello { version: VERSION });
@@ -220,6 +220,7 @@ fn every_other_kind_is_due_within_300_ms_and_usage_batches_in_that_window() {
         reasoning_effort: None,
         selection: None,
         subagent: false,
+        compaction: false,
     };
     r.event(&Event::Usage(usage(5)), at(base, 1_000));
     r.event(&Event::Usage(usage(7)), at(base, 1_100));
@@ -653,6 +654,7 @@ fn resume_keeps_usage_and_counts_each_normalized_token_once() {
                     reasoning_effort: None,
                     selection: None,
                     subagent: false,
+                    compaction: false,
                 }),
                 at(base, 400),
             );

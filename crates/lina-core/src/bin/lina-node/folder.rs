@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use lina_core::artifacts;
-use lina_core::goals::node_tools::Tool;
+use lina_core::goals::node_tools::{SHELL, Tool};
 use lina_core::goals::run_after::{self, AfterFile};
 use rustix::fs::{self as at, AtFlags, CWD, Mode, OFlags};
 use rustix::io::Errno;
@@ -521,19 +521,21 @@ impl Folder {
             .as_ref()
             .map_or(&given.brief, |worker| &worker.brief)
             .clone();
-        if given.worker.is_none()
-            && let Some(skills) = &given.skills
-        {
-            brief.push_str(&skills::render(
-                &self.work,
-                tool,
-                skills,
-                checkout.is_some(),
-            )?);
+        if tool.name != SHELL {
+            if given.worker.is_none()
+                && let Some(skills) = &given.skills
+            {
+                brief.push_str(&skills::render(
+                    &self.work,
+                    tool,
+                    skills,
+                    checkout.is_some(),
+                )?);
+            }
+            brief.push_str(&secrets::brief_note(&given.secrets));
+            brief.push_str(&fetch::brief_note(disk, in_container)?);
+            brief.push_str(&answers.brief_note());
         }
-        brief.push_str(&secrets::brief_note(&given.secrets));
-        brief.push_str(&fetch::brief_note(disk, in_container)?);
-        brief.push_str(&answers.brief_note());
         fs::write(self.root.join("brief.md"), &brief)?;
         Ok(Prepared {
             continued,

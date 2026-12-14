@@ -17,6 +17,7 @@ import {
 	createInterruptedToolResults,
 	createInterruptedTurnAbortMessage,
 } from "../packages/coding-agent/src/session/exit-diagnostics";
+import type { ModelUsageRecord } from "../packages/coding-agent/src/session/session-entries";
 import { SessionManager } from "../packages/coding-agent/src/session/session-manager";
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
 import { cfgImagesBlockImages } from "../packages/coding-agent/src/session/settings";
@@ -34,7 +35,6 @@ import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
-import { createEndedResultsExtension, endedResults } from "./ended";
 import {
 	type CoreFrame,
 	type Effort,
@@ -55,6 +55,7 @@ import {
 } from "./frames";
 import {
 	createAskExtension,
+	createCompactionGateExtension,
 	createDepthExtension,
 	createHostTools,
 	createMaskExtension,
@@ -174,7 +175,9 @@ export class Engine {
 			"async.enabled": false,
 			"bash.autoBackground.enabled": false,
 			"bash.remindBackground": false,
-			"compaction.enabled": false,
+			"compaction.enabled": open.compaction,
+			// One method, whose every request `#summarized` reports, and no summary made ahead of time, so a held turn has none in flight.
+			...(open.compaction && { "compaction.methodOrder": ["soft"], "compaction.asyncEnabled": false }),
 			"compaction.supersedeReads": false,
 			"compaction.dropUseless": false,
 			"model.loopGuard.enabled": false,
@@ -320,12 +323,12 @@ export class Engine {
 				boundToolResult,
 				extensions: [
 					createTurnBudgetExtension(() => gate.spent, open.subagents.turn_requests),
+					createCompactionGateExtension(() => gate.paused),
 					createAskExtension(hostToolNames, verdicts, gate),
 					createDepthExtension(open.subagents.depth),
 					createScratchNoteExtension(open.write),
 					createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, searched, kept),
-					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,
@@ -350,6 +353,12 @@ export class Engine {
 			hostToolNames.has("report"),
 			open.round_limit,
 		);
+		// A summary request reports its usage as it is journaled, before the entry is written.
+		const journal = sessionManager.appendModelUsage.bind(sessionManager);
+		sessionManager.appendModelUsage = (usage, owner) => {
+			if (usage.purpose.startsWith("compaction:")) engine.#summarized(usage);
+			return journal(usage, owner);
+		};
 		subagentEvents.on(TASK_SUBAGENT_LIFECYCLE_CHANNEL, payload =>
 			engine.#subagentStarted(payload as SubagentLifecyclePayload),
 		);
@@ -565,7 +574,7 @@ export class Engine {
 					: this.#subagents.limits.models?.[size]
 						? `subagent.${size}`
 						: `inherit:unmapped:${size}`;
-			this.#sendUsage(event.message, undefined, { selection, reasoning_effort: reasoningEffort });
+			this.#sendUsage(event.message, undefined, { subagent: true, selection, reasoning_effort: reasoningEffort });
 			this.#parts?.answered(id, event.message);
 		} else if (event.type === "tool_execution_end" && !event.isError) {
 			const call = this.#subagentCalls.get(id);
@@ -573,10 +582,18 @@ export class Engine {
 		}
 	}
 
+	// A summary request is spent on the turn but is no answer of it: the session journals it, and this reports it as it does.
+	#summarized({ model, usage, stopReason, duration, ttft }: ModelUsageRecord): void {
+		const timestamp = Date.now() - nonNegativeMs(duration ?? 0);
+		this.#sendUsage({ model, usage, stopReason, timestamp }, ttft === undefined ? undefined : nonNegativeMs(ttft), {
+			compaction: true,
+		});
+	}
+
 	#sendUsage(
-		message: AssistantMessage,
+		message: Pick<AssistantMessage, "model" | "usage" | "stopReason" | "timestamp">,
 		firstTokenMs?: number,
-		choice?: { selection: string; reasoning_effort?: string },
+		marks?: { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true },
 	): void {
 		const { usage } = message;
 		this.#send({
@@ -594,7 +611,7 @@ export class Engine {
 			duration_ms: nonNegativeMs(Date.now() - message.timestamp),
 			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }),
 			failed: message.stopReason === "error",
-			...(choice && { subagent: true, ...choice }),
+			...marks,
 		});
 	}
 

@@ -74,7 +74,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
-                       [--ticket-life <seconds>] [--tool-limit <seconds>]
+                       [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
                                [--large-files-region <name>] [--snapshot <name>]
@@ -339,11 +339,16 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut preview_life = Duration::from_secs(30 * 60);
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let mut cache_lives = Vec::new();
     let (mut sync_url, mut sync_repos) = (None, Vec::new());
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
     parse_pairs(flags, |flag, value| {
         match flag {
             "--app" => app = Some(value),
+            "--cache-life" => {
+                let (model, life) = value.rsplit_once('=').ok_or(Error::Usage)?;
+                cache_lives.push((model, secs(life)?));
+            }
             "--cors-origin" => cors = Some(Origin::parse(value).ok_or(Error::Usage)?),
             "--engine" => engine = Some(value),
             "--forge" => forge = Some(value),
@@ -422,7 +427,13 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (secrets, token, model) = (
         vault(secrets)?.map(Arc::new),
         required("LINA_APP_TOKEN")?,
-        magpie()?,
+        cache_lives
+            .into_iter()
+            .try_fold(magpie()?, |m, (id, life)| {
+                (!id.is_empty() && !life.is_zero())
+                    .then(|| m.with_cache_life(id, life))
+                    .ok_or(Error::Usage)
+            })?,
     );
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
@@ -989,8 +1000,8 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
-            tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), ended_lines: 0, write: None, round_limit: None,
-            subagents: lina_core::talk::subagent::LIMITS, agents: vec![],
+            tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None,
+            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], compaction: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();
