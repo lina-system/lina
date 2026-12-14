@@ -483,10 +483,15 @@ async fn editing_a_node_keeps_its_token_and_running_claim_and_publishes_each_cha
     let line =
         h.db.lina_core(&["node", "set", "box", "--name", "desk", "--keeper", "beta"]);
     let changed: Value = serde_json::from_str(&line).unwrap();
-    assert_eq!(changed, json!({"name":"desk", "keeper":"beta"}));
+    assert_eq!(
+        changed,
+        json!({"name":"desk", "keeper":"beta", "os_only":false})
+    );
     assert_eq!(machine_events(&h, id).await, count + 1);
     assert!(listed(&h, "box").await.is_none());
-    assert_eq!(listed(&h, "desk").await.unwrap()["keeper"], "beta");
+    let desk = listed(&h, "desk").await.unwrap();
+    assert_eq!(desk["keeper"], "beta");
+    assert_eq!(desk["osOnly"], json!(false));
     let (status, updated) = api(
         &h,
         Method::PATCH,
@@ -495,8 +500,19 @@ async fn editing_a_node_keeps_its_token_and_running_claim_and_publishes_each_cha
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{updated}");
-    assert_eq!(updated, json!({"name":"shelf", "keeper":"alpha"}));
+    assert_eq!(
+        updated,
+        json!({"name":"shelf", "keeper":"alpha", "os_only":false})
+    );
     assert_eq!(machine_events(&h, id).await, count + 2);
+    let os_only_line =
+        h.db.lina_core(&["node", "set", "shelf", "--os-only", "true"]);
+    let os_only_changed: Value = serde_json::from_str(&os_only_line).unwrap();
+    assert_eq!(
+        os_only_changed,
+        json!({"name":"shelf", "keeper":"alpha", "os_only":true})
+    );
+    assert_eq!(listed(&h, "shelf").await.unwrap()["osOnly"], json!(true));
     let names = h.shared(async |tx| nodes::names(tx, &[id.0]).await).await;
     assert_eq!(names[&id.0], "shelf");
     assert_eq!(
@@ -506,6 +522,8 @@ async fn editing_a_node_keeps_its_token_and_running_claim_and_publishes_each_cha
     );
     let poll = node.poll(0, &[(&run_id, claim)]).await;
     assert_eq!(poll["stop"], json!([]));
+    // Heartbeats without os_only must not clobber the server-side os_only setting.
+    assert_eq!(listed(&h, "shelf").await.unwrap()["osOnly"], json!(true));
     let (state, _, machine, ..) = super::run_lease(&h.store, run).await;
     assert_eq!(state, "running");
     assert_eq!(machine, Some(id.0));

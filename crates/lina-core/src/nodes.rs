@@ -106,6 +106,9 @@ pub struct Facts {
     /// say it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hostname: String,
+    /// When true, the node accepts only tasks whose joined needs explicitly require its OS (lina#1059).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub os_only: bool,
 }
 
 fn one_slot() -> u32 {
@@ -380,6 +383,7 @@ pub enum NodeChange<'a> {
 pub struct NodeDetails {
     name: String,
     keeper: String,
+    os_only: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -392,7 +396,7 @@ pub enum UpdateError {
     InvalidKeeper,
     #[error("a node already has this name")]
     NameExists,
-    #[error("supply a name or keeper")]
+    #[error("supply a name, keeper, or os_only")]
     Empty,
 }
 
@@ -401,9 +405,10 @@ pub async fn machine_update(
     name: &str,
     new_name: Option<&str>,
     new_keeper: Option<&AgentId>,
+    os_only: Option<bool>,
 ) -> Result<Result<NodeDetails, UpdateError>, StoreError> {
     let new_name = new_name.map(str::trim);
-    if new_name.is_none() && new_keeper.is_none() {
+    if new_name.is_none() && new_keeper.is_none() && os_only.is_none() {
         return Ok(Err(UpdateError::Empty));
     }
     if new_name.is_some_and(|s| s.is_empty() || s.chars().count() > 64 || s.contains('\0')) {
@@ -431,15 +436,22 @@ pub async fn machine_update(
     {
         return Ok(Err(UpdateError::NameExists));
     }
-    let sql = "UPDATE public.nodes SET name = coalesce($2, name), keeper = coalesce($3, keeper)
-        WHERE node_id = $1 RETURNING name, keeper";
+    let sql = "UPDATE public.nodes
+        SET name = coalesce($2, name),
+            keeper = coalesce($3, keeper),
+            os_only = coalesce($4, os_only)
+        WHERE node_id = $1 RETURNING name, keeper, os_only";
     let updated = tx
-        .query_one(sql, &[&id, &new_name, &new_keeper.map(AgentId::as_str)])
+        .query_one(
+            sql,
+            &[&id, &new_name, &new_keeper.map(AgentId::as_str), &os_only],
+        )
         .await?;
     event(tx, id).await?;
     Ok(Ok(NodeDetails {
         name: updated.get(0),
         keeper: updated.get(1),
+        os_only: updated.get(2),
     }))
 }
 
@@ -611,6 +623,36 @@ mod tests {
             assert_eq!(vendor.as_str(), text);
         }
     }
+
+    #[test]
+    fn facts_os_only_defaults_false_and_round_trips_when_true() {
+        let base = json!({
+            "os": "macos",
+            "arch": "aarch64",
+            "cpus": 12,
+            "memory": 32768,
+            "slots": 2,
+            "steady": true,
+            "fast_link": true
+        });
+        let legacy: Facts = serde_json::from_value(base.clone()).unwrap();
+        assert!(!legacy.os_only);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("os_only")
+                .is_none()
+        );
+
+        let mut restricted = base;
+        restricted["os_only"] = json!(true);
+        let parsed: Facts = serde_json::from_value(restricted).unwrap();
+        assert!(parsed.os_only);
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["os_only"],
+            json!(true)
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -655,6 +697,9 @@ pub struct Machine {
     /// When the node last passed a probe, cleared by a failed or timed-out one.
     #[serde(rename = "provenAt")]
     pub proven_at: Option<i64>,
+    /// When true, the node accepts only tasks whose joined needs explicitly require its OS.
+    #[serde(rename = "osOnly")]
+    pub os_only: bool,
 }
 
 /// The nodes the person has, each with how many runs are running on it and which GPUs they hold: `$1` and `$2`
@@ -695,7 +740,8 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         -- A probe past its deadline has failed even when nobody waited for it to end.
         CASE WHEN EXISTS (SELECT 1 FROM public.node_probes p
                           WHERE p.node_id = m.node_id AND p.ended_at IS NULL AND p.deadline_at <= now())
-            THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END
+            THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END,
+        (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false))
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
@@ -737,6 +783,7 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
             user_setup: r.get(14),
             gpus: r.get(15),
             proven_at: r.get(16),
+            os_only: r.get(17),
         })
         .collect())
 }

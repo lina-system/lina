@@ -108,6 +108,15 @@ test("a screenshot is read-only unless it saves a file", async () => {
 	expect(saving.asked[0]).toMatchObject({ tool: "browser", tier: "write" });
 }, 120_000);
 
+test("reading the desktop tree is read-only, and sending desktop input or handing off is not", async () => {
+	const looking = await drive({ action: "desktop_tree" });
+	expect(looking.asked[0]).toMatchObject({ tool: "browser", tier: "read" });
+	const acting = await drive({ action: "desktop_key", key: "ctrl+s" });
+	expect(acting.asked[0]).toMatchObject({ tool: "browser", tier: "write" });
+	const handing = await drive({ action: "hand_off", reason: "type the passphrase" });
+	expect(handing.asked[0]).toMatchObject({ tool: "browser", tier: "write" });
+}, 180_000);
+
 const frame = (browser: unknown) =>
 	JSON.stringify({
 		type: "open",

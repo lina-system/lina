@@ -212,7 +212,7 @@ components:
     RecordNode:
       type: object
       additionalProperties: false
-      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus, provenAt]
+      required: [name, keeper, joined, seenAt, cap, running, tools, os, arch, cpus, memory, steady, fastLink, unconfined, userSetup, gpus, provenAt, osOnly]
       properties:
         name: {type: string}
         keeper: {type: string}
@@ -231,6 +231,7 @@ components:
         userSetup: {type: array, items: {type: string}}
         gpus: {type: array, items: {type: object, additionalProperties: false, required: [index, memory, busy], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, vendor: {type: string, enum: [nvidia, amd, apple]}, busy: {type: boolean}}}}
         provenAt: {type: integer, nullable: true, description: 'Unix seconds of the last passing probe. A failed or timed-out probe sets it to null.'}
+        osOnly: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
     NodeInvite: {type: object, additionalProperties: false, required: [name, code, expires_in], properties: {name: {type: string}, code: {type: string}, expires_in: {type: integer, minimum: 1}}}
     NodeUpdate:
       oneOf:
@@ -240,18 +241,26 @@ components:
           properties:
             name: {type: string, minLength: 1, maxLength: 64}
             keeper: {type: string, minLength: 1}
+            os_only: {type: boolean}
         - type: object
           additionalProperties: false
           required: [keeper]
           properties:
             keeper: {type: string, minLength: 1}
+            os_only: {type: boolean}
+        - type: object
+          additionalProperties: false
+          required: [os_only]
+          properties:
+            os_only: {type: boolean}
     NodeDetails:
       type: object
       additionalProperties: false
-      required: [name, keeper]
+      required: [name, keeper, os_only]
       properties:
         name: {type: string}
         keeper: {type: string}
+        os_only: {type: boolean}
     NodeProbe:
       oneOf:
         - type: object

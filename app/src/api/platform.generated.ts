@@ -747,6 +747,7 @@ export interface components {
         NodeDetails: {
             keeper: string;
             name: string;
+            os_only: boolean;
         };
         NodeInvite: {
             code: string;
@@ -777,8 +778,12 @@ export interface components {
         NodeUpdate: {
             keeper?: string;
             name: string;
+            os_only?: boolean;
         } | {
             keeper: string;
+            os_only?: boolean;
+        } | {
+            os_only: boolean;
         };
         PathError: {
             message: string;
@@ -847,6 +852,8 @@ export interface components {
             name: string;
             /** @enum {string|null} */
             os: "linux" | "macos" | null;
+            /** @description When true, the node accepts only tasks whose joined needs explicitly require its OS. */
+            osOnly: boolean;
             /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
             provenAt: number | null;
             running: number;

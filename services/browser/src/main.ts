@@ -1,10 +1,13 @@
 // The browser host daemon: `node src/main.ts [--host 127.0.0.1] [--port 7300]`, or BROWSER_HOST_ADDR and
 // BROWSER_HOST_PORT. Prints `listening on <url>` once it accepts requests.
 //
+// `--desktop-apps <dir>` lets a run whose start names desktop apps start its own desktop from the executables in <dir>.
+//
 // `POST /v1/tasks` needs the host's own agent: `--engine <lina-engine>` and `--model <id> --model-url <base URL>`,
 // with the model's key, when it needs one, in BROWSER_HOST_MODEL_KEY. Without them that endpoint answers 501.
 import { parseArgs } from "node:util";
 import { chromium } from "playwright-core";
+import { linuxDesktop } from "./linux/desktop.ts";
 import { Runs } from "./run.ts";
 import { createServer, type TaskAgent } from "./server.ts";
 
@@ -17,6 +20,7 @@ const { values } = parseArgs({
   options: {
     host: { type: "string" },
     port: { type: "string" },
+    "desktop-apps": { type: "string" },
     engine: { type: "string" },
     "engine-home": { type: "string" },
     model: { type: "string" },
@@ -37,7 +41,7 @@ browser.on("disconnected", () => {
   console.error("the browser disconnected");
   process.exit(1);
 });
-const runs = new Runs(browser);
+const runs = new Runs(browser, values["desktop-apps"] ? linuxDesktop(values["desktop-apps"]) : undefined);
 const agent = taskAgent();
 const server = createServer(runs, agent);
 await new Promise<void>((resolve) => server.listen(port, host, resolve));
