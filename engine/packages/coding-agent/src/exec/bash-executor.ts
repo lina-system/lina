@@ -953,13 +953,13 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 				commandGuardLease = await commandRunGuard(guardAbort.signal);
 			} catch (error) {
 				if (guardAbort.signal.aborted || userSignal?.aborted || runAbortController.signal.aborted) {
+					const timedOut = guardAbort.signal.reason === "timeout";
 					const notice =
-						guardAbort.signal.reason === "timeout" && deadlineTimeoutMs !== undefined
-							? formatTimeoutNotice(deadlineTimeoutMs)
-							: "cancelled";
+						timedOut && deadlineTimeoutMs !== undefined ? formatTimeoutNotice(deadlineTimeoutMs) : "cancelled";
 					return {
 						exitCode: undefined,
 						cancelled: true,
+						...(timedOut ? { timedOut: true } : {}),
 						...settleTrace(),
 						...(await dump(notice)),
 					};
