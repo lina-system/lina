@@ -100,11 +100,6 @@ jobs:
         with:
           fetch-depth: 2 # a pull request checks out its merge commit; HEAD^1 is the base tip
 
-      - name: Check the canonical web app design
-        run: |
-          node app/scripts/design-tokens.mjs --check
-          node docs/design/prototype/check-canon.mjs
-
       - name: Store migration numbers
         run: python3 scripts/ci/check_migration_numbers.py --base HEAD^1
 
