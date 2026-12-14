@@ -17,6 +17,7 @@ const PAGES: Record<string, string> = {
   "/swap": `<button onclick="document.title='wiped'">Wipe</button><button>Keep</button>`,
   "/rows": `<div id="a"><button onclick="document.title='first'">Archive</button></div><div><button onclick="document.title='second'">Archive</button></div><button onclick="a.remove()">Remove first</button>`,
   "/other": `<h1>Other</h1>`,
+  "/silent": `<button onclick="fetch('/other'); fetch('/save', { method: 'POST', body: 'x' })">Save</button>`,
   "/confirm": `<button onclick="document.title = confirm('Delete everything?') ? 'deleted' : 'kept'">Delete</button>`,
 };
 
@@ -126,6 +127,14 @@ describe("a run", () => {
     const result = await run.call({ action: "click", role: "button", name: "Delete" });
     assert.match(result.text, /dialog: confirm "Delete everything\?" was dismissed/);
     assert.match((await run.call({ action: "tabs" })).text, /kept/);
+    await run.release();
+  });
+
+  it("names the request a click sent and its answer when the page shows nothing new, and no read", async () => {
+    run = await Run.create("sent", start(), browser);
+    await run.call({ action: "open", url: `${base}/silent` });
+    const result = await run.call({ action: "click", role: "button", name: "Save" });
+    assert.equal(result.text, `clicked button "Save"\nthe page sent POST ${base}/save: 200`);
     await run.release();
   });
 
