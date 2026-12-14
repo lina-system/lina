@@ -199,7 +199,7 @@ function previewBack() {
   host.style.transition = 'none'
 }
 function shouldReturn(dx, width, vx) {
-  return options.swipe === 'half' ? dx >= width * 0.5 : dx >= width * 0.4 || vx > 0.45
+  return options.get('swipe') === 'half' ? dx >= width * 0.5 : dx >= width * 0.4 || vx > 0.45
 }
 host.addEventListener(
   'touchmove',
