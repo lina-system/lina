@@ -442,6 +442,10 @@ pub fn bundled() -> &'static [Manifest] {
                 include_str!("../../../library/kits/image/manifest.yaml"),
             ),
             (
+                "operations",
+                include_str!("../../../library/kits/operations/manifest.yaml"),
+            ),
+            (
                 "research",
                 include_str!("../../../library/kits/research/manifest.yaml"),
             ),
