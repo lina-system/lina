@@ -603,7 +603,8 @@ const PLATFORM_ROWS: &str = "
 const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
-/// per table, as the tables had them before the move; a later migration may add one), its constraints, indexes and
+/// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding
+/// PostgreSQL 18 `contype = 'n'` NOT NULL rows so post-move NOT NULL columns do not fail the comparison), indexes and
 /// grants.
 async fn platform_tables(c: &Client, schema: &str, columns: &[String]) -> Vec<String> {
     let mut tables = Vec::new();
@@ -611,6 +612,7 @@ async fn platform_tables(c: &Client, schema: &str, columns: &[String]) -> Vec<St
         let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
                 (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname)
                     FROM pg_constraint WHERE conrelid = c.oid
+                    AND contype <> 'n'
                     AND NOT ($1::text = 'goals' AND c.relname = 'nodes' AND conname = 'nodes_name_key' AND contype = 'u')),
                 (SELECT string_agg(i.relname, ', ' ORDER BY i.relname) FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid
                     WHERE x.indrelid = c.oid),
