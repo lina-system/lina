@@ -381,9 +381,11 @@ fn secret_fields(text: &str) -> String {
 }
 
 /// A sign-in code's name of words apart (`verification code`), which a field name cannot hold, then `:`, `=` or `is`.
+/// Its word bounds are ASCII ones: a Unicode `\b` makes a text with any letter beyond ASCII search tens of times
+/// slower (lina#1164), and the name and value are ASCII anyway.
 static CODE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b(?P<name>(?:[A-Za-z0-9]+[ \t-]){1,3}code)(?:\s*[:=：]\s*|\s+is\s+)["'“‘]?(?P<value>[A-Za-z0-9-]+)\b"#,
+        r#"(?i)(?-u:\b)(?P<name>(?:[A-Za-z0-9]+[ \t-]){1,3}code)(?:\s*[:=：]\s*|\s+is\s+)["'“‘]?(?P<value>[A-Za-z0-9-]+)(?-u:\b)"#,
     )
     .unwrap()
 });
@@ -413,9 +415,9 @@ static KOREAN_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     // 토큰 is a hint: in Korean AI talk it also counts model tokens (`토큰 3000개`).
     let secret = r"비밀번호|비번|암호|패스워드|패스코드|(?:핀|pin)\s?(?:번호|코드)|api\s?키";
     let hint = r"토큰|인증\s?키|비밀\s?키|시크릿(?:\s?키)?|(?:^|[^\p{Hangul}])키";
-    // A sign-in code; a booking's 확인번호 and a card payment's 승인번호 are work text.
+    // A sign-in code; a booking's 확인번호 and a card payment's 승인번호 are work text. ASCII bound as in CODE_PHRASE.
     let code =
-        r"인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드)|\botp(?:\s?(?:번호|코드))?";
+        r"인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드)|(?-u:\b)otp(?:\s?(?:번호|코드))?";
     // The value is an ASCII run so a particle after it (`hunter2야`) stays outside.
     Regex::new(&format!(
         r#"(?i)(?:(?P<secret>{secret})|(?P<code>{code})|(?P<hint>{hint}))(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+)["'“‘]?(?P<value>[^\s\p{{Hangul}},;&|"'”’]+)"#
