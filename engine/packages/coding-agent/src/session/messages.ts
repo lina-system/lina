@@ -4,7 +4,7 @@
  * Extends the base AgentMessage type with coding-agent specific message types,
  * and provides a transformer to convert them to LLM-compatible messages.
  */
-import { type AgentMessage, toProviderReplayMessage } from "@oh-my-pi/pi-agent-core";
+import { type AgentMessage, toProviderReplayMessage } from "@lina-engine/agent-core";
 import {
 	isUserInterruptAbort,
 	isCustomMessageContent,
@@ -56,17 +56,18 @@ export {
 	isUserInvokedSkillPrompt,
 	isUserTurnInitiator,
 } from "./transcript/messages";
-import { calculateContextTokens } from "@oh-my-pi/pi-agent-core/compaction";
+import { calculateContextTokens } from "@lina-engine/agent-core/compaction";
 import {
 	invalidateMessageCache,
 	registerMessageCacheInvalidator,
-} from "@oh-my-pi/pi-agent-core/compaction/message-cache";
-import { convertMessageToLlm } from "@oh-my-pi/pi-agent-core/compaction/messages";
-import type { AssistantMessage, ImageContent, Message, Model, TextContent, UserMessage } from "@oh-my-pi/pi-ai";
-import { copyPerCallContextMessage } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { isRecord, logger, prompt } from "@oh-my-pi/pi-utils";
-import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/agent-core/compaction/message-cache";
+import { convertMessageToLlm } from "@lina-engine/agent-core/compaction/messages";
+import type { AssistantMessage, ImageContent, Message, Model, TextContent, UserMessage } from "@lina-engine/ai";
+import { copyPerCallContextMessage } from "@lina-engine/ai/utils/block-symbols";
+import { providerErrorForLog } from "@lina-engine/ai/utils/http-inspector";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { isRecord, logger, prompt } from "@lina-engine/utils";
+import { COLLAB_PROMPT_MESSAGE_TYPE, type RichText } from "@lina-engine/wire";
 import { richTextToLlmText } from "../atoms/format";
 import type { SecretObfuscator } from "../secrets/obfuscator";
 import userInterjectionTemplate from "../prompts/steering/user-interjection.md" with { type: "text" };
@@ -82,7 +83,7 @@ export {
 	createBranchSummaryMessage,
 	createCompactionSummaryMessage,
 	createCustomMessage,
-} from "@oh-my-pi/pi-agent-core/compaction/messages";
+} from "@lina-engine/agent-core/compaction/messages";
 
 import { formatExitCodeNotice } from "../tools/details/bash";
 import { formatOutputNotice } from "../tools/output-meta-format";
@@ -97,7 +98,7 @@ export function logProviderTurnError(msg: AssistantMessage): void {
 	logger.warn("agent turn ended with provider error", {
 		provider: msg.provider,
 		model: msg.model,
-		errorMessage: msg.errorMessage,
+		errorMessage: providerErrorForLog(msg),
 		errorStatus: msg.errorStatus,
 		errorId: msg.errorId,
 		requestId: msg.requestId,

@@ -49,10 +49,11 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
         cors: None,
         engine: env!("CARGO_BIN_EXE_engine-stand-in").into(),
         forge: None,
+        forge_sync: None,
         goal_driver: false,
         hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
         home,
-        large_files: None,
         lease: Duration::from_secs(2),
         model,
         owner: lina_core::serve::Owner::local(),
@@ -60,6 +61,7 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
         secrets: Some(Arc::new(vault)),
         spool: None,
         store,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: "synthetic-app-token".into(),
@@ -125,7 +127,7 @@ impl SecretCtx {
         let opts = TaskOpts {
             title: "Sign in",
             purpose: "Sign in to the service.",
-            done_when: "RESULT.md says signed in",
+            done_when: r#"{"nonempty_files":["notes.md"]}"#,
             kind,
             brief,
             secrets,
@@ -547,7 +549,7 @@ async fn a_tag_the_tool_made_does_not_go_with_the_runner_s_push() {
     let mut c = SecretCtx::new("run_secrets_tag", true).await;
     let (task, run) = c.queue(c.code(), TAGGED).await;
     c.start().await;
-    c.reaches(run, "checking").await;
+    c.reaches(run, "unverified").await;
     assert!(lina_node::tip(c.origin(), &format!("lina/{}", task.0)).is_some());
     assert_eq!(lina_node::git(c.origin(), &["tag", "--list"]), "");
 }

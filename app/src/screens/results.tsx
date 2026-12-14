@@ -1,24 +1,17 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { conversationItems, type Item, type Run } from "../api/client";
+import { A } from "../activity/words";
+import { conversationItems, type GoalItem, type Item, type Run, type TodoItem } from "../api/client";
 import type { DeskFile } from "../data/source";
 import type { Store } from "../data/store";
-import { resultTasks } from "../model/card";
+import { resultTasks, runLink } from "../model/card";
 import { previewOf } from "../model/desk";
 import { href } from "../router";
-import { dateClock } from "../time";
 import { Box, Link, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
 import { REPORT_WORD, RUN_STATE_WORD, SEP, W } from "../words";
 import { DeskFileScreen } from "./desk-file";
 import { useAddress, type Content } from "./desk-media";
-
-function site(address: string | null): URL | null {
-  if (!address) return null;
-  try {
-    const url = new URL(address);
-    return /^https?:$/.test(url.protocol) && !url.username && !url.password ? url : null;
-  } catch { return null; }
-}
+import { GoalSourceLinks } from "./goal-sources";
 
 function Thumbnail({ content }: { content: Content }) {
   const src = useAddress(content), [failed, setFailed] = useState(false);
@@ -26,6 +19,7 @@ function Thumbnail({ content }: { content: Content }) {
   return src ? <img class="result-thumb" alt="" src={src} onError={() => setFailed(true)} /> : null;
 }
 
+/** An image result reads its file once the row scrolls into view, and says so when the run's file is gone. */
 function ImageResult({ run, name, address }: { run: string; name: string; address: string }) {
   const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
   const row = useRef<HTMLLIElement>(null);
@@ -51,41 +45,53 @@ function ImageResult({ run, name, address }: { run: string; name: string; addres
   </li>;
 }
 
-function runRows({ run, artifacts, pull_request }: Run) {
-  const link = site(pull_request);
-  const files = artifacts.map((name) => {
-    const address = href({ name: "result", run, path: name });
-    return previewOf(name) === "image" ? <ImageResult key={address} run={run} name={name} address={address} />
-      : <li class="row" key={address}><Link href={address}><span class="wrap-line">{name}</span></Link></li>;
-  });
-  if (link) files.push(<li class="row" key={run}><a href={link.href} target="_blank" rel="noopener noreferrer"><span class="wrap-line">{link.hostname}</span></a></li>);
-  return files;
+function RunRows({ run }: { run: Run }) {
+  const link = runLink(run);
+  return <ul class="rows">
+    {run.artifacts.map((path) => {
+      const address = href({ name: "result", run: run.run, path });
+      return previewOf(path) === "image" ? <ImageResult key={path} run={run.run} name={path} address={address} />
+        : <li key={path} class="row"><Link href={address}><span class="wrap-line">{path}</span></Link></li>;
+    })}
+    {link?.kind === "site" && <li class="row"><a href={link.href} target="_blank" rel="noopener noreferrer"><span class="wrap-line">{link.site}</span></a></li>}
+    {/* The core names its pull request by an internal path; the person knows it by its branch, as in the run's activity. */}
+    {link?.kind === "pull" && <li class="row" data-testid="result-pull"><span class="row-body"><span class="wrap-line">{A.pullRequest}</span>{link.branch && <code class="sub">{link.branch}</code>}</span></li>}
+  </ul>;
 }
 
-export function CardResults({ item }: { item: Item }) {
+export function CardResults({ item }: { item: GoalItem | TodoItem }) {
   const { store } = useApp();
-  const conversation = item.conversation_id && store.get("items", conversationItems(item.conversation_id));
+  if (store.denied) return null;
   const rows = new Map(store.listed().map((row) => [row.id, row]));
-  if (conversation) for (const row of conversation.items) rows.set(row.id, row);
-  if (item.kind === "todo" && item.task_id) {
-    const task = store.get("item", item.task_id);
-    if (task) rows.set(task.id, task);
+  if (item.kind === "goal" && item.conversation_id) {
+    const conversation = store.get("items", conversationItems(item.conversation_id));
+    for (const row of conversation?.items ?? []) rows.set(row.id, row);
   }
-  const groups = resultTasks(item, [...rows.values()]).flatMap(({ title, task }) => task.runs.map((run) => ({
-    id: run.run, label: [title, dateClock(run.at), RUN_STATE_WORD[run.state]].filter(Boolean).join(SEP), files: runRows(run),
-  }))).filter(({ files }) => files.length);
-  if (!groups.length) return null;
-  return <Box title={W.results} testid="item-results">{groups.map(({ id, label, files }) => {
-    const list = <ul class="rows" key={id}>{files}</ul>;
-    if (groups.length === 1) return list;
-    return <div class="result-group" key={id} role="group" aria-labelledby={`results-${id}`}>
-      <h3 class="box-head wrap-line" id={`results-${id}`}>{label}</h3>
-      {list}
+  if (item.kind === "todo") {
+    if (!item.task_id || store.status("item", item.task_id) !== "ok") return null;
+    const task = store.get("item", item.task_id);
+    if (task?.kind !== "task" || task.id !== item.task_id) return null;
+    rows.set(task.id, task);
+  }
+  const tasks = resultTasks(item, [...rows.values()]);
+  const sources = item.kind === "goal" && <GoalSourceLinks key={item.id} goal={item.id}
+    results={JSON.stringify(tasks.flatMap(({ task }) => task.runs.map(({ run, state, artifacts }) => [run, state, artifacts])))} />;
+  const groups = tasks.flatMap(({ title, task }) => task.runs
+    .filter((run) => run.artifacts.length || runLink(run))
+    .map((run) => ({ run, label: [title, RUN_STATE_WORD[run.state]].filter(Boolean).join(SEP) })));
+  return <>{sources}{groups.length > 0 && <Box title={W.results} testid="item-results">{groups.map(({ run, label }) => {
+    if (groups.length === 1) return <RunRows key={run.run} run={run} />;
+    const repeated = groups.some((other) => other.run !== run && other.label === label &&
+      other.run.artifacts.some((path) => run.artifacts.includes(path)));
+    const heading = repeated ? `${label}${SEP}${W.runs} ${run.attempt}` : label;
+    return <div key={run.run} class="result-group" role="group" aria-labelledby={`results-${run.run}`}>
+      <h3 class="box-head wrap-line" id={`results-${run.run}`}>{heading}</h3>
+      <RunRows run={run} />
     </div>;
-  })}</Box>;
+  })}</Box>}</>;
 }
 
-function galleryRun(store: Store, run: string) {
+function galleryRun(store: Store, run: string): Run | undefined {
   const from = (item?: Item) => item?.kind === "task" ? item.task.runs.find((record) => record.run === run) : undefined;
   for (const id of store.readIds("item")) {
     const match = from(store.get("item", id));
@@ -99,13 +105,12 @@ function galleryRun(store: Store, run: string) {
   }
 }
 
-export function ResultScreen(result: { run: string; path: string }) {
-  const { run, path } = result;
+/** A run's image steps to the run's other images by the buttons or a sideways swipe; any other file opens alone. */
+export function ResultScreen({ run, path }: { run: string; path: string }) {
   const { store } = useApp(), open = useOpen(), start = useRef<Touch | null>(null);
-  const file = <DeskFileScreen key={href({ name: "result", run, path })} {...result} read={(source) => source.runFile(run, path)} />;
+  const file = <DeskFileScreen key={href({ name: "result", run, path })} run={run} path={path} read={(source) => source.runFile(run, path)} />;
   if (previewOf(path) !== "image") return file;
-  const record = galleryRun(store, run);
-  const images = record?.artifacts.filter((name) => previewOf(name) === "image") ?? [], index = images.indexOf(path);
+  const images = galleryRun(store, run)?.artifacts.filter((name) => previewOf(name) === "image") ?? [], index = images.indexOf(path);
   if (index < 0 || images.length < 2) return file;
   const move = (offset: number) => {
     const next = images[index + offset];
@@ -121,9 +126,9 @@ export function ResultScreen(result: { run: string; path: string }) {
     }}>
     {file}
     <div class="result-steps">
-      <button class="text-button" disabled={!index} onClick={() => move(-1)}>{REPORT_WORD.imagePrev}</button>
+      <button type="button" class="text-button" disabled={!index} onClick={() => move(-1)}>{REPORT_WORD.imagePrev}</button>
       <span class="sub">{REPORT_WORD.imageCount(index + 1, images.length)}</span>
-      <button class="text-button" disabled={index === images.length - 1} onClick={() => move(1)}>{REPORT_WORD.imageNext}</button>
+      <button type="button" class="text-button" disabled={index === images.length - 1} onClick={() => move(1)}>{REPORT_WORD.imageNext}</button>
     </div>
   </div>;
 }

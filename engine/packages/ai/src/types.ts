@@ -1,7 +1,7 @@
-export * from "@oh-my-pi/pi-catalog/effort";
-export * from "@oh-my-pi/pi-catalog/types";
+export * from "@lina-engine/catalog/effort";
+export * from "@lina-engine/catalog/types";
 
-import type { Type } from "@oh-my-pi/omptype";
+import type { Type } from "@lina-engine/schema";
 import type { ToolEffect } from "./tool-effects";
 import type { AnthropicSlowModeHooks } from "./providers/anthropic-slow-mode";
 import type {
@@ -34,10 +34,10 @@ import type {
 	ShellResult,
 	WriteArgs,
 	WriteResult,
-} from "@oh-my-pi/pi-catalog/discovery/cursor-proto";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import type { Api, FetchImpl, KnownApi, Model, Provider, ThinkingBudgets, Usage } from "@oh-my-pi/pi-catalog/types";
-import type { RichTextPart } from "@oh-my-pi/pi-wire";
+} from "@lina-engine/catalog/discovery/cursor-proto";
+import type { Effort } from "@lina-engine/catalog/effort";
+import type { Api, FetchImpl, KnownApi, Model, Provider, ThinkingBudgets, Usage } from "@lina-engine/catalog/types";
+import type { RichTextPart } from "@lina-engine/wire";
 import type { ApiKey } from "./auth-retry";
 import type { OAuthRequestIdentity } from "./auth/types";
 import type { AnthropicOptions } from "./providers/anthropic";
@@ -1525,6 +1525,8 @@ export interface AssistantMessage {
 	toolCallAbortMessages?: Record<string, string>;
 	/** HTTP status surfaced by the provider when the request failed. Populated by every provider's catch block alongside `errorMessage` so consumers (auth retry, telemetry, UI) can branch without regex-scraping the message. */
 	errorStatus?: number;
+	/** The explicit `error.code` from a failed HTTP response. */
+	errorCode?: string;
 	/** Structured machine-readable error classifier; see `utils/error-id.ts` for bit layout and helpers. */
 	errorId?: number;
 	/**

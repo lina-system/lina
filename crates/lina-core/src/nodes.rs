@@ -1,9 +1,16 @@
 //! The node registry, part of the shared core platform (ARCHITECTURE.md, core domain rules): hashed invite codes and
 //! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, and the node list. It owns
-//! `public.nodes` and `public.node_asks`, and reaches a domain only through that domain's code. Which node a run goes
-//! to is goals' dispatch (`goals::run_claim`).
+//! `public.nodes`, `public.node_asks` and `public.node_probes`, and reaches a domain only through that domain's code.
+//! Which node a run goes to is goals' dispatch (`goals::run_claim`).
 
-use std::time::Duration;
+mod probe;
+
+pub use probe::{
+    GivenProbe, PROBE_WAIT, ProbeError, ProbeId, ProbeOutcome, ProbeReport, probe, probe_ask,
+    probe_end, probe_give, probe_outcome,
+};
+
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -25,23 +32,22 @@ const ASK: &str =
 /// Invalid states match no row instead of failing a CHECK constraint, which would log raw target/state text.
 const END: &str = "UPDATE public.node_asks a SET state = $4, ended_at = now()
     FROM public.nodes m
-    WHERE m.node_id = a.node_id AND m.name = $1 AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
+    WHERE m.node_id = a.node_id AND m.name = $1 AND m.removed_at IS NULL
+      AND a.action = $2 AND a.target = $3 AND a.ended_at IS NULL
       AND $4 ~ '^[a-z_]{1,32}$' AND $4 <> 'started'
     RETURNING a.node_id";
-/// A name that never joined takes the new code in place of the old one, so pressing the button again after a code
-/// ran out leaves nothing to clean up. A joined or removed node keeps its name and its row.
 const INVITE: &str =
     "INSERT INTO public.nodes (node_id, name, keeper, join_code_sha256, join_until)
     VALUES ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + make_interval(secs => $5))
-    ON CONFLICT (name) DO UPDATE SET keeper = EXCLUDED.keeper,
+    ON CONFLICT (name) WHERE removed_at IS NULL DO UPDATE SET keeper = EXCLUDED.keeper,
         join_code_sha256 = EXCLUDED.join_code_sha256, join_until = EXCLUDED.join_until
-    WHERE public.nodes.token_sha256 IS NULL AND public.nodes.removed_at IS NULL
+    WHERE public.nodes.token_sha256 IS NULL
     RETURNING node_id";
 const PENDING: &str = "SELECT EXISTS (SELECT 1 FROM public.nodes
-    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now())";
+    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL)";
 const JOIN: &str = "UPDATE public.nodes
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8'))
-    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now()
+    WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL
     RETURNING node_id";
 const SEEN: &str = "UPDATE public.nodes SET seen_at = now(),
         tools = (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') FROM unnest($2::text[]) AS tool)
@@ -66,8 +72,12 @@ const FAILING: &str = "WITH next AS (
         FROM jsonb_each(next.failing) AS t
         WHERE NOT next.was ? t.key AND next.working ? t.key)";
 const REMOVE: &str = "UPDATE public.nodes
-    SET removed_at = now(), join_code_sha256 = NULL, join_until = NULL, token_sha256 = NULL
-    WHERE node_id = $1 AND removed_at IS NULL";
+    SET token_sha256 = NULL, join_code_sha256 = sha256(convert_to($2, 'UTF8')),
+        join_until = CASE WHEN $2 IS NOT NULL THEN now() + make_interval(secs => $3) END,
+        removed_at = CASE WHEN $2 IS NULL THEN now() END
+    WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
+const JOINED: &str = "SELECT node_id FROM public.nodes
+    WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
 const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM public.nodes
     WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
 const BY_TOKEN: &str = "SELECT node_id FROM public.nodes
@@ -96,16 +106,39 @@ pub struct Facts {
     /// say it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hostname: String,
+    /// When true, the node accepts only tasks whose joined needs explicitly require its OS (lina#1059).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub os_only: bool,
 }
 
 fn one_slot() -> u32 {
     1
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Apple,
+}
+
+impl GpuVendor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GpuVendor::Nvidia => "nvidia",
+            GpuVendor::Amd => "amd",
+            GpuVendor::Apple => "apple",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Gpu {
     pub index: u32,
     pub memory: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<GpuVendor>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -212,8 +245,7 @@ pub fn invite_code() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Opens an invite for `name`, replacing the code of an invite that was never used. `None` when a node of that name
-/// has already joined (or was removed), whose row the invite must not touch.
+/// Replaces a pending code, returns `None` for a joined node, and gives a reused name a new node ID.
 pub async fn machine_invite(
     tx: &Transaction<'_>,
     name: &str,
@@ -264,6 +296,12 @@ pub async fn machine_join(
     Ok(Some(MachineId(id)))
 }
 
+/// The node of this name, when it has joined and was not removed.
+pub async fn joined(tx: &Transaction<'_>, name: &str) -> Result<Option<MachineId>, StoreError> {
+    let row = tx.query_opt(JOINED, &[&name.trim()]).await?;
+    Ok(row.map(|r| MachineId(r.get(0))))
+}
+
 /// The names an `ssh` target may give one of the person's own machines (lina#614): each joined node's name and the
 /// hostname it reported.
 pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
@@ -273,6 +311,18 @@ pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> 
         .flat_map(|r| [r.get::<_, String>(0), r.get::<_, String>(1)])
         .filter(|n| !n.is_empty())
         .collect())
+}
+
+pub(crate) async fn last_polls(
+    tx: &Transaction<'_>,
+) -> Result<(Vec<Uuid>, Vec<Option<SystemTime>>), StoreError> {
+    let sql = "SELECT node_id, seen_at FROM public.nodes";
+    Ok(tx
+        .query(sql, &[])
+        .await?
+        .iter()
+        .map(|r| (r.get::<_, Uuid>(0), r.get::<_, Option<SystemTime>>(1)))
+        .unzip())
 }
 
 pub async fn machine_seen(
@@ -310,13 +360,128 @@ pub async fn machine_tools(
     Ok(())
 }
 
-pub async fn machine_remove(tx: &Transaction<'_>, machine: MachineId) -> Result<bool, StoreError> {
-    lock(tx).await?;
-    if tx.execute(REMOVE, &[&machine.0]).await? == 0 {
-        return Ok(false);
+#[derive(Serialize)]
+pub struct NodeInvite<'a> {
+    pub name: &'a str,
+    pub code: String,
+    pub expires_in: u64,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum NodeChange<'a> {
+    Removed {
+        recovered_runs: usize,
+    },
+    Renewed {
+        recovered_runs: usize,
+        invite: NodeInvite<'a>,
+    },
+}
+
+#[derive(Serialize)]
+pub struct NodeDetails {
+    name: String,
+    keeper: String,
+    os_only: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError {
+    #[error("no node has this name")]
+    NotFound,
+    #[error("name must be 1 to 64 characters")]
+    InvalidName,
+    #[error("no agent has this keeper ID")]
+    InvalidKeeper,
+    #[error("a node already has this name")]
+    NameExists,
+    #[error("supply a name, keeper, or os_only")]
+    Empty,
+}
+
+pub async fn machine_update(
+    tx: &Transaction<'_>,
+    name: &str,
+    new_name: Option<&str>,
+    new_keeper: Option<&AgentId>,
+    os_only: Option<bool>,
+) -> Result<Result<NodeDetails, UpdateError>, StoreError> {
+    let new_name = new_name.map(str::trim);
+    if new_name.is_none() && new_keeper.is_none() && os_only.is_none() {
+        return Ok(Err(UpdateError::Empty));
     }
-    event(tx, machine.0).await?;
-    Ok(true)
+    if new_name.is_some_and(|s| s.is_empty() || s.chars().count() > 64 || s.contains('\0')) {
+        return Ok(Err(UpdateError::InvalidName));
+    }
+    lock(tx).await?;
+    let active = "SELECT node_id FROM public.nodes WHERE name = $1 AND removed_at IS NULL";
+    let Some(row) = tx.query_opt(active, &[&name]).await? else {
+        return Ok(Err(UpdateError::NotFound));
+    };
+    let id: Uuid = row.get(0);
+    if let Some(keeper) = new_keeper
+        && (keeper.as_str().is_empty()
+            || keeper.as_str().contains('\0')
+            || !crate::store::within(tx, keeper, async || {
+                crate::world::agent::known_in_scope(tx, keeper).await
+            })
+            .await?)
+    {
+        return Ok(Err(UpdateError::InvalidKeeper));
+    }
+    if let Some(next) = new_name
+        && next != name
+        && tx.query_opt(active, &[&next]).await?.is_some()
+    {
+        return Ok(Err(UpdateError::NameExists));
+    }
+    let sql = "UPDATE public.nodes
+        SET name = coalesce($2, name),
+            keeper = coalesce($3, keeper),
+            os_only = coalesce($4, os_only)
+        WHERE node_id = $1 RETURNING name, keeper, os_only";
+    let updated = tx
+        .query_one(
+            sql,
+            &[&id, &new_name, &new_keeper.map(AgentId::as_str), &os_only],
+        )
+        .await?;
+    event(tx, id).await?;
+    Ok(Ok(NodeDetails {
+        name: updated.get(0),
+        keeper: updated.get(1),
+        os_only: updated.get(2),
+    }))
+}
+
+pub async fn machine_remove<'a>(
+    tx: &Transaction<'_>,
+    name: &'a str,
+    renew: bool,
+) -> Result<Option<NodeChange<'a>>, StoreError> {
+    lock(tx).await?;
+    let code = renew.then(invite_code);
+    let Some(row) = tx
+        .query_opt(REMOVE, &[&name, &code, &INVITE_LIFE.as_secs_f64()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let id = row.get(0);
+    let recovered_runs = goals::runs_recover_revoked(tx, MachineId(id)).await?;
+    event(tx, id).await?;
+    Ok(Some(match code {
+        Some(code) => NodeChange::Renewed {
+            recovered_runs,
+            invite: NodeInvite {
+                name,
+                code,
+                expires_in: INVITE_LIFE.as_secs(),
+            },
+        },
+        None => NodeChange::Removed { recovered_runs },
+    }))
 }
 
 pub async fn machine_by_token(
@@ -328,6 +493,15 @@ pub async fn machine_by_token(
         .await?
         .map(|r| r.get(0))
         .map(MachineId))
+}
+
+pub(crate) async fn poll_authorized(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    token: &str,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    Ok(machine_by_token(tx, token).await? == Some(machine))
 }
 
 pub async fn machine_ask(
@@ -383,7 +557,7 @@ pub async fn machine_ask_end(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_code;
+    use super::*;
 
     #[test]
     fn code_validators_reject_malformed_codes() {
@@ -399,6 +573,85 @@ mod tests {
         ] {
             assert_eq!(valid_code(code), ok, "{code:?}");
         }
+    }
+
+    #[test]
+    fn gpu_without_vendor_deserializes_for_older_nodes() {
+        let legacy: Gpu = serde_json::from_value(json!({"index": 0, "memory": 24564})).unwrap();
+        assert_eq!(
+            legacy,
+            Gpu {
+                index: 0,
+                memory: 24564,
+                vendor: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            json!({"index": 0, "memory": 24564})
+        );
+
+        let facts: Facts = serde_json::from_value(json!({
+            "os": "linux",
+            "arch": "x86_64",
+            "cpus": 16,
+            "memory": 65536,
+            "gpus": [{"index": 0, "memory": 24564}],
+            "slots": 2,
+            "steady": true,
+            "fast_link": true
+        }))
+        .unwrap();
+        assert_eq!(facts.gpus, vec![legacy]);
+    }
+
+    #[test]
+    fn gpu_vendor_round_trips_for_nvidia_amd_and_apple() {
+        for (vendor, text) in [
+            (GpuVendor::Nvidia, "nvidia"),
+            (GpuVendor::Amd, "amd"),
+            (GpuVendor::Apple, "apple"),
+        ] {
+            let gpu = Gpu {
+                index: 1,
+                memory: 16384,
+                vendor: Some(vendor),
+            };
+            let raw = serde_json::to_value(gpu).unwrap();
+            assert_eq!(raw, json!({"index": 1, "memory": 16384, "vendor": text}));
+            assert_eq!(serde_json::from_value::<Gpu>(raw).unwrap(), gpu);
+            assert_eq!(vendor.as_str(), text);
+        }
+    }
+
+    #[test]
+    fn facts_os_only_defaults_false_and_round_trips_when_true() {
+        let base = json!({
+            "os": "macos",
+            "arch": "aarch64",
+            "cpus": 12,
+            "memory": 32768,
+            "slots": 2,
+            "steady": true,
+            "fast_link": true
+        });
+        let legacy: Facts = serde_json::from_value(base.clone()).unwrap();
+        assert!(!legacy.os_only);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("os_only")
+                .is_none()
+        );
+
+        let mut restricted = base;
+        restricted["os_only"] = json!(true);
+        let parsed: Facts = serde_json::from_value(restricted).unwrap();
+        assert!(parsed.os_only);
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["os_only"],
+            json!(true)
+        );
     }
 }
 
@@ -441,6 +694,12 @@ pub struct Machine {
     #[serde(rename = "userSetup")]
     pub user_setup: Vec<String>,
     pub gpus: Value,
+    /// When the node last passed a probe, cleared by a failed or timed-out one.
+    #[serde(rename = "provenAt")]
+    pub proven_at: Option<i64>,
+    /// When true, the node accepts only tasks whose joined needs explicitly require its OS.
+    #[serde(rename = "osOnly")]
+    pub os_only: bool,
 }
 
 /// The nodes the person has, each with how many runs are running on it and which GPUs they hold: `$1` and `$2`
@@ -471,14 +730,34 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
             CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
         ARRAY(SELECT jsonb_array_elements_text(
             CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END)),
-        (SELECT coalesce(json_agg(json_build_object(
-                'index', g->'index', 'memory', g->'memory',
+        (SELECT coalesce(json_agg(jsonb_strip_nulls(jsonb_build_object(
+                'index', g->'index', 'memory', g->'memory', 'vendor', g->'vendor',
                 'busy', EXISTS (SELECT 1 FROM unnest($1::uuid[], $2::bigint[]) AS r(node, gpu)
-                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint))
+                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint)))
                 ORDER BY (g->>'index')::bigint), '[]')
             FROM jsonb_array_elements(
-                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g)
+                CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g),
+        -- A probe past its deadline has failed even when nobody waited for it to end.
+        CASE WHEN EXISTS (SELECT 1 FROM public.node_probes p
+                          WHERE p.node_id = m.node_id AND p.ended_at IS NULL AND p.deadline_at <= now())
+            THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END,
+        (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false))
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
+
+const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
+
+/// The names of nodes, a removed one's too, so that a run's record still says where it went.
+pub async fn names(
+    tx: &Transaction<'_>,
+    nodes: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, String>, StoreError> {
+    Ok(tx
+        .query(NAMES, &[&nodes])
+        .await?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect())
+}
 
 pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
     let (nodes, gpus): (Vec<Uuid>, Vec<Option<i64>>) =
@@ -503,6 +782,8 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
             unconfined: r.get(13),
             user_setup: r.get(14),
             gpus: r.get(15),
+            proven_at: r.get(16),
+            os_only: r.get(17),
         })
         .collect())
 }

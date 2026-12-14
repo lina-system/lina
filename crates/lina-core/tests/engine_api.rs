@@ -409,6 +409,17 @@ async fn a_patch_of_any_subset_and_owner_gate_work_without_adding_agents() {
 
     let spec = json!({"specialty": "Changed."});
     let (p, a) = ("/agents/alpha", Some(OTHER_ADDRESS));
+    let (st, settings) = e.ocall(Method::GET, p, None).await;
+    assert_eq!(st, 200);
+    assert_eq!(settings["timezone"], "Asia/Seoul");
+    assert!(
+        settings["relationship"]
+            .as_str()
+            .is_some_and(|line| !line.is_empty())
+    );
+    assert_eq!(settings["reasoning_effort"], "low");
+    assert_eq!(settings.as_object().unwrap().len(), 3);
+    assert_eq!(e.call(Method::GET, p, a, None).await.0, 403);
     let (st, _) = e.call(Method::PATCH, p, a, Some(&spec)).await;
     assert!(st == 403 && e.alpha_shown().await == body);
 
@@ -416,6 +427,30 @@ async fn a_patch_of_any_subset_and_owner_gate_work_without_adding_agents() {
     assert!(st == 404 && ans["error"]["code"] == "unknown_agent");
     let agents = e.ocall(Method::GET, "/agents", None).await.1;
     assert!(agents["agents"].as_array().unwrap().len() == 1);
+}
+
+#[tokio::test]
+async fn a_patch_without_a_model_keeps_the_stored_depth_on_the_owner_view_only() {
+    let e = Env::owner("depth_without_model", &[], Vec::new(), false);
+    e.db.lina_core(&["agent", "set", "alpha", "--reasoning-effort", "high"]);
+    let path = "/agents/alpha";
+    let depth = async || e.ocall(Method::GET, path, None).await.1["reasoning_effort"].clone();
+    assert_eq!(depth().await, "high");
+    let (st, card) = e.patch(json!({"specialty": "Notes"})).await;
+    assert_eq!(st, 200);
+    assert!(card["model"].is_null() && card["reasoning_effort"].is_null());
+    assert_eq!(depth().await, "high");
+    for value in ["low", "none", "medium"] {
+        assert_eq!(e.patch(json!({"reasoning_effort": value})).await.0, 200);
+        assert_eq!(depth().await, value);
+        assert!(e.alpha_shown().await["reasoning_effort"].is_null());
+    }
+    assert_eq!(e.patch(json!({"reasoning_effort": ""})).await.0, 400);
+    assert_eq!(depth().await, "medium");
+    assert_eq!(
+        e.call(Method::GET, path, Some(OTHER_ADDRESS), None).await.0,
+        403
+    );
 }
 
 #[tokio::test]
@@ -584,6 +619,10 @@ async fn run_now_queues_one_turn_and_remove_keeps_the_fires() {
     let fires = line["fires"].as_array().unwrap();
     let [fire] = &fires[..] else { panic!() };
     assert!(fire["missed"] == 0 && line["next_run"] == next_run);
+    let (again, repeated) = e.opost(&format!("{p}/run")).await;
+    assert_eq!(again, 200);
+    assert_eq!(repeated["fires"][0]["turn"], fire["turn"]);
+    assert_eq!(repeated["fires"].as_array().unwrap().len(), 1);
     let turn: Uuid = fire["turn"].as_str().unwrap().parse().unwrap();
     let (events, cursor) = auto_changes(&store, cursor).await;
     assert!(events == [yearly.0]);
@@ -1073,10 +1112,11 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         cors: None,
         engine: server::engine(),
         forge: None,
+        forge_sync: None,
         goal_driver: false,
         hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
         home,
-        large_files: None,
         lease: Duration::from_secs(90),
         model,
         owner,
@@ -1084,6 +1124,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         secrets: None,
         spool: None,
         store,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),

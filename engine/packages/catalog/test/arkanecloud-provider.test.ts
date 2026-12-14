@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import * as path from "node:path";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { resolveProviderModels } from "@oh-my-pi/pi-catalog/model-manager";
-import { arkaneCloudModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@oh-my-pi/pi-catalog/types";
+import { Effort } from "@lina-engine/catalog/effort";
+import { resolveProviderModels } from "@lina-engine/catalog/model-manager";
+import { arkaneCloudModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-engine/catalog/types";
 import { withTempDir } from "./helpers/ucatalog1";
 
 const baseUrl = "https://console.arkanecloud.com/api/v2";

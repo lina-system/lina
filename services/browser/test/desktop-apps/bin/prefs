@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+# GTK: a Preferences window with a policy label and two toggle buttons.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+from appstate import Recorder, config, gtk_input_log
+
+cfg = config("prefs")
+rec = Recorder("prefs", {"sync": cfg.get("sync", False), "notify": cfg.get("notify", True)})
+gtk_input_log(rec, "Preferences")
+
+win = Gtk.Window(title="Preferences")
+win.set_default_size(420, 200)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+win.add(box)
+box.add(Gtk.Label(label=f"Team policy: document sync must be {'on' if cfg.get('want', True) else 'off'}"))
+for key, label in (("sync", "Sync documents"), ("notify", "Show notifications")):
+    button = Gtk.ToggleButton(label=label)
+    button.set_active(rec.state[key])
+    def toggled(b, key=key, label=label):
+        rec.input("action", f"toggle {key}", "Preferences", **{key: b.get_active()})
+    button.connect("toggled", toggled)
+    box.add(button)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+Gtk.main()

@@ -9,14 +9,15 @@ Bundled skills live at `../<name>/SKILL.md` from this file; put this file's abso
 
 ## Non-negotiables
 
+Default completion loop for every playbook. **Aim past enough.** Set a measurable or observable target above the first working result in completion criteria. Stop only when met or when remaining ideas are recorded as not worth their cost. **Measure before and after.** Fix a measurement harness and baseline first. Never claim improvement without a before-and-after pair (**benchmark-checklist**, **principle-explain-the-number**). **Fan out.** Run independent hypotheses or lanes in parallel with **swarm**. **Break it on purpose.** Before done, run an adversarial **swarm** lane against inputs, race conditions, upgrade and rollback paths, and load. **Lock what you find.** Turn every defect found into a behavioral test so later changes cannot reintroduce it (**correct**, **principle-encode-lessons-in-structure**).
+
 The Principles section grounds every trigger. In your reply, name each principle that shaped a decision and the choice it changed; cite only principles whose leaf SKILL.md you read this session. Remaining triggers:
 - First message: restate the person's goal and smallest change that meets it, then proceed. Open each subagent brief, PR `## Why`, and final report with the goal.
 - Starting any agent: first kickoff line is `Read <path>/worker.md before anything else.` (`<path>` = this skill's folder). Keep the rest to goal, task, and this file's absolute path; tell it to read this file in full first and open a principle's leaf skill when applying it.
 - Fork settleable by running something: prototype per `playbooks/prototype.md` instead of asking.
-- Code: name data shape first. Cross-function boundary: **architect**. Fan-out: **swarm**. Bakeoff: **arena**. Contested design: **interrogate**.
+- Code: name data shape first. Cross-function boundary: **architect**. Bakeoff: **arena**. Contested design: **interrogate**.
 - Prose and replies: **unslop**. Docs, PR descriptions, commits: **technical-writing**.
-- Before commit: **debloat**. Before review: **no-comments**.
-- Shipping UI/IDE/CLI: drive the real UI or CLI. Measured number: **benchmark-checklist**.
+- Before commit: **debloat**. Before review: **no-comments**. Shipping UI/IDE/CLI: drive the real UI or CLI.
 - PR status: **Babysit** playbook. Landing a green stack: **Shipping** playbook. Bot comments: judge on merits. Long/unattended work: **show-me-your-work**.
 
 ## Principles
@@ -39,5 +40,5 @@ Short declarative sentences with no long dash and no colon as a connector. Lead 
 
 ## Playbooks
 
-Open `playbooks/<kebab-title>.md` and copy its steps into `checklist` first. Large, cross-cutting, unattended, or unmatched work routes to **figure-it-out**:
+Open `playbooks/<kebab-title>.md` and copy its steps into `todo` first. Large, cross-cutting, unattended, or unmatched work routes to **figure-it-out**:
 Investigation, Bug fix, Perf issue, Hillclimb, Runtime forensics, Trace forensics, Feature, Refactoring, Prototype, Visual parity, Authoring a skill, Eval, Babysit, Shipping, Autonomous run, Autopilot-full, Autopilot-stack, Session pickup, Pause safely, Multi-phase plan, Worktree cleanup, Opening a PR.

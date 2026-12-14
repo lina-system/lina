@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for Xvfb: names display 99 on the descriptor -displayfd gives, then idles until it is stopped.
+echo 99 >&3
+exec /bin/sleep 3600

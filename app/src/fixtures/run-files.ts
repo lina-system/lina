@@ -1,7 +1,7 @@
 import type { DeskFile } from "../data/source";
 
-const pdf = "이사 체크리스트.pdf", plan = "짐 배치도.png", route = "이사 경로.png", notes = "이사 메모.md", estimate = "견적 비교.md";
-export const RUN_ARTIFACTS = [pdf, plan, route, notes, "이삿짐 사진.png", estimate];
+const pdf = "이사 체크리스트.pdf", plan = "짐 배치도.png", route = "이사 경로.png", notes = "이사 메모.md", gone = "이삿짐 사진.png", estimate = "견적 비교.md";
+export const RUN_ARTIFACTS = [pdf, plan, route, notes, gone, estimate];
 
 async function drawing(floorPlan: boolean): Promise<Blob> {
   const canvas = document.createElement("canvas");
@@ -32,7 +32,8 @@ export async function runFixture(name: string, makePdf: (line: string) => string
     case notes: blob = new Blob(["# 이사 메모\n\n| 할 일 | 날짜 |\n| --- | --- |\n| 전입 신고 | 이사 당일 |\n| 인터넷 이전 | 이사 3일 전 |\n"]); break;
     case plan: case route: blob = await drawing(name === plan); break;
     case estimate: return { ok: true, kind: "large", size: 2048, url: "/app/unavailable-for-preview.md" };
-    default: return { ok: false, status: 404 };
+    case gone: return { ok: false, status: 404 };
+    default: return { ok: true, kind: "large", size: 245760, url: null };
   }
   return { ok: true, kind: "bytes", size: blob.size, blob };
 }

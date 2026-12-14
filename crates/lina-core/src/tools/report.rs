@@ -1,10 +1,11 @@
 //! report: a markdown report document with a pointing message in the chat.
 
+mod images;
+
 use serde_json::json;
 
-use super::{Ctx, Needs, Step, Tools, arg_str, err, one_line};
+use super::{Ctx, Needs, Step, Tools, arg_str, err, one_line, store_err};
 use crate::goals::session;
-use crate::store;
 use crate::talk;
 use crate::talk::point::{self, NewReport, Pointer, PointerKind};
 
@@ -25,8 +26,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         Step::Report,
         Some(BUDGET),
         |args| one_line(arg_str(args, "title")),
-        Ctx::new(needs),
-        |ctx, args, call| async move {
+        (Ctx::new(needs), needs.services.home.clone()),
+        |(ctx, home), args, call| async move {
             let (title, summary) = (one_line(arg_str(&args, "title")), one_line(arg_str(&args, "summary")));
             let (body, line) = (arg_str(&args, "body").trim(), arg_str(&args, "line").trim());
             ensure!(!title.is_empty(), "a report needs a title");
@@ -35,14 +36,20 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(summary.chars().count() <= SUMMARY_MAX, "the summary is longer than 280 characters: it is one line in a chat");
             ensure!(!body.is_empty(), "a report needs a body (markdown)");
             ensure!(!line.is_empty(), "a report needs a line: what the person must do with it");
-            let saved = match ctx.store.scoped(&ctx.agent, async |tx| {
-                let item = session::of_conversation(tx, ctx.conv).await?.map(|g| g.id.0);
-                point::report_save(tx, ctx.conv, &NewReport { title: &title, summary: &summary, body, line, item }).await
-            }).await {
-                Ok(saved) => saved,
-                Err(error) => { store::report(&error); return Err(err(store::STORE_FAILED)); }
+            let (body, images) = if body.contains("![") {
+                let folder = talk::workspace(&ctx.store, &ctx.agent).await.map_err(store_err)?
+                    .and_then(|(folder, _)| folder);
+                let body = body.to_owned();
+                tokio::task::spawn_blocking(move || images::collect(&body, folder.as_deref(), &home))
+                    .await.map_err(|_| err("could not read the report pictures"))?.map_err(err)?
+            } else {
+                (body.to_owned(), Vec::new())
             };
-            talk::pointed(&ctx.frames, saved.message, Pointer { kind: PointerKind::Report, id: saved.report.clone() }, line, Some(call));
+            let saved = ctx.store.scoped(&ctx.agent, async |tx| {
+                let item = session::of_conversation(tx, ctx.conv).await?.map(|g| g.id.0);
+                point::report_save(tx, ctx.conv, &NewReport { title: &title, summary: &summary, body: &body, images: &images, line, item }).await
+            }).await.map_err(store_err)?;
+            talk::pointed(&ctx.frames, saved.message, Pointer::to(PointerKind::Report, saved.report.clone()), line, Some(call));
             Ok(json!({"report_id": saved.report}))
         },
     );

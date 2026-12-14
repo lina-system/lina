@@ -9,7 +9,7 @@
  * This replaces the old single hardwired `onJobComplete` closure that routed
  * every completion — regardless of owner — into the first top-level session.
  */
-import { prompt } from "@oh-my-pi/pi-utils";
+import { prompt } from "@lina-engine/utils";
 import type { AsyncJob, AsyncJobType } from "../async";
 import asyncResultTemplate from "../prompts/tools/async-result.md" with { type: "text" };
 import tanResultTemplate from "../prompts/system/tan-result.md" with { type: "text" };
@@ -35,19 +35,6 @@ export const ASYNC_RESULT_MESSAGE_TYPE = "async-result";
 export const ASYNC_INLINE_RESULT_MAX_CHARS = 12_000;
 export const ASYNC_PREVIEW_MAX_CHARS = 4_000;
 
-/**
- * LINA: how the host masks a reply too long to inline, which reaches the model as a notice outside any tool
- * result. With one set, the reply is masked whole and then cut, and no file holds it.
- */
-let maskLongReply: ((text: string) => Promise<string>) | undefined;
-
-export function setLongReplyMask(mask: ((text: string) => Promise<string>) | undefined): void {
-	maskLongReply = mask;
-}
-
-export function longReplyMask(): ((text: string) => Promise<string>) | undefined {
-	return maskLongReply;
-}
 /**
  * Tail share of the preview when the link points at a raw capture: tools append
  * notices (wall time, exit code, timeout) after the captured stream.

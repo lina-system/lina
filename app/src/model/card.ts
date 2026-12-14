@@ -5,6 +5,20 @@ import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
 
+export interface Spend { readonly budget: string; readonly used: string; readonly left: string; readonly results: readonly { readonly label: string; readonly href: string }[] }
+
+const httpsHref = (url: string): string | null => {
+  try {
+    const { protocol, username, password, href } = new URL(url);
+    return protocol === "https:" && !username && !password ? href : null;
+  } catch {
+    return null;
+  }
+};
+
+const spendOf = ({ goal }: GoalItem): Spend | null =>
+  goal.spend ? { budget: goal.spend.budget, used: goal.spend.used, left: goal.spend.left, results: goal.spend.results.flatMap(({ label, url }) => { const href = httpsHref(url); return href ? [{ label, href }] : []; }) } : null;
+
 export type GoalCounts = Pick<GoalItem["goal"], "tasks_verified" | "tasks_planned">;
 export const goalCounts = (goal: GoalItem): GoalCounts => ({ tasks_verified: goal.goal.tasks_verified, tasks_planned: goal.goal.tasks_planned });
 const OWN_PICTURE = /^(data:image\/|\/(?![/\\]))/;
@@ -21,6 +35,18 @@ export function resultTasks(item: Item, rows: readonly Item[]): TaskItem[] {
   return rows.filter((row): row is TaskItem => row.kind === "task" && (item.kind === "goal" ? row.goal_id === item.id : row.id === item.task_id));
 }
 
+/** Where a run's pull_request leads: a page on another site, named by its host, or the core's own pull request, known by its branch. */
+export type RunLink = { readonly kind: "site"; readonly href: string; readonly site: string } | { readonly kind: "pull"; readonly branch: string | null };
+
+const CORE_PULL = /^\/forge\/pulls\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function runLink({ pull_request: address, branch }: Pick<Run, "pull_request" | "branch">): RunLink | null {
+  if (!address) return null;
+  if (CORE_PULL.test(address)) return { kind: "pull", branch: branch?.name ?? null };
+  const url = URL.parse(address);
+  return url && (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? { kind: "site", href: url.href, site: url.hostname } : null;
+}
+
 export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null {
   let newest: Run | null = null;
   for (const { task } of resultTasks(item, rows)) {
@@ -33,8 +59,8 @@ export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null
 export type Mark =
   | { readonly kind: "checkbox"; readonly ticked: boolean }
   | { readonly kind: "question" }
-  /** `part`: tasks_verified out of tasks_planned, 0 while either is null. */
-  | { readonly kind: "ring"; readonly part: number }
+  /** `part`: tasks_verified out of tasks_planned; null while either is null, which is no count, not 0. */
+  | { readonly kind: "ring"; readonly part: number | null }
   | { readonly kind: "done" }
   /** A to-do its agent ended with no words of the person's from that turn: the agent's face. */
   | { readonly kind: "agent" }
@@ -46,6 +72,7 @@ export interface Card {
   readonly id: string; readonly mark: Mark; readonly title: string; readonly struck: boolean; readonly agent: string;
   readonly status: string; readonly folded: boolean; readonly options: readonly CardOption[]; readonly pictures: boolean;
   readonly rest: boolean; readonly approval: { readonly line: string | null; readonly code: boolean; readonly wraps: boolean } | null; readonly file: ResultFile | null;
+  readonly spend: Spend | null;
 }
 
 export interface CardContext { readonly rows: readonly Item[]; readonly names: ReadonlyMap<string, string>; readonly today: string; readonly ticked: boolean }
@@ -54,14 +81,15 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
-    if (item.state === "done") return { ...card, struck: true };
+    const spend = spendOf(item);
+    if (item.state === "done") return { ...card, struck: true, spend };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
-    const part = verified !== null && planned ? Math.min(1, verified / planned) : 0;
+    const part = verified !== null && planned ? Math.min(1, verified / planned) : null;
     const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;
-    return { ...card, mark: { kind: "ring", part }, status };
+    return { ...card, mark: { kind: "ring", part }, status, spend };
   }
   if (ownTodo(item)) {
     const done = closed(item);

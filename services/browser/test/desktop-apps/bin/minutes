@@ -1,0 +1,28 @@
+#!/usr/bin/env python3
+# GTK: a Minutes window that answers Ctrl+Shift+P by publishing. Run as minutes-draft or minutes-final.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk
+from appstate import Recorder, config, gtk_input_log
+
+kind = os.environ.get("MINUTES_KIND") or os.path.basename(sys.argv[0]).removeprefix("minutes-")
+title = f"Minutes [{kind}]"
+rec = Recorder(f"minutes-{kind}", {"published": 0})
+gtk_input_log(rec, title)
+win = Gtk.Window(title=title)
+win.set_default_size(420, 220)
+entry = Gtk.Label(label="Agenda and decisions")
+win.add(entry)
+
+def key(_w, event):
+    if event.keyval in (Gdk.KEY_P, Gdk.KEY_p) and event.state & Gdk.ModifierType.CONTROL_MASK and event.state & Gdk.ModifierType.SHIFT_MASK:
+        rec.update(published=rec.state["published"] + 1)
+        return True
+    return False
+
+win.connect("key-press-event", key)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+Gtk.main()

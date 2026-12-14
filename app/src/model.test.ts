@@ -5,7 +5,7 @@ import { Store } from "./data/store";
 import { storedCopy } from "./data/stored";
 import { SyntheticSource } from "./data/synthetic-source";
 import { buildModel, cardTitle, goalCards, goalState, itemChoices, itemContext, restatesReason, stopReasonText, storedTitle, unseenAgents, wholeTitle } from "./model";
-import { cardOf, resultFile } from "./model/card";
+import { cardOf, resultFile, runLink } from "./model/card";
 import { deskNodes } from "./model/desk";
 import { foldReason, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./model/fold";
 import { buildRecordLists, readingOf, runningAgents, todoList, type AgentGoals } from "./model/items";
@@ -450,6 +450,18 @@ describe("todos, cards, goals, and agents", () => {
     expect(cardOf(makeTodo({ task_id: doneArt.id, state: "done" }), context).file).toEqual({ run: "r2", name: "notes.md" });
   });
 
+  test("a run's pull request is another site by its host or the core's own by its branch, and nothing else", () => {
+    const branch = { repository: null, name: "lina/k-1", head: null, open_command: null };
+    const pull = "/forge/pulls/0b9c1f4e-8f3a-4c2e-9d1b-7a6e5f4d3c2b";
+    expect(runLink({ pull_request: pull, branch })).toEqual({ kind: "pull", branch: "lina/k-1" });
+    expect(runLink({ pull_request: pull, branch: null })).toEqual({ kind: "pull", branch: null });
+    expect(runLink({ pull_request: "https://example.test/pull/7", branch })).toEqual({ kind: "site", href: "https://example.test/pull/7", site: "example.test" });
+    expect(runLink({ pull_request: "http://example.test/p", branch: null })?.kind).toBe("site");
+    for (const address of [null, "", "javascript:alert(1)", "https://user:pw@example.test/p", "/forge/pulls/0B9C1F4E-8F3A-4C2E-9D1B-7A6E5F4D3C2B", "/forge/pulls/x", "/goals/items"]) {
+      expect(runLink({ pull_request: address, branch })).toBeNull();
+    }
+  });
+
   test("a stored title names the card, a stopped child stops the goal, and a retry keeps the goal's start", () => {
     const NOW = 1_796_353_000, goalSince = NOW - 21 * 60;
     const goal = makeGoal({ id: "g", title: "가상 FakeHub 옮기기", state: "running", since: goalSince });
@@ -479,5 +491,33 @@ describe("todos, cards, goals, and agents", () => {
     expect(goalState(folded, waiting)).toEqual({ state: "waiting", reason: null, stateSince: waiting.since });
     const retried = buildModel({ items: [goal, own], agents: [], failed: [] }, NOW);
     expect(goalState(retried, goal)).toEqual({ state: "in_progress", reason: null, stateSince: goalSince });
+  });
+});
+
+describe("what a run and a goal's count say", () => {
+  test("a checked run reads 검증 중 and a delivered run that nothing checked reads 검증 안 됨, in the reading and the history", () => {
+    const task = (state: Run["state"], fields: Partial<Omit<TaskItem, "task">> = {}) => makeTask({ ...fields, task: { runs: [makeRun({ state: "rejected" }), makeRun({ attempt: 2, state })] } });
+    expect(readingOf(task("checking"))).toEqual({ state: "in_progress", reason: "verifying" });
+    expect(readingOf(task("unverified"))).toEqual({ state: "in_progress", reason: "unchecked" });
+    // With no active run the record reads the task waiting; an open to-do on it, a stop and a retry keep their own reading.
+    expect(readingOf(task("unverified", { state: "waiting" }))).toEqual({ state: "waiting", reason: "unchecked" });
+    expect(readingOf(task("unverified", { state: "waiting", detail: ["보낼까요?"] })).reason).not.toBe("unchecked");
+    expect(readingOf(task("unverified", { state: "stopped" }))).toEqual({ state: "stopped", reason: null });
+    expect(readingOf(task("queued"))).toEqual({ state: "planned", reason: "queued" });
+    expect(stateLabel("in_progress", "verifying")).toBe("검증 중");
+    expect(stateLabel("in_progress", "unchecked")).toBe("검증 안 됨");
+    const runs = (state: Run["state"]) => story(task(state), []).history.filter((l) => l.kind === "run").map((l) => l.text);
+    expect(runs("checking").at(-1)).toBe("검증 중");
+    expect(runs("unverified").at(-1)).toBe("검증 안 됨");
+  });
+
+  test("a goal with no count shows no part, and a counted 0 shows an empty ring", () => {
+    const ring = (tasks_verified: number | null, tasks_planned: number | null) => cardOf(makeGoal({ goal: { tasks_verified, tasks_planned } }), ctx([])).mark;
+    expect(ring(null, null)).toEqual({ kind: "ring", part: null });
+    expect(ring(0, 3)).toEqual({ kind: "ring", part: 0 });
+    expect(ring(3, 3)).toEqual({ kind: "ring", part: 1 });
+    // Read aloud: no count is 진행률 미상, a counted 0 is 0%, and a share never rounds to 0% or 100% unless it is one.
+    expect(W.progressUnknown).toBe("진행률 미상");
+    expect([0, 1 / 3, 1 / 300, 299 / 300, 1].map(W.progressPercent)).toEqual(["0%", "33%", "1%", "99%", "100%"]);
   });
 });

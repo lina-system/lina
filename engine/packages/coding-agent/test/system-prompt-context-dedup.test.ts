@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { dedupeContainedContextFiles } from "@oh-my-pi/pi-coding-agent/system-prompt";
+import { dedupeContainedContextFiles } from "@lina-engine/coding-agent/system-prompt";
 
 const USER = "/home/user/.config/AGENTS.md";
 const PROJECT = "/project/AGENTS.md";

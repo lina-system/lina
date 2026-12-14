@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ReadTool } from "@oh-my-pi/pi-coding-agent/tools/read";
+import { ReadTool } from "@lina-engine/coding-agent/tools/read";
 import { artifactSession, resultText } from "./helpers/Ucodingagen5";
 
 it.each([

@@ -4,8 +4,8 @@ import {
 	type RequestBodyEncoding,
 	type RequestCompressionPolicy,
 	resolveRequestCompression,
-} from "@oh-my-pi/pi-catalog/compat/request-compression";
-import { $flag, logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/catalog/compat/request-compression";
+import { $flag, logger } from "@lina-engine/utils";
 import type { FetchImpl, Model } from "../types";
 
 // Lazy loader: keeps node:zlib off CLI startup until a request body is actually gzip-compressed.
