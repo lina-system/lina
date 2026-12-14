@@ -154,8 +154,10 @@ enum PassDelivery {
     CallerDelivers,
 }
 
-/// Check whether a completed intake decision already exists for `request_key`.
-pub(crate) async fn has_completed_decision(
+/// Check whether a completed non-`pass` intake decision already exists for `request_key`.
+/// `pass` decisions are excluded because `talk.messages` is the source of truth for whether a
+/// passed owner-chat turn was actually admitted.
+pub(crate) async fn has_completed_non_pass_decision(
     store: &Store,
     agent: &AgentId,
     request_key: &str,
@@ -164,7 +166,9 @@ pub(crate) async fn has_completed_decision(
         .scoped(agent, async |tx| {
             Ok(store::find_by_request_key(tx, request_key)
                 .await?
-                .is_some_and(|stored| stored.pending.is_none()))
+                .is_some_and(|stored| {
+                    stored.pending.is_none() && stored.decision.route != Route::Pass
+                }))
         })
         .await
 }

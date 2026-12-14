@@ -317,7 +317,7 @@ async fn said(
             Seen::Other => return Err(id_in_use()),
             Seen::Fresh
                 if target.item.is_none()
-                    && intake::has_completed_decision(
+                    && intake::has_completed_non_pass_decision(
                         &app.services.store,
                         &agent,
                         &owner_chat_intake_key(&agent, id),
@@ -365,6 +365,7 @@ async fn said(
             let intake_handled = if target.item.is_none()
                 && request.retry_of.is_none()
                 && request.source_quote.is_none()
+                && input.is_plain_text()
             {
                 let typed = input.typed();
                 if typed.trim().is_empty() {
@@ -398,14 +399,14 @@ async fn said(
                         let mut waiting = app.waiting.lock().await;
                         push_quiet(app, &mut waiting, turn);
                     }
-                    if received.decision.deduplicated {
+                    if received.decision.route == Route::Pass {
+                        None
+                    } else if received.decision.deduplicated {
                         let conversation = conversation(app, &agent, &target).await?;
                         Some(duplicate(&agent, conversation, intake_id))
-                    } else if received.decision.route != Route::Pass {
+                    } else {
                         let conversation = conversation(app, &agent, &target).await?;
                         Some(routed(&agent, conversation, intake_id))
-                    } else {
-                        None
                     }
                 }
             } else {

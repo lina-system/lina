@@ -1,9 +1,14 @@
 //! Ordinary owner chat (`POST /agents/{agent}/talk`) routes through unified intake (lina#1249).
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+
 use super::*;
 
 const ROUTABLE_ID: &str = "4b7c3d1e-2f40-4a91-8b2d-1c3e5f7a9b01";
 const PASS_ID: &str = "8d2e1f3a-5c6b-4d7e-9f0a-2b4c6d8e0f12";
+const ATTACHMENT_ID: &str = "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+const PASS_RECOVERY_ID: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 
 fn with_id(mut body: Value, id: &str) -> Value {
     body["id"] = json!(id);
@@ -98,4 +103,83 @@ async fn ordinary_owner_chat_pass_delivers_once_and_retry_does_not_repeat() {
     assert_eq!(m.requests().len(), 1);
     let history = hist(&core).await;
     assert_eq!(said(&history).len(), 2);
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_with_non_text_parts_bypasses_intake_without_loss() {
+    let (db, m, core) = start_alpha("talk_intake_non_text", rs! { says("Reviewed the spec.") });
+    let body = with_id(
+        json!({
+            "parts": [
+                {"type": "text", "text": "Remind me to review the attached spec"},
+                {
+                    "type": "file",
+                    "name": "spec.txt",
+                    "media_type": "text/plain",
+                    "data": STANDARD.encode("alpha parking spec details\n"),
+                }
+            ]
+        }),
+        ATTACHMENT_ID,
+    );
+
+    let frames = sent(&core, &body).await;
+    assert_eq!(events(&frames), TURN_EVENTS);
+    assert_eq!(db_cnt(&db, "public.intake_decisions").await, 0);
+    assert_eq!(db_cnt(&db, "goals.todos").await, 0);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+
+    let requests = m.requests();
+    assert_eq!(requests.len(), 1);
+    let prompt = serde_json::to_string(&requests[0]).unwrap();
+    assert!(prompt.contains("Remind me to review the attached spec"));
+    assert!(prompt.contains("alpha parking spec details"));
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_pass_retry_recovers_after_pre_enqueue_interruption() {
+    let (db, m, core) = start_alpha("talk_intake_pass_recover", rs! { says("Recovered.") });
+    let request_key = format!("talk:alpha:{PASS_RECOVERY_ID}");
+    db_exec(
+        &db,
+        "INSERT INTO public.intake_decisions (
+            request_key, agent, source, speaker_kind, sender, route, decided_by,
+            target_kind, accept_mode, timeline_line
+         ) VALUES (
+            $1, 'alpha', 'owner', 'owner', 'owner', 'pass', 'rule:pass',
+            'conversation', 'auto', 'pass -> conversation'
+         )",
+        &[&request_key],
+    )
+    .await;
+
+    let body = with_id(typed("What did we ship yesterday?"), PASS_RECOVERY_ID);
+
+    // Retry after an interruption between intake commit and enqueue must deliver the turn.
+    let recovered = sent(&core, &body).await;
+    assert_eq!(events(&recovered), TURN_EVENTS);
+
+    let owner_rows: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages WHERE role = 'user' AND speaker = 'owner'",
+    )
+    .await;
+    let assistant_rows: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content <> ''",
+    )
+    .await;
+    assert_eq!(owner_rows, 1);
+    assert_eq!(assistant_rows, 1);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(db_cnt(&db, "public.intake_decisions").await, 1);
+    assert_eq!(m.requests().len(), 1);
+
+    // Once admitted, a subsequent retry with the same id must deduplicate.
+    let retry = sent(&core, &body).await;
+    ev_is(&retry, "talk.started done");
+    assert_eq!(retry[0].data["delivery"], "duplicate");
+    assert_eq!(retry[0].data["message_id"], recovered[0].data["message_id"]);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
 }
