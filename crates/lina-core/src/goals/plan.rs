@@ -184,6 +184,13 @@ impl TaskNeeds {
             no_wake: false,
         })
     }
+
+    pub(crate) fn with_metadata_from(mut self, previous: &Self) -> Self {
+        self.work_kit = previous.work_kit.clone();
+        self.work_size = previous.work_size.clone();
+        self.no_wake = previous.no_wake;
+        self
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -356,5 +363,16 @@ mod tests {
             serde_json::from_value::<TaskNeeds>(raw_no_wake).unwrap(),
             no_wake
         );
+
+        let previous = TaskNeeds {
+            work_kit: Some("research".into()),
+            work_size: Some("S".into()),
+            no_wake: true,
+            ..TaskNeeds::default()
+        };
+        let rejoined = TaskNeeds::default().with_metadata_from(&previous);
+        assert!(rejoined.no_wake);
+        assert_eq!(rejoined.work_kit.as_deref(), Some("research"));
+        assert_eq!(rejoined.work_size.as_deref(), Some("S"));
     }
 }

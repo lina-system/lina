@@ -763,12 +763,7 @@ pub(crate) async fn attempt(
         let current = folder()
             .map_err(|e| e.to_string())
             .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool))
-            .map(|mut needs| {
-                needs.work_kit = old.work_kit.clone();
-                needs.work_size = old.work_size.clone();
-                needs.no_wake = old.no_wake;
-                needs
-            });
+            .map(|needs| needs.with_metadata_from(&old));
         match current {
             Ok(needs) if needs != old => goals::task_needs_set(tx, task, &needs).await?,
             Err(_) if new.started_by != StartedBy::Plan => return Ok(Admission::SkillsUnavailable),
