@@ -19,6 +19,7 @@ macro_rules! obj {
 }
 
 mod budget;
+mod cache_breaks;
 mod calculate;
 mod clarify;
 mod goal_open;
@@ -342,7 +343,7 @@ impl Tools {
                     routine_outcome::register(&mut t, needs);
                 }
                 if app == AppTools::All {
-                    reg!(t, needs; goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
+                    reg!(t, needs; cache_breaks, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
         }
