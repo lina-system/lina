@@ -38,10 +38,8 @@ fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> i
         .chain(&launch.tmp)
         .map(PathBuf::as_path)
         .collect();
-    if let Some(port) = launch.outbound_port
-        && !cfg!(target_os = "macos")
-    {
-        let outer = landlock::ruleset_with_outbound(&folders, port)?;
+    if !launch.outbound_ports.is_empty() && !cfg!(target_os = "macos") {
+        let outer = landlock::ruleset_with_outbound(&folders, &launch.outbound_ports)?;
         if let Some(target) = grant {
             outer.allow_target(target)?;
         }
@@ -121,9 +119,10 @@ pub struct Launch {
     /// Confine engine commands to `tmp` and `/dev/null` via Landlock. A worker's commands are held to its work
     /// folder, and the worker engine itself to its work, home and scratch folders (see [`start`]).
     pub held: bool,
-    /// When set on a whole-device worker launch, OS-level confinement restricts outbound network
-    /// connections to the node's loopback outbound gate on this port (failing closed if unavailable).
-    pub outbound_port: Option<u16>,
+    /// When non-empty on a whole-device worker launch, OS-level confinement restricts outbound
+    /// network connections to these loopback TCP ports (outbound gate + node ledger IPC), failing
+    /// closed if the host lacks OS confinement.
+    pub outbound_ports: Vec<u16>,
     pub start_time: Duration,
     pub stop_time: Duration,
 }
@@ -140,7 +139,7 @@ impl Launch {
             contained: false,
             variables: Vec::new(),
             held: false,
-            outbound_port: None,
+            outbound_ports: Vec::new(),
             start_time: HELLO_LIMIT,
             stop_time: Duration::from_secs(5),
         }
@@ -411,7 +410,7 @@ fn sandboxed(launch: &Launch, target: Option<&Path>) -> io::Result<Command> {
     }
     let mut cmd = Command::new(sandbox);
     cmd.arg("-p")
-        .arg(profile(&folders, granted, launch.outbound_port))
+        .arg(profile(&folders, granted, &launch.outbound_ports))
         .arg(&launch.program);
     Ok(cmd)
 }
@@ -420,11 +419,7 @@ fn sandboxed(launch: &Launch, target: Option<&Path>) -> io::Result<Command> {
 /// folder, or else one file) and to the terminals, and optionally restricting outbound network
 /// connections to `outbound_port` on loopback plus Unix sockets.
 #[cfg(any(target_os = "macos", test))]
-fn profile(
-    folders: &[PathBuf],
-    granted: Option<(&Path, bool)>,
-    outbound_port: Option<u16>,
-) -> String {
+fn profile(folders: &[PathBuf], granted: Option<(&Path, bool)>, outbound_ports: &[u16]) -> String {
     let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
     let mut kept: Vec<String> = folders
         .iter()
@@ -445,10 +440,13 @@ fn profile(
         "(version 1)\n(allow default)\n(deny file-write* (require-all {}))\n",
         kept.join(" ")
     );
-    if let Some(port) = outbound_port {
-        out.push_str(&format!(
-            "(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n(allow network-outbound (remote ip \"localhost:{port}\"))\n"
-        ));
+    if !outbound_ports.is_empty() {
+        out.push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
+        for &port in outbound_ports {
+            out.push_str(&format!(
+                "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+            ));
+        }
     }
     out
 }
@@ -714,18 +712,19 @@ mod tests {
     #[test]
     fn the_sandbox_profile_names_the_folders_the_grant_and_the_terminals() {
         let folders = [PathBuf::from("/h"), PathBuf::from("/t"), PathBuf::from("/w")];
-        let file = profile(&folders, Some((Path::new("/srv/a\"b.txt"), false)), None);
+        let file = profile(&folders, Some((Path::new("/srv/a\"b.txt"), false)), &[]);
         assert!(file.starts_with("(version 1)\n(allow default)\n(deny file-write* (require-all "));
         for rule in ["(subpath \"/h\")", "(subpath \"/t\")", "(subpath \"/w\")", "(literal \"/srv/a\\\"b.txt\")", "(literal \"/dev/null\")"] {
             assert!(file.contains(rule), "{rule}");
         }
-        assert!(profile(&folders, Some((Path::new("/srv/d"), true)), None).contains("(require-not (subpath \"/srv/d\"))"));
-        assert!(!profile(&folders, None, None).contains("/srv"));
+        assert!(profile(&folders, Some((Path::new("/srv/d"), true)), &[]).contains("(require-not (subpath \"/srv/d\"))"));
+        assert!(!profile(&folders, None, &[]).contains("/srv"));
         assert!(!file.contains("(deny network-outbound)"));
-        let gated = profile(&folders, None, Some(43210));
+        let gated = profile(&folders, None, &[43210, 43211]);
         assert!(gated.contains("(deny network-outbound)"));
         assert!(gated.contains("(allow network-outbound (remote unix-socket))"));
         assert!(gated.contains("(allow network-outbound (remote ip \"localhost:43210\"))"));
+        assert!(gated.contains("(allow network-outbound (remote ip \"localhost:43211\"))"));
     }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }

@@ -248,6 +248,7 @@ components:
       description: 'Destinations a run may send to besides the core (lina#619).'
       properties:
         model: {type: string, nullable: true, description: 'Optional model gateway address when distinct from the core origin.'}
+        files: {type: string, nullable: true, description: 'Optional large-file store address when distinct from the core origin.'}
         hosts: {type: array, default: [], items: {type: string}, description: 'Lowercase host names declared by the task work kit.'}
     Send:
       type: object

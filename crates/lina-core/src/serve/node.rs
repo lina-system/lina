@@ -253,6 +253,7 @@ async fn give(
     tx: &Transaction<'_>,
     home: &FsPath,
     folder: Option<&Folder>,
+    files: Option<String>,
     mut claimed: Claimed,
 ) -> Result<Option<(Given, Vec<secrets::Entry>)>, StoreError> {
     let entries = std::mem::take(&mut claimed.secrets);
@@ -408,7 +409,11 @@ async fn give(
         branch_at: claimed.branch_at,
         preview,
         write: claimed.write,
-        outbound: outbound::Outbound { model: None, hosts },
+        outbound: outbound::Outbound {
+            model: None,
+            files,
+            hosts,
+        },
     };
     Ok(Some((given, entries)))
 }
@@ -800,7 +805,16 @@ async fn poll(
                 }
             }
             let run = match claimed {
-                Some(claimed) => give(tx, &app.services.home, folder.as_ref(), claimed).await?,
+                Some(claimed) => {
+                    give(
+                        tx,
+                        &app.services.home,
+                        folder.as_ref(),
+                        app.large_files.machine_origin(),
+                        claimed,
+                    )
+                    .await?
+                }
                 None => None,
             };
             Ok(Some((stop, notes, run, probe)))

@@ -102,17 +102,26 @@ enum Resolver {
     Static(Arc<HashMap<(String, u16), SocketAddr>>),
 }
 
+/// Strips surrounding `[...]` from bracketed IPv6 authority literals (e.g. `[::1]` -> `::1`)
+/// for socket resolution, TLS server name parsing, and IP SAN generation while keeping `Origin.host`
+/// bracketed for HTTP authority formatting (`Host:` header and display strings).
+fn strip_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 impl Resolver {
     async fn resolve(&self, origin: &Origin, own: bool) -> Result<Vec<SocketAddr>, String> {
+        let host = strip_ipv6_brackets(&origin.host);
         match self {
             Self::System => {
-                let addrs: Vec<SocketAddr> =
-                    tokio::net::lookup_host((origin.host.as_str(), origin.port))
-                        .await
-                        .map_err(|e| format!("resolve failed: {e}"))?
-                        .collect();
+                let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, origin.port))
+                    .await
+                    .map_err(|e| format!("resolve failed: {e}"))?
+                    .collect();
                 let ips: Vec<IpAddr> = addrs.iter().map(SocketAddr::ip).collect();
-                if !own && !outbound::public(&origin.host, &ips) {
+                if !own && !outbound::public(host, &ips) {
                     return Err("destination is not a public host".to_owned());
                 }
                 if addrs.is_empty() {
@@ -123,6 +132,7 @@ impl Resolver {
             #[cfg(test)]
             Self::Static(map) => map
                 .get(&(origin.host.clone(), origin.port))
+                .or_else(|| map.get(&(host.to_owned(), origin.port)))
                 .copied()
                 .map(|addr| vec![addr])
                 .ok_or_else(|| {
@@ -661,7 +671,7 @@ where
         .await?;
     stream.flush().await?;
 
-    let leaf = state.ca.leaf_for(&origin.host);
+    let leaf = state.ca.leaf_for(strip_ipv6_brackets(&origin.host));
     let server_cfg =
         ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()
@@ -865,9 +875,12 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
         }
     };
 
+    let expect_continue = req.headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("expect") && v.to_ascii_lowercase().contains("100-continue")
+    });
     let head = build_upstream_head(&req.method, &path, &origin, &req.headers);
     if origin.https {
-        let Ok(sni) = ServerName::try_from(origin.host.clone()) else {
+        let Ok(sni) = ServerName::try_from(strip_ipv6_brackets(&origin.host).to_owned()) else {
             let _ = write_error(client, 400, "Bad Request", "invalid TLS server name").await;
             return Ok(());
         };
@@ -884,10 +897,26 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
                 return Ok(());
             }
         };
-        relay_exchange(client, &mut upstream, &head, &req.body_prefix, body_kind).await
+        relay_exchange(
+            client,
+            &mut upstream,
+            &head,
+            &req.body_prefix,
+            body_kind,
+            expect_continue,
+        )
+        .await
     } else {
         let mut upstream = tcp;
-        relay_exchange(client, &mut upstream, &head, &req.body_prefix, body_kind).await
+        relay_exchange(
+            client,
+            &mut upstream,
+            &head,
+            &req.body_prefix,
+            body_kind,
+            expect_continue,
+        )
+        .await
     }
 }
 
@@ -952,20 +981,53 @@ async fn relay_exchange<C, U>(
     head: &[u8],
     body_prefix: &[u8],
     body_kind: BodyKind,
+    expect_continue: bool,
 ) -> io::Result<()>
 where
     C: AsyncRead + AsyncWrite + Unpin,
     U: AsyncRead + AsyncWrite + Unpin,
 {
+    if !expect_continue {
+        upstream.write_all(head).await?;
+        match body_kind {
+            BodyKind::None => {}
+            BodyKind::Fixed(total) => {
+                let prefix_len = usize::try_from(total)
+                    .unwrap_or(usize::MAX)
+                    .min(body_prefix.len());
+                if prefix_len > 0 {
+                    upstream.write_all(&body_prefix[..prefix_len]).await?;
+                }
+                let remaining = total.saturating_sub(prefix_len as u64);
+                if remaining > 0 {
+                    let mut limited = client.take(remaining);
+                    let _ = tokio::io::copy(&mut limited, upstream).await;
+                }
+            }
+            BodyKind::Chunked => {
+                let _ = forward_chunked_body(client, upstream, body_prefix).await;
+            }
+        }
+        let _ = upstream.flush().await;
+        match tokio::io::copy(upstream, client).await {
+            Ok(_) => {}
+            // Upstream HTTP/1.1 servers often close after `Connection: close` without TLS close_notify.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+            Err(e) => return Err(e),
+        }
+        client.flush().await?;
+        let _ = client.shutdown().await;
+        return Ok(());
+    }
+
     let (mut client_r, mut client_w) = tokio::io::split(client);
     let (mut upstream_r, mut upstream_w) = tokio::io::split(upstream);
 
     let upload = async {
         upstream_w.write_all(head).await?;
+        upstream_w.flush().await?;
         match body_kind {
-            BodyKind::None => {
-                upstream_w.flush().await?;
-            }
+            BodyKind::None => {}
             BodyKind::Fixed(total) => {
                 let prefix_len = usize::try_from(total)
                     .unwrap_or(usize::MAX)
@@ -973,7 +1035,6 @@ where
                 if prefix_len > 0 {
                     upstream_w.write_all(&body_prefix[..prefix_len]).await?;
                 }
-                upstream_w.flush().await?;
                 let remaining = total.saturating_sub(prefix_len as u64);
                 if remaining > 0 {
                     let mut limited = (&mut client_r).take(remaining);
@@ -981,7 +1042,6 @@ where
                 }
             }
             BodyKind::Chunked => {
-                upstream_w.flush().await?;
                 forward_chunked_body(&mut client_r, &mut upstream_w, body_prefix).await?;
             }
         }
@@ -991,12 +1051,10 @@ where
     let download = async {
         match tokio::io::copy(&mut upstream_r, &mut client_w).await {
             Ok(_) => {}
-            // Upstream HTTP/1.1 servers often close after `Connection: close` without TLS close_notify.
             Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
             Err(e) => return Err(e),
         }
         client_w.flush().await?;
-        // Send TLS close_notify (or TCP FIN) cleanly before dropping the split stream.
         let _ = client_w.shutdown().await;
         Ok(())
     };
@@ -1005,20 +1063,11 @@ where
     tokio::select! {
         down = &mut download => down,
         up = upload => {
-            match up {
-                Ok(()) => download.await,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::BrokenPipe
-                            | io::ErrorKind::ConnectionReset
-                            | io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::WriteZero
-                    ) =>
-                {
-                    download.await
-                }
-                Err(e) => Err(e),
+            let down = download.await;
+            match (up, down) {
+                (_, Ok(())) => Ok(()),
+                (Ok(()), Err(e)) => Err(e),
+                (Err(e), Err(_)) => Err(e),
             }
         }
     }
@@ -1219,6 +1268,15 @@ mod tests {
                     let Ok(Some(req)) = read_request(&mut tls).await else {
                         return;
                     };
+                    // Drain any fixed-length request body like a real HTTP/1.1 server so dropping
+                    // the socket after responding does not trigger TCP RST on unread body bytes.
+                    if let Ok((BodyKind::Fixed(total), _, _)) = inspect_body(&req.headers) {
+                        let remaining = total.saturating_sub(req.body_prefix.len() as u64);
+                        if remaining > 0 {
+                            let mut limited = (&mut tls).take(remaining);
+                            let _ = tokio::io::copy(&mut limited, &mut tokio::io::sink()).await;
+                        }
+                    }
                     hits.fetch_add(1, Ordering::SeqCst);
                     let body = format!("{}:{}", req.method, req.target);
                     let resp = format!(
@@ -1227,6 +1285,7 @@ mod tests {
                     );
                     let _ = tls.write_all(resp.as_bytes()).await;
                     let _ = tls.flush().await;
+                    let _ = tls.shutdown().await;
                 });
             }
         });
@@ -1268,6 +1327,7 @@ mod tests {
             &core_url,
             &Outbound {
                 model: Some(model_url.clone()),
+                files: None,
                 hosts: vec!["api.example.com".to_owned()],
             },
         )
@@ -1494,6 +1554,7 @@ mod tests {
             &core_url,
             &Outbound {
                 model: Some("http://upload.example.com".to_owned()),
+                files: None,
                 hosts: Vec::new(),
             },
         )
@@ -1738,5 +1799,25 @@ mod tests {
         assert_eq!(lines[1]["outcome"], json!("refused"));
         assert!(lines[1]["size"].as_u64().unwrap() > 0);
         assert_eq!(core_calls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ipv6_bracketed_origin_resolves_and_retains_http_authority_brackets() {
+        let origin = Origin::of("http://[::1]:8080").unwrap();
+        assert_eq!(origin.host, "[::1]");
+        assert_eq!(origin.to_string(), "http://[::1]:8080");
+
+        let addrs = Resolver::System.resolve(&origin, true).await.unwrap();
+        assert!(
+            addrs.contains(&SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 8080))),
+            "expected [::1]:8080, got {addrs:?}"
+        );
+        assert!(Resolver::System.resolve(&origin, false).await.is_err());
+
+        let sni = ServerName::try_from(strip_ipv6_brackets(&origin.host).to_owned());
+        assert!(sni.is_ok(), "expected valid IPv6 ServerName: {sni:?}");
+
+        let head = String::from_utf8(build_upstream_head("GET", "/health", &origin, &[])).unwrap();
+        assert!(head.contains("Host: [::1]:8080\r\n"), "{head}");
     }
 }

@@ -24,6 +24,9 @@ pub struct Outbound {
     /// The model gateway's address as the run reaches it, when distinct from the core's origin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The large-file store's address when distinct from the core's origin (e.g. external S3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<String>,
     /// The hosts the run's kit declared, each a name as [`declared`] reads it.
     #[serde(default)]
     pub hosts: Vec<String>,
@@ -217,6 +220,7 @@ pub fn public(host: &str, at: &[IpAddr]) -> bool {
 pub struct Sends {
     core: Origin,
     model: Option<Origin>,
+    files: Option<Origin>,
     declared: Vec<Origin>,
 }
 
@@ -230,6 +234,11 @@ impl Sends {
             .as_deref()
             .map(|addr| Origin::of(addr).ok_or(Unheld::Address("model gateway's")))
             .transpose()?;
+        let files = given
+            .files
+            .as_deref()
+            .map(|addr| Origin::of(addr).ok_or(Unheld::Address("large-file store's")))
+            .transpose()?;
         let declared = given
             .hosts
             .iter()
@@ -238,14 +247,15 @@ impl Sends {
         Ok(Self {
             core,
             model,
+            files,
             declared,
         })
     }
 
-    /// Whether the destination is the core or the model gateway, which the node reaches where
-    /// they are set to be, on this machine or its private network too.
+    /// Whether the destination is the core, the model gateway, or the core's large-file store,
+    /// which the node reaches where they are set to be, on this machine or its private network too.
     pub fn own(&self, to: &Origin) -> bool {
-        *to == self.core || self.model.as_ref() == Some(to)
+        *to == self.core || self.model.as_ref() == Some(to) || self.files.as_ref() == Some(to)
     }
 
     pub fn verdict(&self, to: &Origin, sends: bool) -> Verdict {
@@ -292,6 +302,7 @@ mod tests {
     fn sends_of(hosts: &[&str]) -> Sends {
         let given = Outbound {
             model: Some("http://127.0.0.1:3425/v1".into()),
+            files: Some("http://127.0.0.1:9000".into()),
             hosts: hosts.iter().map(|h| (*h).to_owned()).collect(),
         };
         Sends::new("https://core.example.net", &given).unwrap()
@@ -321,11 +332,13 @@ mod tests {
 
     #[test]
     fn one_host_that_is_no_name_refuses_the_whole_list() {
-        let given = Outbound { model: Some("http://127.0.0.1:3425".into()), hosts: vec!["api.example.com".into(), "*.example.com".into()] };
+        let given = Outbound { model: Some("http://127.0.0.1:3425".into()), files: None, hosts: vec!["api.example.com".into(), "*.example.com".into()] };
         assert_eq!(Sends::new("https://core.example.net", &given).unwrap_err(), Unheld::Declared("*.example.com".into()));
-        let given = Outbound { model: Some("file:///model".into()), hosts: Vec::new() };
+        let given = Outbound { model: Some("file:///model".into()), files: None, hosts: Vec::new() };
         assert_eq!(Sends::new("https://core.example.net", &given).unwrap_err(), Unheld::Address("model gateway's"));
-        let given = Outbound { model: None, hosts: Vec::new() };
+        let given = Outbound { model: None, files: Some("file:///bucket".into()), hosts: Vec::new() };
+        assert_eq!(Sends::new("https://core.example.net", &given).unwrap_err(), Unheld::Address("large-file store's"));
+        let given = Outbound { model: None, files: None, hosts: Vec::new() };
         assert!(Sends::new("https://core.example.net", &given).is_ok());
     }
 

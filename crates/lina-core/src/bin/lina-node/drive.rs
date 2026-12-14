@@ -95,15 +95,16 @@ pub fn held_command(
     mode: Mode,
     folders: &[&Path],
     allowed: Option<&Path>,
-    outbound_port: Option<u16>,
+    outbound_ports: &[u16],
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
         _ if tool.name == SHELL => &[],
         _ => {
-            return match outbound_port {
-                Some(port) => outbound_command(binary, port),
-                None => Ok(Command::new(binary)),
+            return if outbound_ports.is_empty() {
+                Ok(Command::new(binary))
+            } else {
+                outbound_command(binary, outbound_ports)
             };
         }
     };
@@ -132,7 +133,7 @@ pub fn held_command(
         })
         .collect::<io::Result<Vec<_>>>()?;
     writable.extend(allowed.map(allowed_target).transpose()?);
-    confinement_command(binary, &writable, outbound_port)
+    confinement_command(binary, &writable, outbound_ports)
 }
 
 /// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
@@ -158,8 +159,8 @@ fn allowed_target(path: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn outbound_command(binary: &Path, outbound_port: u16) -> io::Result<Command> {
-    let ruleset = lina_core::wire::landlock::outbound_only(outbound_port)?;
+fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command> {
+    let ruleset = lina_core::wire::landlock::outbound_only(outbound_ports)?;
     let mut cmd = Command::new(binary);
     // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
     unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
@@ -170,11 +171,11 @@ fn outbound_command(binary: &Path, outbound_port: u16) -> io::Result<Command> {
 fn confinement_command(
     binary: &Path,
     writable: &[PathBuf],
-    outbound_port: Option<u16>,
+    outbound_ports: &[u16],
 ) -> io::Result<Command> {
     let folders: Vec<&Path> = writable.iter().map(PathBuf::as_path).collect();
-    if let Some(port) = outbound_port {
-        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(&folders, port)?;
+    if !outbound_ports.is_empty() {
+        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(&folders, outbound_ports)?;
         let mut cmd = Command::new(binary);
         // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
         unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
@@ -190,7 +191,7 @@ fn confinement_command(
 }
 
 #[cfg(target_os = "macos")]
-fn outbound_command(binary: &Path, outbound_port: u16) -> io::Result<Command> {
+fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command> {
     let sandbox = Path::new("/usr/bin/sandbox-exec");
     if !sandbox.is_file() {
         return Err(io::Error::new(
@@ -198,11 +199,16 @@ fn outbound_command(binary: &Path, outbound_port: u16) -> io::Result<Command> {
             "whole-device outbound gate requires /usr/bin/sandbox-exec",
         ));
     }
+    let mut profile = String::from(
+        "(version 1)\n(allow default)\n(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n",
+    );
+    for &port in outbound_ports {
+        profile.push_str(&format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+        ));
+    }
     let mut cmd = Command::new(sandbox);
-    cmd.arg("-p")
-        .arg(crate::mac_slot::seatbelt_outbound_profile(outbound_port))
-        .arg("--")
-        .arg(binary);
+    cmd.arg("-p").arg(profile).arg("--").arg(binary);
     Ok(cmd)
 }
 
@@ -210,7 +216,7 @@ fn outbound_command(binary: &Path, outbound_port: u16) -> io::Result<Command> {
 fn confinement_command(
     binary: &Path,
     writable: &[PathBuf],
-    outbound_port: Option<u16>,
+    outbound_ports: &[u16],
 ) -> io::Result<Command> {
     let sandbox = Path::new("/usr/bin/sandbox-exec");
     if !sandbox.is_file() {
@@ -232,10 +238,14 @@ fn confinement_command(
         "(version 1)\n(allow default)\n(deny file-write* (require-all {}))\n",
         kept.join(" ")
     );
-    if let Some(port) = outbound_port {
-        profile.push_str(&format!(
-            "(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n(allow network-outbound (remote ip \"localhost:{port}\"))\n"
-        ));
+    if !outbound_ports.is_empty() {
+        profile
+            .push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
+        for &port in outbound_ports {
+            profile.push_str(&format!(
+                "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+            ));
+        }
     }
     let mut cmd = Command::new(sandbox);
     cmd.arg("-p").arg(profile).arg("--").arg(binary);
@@ -1067,7 +1077,7 @@ async fn start(
             mode,
             &writable_folders,
             allowed,
-            Some(outbound_port),
+            &[outbound_port, dirs.ledger.port()],
         )?;
         if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
             let mut paths = vec![run_temp.bin.clone()];
@@ -1765,7 +1775,7 @@ mod tests {
                     Mode::Confined,
                     &[&folder.work, &run_tmp],
                     None,
-                    None,
+                    &[],
                 )
                 .unwrap();
                 cmd.args(shell_tool.args(Mode::Confined, &script, false))

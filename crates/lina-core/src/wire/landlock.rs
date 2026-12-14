@@ -127,9 +127,9 @@ mod linux {
         Ok(Some(ruleset))
     }
 
-    /// Filesystem write confinement combined with outbound TCP restriction to `outbound_port`.
+    /// Filesystem write confinement combined with outbound TCP restriction to `ports`.
     /// Fails closed with `Unsupported` when the kernel lacks Landlock ABI v4+.
-    pub fn ruleset_with_outbound(folders: &[&Path], outbound_port: u16) -> io::Result<Ruleset> {
+    pub fn ruleset_with_outbound(folders: &[&Path], ports: &[u16]) -> io::Result<Ruleset> {
         if !net_available() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -149,13 +149,15 @@ mod linux {
         for device in ["/dev/null", "/dev/tty", "/dev/ptmx", "/dev/pts"] {
             ruleset.allow(Path::new(device), handled & (WRITE_FILE | TRUNCATE))?;
         }
-        ruleset.allow_tcp_connect(outbound_port)?;
+        for &port in ports {
+            ruleset.allow_tcp_connect(port)?;
+        }
         Ok(ruleset)
     }
 
-    /// Outbound TCP restriction to `outbound_port` without filesystem rules (for tools that
+    /// Outbound TCP restriction to `ports` without filesystem rules (for tools that
     /// already confine their own writes). Fails closed when the kernel lacks Landlock ABI v4+.
-    pub fn outbound_only(outbound_port: u16) -> io::Result<Ruleset> {
+    pub fn outbound_only(ports: &[u16]) -> io::Result<Ruleset> {
         if !net_available() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -163,7 +165,9 @@ mod linux {
             ));
         }
         let ruleset = create(0, NET_CONNECT_TCP)?;
-        ruleset.allow_tcp_connect(outbound_port)?;
+        for &port in ports {
+            ruleset.allow_tcp_connect(port)?;
+        }
         Ok(ruleset)
     }
 
@@ -392,10 +396,10 @@ mod other {
         pub fn allow_target(&self, _: &Path) -> io::Result<()> { match *self {} }
     }
     pub fn ruleset(_: &[&Path]) -> io::Result<Option<Ruleset>> { Ok(None) }
-    pub fn ruleset_with_outbound(_: &[&Path], _: u16) -> io::Result<Ruleset> {
+    pub fn ruleset_with_outbound(_: &[&Path], _: &[u16]) -> io::Result<Ruleset> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "whole-device outbound gate requires Landlock ABI v4+ (Linux 6.7+) or a container slot"))
     }
-    pub fn outbound_only(_: u16) -> io::Result<Ruleset> {
+    pub fn outbound_only(_: &[u16]) -> io::Result<Ruleset> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "whole-device outbound gate requires Landlock ABI v4+ (Linux 6.7+) or a container slot"))
     }
     pub fn sealed(_: &[&Path], _: &[&Path]) -> io::Result<Option<Ruleset>> { Ok(None) }
@@ -407,7 +411,7 @@ mod tests {
 
     #[test]
     fn outbound_enforcement_fails_closed_when_landlock_net_is_unavailable() {
-        let res = outbound_only(43210);
+        let res = outbound_only(&[43210, 43211]);
         if net_available() {
             assert!(
                 res.is_ok(),

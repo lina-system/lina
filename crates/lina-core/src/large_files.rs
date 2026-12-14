@@ -283,6 +283,15 @@ impl Drop for Partial {
 }
 
 impl LargeFiles {
+    /// Returns the S3 endpoint origin machines fetch large files from, or `None` when the
+    /// built-in store serves large files directly from the core origin.
+    pub fn machine_origin(&self) -> Option<String> {
+        match &self.backend {
+            Backend::S3(s3) => Some(s3.address.endpoint.as_str().to_owned()),
+            Backend::BuiltIn(_) => None,
+        }
+    }
+
     pub fn new(
         address: Address,
         app: Option<Address>,

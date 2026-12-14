@@ -387,7 +387,7 @@ impl Session {
                 start,
                 variables,
                 Some(&dirs.temp.tmp),
-                Some(outbound_port),
+                vec![outbound_port, dirs.ledger.port()],
             )?;
             (worker, None, None)
         };

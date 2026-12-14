@@ -822,7 +822,7 @@ async fn handshake(job: &Job) -> Result<(), Failure> {
     }
     fs::create_dir_all(&home).map_err(no_start)?;
     let log = File::create(folder.join("output.log")).map_err(no_start)?;
-    let mut cmd = held_command(&job.binary, job.tool, Mode::Confined, &[folder], None, None)
+    let mut cmd = held_command(&job.binary, job.tool, Mode::Confined, &[folder], None, &[])
         .map_err(no_start)?;
     isolate(&mut cmd, &home);
     cmd.args(job.tool.args(Mode::Confined, "", false))
@@ -917,7 +917,7 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
         Brief::After(_) => Stdio::null(),
     };
     let output = File::create(folder.join("output.log"))?;
-    let mut cmd = held_command(&job.binary, job.tool, mode, &[folder], None, None)?;
+    let mut cmd = held_command(&job.binary, job.tool, mode, &[folder], None, &[])?;
     cmd.args(job.tool.args(mode, brief, false))
         .current_dir(folder)
         .process_group(0)
