@@ -488,6 +488,138 @@ async fn three_same_date_values_all_stay_contested_and_later_date_supersedes_con
 }
 
 #[tokio::test]
+async fn later_dated_repeat_of_contested_value_advances_date_and_supersedes_rival() {
+    let (_db, o) = open_owner("contested_repeat_supersede").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let m1 = outside(&o, "mr:1", "convr:1").await;
+    let m2 = outside(&o, "mr:2", "convr:2").await;
+    let m3 = outside(&o, "mr:3", "convr:3").await;
+
+    let line_a: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m1],
+    )
+    .await;
+    let line_b: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m2],
+    )
+    .await;
+
+    let (sa, wa): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_a],
+    )
+    .await;
+    let (sb, wb): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_b],
+    )
+    .await;
+    check! {
+        (sa, wa) => ("contested".into(), Some(line_b));
+        (sb, wb) => ("contested".into(), Some(line_a));
+    }
+
+    // Later-dated write repeating A advances A's date to D2, returns A to current, and supersedes B.
+    let repeat_ret: Option<i64> = a
+        .query_one(
+            "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+            &[&page, &m3],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(repeat_ret, None);
+
+    let (a_state, a_at, a_with): (String, String, Option<i64>) = r3(
+        &o,
+        "SELECT state, at::text, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_a],
+    )
+    .await;
+    let (b_state, b_reason, b_with): (String, Option<String>, Option<i64>) = r3(
+        &o,
+        "SELECT state, end_reason, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_b],
+    )
+    .await;
+    check! {
+        (a_state, a_at, a_with) => ("current".into(), "2026-04-20".into(), None);
+        (b_state, b_reason, b_with) => ("ended".into(), Some("superseded".into()), None);
+    }
+}
+
+#[tokio::test]
+async fn intermediate_conflicting_value_after_newer_repeat_is_superseded() {
+    let (_db, o) = open_owner("contested_repeat_intermediate").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let m1 = outside(&o, "mi:1", "convi:1").await;
+    let m2 = outside(&o, "mi:2", "convi:2").await;
+    let m3 = outside(&o, "mi:3", "convi:3").await;
+
+    // A written on D1, repeated on D3 (> D1).
+    let line_a: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-01'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m1],
+    )
+    .await;
+    let repeat_ret: Option<i64> = a
+        .query_one(
+            "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+            &[&page, &m2],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(repeat_ret, None);
+
+    // Conflicting B arrives on intermediate D2 (D1 < D2 < D3): superseded by A's D3 date.
+    let line_b: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-10'::date, 'Harborline Q1 revenue was 38M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m3],
+    )
+    .await;
+
+    let (a_state, a_at, a_with): (String, String, Option<i64>) = r3(
+        &o,
+        "SELECT state, at::text, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_a],
+    )
+    .await;
+    let (b_state, b_reason, b_with): (String, Option<String>, Option<i64>) = r3(
+        &o,
+        "SELECT state, end_reason, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_b],
+    )
+    .await;
+    check! {
+        (a_state, a_at, a_with) => ("current".into(), "2026-04-20".into(), None);
+        (b_state, b_reason, b_with) => ("ended".into(), Some("superseded".into()), None);
+    }
+}
+
+#[tokio::test]
 async fn subject_key_rejects_blank_and_write_line_remains_internal() {
     let (_db, o) = open_owner("contested_checks").await;
     let a = agent(&_db, "alpha").await;
