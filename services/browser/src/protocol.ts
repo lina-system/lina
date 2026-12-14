@@ -36,8 +36,11 @@ export type Call =
   | { action: "close"; tab: string }
   | { action: "keep"; tab: string }
   // Profiles and sign-in
-  | { action: "profile"; name: string }
+  | { action: "profile"; name: string; persistent?: boolean }
+  | { action: "close_profile"; name: string }
   | { action: "sign_in"; item: string }
+  // Asks the person through the run's LINA services. A denial means the agent does not do `act`.
+  | { action: "approve"; act: string; detail: string }
   // Reading
   | { action: "snapshot"; tab?: string; scope?: string; interactive?: boolean; diff?: boolean }
   | { action: "read_text"; ref: string }
@@ -104,7 +107,7 @@ export interface TaskRun {
 export class ToolError extends Error {}
 
 export const ACTIONS = [
-  "open", "goto", "tabs", "use", "close", "keep", "profile", "sign_in", "snapshot", "read_text", "wait_for_text", "click", "fill",
+  "open", "goto", "tabs", "use", "close", "keep", "profile", "close_profile", "sign_in", "approve", "snapshot", "read_text", "wait_for_text", "click", "fill",
   "select", "press", "upload", "screenshot", "click_at", "downloads", "request",
   "desktop_tree", "desktop_do", "desktop_set_text", "desktop_focus", "desktop_key", "desktop_type", "desktop_click", "hand_off",
 ] as const satisfies readonly Action[];
@@ -159,8 +162,10 @@ export function parseCall(raw: unknown): Call {
     case "use":
     case "close":
     case "keep": return { action: o.action, tab: str(o, "tab") };
-    case "profile": return { action: "profile", name: str(o, "name") };
+    case "profile": return { action: "profile", name: str(o, "name"), persistent: optBool(o, "persistent") };
+    case "close_profile": return { action: "close_profile", name: str(o, "name") };
     case "sign_in": return { action: "sign_in", item: str(o, "item") };
+    case "approve": return { action: "approve", act: str(o, "act"), detail: str(o, "detail") };
     case "snapshot":
       return { action: "snapshot", tab: optStr(o, "tab"), scope: optStr(o, "scope"), interactive: optBool(o, "interactive"), diff: optBool(o, "diff") };
     case "read_text": return { action: "read_text", ref: str(o, "ref") };
