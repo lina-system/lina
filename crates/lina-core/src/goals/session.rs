@@ -175,6 +175,21 @@ pub(crate) fn from_row(r: &Row) -> Goal {
     }
 }
 
+/// An agent the core serves: the only kind that can take handed work (`goals::handoff`).
+pub struct Taker {
+    pub(super) agent: AgentId,
+    pub(super) row: Row,
+}
+
+/// `None` when the core does not serve the agent. Reads the agent's own row, so the caller's scope is the agent's.
+pub async fn taker(tx: &Transaction<'_>, agent: &AgentId) -> Result<Option<Taker>, StoreError> {
+    let row = talk::agent(tx, agent).await?;
+    Ok(row.map(|row| Taker {
+        agent: agent.clone(),
+        row,
+    }))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the goal's agent row, and the title, direction, task, purpose and area it opens with"
