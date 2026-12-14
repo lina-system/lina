@@ -785,7 +785,12 @@ pub(crate) async fn attempt(
         let role = crate::world::agent::current_role(tx).await?;
         let current = goals::run_skills::Folder::read(&home.join("skills"))
             .map_err(|e| e.to_string())
-            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool));
+            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool))
+            .map(|mut needs| {
+                needs.work_kit = old.work_kit.clone();
+                needs.work_size = old.work_size.clone();
+                needs
+            });
         match current {
             Ok(needs) if needs != old => goals::task_needs_set(tx, task, &needs).await?,
             Err(_) if new.started_by != StartedBy::Plan => return Ok(Admission::SkillsUnavailable),

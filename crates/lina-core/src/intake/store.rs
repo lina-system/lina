@@ -25,6 +25,14 @@ pub(crate) enum PendingCrossAgent {
         assignee: String,
         title: String,
         direction: String,
+        #[serde(default)]
+        work_kit: Option<String>,
+        #[serde(default)]
+        work_size: Option<String>,
+        #[serde(default)]
+        placement: Option<String>,
+        #[serde(default)]
+        pinned_node_id: Option<Uuid>,
     },
     GoalDelivery {
         goal_agent: String,
@@ -510,11 +518,11 @@ pub(crate) async fn agent_on_roster(
 pub(crate) async fn choose_placement(
     tx: &Transaction<'_>,
     size: WorkSize,
-) -> Result<String, StoreError> {
+) -> Result<(String, Option<Uuid>), StoreError> {
     let need = i64::from(size.min_slots());
     let fit = tx
         .query_opt(
-            "SELECT m.name
+            "SELECT m.node_id, m.name
              FROM public.nodes m
              WHERE m.removed_at IS NULL
                AND m.token_sha256 IS NOT NULL
@@ -533,10 +541,11 @@ pub(crate) async fn choose_placement(
         )
         .await?;
     if let Some(row) = fit {
-        let name: String = row.get(0);
-        return Ok(format!("slot:{name}"));
+        let node_id: Uuid = row.get(0);
+        let name: String = row.get(1);
+        return Ok((format!("slot:{name}"), Some(node_id)));
     }
-    Ok("queue:all_devices".to_owned())
+    Ok(("queue:all_devices".to_owned(), None))
 }
 
 pub(crate) async fn list_decisions(

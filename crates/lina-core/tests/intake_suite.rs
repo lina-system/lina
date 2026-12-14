@@ -4,12 +4,16 @@
 mod support;
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use lina_core::goals::{self, GoalId, NewTodo, OpenedBy};
+use lina_core::goals::{
+    self, GoalId, NewRun, NewTask, NewTodo, OpenedBy, StartedBy, TaskKind, TaskNeeds,
+};
 use lina_core::intake::{
     self, AcceptMode, GroundStrength, GroundsCheck, IntakeConfig, IntakeError, IntakeRequest,
     KitRule, OutsideNotice, OutsideRule, Route, Source, SpeakerKind, WorkSize,
 };
+use lina_core::nodes::MachineId;
 use lina_core::store::{AgentId, Store};
 
 async fn setup_agents(db: &support::Database, agents: &[&str]) -> Store {
@@ -1191,4 +1195,155 @@ async fn concurrent_pending_cross_agent_prep_goal_creates_one_goal() {
         .await
         .unwrap();
     assert_eq!(total_goals, 2);
+}
+
+#[tokio::test]
+async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+
+    let node_fit = uuid::Uuid::new_v4();
+    let node_other = uuid::Uuid::new_v4();
+    store
+        .shared(async |tx| {
+            tx.execute(
+                "INSERT INTO public.nodes (node_id, name, keeper, token_sha256, seen_at, facts)
+                 VALUES ($1, 'slot-fit', 'alpha', 'tok-fit', now(), '{\"os\": \"linux\", \"slots\": 2}'::jsonb),
+                        ($2, 'slot-other', 'alpha', 'tok-other', now(), '{\"os\": \"linux\", \"slots\": 4}'::jsonb)",
+                &[&node_fit, &node_other],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut config = IntakeConfig::default();
+    config.kit_rules.push(KitRule {
+        name: "rust-kit".into(),
+        kind: Some("code".into()),
+        keyword: Some("rust".into()),
+        work_kit: "rust-workspace".into(),
+        size: Some(WorkSize::M),
+    });
+
+    let mut req = owner_req(
+        "work-plan-apply-1",
+        "alpha",
+        "build the rust workspace migration tool",
+    );
+    req.size = Some(WorkSize::M);
+    let dec = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(dec.route, Route::NewGoal);
+    assert_eq!(dec.work_kit.as_deref(), Some("rust-workspace"));
+    assert_eq!(dec.work_size, Some(WorkSize::M));
+    assert_eq!(dec.placement.as_deref(), Some("slot:slot-fit"));
+    let goal_id = GoalId(dec.target_id.expect("new goal should have target_id"));
+
+    let (goal_kit, goal_size, goal_placement, goal_pin): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<uuid::Uuid>,
+    ) = store
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT work_kit, work_size, placement, pinned_node_id FROM goals.goals WHERE goal_id = $1",
+                    &[&goal_id.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2), row.get(3)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(goal_kit.as_deref(), Some("rust-workspace"));
+    assert_eq!(goal_size.as_deref(), Some("M"));
+    assert_eq!(goal_placement.as_deref(), Some("slot:slot-fit"));
+    assert_eq!(goal_pin, Some(node_fit));
+
+    let (task_id, run_id) = store
+        .shared(async |tx| {
+            let added = goals::plan_change(
+                tx,
+                goal_id,
+                &[NewTask {
+                    title: "Implement migration".into(),
+                    purpose: "Apply rust workspace migration".into(),
+                    done_when: "Migration tests pass".into(),
+                    kind: TaskKind::Code {
+                        repo: "lina".into(),
+                        base: None,
+                    },
+                    brief: "Implement the rust workspace migration.".into(),
+                    skills: Vec::new(),
+                    tool: None,
+                    after: Vec::new(),
+                    needs: TaskNeeds::default(),
+                    secrets: Vec::new(),
+                    proof: Vec::new(),
+                    outward: Vec::new(),
+                }],
+                &[],
+            )
+            .await?;
+            let task_id = added[0];
+            let run_id = goals::run_queue(
+                tx,
+                task_id,
+                NewRun {
+                    brief: "Implement the rust workspace migration.",
+                    started_by: StartedBy::Plan,
+                    tool: None,
+                },
+            )
+            .await?
+            .expect("planned task should queue a run");
+            Ok((task_id, run_id))
+        })
+        .await
+        .unwrap();
+
+    let (task_kit, task_size, run_pin, run_kit): (
+        Option<String>,
+        Option<String>,
+        Option<uuid::Uuid>,
+        Option<String>,
+    ) = store
+        .shared(async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT t.needs->>'work_kit', t.needs->>'work_size', r.pin, r.fingerprint->>'kit'
+                     FROM goals.tasks t JOIN goals.runs r USING (task_id)
+                     WHERE t.task_id = $1 AND r.run_id = $2",
+                    &[&task_id.0, &run_id.0],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2), row.get(3)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(task_kit.as_deref(), Some("rust-workspace"));
+    assert_eq!(task_size.as_deref(), Some("M"));
+    assert_eq!(run_pin, Some(node_fit));
+    assert_eq!(run_kit.as_deref(), Some("rust-workspace"));
+
+    let tools = vec!["codex".to_owned()];
+    let lease = Duration::from_secs(600);
+    let other_claim = store
+        .shared(async |tx| goals::run_claim(tx, MachineId(node_other), &tools, &[], lease).await)
+        .await
+        .unwrap();
+    assert!(
+        other_claim.is_none(),
+        "non-pinned node must not claim a run pinned to slot:slot-fit"
+    );
+
+    let fit_claim = store
+        .shared(async |tx| goals::run_claim(tx, MachineId(node_fit), &tools, &[], lease).await)
+        .await
+        .unwrap()
+        .expect("pinned node must claim the run");
+    assert_eq!(fit_claim.run, run_id);
+    assert_eq!(fit_claim.task, task_id);
 }

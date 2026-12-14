@@ -422,12 +422,13 @@ pub async fn receive_with_model(
                 return Ok(Ok(existing));
             }
 
-            let placement = if matches!(route, Route::NewGoal | Route::AttachGoal | Route::OwnerTodo)
-            {
-                Some(store::choose_placement(tx, work_size).await?)
-            } else {
-                None
-            };
+            let (placement, pinned_node_id) =
+                if matches!(route, Route::NewGoal | Route::AttachGoal | Route::OwnerTodo) {
+                    let (p, node_id) = store::choose_placement(tx, work_size).await?;
+                    (Some(p), node_id)
+                } else {
+                    (None, None)
+                };
             let mut pending_cross_agent: Option<store::PendingCrossAgent> = None;
 
             match route {
@@ -455,6 +456,15 @@ pub async fn receive_with_model(
                         None,
                         Some(work_kind.as_str()),
                         None,
+                    )
+                    .await?;
+                    goals::goal_set_work_plan(
+                        tx,
+                        goal,
+                        Some(work_kit.as_str()),
+                        Some(work_size.as_str()),
+                        placement.as_deref(),
+                        pinned_node_id,
                     )
                     .await?;
                     target_id = Some(goal.0);
@@ -612,12 +622,25 @@ pub async fn receive_with_model(
                                 None,
                             )
                             .await?;
+                            goals::goal_set_work_plan(
+                                tx,
+                                prep,
+                                Some(work_kit.as_str()),
+                                Some(work_size.as_str()),
+                                placement.as_deref(),
+                                pinned_node_id,
+                            )
+                            .await?;
                             linked_goal_id = Some(prep.0);
                         } else {
                             pending_cross_agent = Some(store::PendingCrossAgent::PrepGoal {
                                 assignee: resolved_agent,
                                 title: prep_title,
                                 direction: prep_direction,
+                                work_kit: Some(work_kit.clone()),
+                                work_size: Some(work_size.as_str().to_owned()),
+                                placement: placement.clone(),
+                                pinned_node_id,
                             });
                         }
                     }
@@ -767,6 +790,10 @@ async fn complete_pending_cross_agent(
             assignee,
             title,
             direction,
+            work_kit,
+            work_size,
+            placement,
+            pinned_node_id,
         } => {
             let assignee_id = AgentId::new(&assignee);
             let goal_id = if let Some(existing_id) = decision.linked_goal_id {
@@ -792,6 +819,15 @@ async fn complete_pending_cross_agent(
                             None,
                             Some("todo_prep"),
                             None,
+                        )
+                        .await?;
+                        goals::goal_set_work_plan(
+                            tx,
+                            goal,
+                            work_kit.as_deref(),
+                            work_size.as_deref(),
+                            placement.as_deref(),
+                            pinned_node_id,
                         )
                         .await?;
                         Ok(Ok(goal.0))

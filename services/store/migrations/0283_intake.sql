@@ -2,6 +2,8 @@
 -- Stores idempotent intake decisions, grounds for outside-opened goals, open-goal thread links,
 -- ideas and routine proposals, and permits 'intake' calls in public.model_calls.
 -- Rollback: DROP FUNCTION public.intake_sender_on_roster(text);
+--   ALTER TABLE goals.goals DROP COLUMN pinned_node_id, DROP COLUMN placement,
+--   DROP COLUMN work_size, DROP COLUMN work_kit;
 --   DROP TABLE public.intake_ideas, public.intake_thread_links, public.intake_goal_grounds,
 --   public.intake_decisions; and restore model_calls_purpose_check without 'intake'.
 
@@ -121,3 +123,10 @@ ALTER TABLE public.model_calls
         'turn', 'goal_turn', 'summary', 'extraction', 'promotion', 'consolidation', 'person', 'sentence',
         'subagent', 'comparison', 'index', 'search', 'probe', 'worker', 'judge', 'learning_review', 'intake'
     ));
+
+-- Apply intake's selected work plan (kit, size, placement, and optional pinned node) to opened goals.
+ALTER TABLE goals.goals
+    ADD COLUMN work_kit text,
+    ADD COLUMN work_size text CHECK (work_size IS NULL OR work_size IN ('S', 'M', 'L')),
+    ADD COLUMN placement text,
+    ADD COLUMN pinned_node_id uuid REFERENCES public.nodes (node_id) ON DELETE SET NULL;
