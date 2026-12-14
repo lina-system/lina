@@ -1,6 +1,6 @@
 # LINA documentation map
 
-This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국어](../ARCHITECTURE.ko.md)) to the detailed implementation and design docs in this repository, and lists development tools and operational runbooks. Implementation docs are maintained in English; only `MANIFESTO*.md` and `ARCHITECTURE*.md` carry Korean counterparts.
+This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국어](../ARCHITECTURE.ko.md)) to the detailed implementation and design docs in this repository, and lists development tools and operational runbooks. Implementation docs are in English. The manifesto, architecture, [workflow overview](../WORKFLOWS.md) ([한국어](../WORKFLOWS.ko.md)), and [library authoring guide](../library/LIBRARY-GUIDE.md) ([한국어](../library/LIBRARY-GUIDE.ko.md)) are available in both languages.
 
 `scripts/ci/check_arch_doc_links.py` checks that both architecture files share line counts and heading positions, and that each mapped section ends with its index link. It checks relative Markdown links in the index and reference docs and matches each `Primary` entry to its `> Architecture:` header in both directions. `Design principles` (`Structure and execution`, `Data and memory`, `Safety and boundaries`) and the `Library and extensions` container heading are cross-cutting axioms and intentionally have no single implementing doc.
 
