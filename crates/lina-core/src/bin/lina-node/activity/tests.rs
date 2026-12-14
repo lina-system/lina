@@ -60,6 +60,7 @@ fn engine() -> Session {
         subagents: lina_core::talk::subagent::LIMITS,
         agents: vec![],
         compaction: false,
+        worker_activity: false,
     };
     let (mut session, _) = Session::start(open, vec![]);
     session.frame(FromEngine::Hello { version: VERSION });
@@ -77,6 +78,14 @@ fn events(session: &mut Session, frames: &[Value]) -> Vec<Event> {
         }
     }
     out
+}
+
+fn part(id: &str, state: &str, model: &str, tokens: u64) -> Value {
+    json!({"type": "subagent", "id": id, "agent": "review", "state": state, "model": model, "tokens": tokens})
+}
+
+fn moved(id: &str, from: &str, to: &str, reason: &str) -> Value {
+    json!({"type": "retry", "id": id, "from": from, "to": to, "reason": reason})
 }
 
 fn piece(text: &str) -> Value {
@@ -552,13 +561,13 @@ async fn a_post_retries_the_same_masked_rows_until_accepted() {
     let given: Given = serde_json::from_value(json!({"run":held.run,"claim":held.claim,"task":Uuid::new_v4(),"brief":"check","activity_after":9})).unwrap();
     let mut r = Reducer::for_run(&given);
     let now = at(Instant::now(), 0);
-    r.subagent("part1", "review", "start", "first", 0, now);
-    r.retry("part1", "first", "second", "unavailable", now);
-    r.subagent("part1", "review", "end", "second", 123, now);
     let mut s = engine();
     for event in events(
         &mut s,
         &[
+            part("part1", "start", "first", 0),
+            moved("part1", "first", "second", "unavailable"),
+            part("part1", "end", "second", 123),
             call(1, "c", "bash", json!({"command":"check"})),
             result(
                 "c",
@@ -742,15 +751,31 @@ fn the_prompt_total_includes_cache_and_missing_counts_stay_unknown() {
 #[test]
 fn a_reassigned_parts_retry_precedes_its_start_and_survives_the_next_batch() {
     let mut r = reducer();
+    let mut s = engine();
     let now = at(Instant::now(), 0);
-    r.subagent("part1", "review", "start", "first", 0, now);
-    r.retry("part1", "first", "second", "unavailable", now);
-    r.subagent("part1", "review", "end", "second", 123, now);
-    r.retry("part2", "first", "third", "check_failed", now);
+    let mut feed = |r: &mut Reducer, frames: &[Value]| {
+        for event in events(&mut s, frames) {
+            r.event(&event, now);
+        }
+    };
+    feed(
+        &mut r,
+        &[
+            part("part1", "start", "first", 0),
+            moved("part1", "first", "second", "unavailable"),
+            part("part1", "end", "second", 123),
+            moved("part2", "first", "third", "check_failed"),
+        ],
+    );
     let mut sent = rows(&r.take(now, 100));
     assert_eq!(sent[3]["kind"], "retry");
-    r.subagent("part2", "review", "start", "third", 0, now);
-    r.subagent("part2", "review", "failed", "third", 47, now);
+    feed(
+        &mut r,
+        &[
+            part("part2", "start", "third", 0),
+            part("part2", "failed", "third", 47),
+        ],
+    );
     sent.extend(rows(&r.take(now, 100)));
     let expected: Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/activity/routing.json"

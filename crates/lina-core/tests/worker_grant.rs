@@ -73,6 +73,7 @@ fn open(write: Option<&Path>) -> Open {
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
         compaction: false,
+        worker_activity: false,
         write: write.map(|p| p.to_str().unwrap().to_owned()),
     }
 }

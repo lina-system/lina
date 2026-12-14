@@ -221,6 +221,41 @@ The decision points of a worker run are rows of the judge's switch table ([goals
 - **Run end and quota backoff.** `POST /api/lina/node/runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or a subscription usage-limit `limit_until` timestamp (which re-queues the same run with `not_before` instead of failing; see [Runs at a usage limit](goals.md#runs-at-a-usage-limit)).
 - **Large files and disk cap.** Files above 8 MiB (up to 5 GiB) upload via `POST /api/lina/node/runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /api/lina/node/large-files/{sha256}`. With the built-in store the signed address is a path on the core, and `lina-node` sends the bytes to the core it polls ([storage.md](storage.md#built-in-transfers)). `lina-node fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` and `files/` to `--disk` (default `50 GiB`, 30-day TTL).
 
+## Container images for runs
+
+A Linux run starts in a base image, and a task that needs more adds a thin layer on top. Both layers keep one contract, so every node runs the same bytes and a node can tell an image it keeps from one it reclaims. `library/skills/container-image/scripts/check.mjs` checks a Dockerfile against this contract, and the `container-image` skill is how a run uses it.
+
+### Two layers
+
+- **Base layer** (`lina.image.role=base`). One image for each kind of machine: a build image for CPU work, and a GPU image for each GPU vendor. A repository recipe builds it (`services/slot/Dockerfile` for the build image), and every node of an installation holds it at the same digest, so a run gets the same bytes on any node. It keeps POSIX `/bin/sh`, the common command-line tools (`git` among them) and a writable `/etc/passwd`, so a run under any user ID works.
+- **Task layer** (`lina.image.role=task`). Built only when a task needs packages the base lacks. Its Dockerfile starts `FROM <base>@sha256:<digest>` and adds only those packages. A task layer never starts from a distribution image.
+
+### Names and labels
+
+A task image is named `<goal>-<issue>:<short-tag>`, for example `thumbs-42:vips`, and never tagged `latest`.
+
+| Label | Value | Base image | Task image |
+| --- | --- | --- | --- |
+| `lina.image.role` | `base` or `task` | Required | Required |
+| `lina.owner` | The goal or owner that built it | Required | Required |
+| `lina.image.expires` | When it may be removed: Unix seconds, or a UTC date as `YYYY-MM-DD` or ISO-8601. 7 days after the build by default. | Omitted: kept until a new base replaces it | Required |
+| `lina.base.digest` | The `sha256:` digest of the base in `FROM` | Omitted | Required |
+| `lina.source` | The recipe's path and commit | Required | Required |
+
+### Built ahead or built in a run
+
+- A run outside a container slot finds `docker` and `podman` through the node's per-run wrapper. It adds the run labels of [Owner labels](machines.md#fixed-host-disposable-work) (`lina.run`, `lina.goal`, `lina.expires`, `lina.node`) to every image the run builds and refuses a command that sets them. The sweep after a run removes the run's containers, volumes and networks; an image keeps its run labels until the sweep reclaims images too ([#1036](https://github.com/lina-system/lina/issues/1036)), so a run removes the images it built before it ends. A run keeps no image for later runs: it commits the task layer's Dockerfile, and the layer is built ahead from it. A run inside a container slot has no container runtime, so it commits the Dockerfile and ends `blocked` with the packages it needs.
+- A task layer built ahead of runs, outside any run, carries the five labels above and none of the run labels. It outlives runs until `lina.image.expires`. After that it is a cache entry with no pin, and the node's image cache may evict it ([Fixed host, disposable work](machines.md#fixed-host-disposable-work)). A base image is pinned and is never evicted by age.
+
+### Never in an image
+
+- **Secrets.** No token, key, `.env` file or SSH key in a layer, an `ARG`, an `ENV` or a label. A run receives its secrets as environment variables when it starts ([Placement, skills, and secrets](#placement-skills-and-secrets)) and passes one to a container with `-e NAME`.
+- **Volumes.** No `VOLUME` instruction. A slot mounts only the run's own folders, and `lina-node` refuses to start a slot from an image that declares a volume those mounts do not cover.
+
+### Machines a run does not have
+
+A run never picks its machine. The lead sets the task's `needs` ([What a task requires](#what-a-task-requires)), and the core places the run on a node that has them. A run that finds its machine short of a GPU, memory or OS ends `blocked` with the requirement in its memo's `needs` line, and reaches for no other machine.
+
 ## Worker engine protocol
 
 Install the matching `lina-engine` on the node's `PATH`. The node checks its version, starts it in a private home, checks the protocol version in `hello` and closes the input. The engine must exit successfully without a model call. A failed proof keeps the node from taking engine runs.
@@ -241,4 +276,6 @@ When the node receives a stop, it sends a `stop` frame. It waits for the engine 
 
 A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `library/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
 
-The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. See [Parts](engine.md#parts) for the separate rule for an unavailable model. Connecting the model selection table, receiving activity in the core (#111), and adding code cell guidance (#163) remain part of #166.
+The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. See [Parts](engine.md#parts) for the separate rule for an unavailable model.
+
+The node opens its engine with `worker_activity: true`. The core decodes each `subagent` and `retry` frame, and the node keeps it as a `subagent` or `retry` row of the run's activity: which model did each part, and each move to the fallback or to the lead's model with its reason. Token counts are recorded there and decide nothing. A conversation or goal turn of the core opens without it and gets neither frame. Binding each kind to a row of the model selection table and adding code cell guidance (#163) remain part of #166.
