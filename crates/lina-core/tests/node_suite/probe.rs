@@ -54,13 +54,16 @@ async fn a_probe_runs_on_the_named_node_dates_its_proof_and_leaves_no_files_or_c
     let (h, _gate) = gated("probe_pass", &["--lease", LEASE]).await;
     let home = h.dir("probe-home");
     let _node = spawn_joined(&h, "box", &home, &[]);
+    let expect_shell = !cfg!(target_os = "linux") || lina_core::wire::landlock::available();
     eventually("the node never offered its tool", async || {
         let node = listed(&h, "box").await?;
         let tools = node["tools"].as_array()?;
-        tools
-            .iter()
-            .any(|t| t["name"] == "claude" && t["state"] == "passing")
-            .then_some(())
+        let has = |name: &str| {
+            tools
+                .iter()
+                .any(|t| t["name"] == name && t["state"] == "passing")
+        };
+        (has("claude") && (!expect_shell || has("shell"))).then_some(())
     })
     .await;
     assert!(listed(&h, "box").await.unwrap()["provenAt"].is_null());
@@ -87,10 +90,12 @@ async fn a_probe_runs_on_the_named_node_dates_its_proof_and_leaves_no_files_or_c
                 .collect())
         })
         .await;
-    assert_eq!(
-        probes,
-        vec![("passed".to_owned(), vec!["claude".to_owned()])]
-    );
+    let expected = if expect_shell {
+        vec!["claude".to_owned(), "shell".to_owned()]
+    } else {
+        vec!["claude".to_owned()]
+    };
+    assert_eq!(probes, vec![("passed".to_owned(), expected)]);
 }
 
 #[tokio::test]
