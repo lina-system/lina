@@ -14,6 +14,7 @@ mod items;
 mod large_files;
 mod magpie;
 mod node;
+mod outgoing;
 mod preview;
 mod push;
 mod receipt;
@@ -290,6 +291,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .route("/events", get(changes))
         .merge(items::routes())
         .merge(magpie::routes())
+        .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())
         .merge(settings::routes())
@@ -322,6 +324,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
+    tokio::spawn(push::dispatcher(Arc::clone(&app)));
     if goal_driver {
         tokio::spawn(talk::goals(Arc::clone(&app)));
     } else {

@@ -1,14 +1,20 @@
 //! Web push subscriptions and owed push messages. Takes no lock and appends no event because the sender compares whole states.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use tokio_postgres::types::{Json, ToSql};
 
+use crate::outgoing::{
+    self, Class, DigestEntry, InterruptionLevel, Kind, OutgoingRow, Released, interruption_level,
+};
 use crate::permissions::words;
 use crate::store::{StoreError, Transaction};
 
 /// What waits on the owner, one push for each: its tag, its item, since when, and what the message says of it.
+/// Todos already handled by the outgoing dispatcher (`held`, `sent`, `dropped`) or pending during active DND ($1)
+/// are excluded here and delivered through `OUTGOING_RELEASED`.
 const ASKED: &str = "SELECT 'todo:' || i.item_id, i.item_id::text, floor(extract(epoch FROM i.since))::bigint, i.title,
         coalesce(a.name, i.agent) || coalesce(' · ' || g.title, ''), w.approval, w.recommend
     FROM goals.items i
@@ -16,7 +22,22 @@ const ASKED: &str = "SELECT 'todo:' || i.item_id, i.item_id::text, floor(extract
     LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
     LEFT JOIN goals.todos w ON w.todo_id = i.item_id
     WHERE i.on_person
+      AND NOT EXISTS (
+          SELECT 1 FROM public.outgoing o
+          WHERE o.item_kind = 'todo'
+            AND o.item_id = i.item_id::text
+            AND (o.state IN ('held', 'sent', 'dropped') OR $1)
+      )
     ORDER BY 1";
+
+/// Unresolved outgoing rows already released by the single dispatcher (`state = 'sent'`).
+const OUTGOING_RELEASED: &str = "SELECT o.id, o.agent, o.kind, o.purpose, o.item_kind, o.item_id,
+        o.class, o.state, o.title, o.body, o.attention, o.due_at, o.deliver_after, o.sent_at,
+        o.once_key, o.created_at, o.updated_at, o.delivery_kind, o.delivery_tag, w.approval
+    FROM public.outgoing o
+    LEFT JOIN goals.todos w ON o.item_kind = 'todo' AND o.item_id = w.todo_id::text
+    WHERE o.state = 'sent' AND o.resolved_at IS NULL AND o.class <> 'listed'
+    ORDER BY o.sent_at, o.id";
 /// The messages owed now, as `wanted(tag, message)` from the arrays `$1` and `$2`.
 macro_rules! wanted {
     ($tags:literal, $messages:literal) => {
@@ -50,7 +71,8 @@ const OWED: &str = concat!(
     "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, w.tag, w.message, false AS close
     FROM public.push_subscriptions s CROSS JOIN wanted w
     LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
-    WHERE p.message IS DISTINCT FROM w.message
+    WHERE p.message IS NULL
+       OR (p.message::jsonb - 'badge') IS DISTINCT FROM (w.message::jsonb - 'badge')
     UNION ALL
     SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, p.tag,
            json_build_object('v', 1, 'type', 'close', 'tag', p.tag)::text, true
@@ -85,8 +107,12 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
         Some(_) => text.chars().take(MOST - 1).chain(['\u{2026}']).collect(),
         None => text,
     };
+    let dnd_active = crate::settings::settings_revision(tx, None)
+        .await?
+        .map(|r| outgoing::DndState::from_settings(&r.settings))
+        .is_some_and(|dnd| dnd.is_active(outgoing::now_utc(), "UTC"));
     let mut wanted = (Vec::new(), Vec::new());
-    for row in tx.query(ASKED, &[]).await? {
+    for row in tx.query(ASKED, &[&dnd_active]).await? {
         let (tag, target, at, title, body): (String, String, i64, String, String) =
             (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
         let words = row
@@ -105,6 +131,125 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
         }
         wanted.0.push(tag);
         wanted.1.push(message.to_string());
+    }
+
+    // Add every unresolved notification released by the single outgoing dispatcher, using
+    // `payload_for_released` so DND holding, summaries, digests, interruption levels, and badge
+    // counts flow through Web Push identically to other channels.
+    let released_rows = tx.query(OUTGOING_RELEASED, &[]).await?;
+    if !released_rows.is_empty() {
+        let badge_count = outgoing::open_now_badge_count(tx).await?;
+        let mut dnd_groups: BTreeMap<String, Vec<OutgoingRow>> = BTreeMap::new();
+        let mut digest_groups: BTreeMap<String, Vec<OutgoingRow>> = BTreeMap::new();
+        let mut singles: Vec<(OutgoingRow, Option<Value>)> = Vec::new();
+
+        for pg_row in &released_rows {
+            let row = outgoing::row_from_pg(pg_row);
+            let delivery_kind: &str = pg_row.get(17);
+            let delivery_tag: Option<String> = pg_row.get(18);
+            let approval: Option<Value> = pg_row.get::<_, Option<Json<Value>>>(19).map(|Json(a)| a);
+            match delivery_kind {
+                "dnd_summary" => {
+                    let key = delivery_tag.unwrap_or_else(|| {
+                        format!(
+                            "dnd-summary:{}",
+                            row.sent_at.unwrap_or(row.created_at).timestamp()
+                        )
+                    });
+                    dnd_groups.entry(key).or_default().push(row);
+                }
+                "later_digest" => {
+                    let key = delivery_tag.unwrap_or_else(|| {
+                        format!(
+                            "later-digest:{}",
+                            row.sent_at.unwrap_or(row.created_at).timestamp()
+                        )
+                    });
+                    digest_groups.entry(key).or_default().push(row);
+                }
+                _ => singles.push((row, approval)),
+            }
+        }
+
+        for (row, approval) in singles {
+            let level = interruption_level(row.kind, row.class);
+            let rel = Released::Single {
+                row: Box::new(row),
+                interruption: level,
+            };
+            if let Some(mut msg) = payload_for_released(&rel, badge_count) {
+                if let Some(worded) = approval.as_ref().and_then(words::of_approval) {
+                    msg["title"] = json!(cut(worded.text));
+                    msg["worded"] = json!(true);
+                    if let Some(obj) = msg.as_object_mut() {
+                        obj.remove("recommend");
+                    }
+                }
+                if let Some(tag) = msg["tag"].as_str() {
+                    wanted.0.push(tag.to_owned());
+                    wanted.1.push(msg.to_string());
+                }
+            }
+        }
+
+        for rows in dnd_groups.into_values() {
+            let at = rows
+                .first()
+                .map(|r| r.sent_at.unwrap_or(r.created_at).timestamp())
+                .unwrap_or(0);
+            let mut ids = Vec::with_capacity(rows.len());
+            let mut titles = Vec::with_capacity(rows.len());
+            let mut agents = Vec::with_capacity(rows.len());
+            for row in rows {
+                ids.push(row.id.0);
+                titles.push(row.title);
+                if !agents.contains(&row.agent) {
+                    agents.push(row.agent);
+                }
+            }
+            let rel = Released::DndSummary {
+                ids,
+                titles,
+                agents,
+                interruption: InterruptionLevel::Passive,
+                at,
+            };
+            if let Some(msg) = payload_for_released(&rel, badge_count)
+                && let Some(tag) = msg["tag"].as_str()
+            {
+                wanted.0.push(tag.to_owned());
+                wanted.1.push(msg.to_string());
+            }
+        }
+
+        for rows in digest_groups.into_values() {
+            let at = rows
+                .first()
+                .map(|r| r.sent_at.unwrap_or(r.created_at).timestamp())
+                .unwrap_or(0);
+            let mut ids = Vec::with_capacity(rows.len());
+            let mut entries = Vec::with_capacity(rows.len());
+            for row in rows {
+                ids.push(row.id.0);
+                entries.push(DigestEntry {
+                    id: row.id.0,
+                    agent: row.agent,
+                    title: row.title,
+                });
+            }
+            let rel = Released::LaterDigest {
+                ids,
+                entries,
+                interruption: InterruptionLevel::Passive,
+                at,
+            };
+            if let Some(msg) = payload_for_released(&rel, badge_count)
+                && let Some(tag) = msg["tag"].as_str()
+            {
+                wanted.0.push(tag.to_owned());
+                wanted.1.push(msg.to_string());
+            }
+        }
     }
     Ok(wanted)
 }
@@ -167,4 +312,100 @@ pub async fn push_shown(
 pub async fn push_gone(tx: &Transaction<'_>, subscription: &str) -> Result<(), StoreError> {
     tx.execute(GONE, &[&subscription]).await?;
     Ok(())
+}
+
+/// Builds the Web Push `ShowMessage` JSON payload for a dispatcher-released notification.
+///
+/// Includes `interruptionLevel` (`time-sensitive` for `now`, `active` for `reach_out`, `passive`
+/// for `later` digests and DND summaries) and `badge` only when `badge_count > 0`.
+pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Value> {
+    let cut = |text: &str| match text.char_indices().nth(MOST) {
+        Some(_) => text.chars().take(MOST - 1).chain(['\u{2026}']).collect(),
+        None => text.to_owned(),
+    };
+    let mut msg = match released {
+        Released::Single { row, interruption } => {
+            if row.class == Class::Listed || *interruption == InterruptionLevel::None {
+                return None;
+            }
+            let tag = match (&row.item_kind, &row.item_id) {
+                (Some(kind), Some(id)) => format!("{kind}:{id}"),
+                _ => format!("outgoing:{}", row.id.0),
+            };
+            let push_kind = match row.kind {
+                Kind::Approval => "blocked",
+                Kind::Question | Kind::HandOver => "question",
+                _ => "ask",
+            };
+            let target = row.item_id.clone().unwrap_or_else(|| row.id.0.to_string());
+            let mut value = json!({
+                "v": 1,
+                "type": "show",
+                "tag": tag,
+                "kind": push_kind,
+                "target": target,
+                "at": row.sent_at.unwrap_or(row.created_at).timestamp(),
+                "title": cut(&row.title),
+                "body": cut(&row.body),
+                "interruptionLevel": interruption.as_str(),
+            });
+            if let Some(att) = &row.attention {
+                value["recommend"] = json!(cut(&att.recommended));
+            }
+            value
+        }
+        Released::DndSummary {
+            ids,
+            titles,
+            interruption,
+            at,
+            ..
+        } => {
+            if ids.is_empty() {
+                return None;
+            }
+            let body = titles.join("\n");
+            json!({
+                "v": 1,
+                "type": "show",
+                "tag": format!("dnd-summary:{at}"),
+                "kind": "ask",
+                "target": "",
+                "at": at,
+                "title": "While quiet",
+                "body": cut(&body),
+                "interruptionLevel": interruption.as_str(),
+            })
+        }
+        Released::LaterDigest {
+            ids,
+            entries,
+            interruption,
+            at,
+        } => {
+            if ids.is_empty() {
+                return None;
+            }
+            let body = entries
+                .iter()
+                .map(|e| format!("{} - {}", e.agent, e.title))
+                .collect::<Vec<_>>()
+                .join("\n");
+            json!({
+                "v": 1,
+                "type": "show",
+                "tag": format!("later-digest:{at}"),
+                "kind": "ask",
+                "target": "",
+                "at": at,
+                "title": "Waiting items",
+                "body": cut(&body),
+                "interruptionLevel": interruption.as_str(),
+            })
+        }
+    };
+    if badge_count > 0 {
+        msg["badge"] = json!(badge_count);
+    }
+    Some(msg)
 }

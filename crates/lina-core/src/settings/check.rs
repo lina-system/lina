@@ -74,6 +74,14 @@ const WORKER: Object = obj!(true, [], [
 const DEVICES: Object =
     obj!(true, [], ["nodes" => Shape::Names(&Shape::Fields(&DEVICE), Some(128))]);
 const TODOS: Object = obj!(true, [], ["ceiling" => Shape::Whole(Some(1)), "times" => Shape::List(&Shape::Clock, Some(24))]);
+const DND: Object = obj!(true, [], [
+    "enabled" => Shape::Bool,
+    "until" => Shape::Filled,
+    "daily_start" => Shape::Clock,
+    "daily_end" => Shape::Clock,
+    "zone" => Shape::Filled,
+    "override_until_next_window" => Shape::Filled,
+]);
 const CHOICE: Object = obj!(true, ["model", "reasoning_effort"], [
     "model" => Shape::Filled,
     "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
@@ -108,6 +116,7 @@ const SETTINGS: Object = obj!(true, [], [
     "channels" => Shape::Names(&Shape::Bool, None),
     "channel_readers" => Shape::Fields(&CHANNEL_READERS),
     "devices" => Shape::Fields(&DEVICES),
+    "dnd" => Shape::Fields(&DND),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),
 ]);
 
@@ -116,6 +125,7 @@ pub(super) fn check(settings: &Value) -> Vec<(String, String)> {
     walk(&Shape::Fields(&SETTINGS), settings, "", &mut faults);
     runners_named(settings, &mut faults);
     times_named(settings, &mut faults);
+    dnd_named(settings, &mut faults);
     faults
 }
 
@@ -262,6 +272,17 @@ fn times_named(settings: &Value, faults: &mut Vec<(String, String)>) {
         .is_some_and(Vec::is_empty)
     {
         faults.push(("todos.times".to_owned(), "at least one time".to_owned()));
+    }
+}
+
+fn dnd_named(settings: &Value, faults: &mut Vec<(String, String)>) {
+    let Some(dnd_val) = settings.get("dnd") else {
+        return;
+    };
+    if let Ok(state) = serde_json::from_value::<crate::outgoing::DndState>(dnd_val.clone())
+        && let Err(msg) = state.validate()
+    {
+        faults.push(("dnd".to_owned(), msg));
     }
 }
 

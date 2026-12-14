@@ -233,6 +233,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/outgoing/badge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Count open now-class outgoing notifications excluding reach_out. */
+        get: operations["getOutgoingBadge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outgoing/released": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List outgoing notifications released by the single dispatcher for channel bridges. */
+        get: operations["listReleasedOutgoing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outgoing/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Drop unsent pending or held outgoing rows for an item the person opened. */
+        post: operations["markOutgoingSeen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/push/key": {
         parameters: {
             query?: never;
@@ -311,6 +362,24 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["patchWorkSettings"];
+        trace?: never;
+    };
+    "/settings/dnd": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the single do-not-disturb state shared by every notification channel. */
+        get: operations["getDnd"];
+        /** @description Update the single do-not-disturb state and append one settings event on change. */
+        put: operations["putDnd"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/settings/history": {
@@ -526,7 +595,7 @@ export interface components {
              * @description Change stream event source.
              * @enum {string}
              */
-            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents";
+            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents" | "outgoing";
         };
         ChangeMessage: components["schemas"]["ChangeBatch"] | components["schemas"]["ChangeResync"];
         ChangeResync: {
@@ -672,6 +741,29 @@ export interface components {
             field?: string;
             item: string;
         };
+        DndState: {
+            daily_end?: string | null;
+            daily_start?: string | null;
+            enabled?: boolean;
+            /** Format: date-time */
+            override_until_next_window?: string | null;
+            /** Format: date-time */
+            until?: string | null;
+            zone?: string | null;
+        };
+        DndStatus: {
+            active: boolean;
+            daily_end?: string;
+            daily_start?: string;
+            enabled: boolean;
+            /** Format: date-time */
+            ends_at?: string;
+            /** Format: date-time */
+            override_until_next_window?: string;
+            /** Format: date-time */
+            until?: string;
+            zone?: string;
+        };
         Error: {
             error: {
                 code: string;
@@ -799,6 +891,42 @@ export interface components {
         } | {
             os_only: boolean;
         };
+        OutgoingAttention: {
+            options: string[];
+            question: string;
+            recommended: string;
+        };
+        OutgoingBadge: {
+            count: number;
+        };
+        OutgoingRow: {
+            agent: string;
+            attention?: components["schemas"]["OutgoingAttention"];
+            body: string;
+            /** @enum {string} */
+            class: "now" | "later" | "listed";
+            /** Format: date-time */
+            deliver_after_rfc3339?: string;
+            /** @enum {string} */
+            delivery_kind?: "single" | "dnd_summary" | "later_digest";
+            delivery_tag?: string | null;
+            /** Format: date-time */
+            due_at_rfc3339?: string;
+            /** Format: uuid */
+            id: string;
+            item_id?: string | null;
+            item_kind?: string | null;
+            /** @enum {string} */
+            kind: "question" | "approval" | "hand_over" | "goal_end" | "monitor" | "follow_up" | "report" | "notice" | "reach_out" | "risk";
+            once_key?: string | null;
+            /** @enum {string} */
+            purpose: "acknowledgement" | "answer" | "result" | "attention";
+            /** Format: date-time */
+            sent_at_rfc3339?: string;
+            /** @enum {string} */
+            state: "pending" | "sent" | "held" | "dropped";
+            title: string;
+        };
         PathError: {
             message: string;
             path: string;
@@ -890,6 +1018,9 @@ export interface components {
             unconfined: string[];
             userSetup: string[];
         };
+        ReleasedOutgoingView: {
+            released: components["schemas"]["OutgoingRow"][];
+        };
         RemoveRequest: {
             endpoint: string;
         };
@@ -942,6 +1073,15 @@ export interface components {
             on?: boolean;
             type?: string;
         };
+        SeenRequest: {
+            item_id: string;
+            item_kind: string;
+        };
+        SeenResult: {
+            dropped: number;
+            /** @enum {boolean} */
+            ok: true;
+        };
         Settings: {
             channel_readers?: {
                 discord?: components["schemas"]["DiscordReader"];
@@ -956,6 +1096,7 @@ export interface components {
                     [key: string]: components["schemas"]["Device"];
                 };
             };
+            dnd?: components["schemas"]["DndState"];
             /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
             model_uses?: {
                 goal?: components["schemas"]["ModelChoice"];
@@ -1017,7 +1158,10 @@ export interface components {
         };
         ShowMessage: {
             at: number;
+            badge?: number;
             body: string;
+            /** @enum {string} */
+            interruptionLevel?: "time-sensitive" | "active" | "passive" | "none";
             /** @enum {string} */
             kind: "ask" | "reply" | "blocked" | "question";
             recommend?: string;
@@ -1597,6 +1741,80 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    getOutgoingBadge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutgoingBadge"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    listReleasedOutgoing: {
+        parameters: {
+            query?: {
+                after?: string;
+                after_id?: string;
+                agent?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasedOutgoingView"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    markOutgoingSeen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeenRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeenResult"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     getPushKey: {
         parameters: {
             query?: never;
@@ -1816,6 +2034,54 @@ export interface operations {
             412: components["responses"]["Stale"];
             422: components["responses"]["InvalidSettings"];
             428: components["responses"]["PreconditionRequired"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getDnd: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DndStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    putDnd: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DndState"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DndStatus"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["InvalidSettings"];
             500: components["responses"]["StoreError"];
         };
     };

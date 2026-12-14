@@ -38,16 +38,20 @@ function routeOf(kind, target) {
 function notificationOf(message) {
   const line = PUSH_LINE[message.kind] || "";
   const recommend = readable(message.recommend) ? `${PUSH_RECOMMEND} · ${message.recommend}` : "";
+  const options = {
+    tag: message.tag,
+    body: [line, recommend, readable(message.body) ? message.body : ""].filter(Boolean).join("\n"),
+    lang: "ko",
+    icon: new URL("icons/icon-192.png", self.registration.scope).href,
+    timestamp: message.at ? message.at * 1000 : undefined,
+    data: { kind: message.kind, target: message.target },
+  };
+  if (message.interruptionLevel === "passive") {
+    options.silent = true;
+  }
   return {
     title: message.worded === true || readable(message.title) ? message.title : "LINA",
-    options: {
-      tag: message.tag,
-      body: [line, recommend, readable(message.body) ? message.body : ""].filter(Boolean).join("\n"),
-      lang: "ko",
-      icon: new URL("icons/icon-192.png", self.registration.scope).href,
-      timestamp: message.at ? message.at * 1000 : undefined,
-      data: { kind: message.kind, target: message.target },
-    },
+    options,
   };
 }
 

@@ -271,7 +271,7 @@ describe("push notifications and bell notices", () => {
 
 describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
-  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly data: { kind: string; target: string }; close(): void; }
+  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly data: { kind: string; target: string }; close(): void; }
 
   function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE) {
     const listeners = new Map<string, (ev: object) => void>();
@@ -282,9 +282,9 @@ describe("service worker & PWA manifest", () => {
     let shows = 0;
     const registration = {
       scope,
-      async showNotification(title: string, opts: { tag: string; body: string; data: SwShown["data"] }) {
+      async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; data: SwShown["data"] }) {
         shows += 1;
-        const note: SwShown = { title, tag: opts.tag, body: opts.body, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
+        const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
         shown = [...shown.filter((e) => e.tag !== opts.tag), note];
       },
       async getNotifications(f?: { tag?: string }) { return shown.filter((n) => !f?.tag || n.tag === f.tag); },
@@ -362,6 +362,15 @@ describe("service worker & PWA manifest", () => {
     await swWin.click(swWin.shown()[0]);
     expect(swWin.focused).toEqual([`${SCOPE}?source=synthetic#/running`]);
     expect(swWin.posted).toEqual([{ type: "lina-open", kind: "blocked", target: "k-101", hash: "#/cards/k-101", tag: "blocked:k-101" }]);
+
+    // Passive interruptionLevel (later digests and DND summaries) sets silent: true; urgent notifications stay audible.
+    const swSilent = worker();
+    await swSilent.push(show({ tag: "later-digest:1", interruptionLevel: "passive" }));
+    await swSilent.push(show({ tag: "todo:urgent", interruptionLevel: "time-sensitive" }));
+    expect(swSilent.shown().map((n) => [n.tag, n.silent])).toEqual([
+      ["later-digest:1", true],
+      ["todo:urgent", undefined],
+    ]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

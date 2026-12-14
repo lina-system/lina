@@ -332,6 +332,29 @@ pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
         .await
 }
 
+/// Best-effort timezone lookup inside an existing transaction: person's LINA agent, then `keeper`,
+/// then `settings.dnd.zone`, falling back to UTC.
+pub(crate) async fn zone_in_tx(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+) -> Result<String, StoreError> {
+    let person = goals::person(tx).await?;
+    if let Some(lina) = person.lina_agent.as_deref()
+        && let Some(row) = tx.query_opt(ZONE, &[&lina]).await?
+    {
+        return Ok(row.get(0));
+    }
+    if let Some(row) = tx.query_opt(ZONE, &[&keeper.as_str()]).await? {
+        return Ok(row.get(0));
+    }
+    if let Some(rev) = crate::settings::settings_revision(tx, None).await?
+        && let Some(z) = crate::outgoing::DndState::from_settings(&rev.settings).zone
+    {
+        return Ok(z);
+    }
+    Ok("UTC".to_owned())
+}
+
 /// Ends each question whose wait for the person is over with its recommendation (lina#112), and gives the turns that
 /// go on with it. Each is ended once: a question already ended, also before a restart, is not open any more.
 pub async fn go_ahead(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {

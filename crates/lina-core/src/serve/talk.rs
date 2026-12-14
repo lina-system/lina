@@ -185,6 +185,9 @@ async fn talk(
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
+    let _ = app
+        .shared(async |tx| crate::outgoing::drop_for_agent_talk(tx, &agent).await)
+        .await;
     let target = Target {
         conversation: None,
         item: None,
@@ -200,6 +203,14 @@ async fn item_talk(
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
     let (item, agent, conversation) = item_place(&app, &id).await?;
+    let item_str = item.to_string();
+    let _ = app
+        .shared(async |tx| {
+            crate::outgoing::drop_for_item(tx, "todo", &item_str).await?;
+            crate::outgoing::drop_for_item(tx, "goal", &item_str).await?;
+            Ok(())
+        })
+        .await;
     let target = Target {
         conversation,
         item: Some(item),

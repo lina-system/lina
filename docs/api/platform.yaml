@@ -161,6 +161,37 @@ paths:
       operationId: routeWorkSettings
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RouteRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RouteView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /settings/dnd:
+    get:
+      operationId: getDnd
+      description: Read the single do-not-disturb state shared by every notification channel.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+    put:
+      operationId: putDnd
+      description: Update the single do-not-disturb state and append one settings event on change.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/DndState'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/DndStatus'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/InvalidSettings'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /outgoing/released:
+    get:
+      operationId: listReleasedOutgoing
+      description: List outgoing notifications released by the single dispatcher for channel bridges.
+      parameters:
+        - {name: after, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: after_id, in: query, required: false, schema: {type: string, format: uuid}}
+        - {name: agent, in: query, required: false, schema: {type: string}}
+        - {name: limit, in: query, required: false, schema: {type: integer, default: 100, minimum: 1, maximum: 500}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ReleasedOutgoingView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /outgoing/badge:
+    get:
+      operationId: getOutgoingBadge
+      description: Count open now-class outgoing notifications excluding reach_out.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/OutgoingBadge'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /outgoing/seen:
+    post:
+      operationId: markOutgoingSeen
+      description: Drop unsent pending or held outgoing rows for an item the person opened.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SeenRequest'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SeenResult'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /push/key:
     get: {operationId: getPushKey, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PushKey'}}}}, '304': {}, '401': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}}}
   /push/subscriptions:
@@ -354,7 +385,7 @@ components:
       type: object
       additionalProperties: false
       required: [source, kind, id, at]
-      properties: {source: {type: string, enum: [goals, worker, kanban, settings, talk, notices, reports, agents], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
+      properties: {source: {type: string, enum: [goals, worker, kanban, settings, talk, notices, reports, agents, outgoing], description: Change stream event source.}, kind: {type: string}, id: {type: string}, message_id: {type: string}, at: {type: integer, nullable: true}}
     ChangeBatch: {type: object, additionalProperties: false, required: [cursor, events], properties: {cursor: {type: string}, events: {type: array, items: {$ref: '#/components/schemas/ChangeEvent'}}}}
     ChangeResync: {type: object, additionalProperties: false, required: [cursor, resync], properties: {cursor: {type: string}, resync: {type: boolean, enum: [true]}}}
     ChangeMessage: {oneOf: [{$ref: '#/components/schemas/ChangeBatch'}, {$ref: '#/components/schemas/ChangeResync'}]}
@@ -464,6 +495,7 @@ components:
             mail: {$ref: '#/components/schemas/MailReader'}
             slack: {$ref: '#/components/schemas/ChannelReader'}
         devices: {type: object, additionalProperties: false, properties: {nodes: {type: object, additionalProperties: {$ref: '#/components/schemas/Device'}}}}
+        dnd: {$ref: '#/components/schemas/DndState'}
         todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}
         worker: {type: object, additionalProperties: false, properties: {default_runner: {type: string}, access: {type: object, additionalProperties: {type: string, enum: [read-only, workspace-write, full]}}, runners: {type: object, additionalProperties: {$ref: '#/components/schemas/Runner'}}, models: {type: object, additionalProperties: false, properties: {aliases: {type: object, additionalProperties: {type: object, properties: {provider: {type: string}, id: {type: string}, thinking: {type: string}}}}, defaults: {type: object, additionalProperties: {type: string}}, fallback: {type: string}}}, routing: {type: array, items: {$ref: '#/components/schemas/Rule'}}}}
     ChannelReader:
@@ -563,7 +595,7 @@ components:
       type: object
       additionalProperties: false
       required: [v, type, tag, kind, target, at, title, body]
-      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}}
+      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 1}}
       # `worded`: the title is the core's words for an approval (lina#323), shown as written. `recommend`: a question's
       # recommended option, shown under the title.
     CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
@@ -630,4 +662,83 @@ components:
         status: {type: string, enum: [failed]}
         code: {type: string}
     ChannelIntakeResult: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOkResult'}, {$ref: '#/components/schemas/ChannelIntakeFailedResult'}]}
+    DndState:
+      type: object
+      additionalProperties: false
+      properties:
+        enabled: {type: boolean}
+        until: {type: string, format: date-time, nullable: true}
+        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
+        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$', nullable: true}
+        zone: {type: string, nullable: true}
+        override_until_next_window: {type: string, format: date-time, nullable: true}
+    DndStatus:
+      type: object
+      additionalProperties: false
+      required: [active, enabled]
+      properties:
+        active: {type: boolean}
+        enabled: {type: boolean}
+        until: {type: string, format: date-time}
+        daily_start: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        daily_end: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}
+        zone: {type: string}
+        override_until_next_window: {type: string, format: date-time}
+        ends_at: {type: string, format: date-time}
+    OutgoingAttention:
+      type: object
+      additionalProperties: false
+      required: [question, options, recommended]
+      properties:
+        question: {type: string}
+        options: {type: array, items: {type: string}}
+        recommended: {type: string}
+    OutgoingRow:
+      type: object
+      additionalProperties: false
+      required: [id, agent, kind, purpose, class, state, title, body]
+      properties:
+        id: {type: string, format: uuid}
+        agent: {type: string}
+        kind: {type: string, enum: [question, approval, hand_over, goal_end, monitor, follow_up, report, notice, reach_out, risk]}
+        purpose: {type: string, enum: [acknowledgement, answer, result, attention]}
+        item_kind: {type: string, nullable: true}
+        item_id: {type: string, nullable: true}
+        class: {type: string, enum: [now, later, listed]}
+        state: {type: string, enum: [pending, sent, held, dropped]}
+        title: {type: string}
+        body: {type: string}
+        attention: {$ref: '#/components/schemas/OutgoingAttention', nullable: true}
+        due_at_rfc3339: {type: string, format: date-time}
+        deliver_after_rfc3339: {type: string, format: date-time}
+        sent_at_rfc3339: {type: string, format: date-time}
+        once_key: {type: string, nullable: true}
+        delivery_kind: {type: string, enum: [single, dnd_summary, later_digest]}
+        delivery_tag: {type: string, nullable: true}
+    ReleasedOutgoingView:
+      type: object
+      additionalProperties: false
+      required: [released]
+      properties:
+        released: {type: array, items: {$ref: '#/components/schemas/OutgoingRow'}}
+    OutgoingBadge:
+      type: object
+      additionalProperties: false
+      required: [count]
+      properties:
+        count: {type: integer, minimum: 0}
+    SeenRequest:
+      type: object
+      additionalProperties: false
+      required: [item_kind, item_id]
+      properties:
+        item_kind: {type: string}
+        item_id: {type: string}
+    SeenResult:
+      type: object
+      additionalProperties: false
+      required: [ok, dropped]
+      properties:
+        ok: {type: boolean, enum: [true]}
+        dropped: {type: integer, minimum: 0}
     CoreError: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
