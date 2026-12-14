@@ -35,6 +35,7 @@ pub mod kit;
 pub mod node_tools;
 mod outward;
 mod plan;
+pub mod progress;
 mod pull_request;
 mod read;
 pub mod recovery;

@@ -6,6 +6,16 @@ use super::kit::{self, Kit};
 use super::run_skills::{Folder, GatherError, Skills};
 use crate::wire::frame::{Agent, Effort, Model, Subagents, Tool, ToolPackage};
 
+const ACT: &str = "Declare an outward act before you do it, and report how it ended (anything sent, published, \
+ordered, posted or submitted outside this machine; a push of the branch is not one). call begin with kind, summary and \
+content. Answers: go (do it now, once; pass key to the receiver as its idempotency key when it takes one, then call \
+end), done (it was done before: do not do it again, go on from result), outcome_unknown (it may have gone out: do not \
+do it, end the run with result: blocked), wait (the person is asked on a card: do not do it now) and refused (do not \
+do it, end the run with result: blocked). call end with key, result and ok: true when it took effect, false only when \
+you know it did not happen, left out when you cannot tell. kind is one of mail_send, message_send, post_publish, \
+comment_post, order_place, payment, git_force_push, git_remote_delete, repo_delete and delete_for_good when the act is \
+one of them, else a short snake_case name.";
+
 #[derive(Deserialize, Serialize)]
 pub struct Worker {
     pub system_prompt: String,
@@ -92,6 +102,20 @@ impl Worker {
                         .into(),
                     parameters: json!({"type":"object","additionalProperties":false,"required":["ref"],"properties":{
                         "ref":{"type":"string","minLength":1},"at":{"type":"integer","minimum":0}
+                    }}),
+                },
+                Tool {
+                    name: "lina_act".into(),
+                    load_mode: ToolPackage::Worker.load_mode("lina_act"),
+                    description: ACT.into(),
+                    parameters: json!({"type":"object","additionalProperties":false,"required":["call"],"properties":{
+                        "call":{"type":"string","enum":["begin","end"]},
+                        "kind":{"type":"string","minLength":1,"maxLength":64},
+                        "summary":{"type":"string","minLength":1},
+                        "content":{"type":"object","description":"Everything the act sends: the receiver, the account and the text or fields."},
+                        "key":{"type":"string","minLength":64,"maxLength":64},
+                        "ok":{"type":"boolean"},
+                        "result":{"type":"string"}
                     }}),
                 },
             ],

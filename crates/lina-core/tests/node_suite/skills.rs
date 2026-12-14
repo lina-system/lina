@@ -502,7 +502,7 @@ async fn worker_package_and_reads_belong_to_the_current_node_and_goal() {
         .iter()
         .map(|s| s["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, ["lina_recall", "lina_open"]);
+    assert_eq!(tools, ["lina_recall", "lina_open", "lina_act"]);
     assert!(
         worker["tools"]
             .as_array()
