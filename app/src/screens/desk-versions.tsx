@@ -128,13 +128,13 @@ function History({ file, api, text, busy, restore }: { file: Address; api: Versi
   if (!versions?.length) return <p>{versions ? W.readFailed() : W.loading}</p>;
   return <ol>{versions.map((v, index) => <li key={v.commit}>
     <div class="version-actions">
-      <span>{REPORT_WORD.version(versions.length - index)}{SEP}{v.author.kind === "person" ? V.person : W.agents}{SEP}{v.author.name}</span>
+      <span><b class="version-number">{REPORT_WORD.version(versions.length - index)}</b>{SEP}{v.author.kind === "person" ? V.person : W.agents}{SEP}{v.author.name}</span>
       <time dateTime={new Date(v.at * 1000).toISOString()}>{dateClock(v.at)}</time>
-      {index === 0 ? <span>{V.latest}</span> : <button disabled={busy} aria-expanded={selected === v} onClick={() => select(selected === v ? null : v)}>{text ? V.compare : V.restore}</button>}
+      {index === 0 ? <span class="version-mark">{V.latest}</span> : <button disabled={busy} aria-expanded={selected === v} onClick={() => select(selected === v ? null : v)}>{text ? V.compare : V.restore}</button>}
     </div>
     {selected === v && <>
       {text && <Diff api={api} file={file} from={v.commit} to={versions[0].commit} />}
-      <button disabled={busy} onClick={() => restore(v.commit)}>{V.restoreAsNew}</button>
+      <button class="version-restore" disabled={busy} onClick={() => restore(v.commit)}>{V.restoreAsNew}</button>
     </>}
   </li>)}</ol>;
 }

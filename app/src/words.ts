@@ -168,6 +168,7 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
 };
 
 export const FILE_WORDS = {
+  recent: "최근 파일", download: "파일 받기", columns: { name: "파일", author: "수정자", date: "수정일", size: "크기", type: "종류" },
   search: "파일 검색", brain: "기억", source: "원본 파일", run: (n: number) => `실행 ${n}`,
 } as const;
 

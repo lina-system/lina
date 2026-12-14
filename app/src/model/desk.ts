@@ -1,16 +1,36 @@
 import type { DeskRepo, DeskTree } from "../api/client";
 
-export type DeskNode = { readonly name: string; readonly path: string; readonly kind: "folder" | "file"; readonly children: readonly DeskNode[] };
+export type DeskNode = { readonly name: string; readonly path: string; readonly children: readonly DeskNode[] } & (
+  | { readonly kind: "folder" }
+  | { readonly kind: "file"; readonly entry: DeskRepo["entries"][number] }
+);
+export type DeskSort = { column: "name" | "author" | "date" | "size" | "type"; direction: 1 | -1 };
 
-export function deskNodes(repo: DeskRepo): DeskNode[] {
+function sortValue(node: Extract<DeskNode, { kind: "file" }>, column: DeskSort["column"]) {
+  switch (column) {
+    case "name": return node.name;
+    case "author": return node.entry.changed_by?.name ?? "";
+    case "date": return node.entry.changed_at;
+    case "size": return node.entry.size ?? -1;
+    case "type": return kindLabel(node.name) ?? "";
+  }
+}
+
+export function deskNodes(repo: DeskRepo, sort: DeskSort = { column: "name", direction: 1 }): DeskNode[] {
   const children = new Map<string, DeskNode[]>([["", []]]);
   for (const entry of repo.entries) if (entry.kind === "folder") children.set(entry.path, []);
   for (const entry of repo.entries) {
     const cut = entry.path.lastIndexOf("/");
-    const node = { name: entry.goal?.title ?? entry.path.slice(cut + 1), path: entry.path, kind: entry.kind, children: children.get(entry.path) ?? [] };
+    const base = { name: entry.goal?.title ?? entry.path.slice(cut + 1), path: entry.path, children: children.get(entry.path) ?? [] };
+    const node: DeskNode = entry.kind === "file" ? { ...base, kind: "file", entry } : { ...base, kind: "folder" };
     children.get(cut < 0 ? "" : entry.path.slice(0, cut))?.push(node);
   }
-  for (const list of children.values()) list.sort((a, b) => Number(a.kind === "file") - Number(b.kind === "file") || a.name.localeCompare(b.name));
+  for (const list of children.values()) list.sort((a, b) => {
+    if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
+    if (a.kind === "folder" || b.kind === "folder") return (sort.column === "name" ? sort.direction : 1) * a.name.localeCompare(b.name);
+    const x = sortValue(a, sort.column), y = sortValue(b, sort.column);
+    return sort.direction * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ko", { numeric: true }));
+  });
   return children.get("")!;
 }
 

@@ -4,7 +4,7 @@ import { docBlocks, type DocRules } from "../markdown";
 import { kindLabel, previewOf, sizeLabel, type Preview } from "../model/desk";
 import { blockFence } from "../report/blocks";
 import { useApp } from "../ui/parts";
-import { SEP, W } from "../words";
+import { FILE_WORDS, SEP, W } from "../words";
 import { AudioPreview, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
@@ -12,6 +12,7 @@ import { DeskVersions } from "./desk-versions";
 import { Header } from "./details";
 import { FileContext, ResultSource } from "./file-context";
 import { useFileLookup } from "./use-file-lookup";
+import "./desk.css";
 
 type FileProps = { path: string; read: (source: Source) => Promise<DeskFile> } & (
   | { repo: string; run?: never }
@@ -38,17 +39,26 @@ function FileView({ repo, run, path, read, reload, notice }: FileProps & { reloa
     return () => { live = false; };
   }, [store]);
   const name = path.slice(path.lastIndexOf("/") + 1);
+  const content = file?.ok && (file.kind === "bytes" ? file.blob : file.url);
   return (
     <article class="detail desk-file" data-testid="screen-file">
-      <Header title={name} line={file?.ok ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null} />
+      <Header title={name} line={file?.ok ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null}>
+        {repo && content && <FileDownload content={content} name={name} />}
+      </Header>
       {notice && <p role="alert">{notice}</p>}
       {repo && file?.ok && <DeskVersions repo={repo} path={path} file={file} lookup={data} onChanged={reload} />}
       {data && file?.ok && <FileContext lookup={data} marked={Boolean(file.etag && store.source.deskVersions)} />}
       {lookup?.kind === "failed" && !lookup.denied && <p class="sub" role="status">{W.readFailed(W.cards)}</p>}
       {run && file?.ok && <ResultSource run={run} path={path} />}
-      <RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} /></RetryPreview.Provider>
+      <div class="desk-preview"><RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} /></RetryPreview.Provider></div>
     </article>
   );
+}
+
+function FileDownload({ content, name }: { content: Content; name: string }) {
+  const url = useAddress(content);
+  if (!url || (typeof content === "string" && !/^https?:$/.test(URL.parse(url, location.href)?.protocol ?? ""))) return null;
+  return <a class="desk-download" href={url} download={name} target="_blank" rel="noreferrer">{FILE_WORDS.download}</a>;
 }
 
 function FilePreview({ file, name }: { file: DeskFile | null; name: string }) {
@@ -62,6 +72,7 @@ function FilePreview({ file, name }: { file: DeskFile | null; name: string }) {
 }
 
 export function Contents({ preview, name, content, size }: { preview: Preview; name: string; content: Content; size: number }) {
+  if (preview === "text" && kindLabel(name) === "CSV") return <OfficePreview kind="csv" content={content} />;
   if (preview === "text" || preview === "markdown") return <TextPreview content={content} markdown={preview === "markdown"} />;
   if (preview === "image") return <ImagePreview name={name} content={content} />;
   if (preview === "pdf") return <PdfPages content={content} size={size} />;
