@@ -1,6 +1,6 @@
 # Learning
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
 
 ## Learning review gate
 

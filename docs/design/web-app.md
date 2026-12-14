@@ -1,6 +1,6 @@
 # Web app design and M4 review
 
-> Architecture: [Client-core UX contract](../../ARCHITECTURE.md#client-core-ux-contract)
+> Architecture: [Client-core UX contract](../ARCHITECTURE.md#client-core-ux-contract)
 
 Keep one task in view. A person can inspect a related item, act on it, and return to the same place with their draft intact. The [design decision](https://github.com/lina-system/lina/issues/885) takes its visual cues from the sentence-first scenario example. Applying that page's dimensions to the whole app would change chat alignment, shrink touch targets, and leave some controls hard to see.
 
@@ -119,7 +119,7 @@ The [M4 exit review](https://github.com/lina-system/lina/issues/893) requires th
 4. **Repeat.** After the fix, rerun the same steps with the same data and conditions. Run the adjacent path in the table and check shared components on another screen and at the other width. Keep one row per finding with the original evidence, issue, fix, retest, and remaining risk. Reopen any failure. A skipped path never counts as a pass.
 5. **Decide.** The app team reruns all required tasks on the final candidate. The integration reviewer independently checks the same final candidate, even if the first pass found no defects. Require zero blockers, zero unverified required tasks, and decisions on all choices affecting those tasks. Recheck affected paths after any candidate change. For each optional improvement, record the risk, owner, rationale, follow-up issue, and review date.
 
-The release team links the completed review and live feed evidence in the M4 row of `docs/releases/0.0.1-alpha.5.md` under the [alpha.5 release rules](../versioning.md#alpha-versions). Keep the M2 and M3 evidence and restore tests. Only then can the milestone owner close M4. The release owner retains the tag decision.
+The release team links the completed review and live feed evidence in the M4 row of `docs/releases/0.0.1-alpha.5.md` under the [alpha.5 release rules](../development/versioning.md#alpha-versions). Keep the M2 and M3 evidence and restore tests. Only then can the milestone owner close M4. The release owner retains the tag decision.
 
 ### Repeatable checks
 

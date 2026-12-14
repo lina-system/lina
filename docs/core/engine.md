@@ -1,10 +1,10 @@
 # Agent engine (`lina-engine`)
 
-> Architecture: [Sessions and execution flow](../../ARCHITECTURE.md#sessions-and-execution-flow)
+> Architecture: [Sessions and execution flow](../ARCHITECTURE.md#sessions-and-execution-flow)
 
 `engine/` is LINA's agent execution engine: an independent fork of [oh-my-pi](https://github.com/can1357/oh-my-pi) (forked at commit `e8c09171198f8efaff4aefd54c8ce892a529b742`, version `19.4.6`), MIT-licensed (`engine/LICENSE`), maintained directly for LINA with its own bun workspace (`engine/package.json`) and Cargo workspace (`engine/Cargo.toml`).
 
-Today, `lina-core` spawns one `lina-engine` process per conversation turn or goal wake on the shared `LINA_ENGINE_HOME` (so the ~130 MB native add-on extracts once), while [ARCHITECTURE.md](../../ARCHITECTURE.md#runtime-layout) targets one process per session and worker runs on nodes (#163, #111).
+Today, `lina-core` spawns one `lina-engine` process per conversation turn or goal wake on the shared `LINA_ENGINE_HOME` (so the ~130 MB native add-on extracts once), while [ARCHITECTURE.md](../ARCHITECTURE.md#runtime-layout) targets one process per session and worker runs on nodes (#163, #111).
 
 ## Build
 

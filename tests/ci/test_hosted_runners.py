@@ -1,4 +1,4 @@
-"""Every workflow job runs on a GitHub-hosted runner only (docs/ci.md)."""
+"""Every workflow job runs on a GitHub-hosted runner only (docs/development/ci.md)."""
 
 from __future__ import annotations
 

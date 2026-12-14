@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify ARCHITECTURE*.md <-> docs/README.md <-> detailed docs links and parity.
+"""Verify docs/ARCHITECTURE*.md <-> docs/README.md <-> detailed docs links and parity.
 
     python3 scripts/ci/check_arch_doc_links.py [--root <checkout>]
 """
@@ -11,6 +11,8 @@ import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+ARCH_EN = "docs/ARCHITECTURE.md"
 
 EXEMPT_SECTIONS = frozenset({
     "design-principles",
@@ -184,8 +186,8 @@ def parse_arch_header(
         if err:
             errors.append(f"{rel}: {err}")
             continue
-        if target_rel != "ARCHITECTURE.md":
-            errors.append(f"{rel}: `> Architecture:` link `{target}` must target `ARCHITECTURE.md`")
+        if target_rel != ARCH_EN:
+            errors.append(f"{rel}: `> Architecture:` link `{target}` must target `{ARCH_EN}`")
             continue
         if not anchor:
             errors.append(f"{rel}: `> Architecture:` link `{target}` must include a `#<section>` anchor")
@@ -201,9 +203,9 @@ def check_repo(root: Path) -> list[str]:
     errors: list[str] = []
     heading_cache: dict[str, set[str]] = {}
 
-    arch_en_path = root / "ARCHITECTURE.md"
-    arch_ko_path = root / "ARCHITECTURE.ko.md"
-    map_path = root / "docs" / "README.md"
+    arch_en_path = root / ARCH_EN
+    arch_ko_path = root / "docs/ARCHITECTURE.ko.md"
+    map_path = root / "docs/README.md"
 
     for required in (arch_en_path, arch_ko_path, map_path):
         if not required.is_file():
@@ -219,7 +221,7 @@ def check_repo(root: Path) -> list[str]:
     ko_headings = extract_headings(ko_text)
     map_headings = extract_headings(map_text)
 
-    heading_cache["ARCHITECTURE.md"] = {h.slug for h in en_headings}
+    heading_cache[ARCH_EN] = {h.slug for h in en_headings}
     heading_cache["docs/README.md"] = {h.slug for h in map_headings}
 
     en_sections = split_sections(en_text, en_headings)
@@ -259,14 +261,14 @@ def check_repo(root: Path) -> list[str]:
         check_links(arch_ko_path, section_label, ko_links)
 
         if en_h is None:
-            if "docs/README.md" not in en_links:
+            if map_path.name not in en_links:
                 errors.append("ARCHITECTURE.md intro must link to `docs/README.md`")
             continue
 
         exempt = en_h.slug in EXEMPT_SECTIONS
         if not exempt:
             mapped_slugs.add(en_h.slug)
-        expected_target = f"docs/README.md#{en_h.slug}"
+        expected_target = f"{map_path.name}#{en_h.slug}"
         for src, lines, pattern in (
             (arch_en_path, en_lines, _EN_POINTER_RE),
             (arch_ko_path, ko_lines, _KO_POINTER_RE),
@@ -321,12 +323,16 @@ def check_repo(root: Path) -> list[str]:
     scanned_docs = {"docs/store.md", *COMPONENT_DOCS}
     for docs in map_primary.values():
         scanned_docs.update(docs)
-    for path in sorted((root / "docs" / "core").glob("*.md")):
-        scanned_docs.add(path.relative_to(root).as_posix())
+    for pattern in ("docs/core/*.md", "docs/AGENT-ROLES*.md"):
+        scanned_docs.update(path.relative_to(root).as_posix() for path in root.glob(pattern))
     for path in sorted((root / "docs" / "design").glob("*.md")):
         rel = path.relative_to(root).as_posix()
         if rel != "docs/design/README.md":
             scanned_docs.add(rel)
+
+    for pattern in ("docs/WORKFLOWS*.md", "library/LIBRARY-GUIDE*.md", "docs/development/*.md", "docs/operations/*.md"):
+        for path in sorted(root.glob(pattern)):
+            check_links(path, "body", relative_links(path.read_text(encoding="utf-8").splitlines()))
 
     doc_backlinks: dict[str, set[str]] = {slug: set() for slug in mapped_slugs}
     for rel in sorted(scanned_docs):

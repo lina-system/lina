@@ -1,8 +1,20 @@
 # LINA documentation map
 
-This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국어](../ARCHITECTURE.ko.md)) to the detailed implementation and design docs in this repository, and lists development tools and operational runbooks. Implementation docs are in English. The manifesto, architecture, [workflow overview](../WORKFLOWS.md) ([한국어](../WORKFLOWS.ko.md)), and [library authoring guide](../library/LIBRARY-GUIDE.md) ([한국어](../library/LIBRARY-GUIDE.ko.md)) are available in both languages.
+Start with the question you need to answer. The manifesto sets the purpose. The architecture defines what the system must guarantee. Both require the owner's approval to change. Agent roles and workflows apply those principles to product design and follow the regular review process.
 
-`scripts/ci/check_arch_doc_links.py` checks that both architecture files share line counts and heading positions, and that each mapped section ends with its index link. It checks relative Markdown links in the index and reference docs and matches each `Primary` entry to its `> Architecture:` header in both directions. `Design principles` (`Structure and execution`, `Data and memory`, `Safety and boundaries`) and the `Library and extensions` container heading are cross-cutting axioms and intentionally have no single implementing doc.
+| Question | English | 한국어 |
+| --- | --- | --- |
+| Why does LINA exist? | [Manifesto](MANIFESTO.md) | [선언문](MANIFESTO.ko.md) |
+| What must the system guarantee? | [Architecture](ARCHITECTURE.md) | [아키텍처](ARCHITECTURE.ko.md) |
+| Who am I talking to, who can help, and who owns the result after a handoff? | [Agent roles](AGENT-ROLES.md) | [에이전트 역할](AGENT-ROLES.ko.md) |
+| How does LINA plan, hand off, and verify work? | [Workflows](WORKFLOWS.md) | [워크플로](WORKFLOWS.ko.md) |
+
+If an example conflicts with the architecture, follow the architecture. Examples illustrate the design. Check the relevant implementation and tests before relying on a capability. Track gaps in issues.
+
+- To assign work, use the [assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)). To write a reusable entry, use the [library guide](../library/LIBRARY-GUIDE.md) ([한국어](../library/LIBRARY-GUIDE.ko.md)).
+- For a code change, find the matching architecture section below. Read its **Primary** documents first. **Supplementary** links lead to related contracts and examples.
+- For the app, start with [design notes](design/README.md). For a service interface, check the [core](core/README.md) and [API schemas](api/).
+- To submit a change, follow [delivery](development/delivery.md) and [CI checks](development/ci.md). For a release, see [versioning](development/versioning.md) and [release notes](releases/). To run a server, see [installation and upgrades](operations/install.md).
 
 ## Work, knowledge, and client contract
 
@@ -19,7 +31,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 ## Runtime layout
 
 - **Primary:** [docs/core/README.md](core/README.md), [app/README.md](../app/README.md), [app/native/README.md](../app/native/README.md), [engine/README.md](../engine/README.md)
-- **Supplementary:** [docs/install.md](install.md), [helper/macos/README.md](../helper/macos/README.md), [docs/core/mock.md](core/mock.md)
+- **Supplementary:** [docs/operations/install.md](operations/install.md), [helper/macos/README.md](../helper/macos/README.md), [docs/core/mock.md](core/mock.md)
 - Entry points for `lina-core`, `lina-server`, `lina-engine`, `lina-app`, native apps, `lina-telegram`, `lina-helper`, and the Magpie gateway.
 
 ## Storage layout
@@ -41,9 +53,9 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Core domains
 
-- **Primary:** [docs/core/talk.md](core/talk.md), [docs/core/goals.md](core/goals.md), [docs/core/model-uses.md](core/model-uses.md), [docs/core/pages.md](core/pages.md), [docs/core/learn.md](core/learn.md), [docs/core/channels.md](core/channels.md), [docs/core/world.md](core/world.md), [docs/core/permissions.md](core/permissions.md), [How agents work together](design/agent-roles.md) ([한국어](design/agent-roles.ko.md)), [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
+- **Primary:** [docs/core/talk.md](core/talk.md), [docs/core/goals.md](core/goals.md), [docs/core/model-uses.md](core/model-uses.md), [docs/core/pages.md](core/pages.md), [docs/core/learn.md](core/learn.md), [docs/core/channels.md](core/channels.md), [docs/core/world.md](core/world.md), [docs/core/permissions.md](core/permissions.md), [How agents work together](AGENT-ROLES.md) ([한국어](AGENT-ROLES.ko.md)), [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
 - **Supplementary:** [docs/store.md#schemas](store.md#schemas), [docs/core/voice.md](core/voice.md), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
-- Logical module and schema contracts for `talk`, `goals`, `memory` (`pages.md`, `channels.md`), `world`, and `permissions`. The design note and assignment examples describe proposed collaboration in English and Korean.
+- Logical module and schema contracts for `talk`, `goals`, `memory` (`pages.md`, `channels.md`), `world`, and `permissions`. The role guide distinguishes responsibility for a result from proposed ways to consult another agent.
 
 ## Core domain rules
 
@@ -84,10 +96,12 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Operations and delivery
 
-- [docs/install.md](install.md): installing and upgrading `lina-server`
-- [docs/ci.md](ci.md): GitHub Actions workflows, required checks, and anti-slop lint rules
-- [docs/delivery.md](delivery.md): issue, pull request, review, and merge-queue process
-- [docs/versioning.md](versioning.md): alpha version scheme, release checklist, and version pins
+- [docs/operations/install.md](operations/install.md): installing and upgrading `lina-server`
+- [docs/development/ci.md](development/ci.md): GitHub Actions workflows, required checks, and anti-slop lint rules
+- [docs/development/delivery.md](development/delivery.md): issue, pull request, review, and merge-queue process
+- [docs/development/versioning.md](development/versioning.md): alpha version scheme, release checklist, and version pins
 - [docs/licenses.md](licenses.md): AGPL-3.0 licensing and inherited third-party notices
-- [docs/upgrade-domain-names.md](upgrade-domain-names.md): one-time upgrade notes from `v0.0.1-alpha.1`
+- [docs/operations/upgrade-domain-names.md](operations/upgrade-domain-names.md): one-time upgrade notes from `v0.0.1-alpha.1`
 - [docs/design/README.md](design/README.md): rules for authoring design notes under `docs/design/` and `docs/core/`
+
+Run `python3 scripts/ci/check_arch_doc_links.py` after editing the map. It checks the architecture editions for matching line counts, heading positions, and links. Each mapped section ends with a link here. Each **Primary** document links back through its `> Architecture:` header. The design principles and the `Library and extensions` heading span multiple sections and have no single implementation document.

@@ -182,7 +182,7 @@ bootstrap() {
     if [[ -e $root/lina-core ]]; then
         installed=$("$root/lina-core" --version | awk '{print $2}')
         [[ $installed == "$version" ]] ||
-            die "$root holds lina-server $installed and this archive is $version: upgrading is described in docs/install.md, nothing was changed"
+            die "$root holds lina-server $installed and this archive is $version: upgrading is described in docs/operations/install.md, nothing was changed"
         echo "unpack: lina-server $version is already in $root"
         return 0
     fi

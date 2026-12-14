@@ -1,6 +1,6 @@
 name: CI
 
-# LINA CI (docs/ci.md). One workflow, one run per pull request, merge-queue entry or push: `detect`
+# LINA CI (docs/development/ci.md). One workflow, one run per pull request, merge-queue entry or push: `detect`
 # classifies the diff once (scripts/ci/classify_changes.py) and unaffected lanes skip. Pull
 # requests and merge-queue entries run Lint (including blob-size, Rust toolchain pin and
 # supply-chain diff checks), Rust tests (Linux), Engine contract, Engine contract (goal), CI script

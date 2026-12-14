@@ -75,7 +75,8 @@ STORE_USE = "the store name is the one in the third column of " + MAP
 
 # Paths no rule reads.
 SKIPPED = re.compile(
-    r"^(CHANGELOG\.md|.*/CHANGELOG\.md|changelog\.d/.*|docs/releases/.*|ARCHITECTURE[^/]*\.md|MANIFESTO[^/]*\.md|LICENSES/.*"
+    r"^(CHANGELOG\.md|.*/CHANGELOG\.md|changelog\.d/.*|docs/releases/.*|LICENSES/.*"
+    r"|(?:docs/)?(?:ARCHITECTURE|MANIFESTO)(?:\.ko)?\.md"
     r"|.*\.lock|.*lock\.json|.*\.generated\.ts|services/store/renames\.tsv"
     r"|scripts/ci/check_old_names\.py|tests/ci/test_check_old_names\.py)$"
 )
@@ -116,8 +117,9 @@ ALLOWED = {
     "services/store/migrations/0213_todo_default.sql": {"store"},
     "services/store/migrations/0220_platform_tables.sql": {"store"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
-    "docs/upgrade-domain-names.md": {"program", "settings key", "header", "route", "agent folder", "events source", "tool field",
-                                      "placeholder", "home"},
+    "docs/operations/upgrade-domain-names.md": {
+        "program", "settings key", "header", "route", "agent folder", "events source", "tool field", "placeholder", "home",
+    },
 }
 
 

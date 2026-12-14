@@ -1,8 +1,8 @@
 # Cards in the app
 
-> Architecture: [Client-core UX contract](../../ARCHITECTURE.md#client-core-ux-contract)
+> Architecture: [Client-core UX contract](../ARCHITECTURE.md#client-core-ux-contract)
 
-Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)). What agents write into each card slot lives in [library/base/cards-and-questions.md](../../library/base/cards-and-questions.md); this document covers layout and controls handled by the client.
+Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECTURE.md](../ARCHITECTURE.md#client-core-ux-contract)). What agents write into each card slot lives in [library/base/cards-and-questions.md](../../library/base/cards-and-questions.md); this document covers layout and controls handled by the client.
 
 ## Card layout
 
@@ -48,7 +48,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
 
 ## Kind label
 
-The core attaches the classified request kind's label only where the agent commits ([ARCHITECTURE.md](../../ARCHITECTURE.md#client-core-ux-contract)). The client shows it as received.
+The core attaches the classified request kind's label only where the agent commits ([ARCHITECTURE.md](../ARCHITECTURE.md#client-core-ux-contract)). The client shows it as received.
 
 - **Place.** At the agent's left edge, directly above the item it belongs to: the reply, the goal card, or the approval-floor card.
 - **Shape.** A small pill on one line: the action phrase in short secondary text, on a sunken background with a thin border. It looks the same for every kind, with no icon or color of its own.

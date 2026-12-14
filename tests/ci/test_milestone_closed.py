@@ -1,4 +1,4 @@
-"""scripts/release/milestone_closed.py: which release tags docs/versioning.md allows."""
+"""scripts/release/milestone_closed.py: which release tags docs/development/versioning.md allows."""
 
 from __future__ import annotations
 

@@ -16,13 +16,16 @@
 </p>
 
 <p align="center">
-  <a href="MANIFESTO.md">Manifesto</a> ·
-  <a href="MANIFESTO.ko.md">선언문 (한국어)</a> ·
-  <a href="ARCHITECTURE.md">Architecture</a> ·
-  <a href="ARCHITECTURE.ko.md">아키텍처 (한국어)</a> ·
-  <a href="WORKFLOWS.md">Workflows</a> ·
-  <a href="WORKFLOWS.ko.md">워크플로 (한국어)</a> ·
-  <a href="docs/install.md">Install</a> ·
+  <a href="docs/README.md">Documentation map</a> ·
+  <a href="docs/MANIFESTO.md">Manifesto</a> ·
+  <a href="docs/MANIFESTO.ko.md">선언문 (한국어)</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="docs/ARCHITECTURE.ko.md">아키텍처 (한국어)</a> ·
+  <a href="docs/AGENT-ROLES.md">Agent roles</a> ·
+  <a href="docs/AGENT-ROLES.ko.md">에이전트 역할 (한국어)</a> ·
+  <a href="docs/WORKFLOWS.md">Workflows</a> ·
+  <a href="docs/WORKFLOWS.ko.md">워크플로 (한국어)</a> ·
+  <a href="docs/operations/install.md">Install</a> ·
   <a href="https://github.com/lina-system/lina/issues/1">Roadmap</a>
 </p>
 
@@ -38,7 +41,7 @@ Personal agents that carry conversation, experience, and work through to verifie
 
 ## Architecture
 
-How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITECTURE.ko.md)). Like the manifesto, it changes only with the owner's approval. The table below maps the repository.
+The [documentation map](docs/README.md) connects the product design to implementation guides and tests. Changes to the manifesto and architecture require the owner's approval.
 
 | Path | What lives here |
 | --- | --- |
@@ -48,7 +51,7 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 | `helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
 | `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |
 | `library/` | Built-in library ([library/README.md](library/README.md)): `base/` (base rules) and `skills/` (playbooks and work kits, not yet split into separate folders) |
-| `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [install and upgrade guide](docs/install.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/delivery.md) |
+| `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [install and upgrade guide](docs/operations/install.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/development/delivery.md) |
 | `scripts/` | CI and tooling scripts |
 | `tests/` | CI script tests |
 | `.agents/` | Skills for agents developing this repository |
@@ -59,7 +62,7 @@ How LINA is built is in [ARCHITECTURE.md](ARCHITECTURE.md) ([한국어](ARCHITEC
 curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/services/server/install.sh | bash
 ```
 
-To change things from the app, register your own device: set `LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device>` in `~/lina-server/env` and run `systemctl --user restart lina-server` ([docs/install.md](docs/install.md)).
+To change things from the app, register your own device: set `LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device>` in `~/lina-server/env` and run `systemctl --user restart lina-server` ([docs/operations/install.md](docs/operations/install.md)).
 
 ## Repository
 

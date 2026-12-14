@@ -1,8 +1,8 @@
 # Memory, Brain, briefing, and refiners
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
 
-The `memory` domain stores two layers ([ARCHITECTURE.md](../../ARCHITECTURE.md#work-knowledge-and-client-contract)):
+The `memory` domain stores two layers ([ARCHITECTURE.md](../ARCHITECTURE.md#work-knowledge-and-client-contract)):
 - **Raw-memory layer:** conversation turns, external channel intake (`channel_*`), raw sources/spans, and agent-private memories in PostgreSQL.
 - **Brain layer:** shared knowledge and compiled truths (`memory.pages`, `memory.lines`, `memory.line_sources`, `memory.aliases`) synced between the `brain` Forge Git repository (`*.md`) and database indexes, plus database-only person/relationship pages.
 

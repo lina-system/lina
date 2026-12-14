@@ -1,6 +1,6 @@
 # How to write entries for the workflow library
 
-[한국어](LIBRARY-GUIDE.ko.md) · [How LINA gets work done](../WORKFLOWS.md) · [Built-in library](../ARCHITECTURE.md#built-in-library)
+[한국어](LIBRARY-GUIDE.ko.md) · [How LINA gets work done](../docs/WORKFLOWS.md) · [Built-in library](../docs/ARCHITECTURE.md#built-in-library)
 
 Use this design guide when you add or combine library entries. The categories and examples describe choices for authors. They imply no installed capability or fixed menu. See the [library overview](README.md) for the current layout.
 
@@ -246,7 +246,7 @@ Before delivery, account for unanswered questions and remove any action outside 
 
 The core decides permissions, prevents duplicate actions, and verifies results. Direct billed spending, delivery to other people or public channels, and actions a backup cannot undo require owner approval. Immediately before execution, match the action to the explicit response on its approval card. A budget the owner approved covers metered use only within its limit. Purchases and subscriptions require separate approval. Delegated work inherits no wider scope. Stored replies and new scenarios cannot exempt an action.
 
-The [architecture](../ARCHITECTURE.md#safety-and-boundaries) defines the policy. This summary explains the decision. Keep the policy in one place across playbooks.
+The [architecture](../docs/ARCHITECTURE.md#safety-and-boundaries) defines the policy. This summary explains the decision. Keep the policy in one place across playbooks.
 
 ## Decide what to revise or remove
 

@@ -71,7 +71,7 @@ def _find_free_port() -> int:
             {"app-test", "helper-test", "engine-check-ts"},
         ),
         (
-            ["docs/ci.md"],
+            ["docs/development/ci.md"],
             [],
             {"lint-ruff", "lint-agent-text", "lint-skill-homes"},
             {"ci-scripts-pytest", "app-test", "core-fmt", "core-clippy", "helper-test", "library-tests-check", "engine-check-ts"},
@@ -149,7 +149,7 @@ def test_verify_plan_counts_both_paths_of_a_rename_across_surfaces(tmp_path: Pat
 def test_verify_plan_run_propagates_pass_and_fail(tmp_path: Path, monkeypatch, capsys):
     ok_plan = verify_plan.VerifyPlan(
         base="origin/dev",
-        changed_files=("docs/ci.md",),
+        changed_files=("docs/development/ci.md",),
         affected_surfaces=(),
         runnable_commands=(
             verify_plan.CheckSpec("ok-1", "lint", (sys.executable, "-c", "pass"), cwd=".").to_dict(),
@@ -157,14 +157,14 @@ def test_verify_plan_run_propagates_pass_and_fail(tmp_path: Path, monkeypatch, c
         ),
     )
     monkeypatch.setattr(verify_plan, "build_plan", lambda files, base="origin/dev": ok_plan)
-    assert verify_plan.main(["--files", "docs/ci.md", "--run"]) == 0
+    assert verify_plan.main(["--files", "docs/development/ci.md", "--run"]) == 0
     out = capsys.readouterr().out
     assert "[PASS] ok-1" in out
     assert "Summary: 2/2 checks passed" in out
 
     fail_plan = verify_plan.VerifyPlan(
         base="origin/dev",
-        changed_files=("docs/ci.md",),
+        changed_files=("docs/development/ci.md",),
         affected_surfaces=(),
         runnable_commands=(
             verify_plan.CheckSpec("ok-step", "lint", (sys.executable, "-c", "pass"), cwd=".").to_dict(),
@@ -172,7 +172,7 @@ def test_verify_plan_run_propagates_pass_and_fail(tmp_path: Path, monkeypatch, c
         ),
     )
     monkeypatch.setattr(verify_plan, "build_plan", lambda files, base="origin/dev": fail_plan)
-    rc = verify_plan.main(["--files", "docs/ci.md", "--run"])
+    rc = verify_plan.main(["--files", "docs/development/ci.md", "--run"])
     captured = capsys.readouterr()
     assert rc == 3
     assert "[PASS] ok-step" in captured.out

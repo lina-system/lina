@@ -1,8 +1,8 @@
 # Giving an agent an assignment
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
 
-[How agents work together](agent-roles.md) · [한국어](agent-roles-guide.ko.md)
+[How agents work together](../AGENT-ROLES.md) · [한국어](agent-roles-guide.ko.md)
 
 These examples illustrate the [design proposal](https://github.com/lina-system/lina/issues/1257). Choose a request only when it helps answer the question.
 

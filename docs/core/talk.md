@@ -1,6 +1,6 @@
 # Conversation (`talk`)
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Concurrency and failure recovery](../../ARCHITECTURE.md#concurrency-and-failure-recovery)
+> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Concurrency and failure recovery](../ARCHITECTURE.md#concurrency-and-failure-recovery)
 
 The `talk` domain (`crates/lina-core/src/talk.rs` and `crates/lina-core/src/talk/`) owns conversation turns, session lifecycle, owner input normalization, mid-turn steering and stop, context compaction, and request routing. Wire frames exchanged with `lina-engine` live in [engine.md](engine.md); client HTTP/SSE schemas live in [docs/api/talk.yaml](../api/talk.yaml).
 
@@ -40,4 +40,4 @@ Every client sends the owner's input in one shape, and the core turns it into th
 
 ## Two-axis request routing and kind labels
 
-> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../../ARCHITECTURE.md#core-domains) and [ARCHITECTURE.md](../../ARCHITECTURE.md#built-in-library) define two-axis request routing (`what`: work target or type, and `how`: execution method) that composes matching playbook parts onto the turn and emits a `kind_label` on commitments. Today, the OpenAPI schema (`docs/api/talk.yaml`) and `lina-app` display pill ([cards.md](../design/cards.md#kind-label)) are implemented, while the core router, two-axis playbook composition, and `kind_label` emission are tracked in #522, #524, and #537.
+> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#core-domains) and [ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library) define two-axis request routing (`what`: work target or type, and `how`: execution method) that composes matching playbook parts onto the turn and emits a `kind_label` on commitments. Today, the OpenAPI schema (`docs/api/talk.yaml`) and `lina-app` display pill ([cards.md](../design/cards.md#kind-label)) are implemented, while the core router, two-axis playbook composition, and `kind_label` emission are tracked in #522, #524, and #537.

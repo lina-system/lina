@@ -1,10 +1,10 @@
 # LINA에서 각 에이전트가 맡는 일
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+> Architecture: [Core domains](ARCHITECTURE.md#core-domains)
 
-설계 제안 · [English](agent-roles.md) · [역할을 맡기는 예시](agent-roles-guide.ko.md)
+[English](AGENT-ROLES.md) · [워크플로](WORKFLOWS.ko.md) · [역할을 맡기는 예시](design/agent-roles-guide.ko.md)
 
-현재 [목표 기록](../core/goals.md)에는 담당 에이전트와 작업별 증거가 남습니다. 이 문서에서는 동료에게 자문을 구하고, 서로 독립적으로 판단하고, 목표의 담당을 바꾸는 방식을 제안합니다.
+에이전트가 누구인지, 어떤 도움을 주는지, 누가 결과를 책임지는지 구분하는 것이 설계 원칙입니다. 현재 [목표 기록](core/goals.md)에는 담당 에이전트와 작업별 증거가 남습니다. 예시에는 [아직 제안 단계인 자문과 담당 변경 방식](#현재-확인하는-동작과-제안한-동작)도 나옵니다.
 
 “마지막 가사 한 줄을 바꿨어. 금요일에 이 버전으로 낼 수 있을까?”
 
@@ -36,7 +36,7 @@
 
 이 자문이 끝나도 발매 준비가 끝난 것은 아닙니다. 최종 답을 맡은 에이전트는 자신의 분야 밖이라도 사용자의 결정을 바꿀 조건을 답에 남깁니다. 누락된 조건을 다른 담당이 확인하고 있다면 그 상태를 밝힙니다.
 
-이 대화를 사용자에게 양식으로 채우게 하지 않습니다. 필요한 사실이 이미 있으면 맡은 에이전트가 정리합니다. 누구에게 일을 맡겨도 해당 작업에 맞는 플레이북과 작업 키트는 [기본 라이브러리](../../library/README.md)에서 가져옵니다. 직함만으로 자격이나 접근 권한이 생기지는 않습니다.
+이 대화를 사용자에게 양식으로 채우게 하지 않습니다. 필요한 사실이 이미 있으면 맡은 에이전트가 정리합니다. 누구에게 일을 맡겨도 해당 작업에 맞는 플레이북과 작업 키트는 [기본 라이브러리](../library/README.md)에서 가져옵니다. 직함만으로 자격이나 접근 권한이 생기지는 않습니다.
 
 ## 여럿에게 맡길 이유가 있을 때 나눕니다
 
@@ -64,7 +64,7 @@
 
 **취향이 다르면** 두 선택이 만드는 차이를 설명합니다. 혼자 남았다는 가사를 한 목소리로 부르면 고요함이 남고, 관객이 함께 부르면 가사와 장면 사이에 긴장이 생깁니다. 어느 쪽을 살릴지는 창작자의 몫입니다.
 
-**권한이 다르면** 허용된 부분까지만 진행합니다. 인계할 때는 받는 쪽의 접근 권한을 다시 확인합니다. 이전 담당에게 부여한 권한이 새 담당에게 넘어가지는 않습니다. 실행 전에 코어가 실제 행동과 대상, 내용을 [현재 승인](../core/permissions.md)과 대조합니다.
+**권한이 다르면** 허용된 부분까지만 진행합니다. 인계할 때는 받는 쪽의 접근 권한을 다시 확인합니다. 이전 담당에게 부여한 권한이 새 담당에게 넘어가지는 않습니다. 실행 전에 코어가 실제 행동과 대상, 내용을 [현재 승인](core/permissions.md)과 대조합니다.
 
 ## 함께 지낸 경험이 다음 판단에 남습니다
 
@@ -80,6 +80,6 @@
 
 ## 현재 확인하는 동작과 제안한 동작
 
-자문을 구한 쪽과 답한 쪽이 모두 제출할 책임이 있다고 생각하면 같은 파일을 두 번 보낼 수 있습니다. [설계 이슈](https://github.com/lina-system/lina/issues/1257)는 자문과 최종 책임을 구분합니다. 기존 [인계 테스트](../../crates/lina-core/tests/goals_suite/handoff.rs)는 지정된 담당에게만 연결된 목표가 하나 열리는지 확인합니다. [진행 점검 테스트](../../crates/lina-core/tests/goal_suite/goal_watch.rs)는 지연된 목표가 보여도 다른 에이전트의 대화는 비공개로 유지되는지 확인합니다.
+자문을 구한 쪽과 답한 쪽이 모두 제출할 책임이 있다고 생각하면 같은 파일을 두 번 보낼 수 있습니다. [설계 이슈](https://github.com/lina-system/lina/issues/1257)는 자문과 최종 책임을 구분합니다. 기존 [인계 테스트](../crates/lina-core/tests/goals_suite/handoff.rs)는 지정된 담당에게만 연결된 목표가 하나 열리는지 확인합니다. [진행 점검 테스트](../crates/lina-core/tests/goal_suite/goal_watch.rs)는 지연된 목표가 보여도 다른 에이전트의 대화는 비공개로 유지되는지 확인합니다.
 
-[자문](https://github.com/lina-system/lina/issues/1258), [담당 변경](https://github.com/lina-system/lina/issues/1259), [독립 답변](https://github.com/lina-system/lina/issues/673)은 제안 단계입니다. [실무 예시](agent-roles-guide.ko.md)에서 확인할 장면을 볼 수 있습니다.
+[자문](https://github.com/lina-system/lina/issues/1258), [담당 변경](https://github.com/lina-system/lina/issues/1259), [독립 답변](https://github.com/lina-system/lina/issues/673)은 제안 단계입니다. [실무 예시](design/agent-roles-guide.ko.md)에서 확인할 장면을 볼 수 있습니다.

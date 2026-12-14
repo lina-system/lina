@@ -1,10 +1,10 @@
 # How LINA agents work together
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+> Architecture: [Core domains](ARCHITECTURE.md#core-domains)
 
-Design proposal · [한국어](agent-roles.ko.md) · [Assignment examples](agent-roles-guide.md)
+[한국어](AGENT-ROLES.ko.md) · [Workflows](WORKFLOWS.md) · [Assignment examples](design/agent-roles-guide.md)
 
-The [goal record](../core/goals.md) already names a responsible agent and tracks the evidence for each task. This proposal covers how agents consult one another, form independent opinions, and change who is responsible for a goal.
+These design principles distinguish an agent's identity, the help it gives, and its responsibility for the result. The [goal record](core/goals.md) already names a responsible agent and tracks the evidence for each task. The examples include [proposed ways to consult another agent and transfer responsibility](#existing-checks-and-proposed-behavior).
 
 “I changed the last line of the song. Can we still release this version on Friday?”
 
@@ -36,7 +36,7 @@ The colleague knows what to decide, what counts as evidence, and where to stop. 
 
 The consultation may end before the release is ready. The agent giving the final answer keeps every condition that could change the user’s decision, even outside its usual field. If someone is still checking a condition, say so.
 
-The user need not fill in a form. The agent can assemble the request from facts it already has. The [built-in library](../../library/README.md) provides playbooks and work kits for the task, whoever takes it. A title grants neither qualifications nor access.
+The user need not fill in a form. The agent can assemble the request from facts it already has. The [built-in library](../library/README.md) provides playbooks and work kits for the task, whoever takes it. A title grants neither qualifications nor access.
 
 ## Bring in a colleague for a reason
 
@@ -64,7 +64,7 @@ For consultations, conversation changes, handoffs, and worker runs, share only w
 
 **Taste.** Describe what each option changes. A solo can make a room feel still. An audience singing along can put the words at odds with the scene. The artist chooses the effect.
 
-**Permission.** Continue only the work each participant may perform. Recheck the recipient’s access at handoff. A new assignment carries no previous agent’s grants. The core checks the actual action, recipient, and content against [current approvals](../core/permissions.md) before execution.
+**Permission.** Continue only the work each participant may perform. Recheck the recipient’s access at handoff. A new assignment carries no previous agent’s grants. The core checks the actual action, recipient, and content against [current approvals](core/permissions.md) before execution.
 
 ## Carry experience into the next decision
 
@@ -80,6 +80,6 @@ Evaluate the relationship separately. Users may have a reason to return to a par
 
 ## Existing checks and proposed behavior
 
-Both agents might submit the file if each assumes responsibility after a consultation. [The design issue](https://github.com/lina-system/lina/issues/1257) separates advice from responsibility. The existing [handoff tests](../../crates/lina-core/tests/goals_suite/handoff.rs) check that a delegated part opens one linked goal for its intended agent. The [watcher tests](../../crates/lina-core/tests/goal_suite/goal_watch.rs) check that seeing a stalled goal leaves another agent’s conversation private.
+Both agents might submit the file if each assumes responsibility after a consultation. [The design issue](https://github.com/lina-system/lina/issues/1257) separates advice from responsibility. The existing [handoff tests](../crates/lina-core/tests/goals_suite/handoff.rs) check that a delegated part opens one linked goal for its intended agent. The [watcher tests](../crates/lina-core/tests/goal_suite/goal_watch.rs) check that seeing a stalled goal leaves another agent’s conversation private.
 
-[Consultation](https://github.com/lina-system/lina/issues/1258), [change of responsibility](https://github.com/lina-system/lina/issues/1259), and [independent replies](https://github.com/lina-system/lina/issues/673) are proposed extensions. The [examples](agent-roles-guide.md) give cases for checking them.
+[Consultation](https://github.com/lina-system/lina/issues/1258), [change of responsibility](https://github.com/lina-system/lina/issues/1259), and [independent replies](https://github.com/lina-system/lina/issues/673) are proposed extensions. The [examples](design/agent-roles-guide.md) give cases for checking them.
