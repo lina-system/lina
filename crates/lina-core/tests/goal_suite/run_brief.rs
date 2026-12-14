@@ -719,6 +719,7 @@ async fn shell_follow_up_keeps_script_separate_from_answer_and_rejection_prose()
     )
     .await;
     answer_item(&core, todo.0, ANSWER).await;
+    runner.upload(&first, "notes.md", b"notes\n").await;
     runner
         .exit(
             &first,
