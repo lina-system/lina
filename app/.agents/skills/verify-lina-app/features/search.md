@@ -12,6 +12,7 @@ The search field finds agents by name and asks the core for matching work. It ac
 
 - Goals, personal to-dos, ideas, tasks, cards, results and files each have a heading when present.
 - A run opens its task history. A report opens the report. A file opens the artifact from that run. An idea opens its shared page.
+- Matching conversation messages come last under `대화` and open the message in its chat.
 - A new search replaces the previous one. A failed search shows an error. A successful search with no matches shows `결과 없음`.
 
 ## How to get to it (user POV)

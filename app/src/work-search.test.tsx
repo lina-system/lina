@@ -57,6 +57,28 @@ test("a file opens the artifact belonging to the matching run, and back returns 
   await waitFor(() => expect(location.hash).toBe(before));
 });
 
+test("work and conversation matches share one list, and each opens and comes back", async () => {
+  const source = new SyntheticSource(), agent = source.scene.agents.agents[0].id;
+  vi.spyOn(source, "searchTalk").mockResolvedValue({ kind: "data", at: 0, data: { matches: [{ agent, session_id: `app-${agent}`, id: "msg-1", timestamp: 1765000000, preview: "기록 요약 보냈어요" }] } });
+  const type = await palette(source), before = location.hash;
+  type("기록 요");
+  await screen.findByText("기록 요약 보냈어요");
+  await screen.findByText("백업 기록 요약");
+  expect(screen.getAllByTestId("search-row").map((el) => el.dataset.kind).at(-1)).toBe("talk");
+  expect(screen.getAllByTestId("work-group").map((el) => [el.dataset.kind, el.textContent]).at(-1)).toEqual(["talk", "대화"]);
+  fireEvent.click(screen.getByText("기록 요약 보냈어요"));
+  await waitFor(() => expect(location.hash).toContain("message=msg-1"));
+  expect(screen.queryByTestId("search-palette")).toBeNull();
+  history.back();
+  await waitFor(() => expect(location.hash).toBe(before));
+  fireEvent.click(screen.getByTestId("chat-search"));
+  fireEvent.input(screen.getByRole("textbox", { name: "검색" }), { target: { value: "기록 요" } });
+  fireEvent.click(await screen.findByText("백업 기록 요약"));
+  await waitFor(() => expect(location.hash).not.toBe(before));
+  history.back();
+  await waitFor(() => expect(location.hash).toBe(before));
+});
+
 test("search sends the text only in an authenticated core request body", async () => {
   const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({ matches: [] }));
   const source = new HttpSource("web", { fetch, token: () => "fixture" });
