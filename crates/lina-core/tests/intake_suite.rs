@@ -2255,7 +2255,7 @@ async fn explicit_todo_id_routes_goal_todo_to_goal_conversation_and_settles_card
 
 #[tokio::test]
 async fn outgoing_reply_to_goal_todo_and_notice_routes_to_goal_conversation_and_settles_cards() {
-    let db = support::Database::create().await;
+    let db = support::database(&support::store_name());
     let store = setup_agents(&db, &["alpha"]).await;
     let mut config = IntakeConfig::default();
     config
