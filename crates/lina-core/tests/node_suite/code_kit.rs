@@ -101,7 +101,7 @@ fn asked(h: &Harness) -> (Vec<Request>, Vec<Request>) {
 }
 
 /// Puts the real skill library where the core reads its skills, before any run is queued.
-fn install_library(h: &Harness) {
+pub(super) fn install_library(h: &Harness) {
     let skills = h.core.home.join("skills");
     fs::create_dir_all(&skills).unwrap();
     let copied = Command::new("cp")

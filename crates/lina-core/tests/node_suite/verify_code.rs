@@ -59,7 +59,7 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
         }).await;
         cases.push((task, run, reason, overdue));
     }
-    verify::drive(&store, None).await;
+    verify::drive(&store, &std::env::temp_dir(), None).await;
     for (_, run, reason, overdue) in &cases {
         let (state, cause, ..) = run_info(&store, *run).await;
         assert_eq!(state, "rejected");
@@ -73,7 +73,9 @@ async fn a_failed_or_overdue_code_run_gets_one_decision_and_one_follow_up() {
                 .unwrap();
             assert!(seconds >= 360, "{cause}");
         }
-        verify::one(&store, *run, None).await.unwrap();
+        verify::one(&store, &std::env::temp_dir(), *run, None)
+            .await
+            .unwrap();
         let (again, recorded, ..) = run_info(&store, *run).await;
         assert_eq!((again, recorded), (state, cause));
         let events = shared(&store, async |tx| {

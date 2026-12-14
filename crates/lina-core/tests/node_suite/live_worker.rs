@@ -1155,3 +1155,5 @@ async fn a_worker_whose_request_the_provider_refuses_as_too_long_compacts_and_se
 
 #[path = "code_kit.rs"]
 mod code_kit;
+#[path = "research_kit.rs"]
+mod research_kit;

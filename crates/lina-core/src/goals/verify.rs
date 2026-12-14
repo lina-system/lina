@@ -2,19 +2,23 @@
 
 pub(crate) mod code;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use tokio_postgres::types::Json;
 
+use crate::artifacts;
 use crate::forge::Git;
 use crate::goals::check::record::{self, Evidence};
 use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
+use crate::goals::kit::research::{self, Verdict};
 use crate::goals::run_result::{Outcome, RunResult};
-use crate::goals::{self, Check, End, RunId};
+use crate::goals::run_skills::Folder;
+use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
 use crate::store::{Store, StoreError};
 
-const RUN: &str = "SELECT t.kind, t.repo, t.done_when, r.cause, r.exit_code, r.result,
+const RUN: &str = "SELECT t.kind, t.repo, t.done_when, t.skills, r.tool, r.cause, r.exit_code, r.result,
         t.proof @> '[{\"kind\":\"test\"}]'::jsonb AS needs_test,
         r.head, coalesce(r.head ~ $2, false) AS pushed,
         floor(extract(epoch FROM statement_timestamp() - r.state_at))::bigint AS waited,
@@ -25,6 +29,8 @@ const CHECKING: &str = "SELECT run_id FROM goals.runs WHERE state = 'checking' O
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Found {
     Proven,
+    /// Proven, with the check and the evidence it read.
+    ProvenOn(String),
     Rejected(String),
     Unverified(String),
 }
@@ -33,6 +39,7 @@ impl Found {
     pub fn as_check(&self) -> Check<'_> {
         match self {
             Found::Proven => Check::Proven,
+            Found::ProvenOn(cause) => Check::ProvenOn(cause),
             Found::Rejected(cause) => Check::Rejected(cause),
             Found::Unverified(cause) => Check::Unverified(cause),
         }
@@ -139,17 +146,85 @@ pub(super) fn with_branch_check(found: Found, spec: &str, evidence: &Evidence) -
     found
 }
 
-pub async fn one(store: &Store, run: RunId, forge: Option<&Git>) -> Result<(), StoreError> {
-    store
+/// A research run (#539) that every other check proves, which the research kit's source check decides: its uploads as
+/// listed under the lock, and how the run ended.
+struct Research {
+    ended: String,
+    uploads: Vec<(String, Artifact)>,
+}
+
+impl Research {
+    /// Reads the uploads and reruns the kit's check on them, outside every transaction: a rerun takes up to
+    /// [`research::RERUN_LIMIT`].
+    async fn check(
+        self,
+        store: &Store,
+        home: &Path,
+        run: RunId,
+        forge: Option<&Git>,
+    ) -> Result<Found, StoreError> {
+        let (ended, checker) = (self.ended, research::checker());
+        let mut uploaded = BTreeMap::new();
+        for (name, artifact) in self.uploads {
+            if artifact.large {
+                return Ok(Found::Unverified(format!(
+                    "{ended}: {checker} did not run: {name} is a large file, which it does not read"
+                )));
+            }
+            match artifacts::read_settled(store, home, forge, run, &name, &artifact).await? {
+                Ok(bytes) => uploaded.insert(name, bytes),
+                Err(unread) => {
+                    return Ok(Found::Unverified(format!(
+                        "{ended}: {checker} did not run: {name} was not read: {unread}"
+                    )));
+                }
+            };
+        }
+        let names = uploaded.keys().cloned().collect::<Vec<_>>().join(", ");
+        let verdict = match Folder::read(&home.join("skills")) {
+            Ok(skills) => research::rerun(&skills, uploaded, research::RERUN_LIMIT).await,
+            Err(error) => Verdict::Broken(format!("the core's skills are not read: {error}")),
+        };
+        Ok(match verdict {
+            Verdict::Passed { sources, claims } => Found::ProvenOn(format!(
+                "{ended}: {checker} passed: {} verified against {} in {names}",
+                counted(claims, "claim"),
+                counted(sources, "source")
+            )),
+            Verdict::Failed(reasons) => {
+                Found::Rejected(format!("{ended}: {checker} failed: {}", reasons.join("; ")))
+            }
+            Verdict::Refused(problems) => Found::Rejected(format!(
+                "{ended}: {checker} refused the uploads: {}",
+                problems.join("; ")
+            )),
+            Verdict::Broken(why) => {
+                Found::Unverified(format!("{ended}: {checker} did not run: {why}"))
+            }
+        })
+    }
+}
+
+fn counted(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+pub async fn one(
+    store: &Store,
+    home: &Path,
+    run: RunId,
+    forge: Option<&Git>,
+) -> Result<(), StoreError> {
+    let research = store
         .shared(async |tx| {
             goals::lock(tx).await?;
             let Some(r) = tx.query_opt(RUN, &[&run.0, &code::FULL_HEAD]).await? else {
-                return Ok(());
+                return Ok(None);
             };
             let spec: &str = r.get("done_when");
             let evidence = record::read(tx, run, spec).await?;
             if matches!(evidence, Evidence::Pending) {
-                return Ok(());
+                return Ok(None);
             }
             let end = End {
                 cause: r.get("cause"),
@@ -166,7 +241,7 @@ pub async fn one(store: &Store, run: RunId, forge: Option<&Git>) -> Result<(), S
                     && goals::area_repos(tx).await?.contains(&repo)
                 {
                     // The Forge records the checks, pull request and decision in one transaction.
-                    return Ok(());
+                    return Ok(None);
                 } else {
                     with_branch_check(code::check(end, pushed), spec, &evidence)
                 }
@@ -191,13 +266,39 @@ pub async fn one(store: &Store, run: RunId, forge: Option<&Git>) -> Result<(), S
             } else {
                 found
             };
+            // The same runs the worker's assembly gives the research kit (`goals::worker::kit`).
+            if found == Found::Proven
+                && r.get::<_, &str>("kind") != "code"
+                && r.get::<_, Option<&str>>("tool") == Some(node_tools::ENGINE)
+                && research::asked(&r.get::<_, Vec<String>>("skills"))
+            {
+                let Json(uploaded) = r.get::<_, Json<HashMap<String, i64>>>("uploaded");
+                let mut uploads = Vec::with_capacity(uploaded.len());
+                for name in uploaded.into_keys().filter(|n| n != "RESULT.md") {
+                    if let Some(artifact) = goals::artifact(tx, run, &name).await? {
+                        uploads.push((name, artifact));
+                    }
+                }
+                return Ok(Some(Research {
+                    ended: end.cause.to_owned(),
+                    uploads,
+                }));
+            }
             goals::run_check(tx, run, found.as_check()).await?;
-            Ok(())
+            Ok(None)
         })
-        .await
+        .await?;
+    if let Some(research) = research {
+        let found = research.check(store, home, run, forge).await?;
+        // `run_check` stores the verdict only while the run is still `checking`.
+        store
+            .shared(async |tx| goals::run_check(tx, run, found.as_check()).await)
+            .await?;
+    }
+    Ok(())
 }
 
-pub async fn drive(store: &Store, forge: Option<&Git>) {
+pub async fn drive(store: &Store, home: &Path, forge: Option<&Git>) {
     for run in shared_or(store, async |tx| {
         Ok(tx
             .query(CHECKING, &[])
@@ -208,6 +309,6 @@ pub async fn drive(store: &Store, forge: Option<&Git>) {
     })
     .await
     {
-        or_report(one(store, run, forge).await);
+        or_report(one(store, home, run, forge).await);
     }
 }

@@ -422,6 +422,8 @@ pub struct End<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Check<'a> {
     Proven,
+    /// Proven, with what proved it kept as the run's cause: the check and the evidence it read.
+    ProvenOn(&'a str),
     Rejected(&'a str),
     Unverified(&'a str),
 }
@@ -1248,6 +1250,7 @@ pub async fn run_check(
 ) -> Result<bool, StoreError> {
     let (enters, cause, by) = match check {
         Check::Proven => (State::Proven, None, Some(CORE)),
+        Check::ProvenOn(c) => (State::Proven, Some(c), Some(CORE)),
         Check::Rejected(c) => (State::Rejected, Some(c), Some(CORE)),
         Check::Unverified(c) => (State::Unverified, Some(c), None),
     };

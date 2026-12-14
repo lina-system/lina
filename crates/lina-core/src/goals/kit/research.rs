@@ -122,11 +122,25 @@ impl Config {
     }
 }
 
+/// The kit's rerun proof, a script's path in the folder of one of its skills: `sourcechk/scripts/check.mjs`.
+pub fn checker() -> &'static str {
+    kit()
+        .checks
+        .proof
+        .iter()
+        .find_map(|proof| match proof {
+            Proof::Rerun(script) => Some(script.as_str()),
+            _ => None,
+        })
+        .expect("library/kits/research names its rerun, as the kit tests check")
+}
+
 /// What the core's rerun of the kit's check found on a run's uploads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// The check exited 0 with `passed`: every claim is verified against the run's copies of its sources.
-    Passed,
+    /// The check exited 0 with `passed`: every claim is verified against the run's copies of its sources. The counts
+    /// are the sources and claims the check read.
+    Passed { sources: usize, claims: usize },
     /// The check exited 1 with `failed`: each claim it did not verify, as `<claim>: <why>` or
     /// `<claim> on <source>: <why>`.
     Failed(Vec<String>),
@@ -149,17 +163,7 @@ pub async fn rerun(
     if !problems.is_empty() {
         return Verdict::Refused(problems);
     }
-    let script = kit()
-        .checks
-        .proof
-        .iter()
-        .find_map(|proof| match proof {
-            Proof::Rerun(script) => Some(script),
-            _ => None,
-        })
-        .expect("library/kits/research names its rerun, as the kit tests check");
-    let (skill, path) = script
-        .as_str()
+    let (skill, path) = checker()
         .split_once('/')
         .expect("a rerun script is a path in a skill's folder");
     let files = match skills.gather(&[skill.to_owned()], |_, _| true) {
@@ -272,17 +276,21 @@ async fn run(root: &Path, script: &Path, limit: Duration) -> Verdict {
     };
     let out: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
     let code = output.status.code();
+    let count = |key: &str| out[key].as_array().map_or(0, Vec::len);
     match (code, out["result"].as_str()) {
-        (Some(0), Some("passed")) => Verdict::Passed,
-        (Some(1), Some("failed")) => Verdict::Failed(unverified(&out)),
-        (Some(2), Some("invalid")) => Verdict::Refused(
+        (Some(0), Some("passed")) => Verdict::Passed {
+            sources: count("sources"),
+            claims: count("claims"),
+        },
+        (Some(1), Some("failed")) => Verdict::Failed(bounded(all_unverified(&out))),
+        (Some(2), Some("invalid")) => Verdict::Refused(bounded(
             out["problems"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned))
                 .collect(),
-        ),
+        )),
         _ => Verdict::Broken(match code {
             Some(code) => format!("the check exited {code} with no result that agrees"),
             None => "the check ended on a signal".to_owned(),
@@ -290,15 +298,13 @@ async fn run(root: &Path, script: &Path, limit: Duration) -> Verdict {
     }
 }
 
-/// The most reasons a failed check reports, and the longest each is. Claim and source ids are the run's own text, so a
-/// reason repeated for each piece of evidence is bounded here.
+/// The most reasons a failed or refusing check reports, and the longest each is. Claim and source ids and the problems
+/// of a sources file are the run's own text, and the core keeps the reasons as the run's cause, so they are bounded
+/// here.
 const REASONS: usize = 50;
 const REASON_CHARS: usize = 300;
 
-/// Each claim the check did not verify, with why: a source that did not open, a quote not in its source, or a
-/// computed value that differs.
-fn unverified(out: &Value) -> Vec<String> {
-    let mut reasons = all_unverified(out);
+fn bounded(mut reasons: Vec<String>) -> Vec<String> {
     let more = reasons.len().saturating_sub(REASONS);
     reasons.truncate(REASONS);
     for reason in &mut reasons {
@@ -313,6 +319,8 @@ fn unverified(out: &Value) -> Vec<String> {
     reasons
 }
 
+/// Each claim the check did not verify, with why: a source that did not open, a quote not in its source, or a
+/// computed value that differs.
 fn all_unverified(out: &Value) -> Vec<String> {
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
     let unopened: BTreeMap<String, String> = out["sources"]
@@ -407,7 +415,13 @@ mod tests {
             fs::write(root.join("result/sources.json"), sources("page.html")).unwrap();
         })
         .await;
-        assert_eq!(inside, Verdict::Passed);
+        assert_eq!(
+            inside,
+            Verdict::Passed {
+                sources: 1,
+                claims: 1
+            }
+        );
         let linked = on_folder(|root| {
             fs::write(root.join("outside.html"), page).unwrap();
             symlink(root.join("outside.html"), root.join("result/page.html")).unwrap();
@@ -428,7 +442,9 @@ mod tests {
         let claims: Vec<Value> = (0..200)
             .map(|_| serde_json::json!({"id": id, "verdict": "unverified"}))
             .collect();
-        let reasons = unverified(&serde_json::json!({"result": "failed", "claims": claims}));
+        let reasons = bounded(all_unverified(
+            &serde_json::json!({"result": "failed", "claims": claims}),
+        ));
         assert_eq!(reasons.len(), REASONS + 1);
         assert_eq!(reasons[REASONS], "and 150 more");
         assert!(
