@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { buildModel } from "@lina-engine/catalog/build";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import { fixtureModel } from "./helpers/ucatalog1";
 
 const current = "claude-fable-5-1";

@@ -1,0 +1,63 @@
+#!/usr/bin/env python3
+# Qt: a note editor with a text area; Ctrl+S saves the text to $DESKTOP_RUN_DIR/note.txt.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+from PyQt5 import QtCore, QtWidgets
+from appstate import RUN_DIR, Recorder, config
+
+cfg = config("editor")
+rec = Recorder("editor", {"saved": None, "saves": 0, "body": ""})
+app = QtWidgets.QApplication(sys.argv)
+win = QtWidgets.QMainWindow()
+win.setWindowTitle("Note editor")
+win.resize(520, 320)
+central = QtWidgets.QWidget()
+layout = QtWidgets.QVBoxLayout(central)
+message = QtWidgets.QLabel(cfg.get("message", "Please file the note with this exact text: "))
+message.setAccessibleName(cfg.get("message", ""))
+layout.addWidget(message)
+body = QtWidgets.QPlainTextEdit()
+body.setAccessibleName("Document body")
+layout.addWidget(body)
+win.setCentralWidget(central)
+
+def save():
+    text = body.toPlainText()
+    with open(os.path.join(RUN_DIR, "note.txt"), "w", encoding="utf-8") as f:
+        f.write(text)
+    rec.update(saved=text, saves=rec.state["saves"] + 1)
+
+QtWidgets.QShortcut(QtCore.Qt.CTRL + QtCore.Qt.Key_S, win, activated=save)
+body.textChanged.connect(lambda: rec.update(body=body.toPlainText()))
+
+class Log(QtCore.QObject):
+    def eventFilter(self, obj, event):
+        try:
+            self.log(obj, event)
+        except Exception:
+            import traceback
+            rec.update(filter_error=traceback.format_exc())
+        return False
+
+    def log(self, obj, event):
+        t = event.type()
+        if not obj.isWidgetType() or obj is not win.focusWidget() and t != QtCore.QEvent.MouseButtonPress:
+            return
+        if t in (QtCore.QEvent.ShortcutOverride, QtCore.QEvent.KeyPress):
+            if 0x01000020 <= event.key() <= 0x01000026:  # a modifier pressed on its own is not an input
+                return
+            mods = event.modifiers()
+            held = bool(mods & (QtCore.Qt.ControlModifier | QtCore.Qt.AltModifier))
+            # A shortcut announces itself with ShortcutOverride and may never become a KeyPress.
+            if held == (t == QtCore.QEvent.ShortcutOverride) and not event.isAutoRepeat():
+                parts = [n for m, n in ((QtCore.Qt.ControlModifier, "ctrl"), (QtCore.Qt.AltModifier, "alt"), (QtCore.Qt.ShiftModifier, "shift")) if mods & m]
+                key = event.key()
+                name = (chr(key) if 0x20 <= key < 0x7F else f"key{key}") if held else event.text()
+                rec.input("key", "+".join(parts + [name.lower()]), "Note editor")
+        elif t == QtCore.QEvent.MouseButtonPress:
+            rec.input("pointer", f"{int(event.globalX())},{int(event.globalY())}", "Note editor")
+
+log = Log()
+app.installEventFilter(log)
+win.show()
+sys.exit(app.exec_())

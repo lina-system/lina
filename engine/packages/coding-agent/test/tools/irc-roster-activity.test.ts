@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
-import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
-import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
-import { AgentRegistry, type AgentRegistryApi } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
+import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry, type AgentRegistryApi } from "@lina-engine/coding-agent/registry/agent-registry";
 
 let registry: AgentRegistryApi;
 const register = (id: string, status?: "running" | "idle") =>

@@ -1,0 +1,21 @@
+{
+  "name": "lina-browser-host",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "suite": "node scripts/suite.ts",
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\"",
+    "check": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "playwright-core": "1.64.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "5.9.3"
+  }
+}

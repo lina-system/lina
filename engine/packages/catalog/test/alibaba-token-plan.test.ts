@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import {
 	ALIBABA_TOKEN_PLAN_BASE_URL,
 	alibabaTokenPlanModelManagerOptions,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import { serializeAlibabaTokenPlanCredential } from "@oh-my-pi/pi-catalog/wire/alibaba-token-plan";
+} from "@lina-engine/catalog/provider-models/openai-compat";
+import { serializeAlibabaTokenPlanCredential } from "@lina-engine/catalog/wire/alibaba-token-plan";
 import { discoverById, listFetch } from "./helpers/ucatalog2";
 
 // [id, contextWindow, maxTokens] for every chat model the plan serves.

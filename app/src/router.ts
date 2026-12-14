@@ -9,13 +9,14 @@ export type Route =
   | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos"> } | { readonly name: "todos"; readonly panel?: TodoPanel }
   | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string; readonly message?: MessageTarget }
   | { readonly name: "setting"; readonly page: string } | { readonly name: "report"; readonly id: string; readonly version?: number }
-  | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string };
+  | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string }
+  | { readonly name: "view"; readonly id: string };
 
 const LISTS: readonly ListName[] = ["settings", "talks", "todos", "desk", "nodes"];
 const RETIRED_LISTS: Readonly<Record<string, Route>> = { home: { name: "todos" }, running: { name: "todos" }, inbox: { name: "todos" }, today: { name: "todos" }, due: { name: "todos" }, goals: { name: "todos" }, done: { name: "todos" }, status: { name: "settings" } };
 const PATHS: Record<string, Route["name"]> = { agents: "talk", goals: "goal", items: "item", cards: "item", group: "item", talk: "talk" };
 const SEGMENT: Record<string, string> = { goal: "goals", item: "items", talk: "talk" };
-const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "settings", "setting", "report", "desk", "file", "nodes"]);
+const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["talks", "talk", "settings", "setting", "report", "desk", "file", "view", "nodes"]);
 
 export const isHiddenInWork = (name: Route["name"]) => HIDDEN_IN_WORK.has(name);
 export type Tab = "talk" | "work" | "status";
@@ -39,13 +40,16 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
   else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };
+  else if (parts.length === 2 && parts[0] === "views") route = { name: "view", id: parts[1] };
   else if (parts.length === 2 && parts[0] === "reports") route = { name: "report", id: parts[1], ...versionOf(q) };
   else if (parts.length === 2 && PATHS[parts[0]] && PATHS[parts[0]] !== "home") route = { name: PATHS[parts[0]], id: parts[1] } as Route;
   return workOnly && isHiddenInWork(route.name) ? { name: "todos" } : route;
 }
 
 function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | undefined {
+  if (rest.length === 1 && rest[0] === "settings") return { kind: "agent-settings" };
   if (rest.length === 1 && (rest[0] === "me" || rest[0] === "activity")) return { kind: rest[0] === "me" ? "agent" : "activity" };
+  if (rest.length === 2 && rest[0] === "automations") return { kind: "automation", id: rest[1] };
   if (rest.length === 2 && rest[0] === "items") return { kind: "item", id: rest[1] };
   if (rest.length === 2 && rest[0] === "reports") return { kind: "report", id: rest[1], ...versionOf(query) };
   if (rest.length >= 3 && rest[0] === "runs") return { kind: "result", run: rest[1], path: rest.slice(2).join("/") };
@@ -59,7 +63,9 @@ function talkRoute(id: string, rest: readonly string[], query: URLSearchParams):
 }
 function sidePath(side: SideItem): { path: string; query: Record<string, string> } {
   if (side.kind === "agent") return { path: "/me", query: {} };
+  if (side.kind === "agent-settings") return { path: "/settings", query: {} };
   if (side.kind === "activity") return { path: "/activity", query: {} };
+  if (side.kind === "automation") return { path: `/automations/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "item") return { path: `/items/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "report") return { path: `/reports/${encodeURIComponent(side.id)}`, query: side.version ? { v: String(side.version) } : {} };
   return { path: `/runs/${segs(side.run, ...side.path.split("/"))}`, query: {} };
@@ -68,10 +74,12 @@ function sidePath(side: SideItem): { path: string; query: Record<string, string>
 export function href(route: Route): string {
   switch (route.name) {
     case "home": return "#/";
-    case "setting": return `#/settings/${segs(...route.page.split("/"))}`;
+    // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
+    case "setting": return route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
+    case "view": return `#/views/${encodeURIComponent(route.id)}`;
     case "report": return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
     case "goal": case "item": return `#/${SEGMENT[route.name]}/${encodeURIComponent(route.id)}`;
     case "todos": return !route.panel ? "#/todos" : `#/todos?${new URLSearchParams(route.panel.kind === "detail" ? { detail: route.panel.id } : route.panel.card ? { chat: route.panel.agent, card: route.panel.card } : { chat: route.panel.agent })}`;
@@ -81,7 +89,9 @@ export function href(route: Route): string {
 }
 
 export const isList = (route: Route) => (LISTS as readonly string[]).includes(route.name);
-export const isFrame = (route: Route) => route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result";
+export const isFrame = (route: Route) =>
+  route.name === "goal" || route.name === "item" || route.name === "report" || route.name === "file" || route.name === "result" || route.name === "view" ||
+  (route.name === "todos" && route.panel?.kind === "detail") || (route.name === "setting" && route.page.startsWith("device/"));
 export function sideOfFrame(route: Route): SideItem | undefined {
   if (route.name === "goal" || route.name === "item") return { kind: "item", id: route.id };
   if (route.name === "report") return { kind: "report", id: route.id, ...(route.version ? { version: route.version } : {}) };
@@ -100,7 +110,7 @@ export function baseOf(route: Route, stack: readonly string[]): Route {
   return earlier ? baseOf(earlier, stack.slice(0, -1)) : defaultListFor(route);
 }
 
-const DEFAULT_LIST: Partial<Record<Route["name"], Route>> = { setting: { name: "settings" }, file: { name: "desk" }, talk: { name: "talks" } };
+const DEFAULT_LIST: Partial<Record<Route["name"], Route>> = { setting: { name: "settings" }, file: { name: "desk" }, view: { name: "desk" }, talk: { name: "talks" } };
 export const defaultListFor = (route: Route): Route => DEFAULT_LIST[route.name] ?? { name: "todos" };
 export interface NavState { readonly stack: readonly string[]; readonly scroll: Readonly<Record<string, number>>; }
 const currentHash = () => window.location.hash || href(parse(""));

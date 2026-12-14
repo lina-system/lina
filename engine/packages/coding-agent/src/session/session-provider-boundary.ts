@@ -1,13 +1,14 @@
 /** Provider-facing message, image, secret, and stream normalization for a session. */
 
-import type { Agent, AgentMessage } from "@oh-my-pi/pi-agent-core";
-import type { CompactionPreparation } from "@oh-my-pi/pi-agent-core/compaction";
-import type { AssistantMessage, ImageContent, Message, Model, SimpleStreamOptions, TextContent } from "@oh-my-pi/pi-ai";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+import type { Agent, AgentMessage } from "@lina-engine/agent-core";
+import type { CompactionPreparation } from "@lina-engine/agent-core/compaction";
+import type { AssistantMessage, ImageContent, Message, Model, SimpleStreamOptions, TextContent } from "@lina-engine/ai";
+import { isRecord, logger } from "@lina-engine/utils";
 import type { Settings } from "../config/settings";
 import { InternalUrlRouter, type LocalProtocolOptions } from "../internal-urls";
 import { obfuscateMessages } from "../secrets/message-transform";
 import type { SecretObfuscator } from "../secrets/obfuscator";
+import type { ImageAttachmentEntry } from "../tools/registry";
 import { normalizeModelContextImages } from "../utils/image-loading";
 import type { ImageDescriptions } from "../utils/image-vision-fallback";
 import { imageAttachmentSource } from "../utils/image-source";
@@ -63,20 +64,19 @@ export class SessionProviderBoundary {
 	 * Latest image attachments addressable by tools as `Image #N` or `attachment://N`: the newest
 	 * user/developer message with images.
 	 */
-	getImageAttachments(): { label: string; uri: string; image: ImageContent; sourcePath: string }[] {
+	getImageAttachments(): ImageAttachmentEntry[] {
 		for (let i = this.#host.agent.state.messages.length - 1; i >= 0; i--) {
 			const message = this.#host.agent.state.messages[i];
 			if (!message) continue;
 			if ((message.role !== "user" && message.role !== "developer") || !Array.isArray(message.content)) continue;
 			const images = message.content.filter((part): part is ImageContent => part.type === "image");
 			if (images.length === 0) continue;
-			return images.flatMap((image, index) => {
+			return images.flatMap<ImageAttachmentEntry>((image, index) => {
 				const label = `Image #${index + 1}`;
 				const uri = `attachment://${index + 1}`;
 				// File-backed attachments resolve to their file so tools and clickable links
 				// open it. Clipboard images committed to the session carry an internal URL,
 				// located against the session's current root so `/move` keeps them readable.
-				// Payloads without a file materialize a blob copy instead.
 				const source = imageAttachmentSource(image)?.path;
 				try {
 					if (source) {
@@ -88,6 +88,7 @@ export class SessionProviderBoundary {
 						if (sourcePath === undefined) throw new Error(`No local file backs ${source}`);
 						return [{ label, uri, image, sourcePath }];
 					}
+					if (!this.#host.sessionManager.getArtifactManager().streams) return [{ label, uri, image }];
 					const sourcePath = this.#host.sessionManager.putBlobSync(Buffer.from(image.data, "base64"), {
 						extension: blobExtensionForImageMimeType(image.mimeType),
 					}).displayPath;

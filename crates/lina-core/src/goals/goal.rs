@@ -6,12 +6,15 @@ use super::{
     GoalId, Kind, RunId, TaskId, TodoId, artifact, emit, event, exec, exec_hit, exists, lock,
     lock_exec_event, query_col, query_map, query_opt_col, run, touch,
 };
+use crate::outgoing::{self, NewOutgoing, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
     "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
     VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const LINK: &str = "UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1";
+const CLOSED: &str = "SELECT FROM goals.goals WHERE goal_id = $1 AND agent = $2 AND state = 'done'";
+const FOLLOW: &str = "UPDATE goals.goals SET follows = $2 WHERE goal_id = $1";
 /// Single statement so inserting the old title and updating the current title share a snapshot.
 const RENAME: &str = "WITH old AS (
         SELECT goal_id, title FROM goals.goals WHERE goal_id = $1 AND title IS DISTINCT FROM $2),
@@ -23,6 +26,15 @@ const RENAME: &str = "WITH old AS (
         UPDATE goals.goals AS g SET title = $2, changed_at = now(), wake_tries = 0
         FROM old WHERE g.goal_id = old.goal_id RETURNING g.goal_id)
     SELECT renamed.goal_id FROM renamed JOIN kept ON kept.goal_id = renamed.goal_id";
+/// Single statement so keeping the old line and setting the new one share a snapshot.
+const EXPECT: &str = "WITH old AS (
+        SELECT goal_id, expected FROM goals.goals WHERE goal_id = $1 AND expected IS DISTINCT FROM $2),
+    kept AS (
+        INSERT INTO goals.goal_expected (goal_id, n, expected)
+        SELECT goal_id, coalesce((SELECT max(n) FROM goals.goal_expected WHERE goal_id = old.goal_id), 0) + 1, expected
+        FROM old WHERE expected IS NOT NULL)
+    UPDATE goals.goals AS g SET expected = $2, changed_at = now(), wake_tries = 0
+    FROM old WHERE g.goal_id = old.goal_id";
 const STOP: &str = "UPDATE goals.goals SET state = 'stopped', state_why = $2, state_at = now(), changed_at = now(), wake_tries = 0
     WHERE goal_id = $1 AND state = 'open'";
 const FIRST: &str = "SELECT t.goal_id FROM goals.goals g JOIN goals.tasks t USING (task_id)
@@ -31,7 +43,8 @@ const PARTS: &str = "SELECT g.goal_id FROM goals.goals g JOIN goals.tasks t USIN
     WHERE t.goal_id = $1 AND t.state = 'planned' AND g.state = 'open' ORDER BY t.n";
 const LIVE_RUNS: &str = "SELECT r.run_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE t.goal_id = $1 AND r.state IN ('queued','running') ORDER BY t.n";
-const RESUME: &str = "UPDATE goals.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0
+const RESUME: &str = "UPDATE goals.goals SET state = 'open', state_why = '', state_at = now(), changed_at = now(), wake_tries = 0, wakes = 0,
+        limit_reason = NULL, final_turn = NULL
     WHERE goal_id = $1 AND state = 'stopped'";
 const DONE: &str = "UPDATE goals.goals g SET state = 'done', state_why = $3, line = coalesce($2, g.line),
         state_at = now(), changed_at = now(), wake_tries = 0
@@ -46,15 +59,40 @@ const AREA: &str = "UPDATE goals.goals SET area = $2, changed_at = now(), wake_t
     WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
 const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
+const GOAL_META: &str = "SELECT agent, title, line FROM goals.goals WHERE goal_id = $1";
+const GOAL_DONE_AND_VERIFIED: &str = "SELECT EXISTS (
+        SELECT 1 FROM goals.goals g
+        WHERE g.goal_id = $1 AND g.state = 'done'
+          AND (
+              EXISTS (
+                  SELECT 1 FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                  WHERE t.goal_id = g.goal_id
+                    AND (
+                        r.state IN ('proven', 'accepted')
+                        OR EXISTS (
+                            SELECT 1 FROM goals.run_checks c
+                            WHERE c.run_id = r.run_id AND c.observation IS NOT NULL
+                        )
+                    )
+              )
+              OR NOT EXISTS (SELECT 1 FROM goals.tasks t WHERE t.goal_id = g.goal_id)
+          )
+    )";
+const ITEM_HAS_ACTIVE_RUN: &str = "SELECT EXISTS (
+        SELECT 1 FROM goals.runs r JOIN goals.tasks t USING (task_id)
+        WHERE (t.goal_id = $1 OR t.task_id = $1 OR r.run_id = $1)
+          AND r.state IN ('queued', 'running', 'checking')
+    )";
 const CURRENT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
+const KEPT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 const WAKE: &str = "UPDATE goals.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1 WHERE goal_id = $1 AND state = 'open'";
 const FOLDERS: &str = "SELECT goal_id, title, area, floor(extract(epoch FROM created_at))::bigint, state = 'done' FROM goals.goals";
 const LINE_SET: &str = "WITH g AS (UPDATE goals.goals SET line = $2 WHERE goal_id = $1 RETURNING 'goal' AS kind, goal_id),
          t AS (UPDATE goals.tasks SET line = $2 WHERE task_id = $1 RETURNING 'task', goal_id),
          w AS (UPDATE goals.todos SET line = $2 WHERE todo_id = $1 RETURNING 'todo', goal_id)
     SELECT * FROM g UNION ALL SELECT * FROM t UNION ALL SELECT * FROM w";
-const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why)
-    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8 FROM goals.goals WHERE goal_id = $1";
+const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentence, data, origin, tier, todo_id, message_id, why, turn_id)
+    SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8, $9 FROM goals.goals WHERE goal_id = $1";
 const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND todo_id IS NULL AND message_id = $2 AND sentence = $3)";
 
@@ -103,12 +141,50 @@ pub async fn goal_rename(
     Ok(true)
 }
 
+pub async fn goal_expect(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    expected: &str,
+) -> Result<bool, StoreError> {
+    lock_exec_event(tx, EXPECT, &[&goal.0, &expected], Kind::Goal, goal.0).await
+}
+
 pub(crate) async fn goal_link(
     tx: &Transaction<'_>,
     goal: GoalId,
     task: TaskId,
 ) -> Result<(), StoreError> {
     exec(tx, LINK, &[&goal.0, &task.0]).await
+}
+
+/// A done goal of an agent, which a new goal of that agent may follow. Done is final (lina#54), so one read holds.
+#[derive(Debug)]
+pub struct Closed(GoalId);
+
+pub async fn goal_closed(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: GoalId,
+) -> Result<Option<Closed>, StoreError> {
+    let closed = exists(tx, CLOSED, &[&goal.0, &agent.as_str()]).await?;
+    Ok(closed.then_some(Closed(goal)))
+}
+
+/// Links a goal just opened to the done goal it follows. Both goals' items change, so both get an event.
+pub async fn goal_follow(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    follows: Closed,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    exec(tx, FOLLOW, &[&goal.0, &follows.0.0]).await?;
+    event(tx, Kind::Goal, goal.0).await?;
+    event(tx, Kind::Goal, follows.0.0).await
+}
+
+/// Whether the id is a goal's, in any state.
+pub async fn goal_known(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    exists(tx, KNOWN, &[&goal.0]).await
 }
 
 /// Stops an open goal, cancels live runs, recursively stops linked sub-goals, and touches any waiting parent goal.
@@ -124,6 +200,9 @@ pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<
     }
     for row in tx.query(FIRST, &[&goal.0]).await? {
         touch(tx, GoalId(row.get(0))).await?;
+    }
+    if why != "person" {
+        record_goal_end_outgoing(tx, goal, true).await?;
     }
     Ok(true)
 }
@@ -196,7 +275,70 @@ async fn end(
     for row in tx.query(HAND_BACK, &[&goal.0]).await? {
         emit(tx, Kind::Task, row.get(0), Some(row.get(1))).await?;
     }
+    if why != "person" {
+        record_goal_end_outgoing(tx, goal, false).await?;
+    }
     Ok(true)
+}
+
+async fn record_goal_end_outgoing(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    stopped: bool,
+) -> Result<(), StoreError> {
+    let Some(meta) = tx.query_opt(GOAL_META, &[&goal.0]).await? else {
+        return Ok(());
+    };
+    let (agent, title, line): (&str, &str, &str) = (meta.get(0), meta.get(1), meta.get(2));
+    let id_str = goal.0.to_string();
+    let purpose = if !stopped && goal_done_and_verified(tx, goal.0).await? {
+        outgoing::Purpose::Result
+    } else {
+        outgoing::Purpose::Answer
+    };
+    let once_key = if stopped {
+        format!("goal_stop:{id_str}")
+    } else {
+        format!("goal_end:{id_str}")
+    };
+    let res = outgoing::record(
+        tx,
+        NewOutgoing {
+            agent,
+            kind: outgoing::Kind::GoalEnd,
+            purpose: Some(purpose),
+            item_kind: Some("goal"),
+            item_id: Some(&id_str),
+            title,
+            body: line,
+            attention: None,
+            due_at: None,
+            deliver_after: None,
+            once_key: Some(&once_key),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: false,
+            failed_or_stopped_run: stopped,
+        },
+        outgoing::now_utc(),
+        "UTC",
+    )
+    .await;
+    match res {
+        Ok(_) => Ok(()),
+        Err(OutgoingError::Store(err)) => Err(err),
+        Err(_) => Ok(()),
+    }
+}
+
+/// True when `goal` is `done` and has recorded verification checks (or accepted/proven runs, or no tasks).
+pub async fn goal_done_and_verified(tx: &Transaction<'_>, goal: Uuid) -> Result<bool, StoreError> {
+    query_col(tx, GOAL_DONE_AND_VERIFIED, &[&goal]).await
+}
+
+/// True when any run linked to `item` (goal, task, or run id) is actively executing.
+pub async fn item_has_active_run(tx: &Transaction<'_>, item: Uuid) -> Result<bool, StoreError> {
+    query_col(tx, ITEM_HAS_ACTIVE_RUN, &[&item]).await
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -206,6 +348,16 @@ pub enum AreaSet {
     Unknown,
     NotOpen,
     Invalid,
+}
+
+/// The area of a goal this agent keeps, `None` inside when the goal has none yet. `None` when the agent keeps no such
+/// goal.
+pub async fn goal_area_kept(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    agent: &str,
+) -> Result<Option<Option<String>>, StoreError> {
+    query_opt_col(tx, KEPT_AREA, &[&goal.0, &agent]).await
 }
 
 pub async fn goal_area_by_person(
@@ -337,6 +489,8 @@ pub struct Decision<'a> {
     pub todo: Option<TodoId>,
     pub message: Option<i64>,
     pub why: Option<&'a str>,
+    /// The goal turn that records it, none outside a turn (lina#827).
+    pub turn: Option<Uuid>,
 }
 
 /// Records one decision and marks the goal changed, deduplicating a person sentence from the same message.
@@ -368,6 +522,7 @@ pub async fn decision_add(
             &decision.todo.map(|t| t.0),
             &decision.message,
             &decision.why,
+            &decision.turn,
         ],
     )
     .await?;

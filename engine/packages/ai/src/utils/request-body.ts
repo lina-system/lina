@@ -1,4 +1,4 @@
-import { readBoundedBody } from "@oh-my-pi/pi-utils/bounded-json";
+import { readBoundedBody } from "@lina-engine/utils/bounded-json";
 
 /**
  * Bytes of a request body as the server reads them: the `gzip`/`zstd`

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { effectWaitsFor, type ToolEffect } from "@oh-my-pi/pi-ai/tool-effects";
+import { effectWaitsFor, type ToolEffect } from "@lina-engine/ai/tool-effects";
 
 describe("effectWaitsFor", () => {
 	it.each<[later: ToolEffect, earlier: ToolEffect, waits: boolean]>([

@@ -32,22 +32,35 @@ function routeOf(kind, target) {
   return `#/cards/${encodeURIComponent(target)}`;
 }
 
+function isDigestTag(tag) {
+  return typeof tag === "string" && (tag.startsWith("later-digest:") || tag.startsWith("dnd-summary:"));
+}
+
 // An approval's title is the core's words for it (`worded`, lina#323): the action and what it is done to, a command
-// included, shown as written. Anything else an agent wrote passes the readable filter, as does a question's
-// recommended option, which shows under the line so the question can be judged from the lock screen.
+// included, shown as written. Core-formatted digests and DND summaries (`later-digest:`, `dnd-summary:`) also keep
+// their title and item lines intact so mixed agent names and titles are not dropped. Anything else an agent wrote
+// passes the readable filter, as does a question's recommended option, which shows under the line so the question
+// can be judged from the lock screen.
 function notificationOf(message) {
   const line = PUSH_LINE[message.kind] || "";
   const recommend = readable(message.recommend) ? `${PUSH_RECOMMEND} · ${message.recommend}` : "";
+  const digest = isDigestTag(message.tag);
+  const body = digest ? String(message.body || "").trim() : readable(message.body) ? message.body : "";
+  const rawTitle = String(message.title || "").trim();
+  const options = {
+    tag: message.tag,
+    body: [line, recommend, body].filter(Boolean).join("\n"),
+    lang: "ko",
+    icon: new URL("icons/icon-192.png", self.registration.scope).href,
+    timestamp: message.at ? message.at * 1000 : undefined,
+    data: { kind: message.kind, target: message.target },
+  };
+  if (message.interruptionLevel === "passive") {
+    options.silent = true;
+  }
   return {
-    title: message.worded === true || readable(message.title) ? message.title : "LINA",
-    options: {
-      tag: message.tag,
-      body: [line, recommend, readable(message.body) ? message.body : ""].filter(Boolean).join("\n"),
-      lang: "ko",
-      icon: new URL("icons/icon-192.png", self.registration.scope).href,
-      timestamp: message.at ? message.at * 1000 : undefined,
-      data: { kind: message.kind, target: message.target },
-    },
+    title: (message.worded === true || digest || readable(rawTitle)) && rawTitle ? rawTitle : "LINA",
+    options,
   };
 }
 

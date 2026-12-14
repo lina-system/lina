@@ -13,6 +13,10 @@ let package = Package(
         .target(name: "HelperCore"),
         .executableTarget(name: "HelperApp", dependencies: ["HelperCore"]),
         .executableTarget(name: "HelperCLI", dependencies: ["HelperCore"]),
-        .testTarget(name: "HelperCoreTests", dependencies: ["HelperCore"]),
+        .testTarget(
+            name: "HelperCoreTests",
+            dependencies: ["HelperCore"],
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )

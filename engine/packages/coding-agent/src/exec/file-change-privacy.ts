@@ -1,6 +1,6 @@
 import * as os from "node:os";
 import * as path from "node:path";
-import type { FileChangePrivacy } from "@oh-my-pi/pi-natives";
+import type { FileChangePrivacy } from "@lina-engine/natives";
 import {
 	getAuthBrokerSnapshotCachePath,
 	getBlobsDir,
@@ -12,7 +12,7 @@ import {
 	getManagedFileChangeRoots,
 	getNativesDir,
 	getSessionsDir,
-} from "@oh-my-pi/pi-utils/dirs";
+} from "@lina-engine/utils/dirs";
 import { resolveClaudePaths } from "../config/claude-paths";
 import type { ResolveContext } from "../internal-urls/types";
 

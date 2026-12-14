@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { parseStreamingJsonThrottled } from "@oh-my-pi/pi-utils/json-parse";
+import { parseStreamingJsonThrottled } from "@lina-engine/utils/json-parse";
 
 function stream(size: number, step: number) {
 	const payload = `{"q":"${"x".repeat(size)}"}`;

@@ -17,6 +17,7 @@ struct Bubble {
 
 #[derive(Default)]
 pub struct Running {
+    pub(crate) recall: crate::memory::recall::Sessions,
     bubbles: Mutex<HashMap<Uuid, Vec<Bubble>>>,
 }
 

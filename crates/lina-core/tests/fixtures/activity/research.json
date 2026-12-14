@@ -1,0 +1,9 @@
+[
+  {"seq": 1, "kind": "step", "data": {"id": "step-1", "name": "Find background", "phase": "start", "intent": "Collect what is known about the topic", "failed": null}, "at": 1767312000},
+  {"seq": 2, "kind": "source", "data": {"title": "Example overview", "address": "https://example.org/overview", "read_at": 1767312010}, "at": 1767312012},
+  {"seq": 3, "kind": "text", "data": {"message": "msg-1", "text": "The overview names two open questions."}, "at": 1767312030},
+  {"seq": 4, "kind": "source", "data": {"title": "Example data notes", "address": "https://example.org/data", "read_at": 1767312050}, "at": 1767312052},
+  {"seq": 5, "kind": "usage", "data": {"model": "generic-model", "tokens": 3100}, "at": 1767312060},
+  {"seq": 6, "kind": "step", "data": {"id": "step-1", "name": "Find background", "phase": "end", "intent": null, "failed": false}, "at": 1767312070},
+  {"seq": 7, "kind": "end", "data": {"pull_request": null, "branch": null, "files": [], "pictures": [], "numbers": [{"value": "2", "source": "https://example.org/overview"}]}, "at": 1767312080}
+]

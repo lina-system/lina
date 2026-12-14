@@ -1,6 +1,6 @@
-import { promptBudgetTokens, resolveThresholdTokens } from "@oh-my-pi/pi-agent-core/compaction";
-import type { Model } from "@oh-my-pi/pi-ai";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { promptBudgetTokens, resolveThresholdTokens } from "@lina-engine/agent-core/compaction";
+import type { Model } from "@lina-engine/ai";
+import { isRecord } from "@lina-engine/utils";
 
 export interface ModelCompactionPoint {
 	tokens: number | undefined;
