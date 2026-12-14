@@ -324,7 +324,7 @@ export class Engine {
 					createDepthExtension(open.subagents.depth),
 					createScratchNoteExtension(open.write),
 					createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks, Object.keys(open.env).length > 0, searched, kept),
+					createMaskExtension(hostToolNames, masks, searched, kept),
 					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager,

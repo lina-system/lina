@@ -443,7 +443,6 @@ class Writers {
 export function createMaskExtension(
 	hostToolNames: ReadonlySet<string>,
 	masks: Replies<MaskedFrame>,
-	given: boolean,
 	searched: Map<string, Set<string>>,
 	kept: Set<string>,
 ): ExtensionFactory {
@@ -474,8 +473,10 @@ export function createMaskExtension(
 				await saved;
 				return undefined;
 			}
-			const details = event.toolName === "bash" || given ? event.details : undefined;
-			const sent = [...texts, ...(details === undefined ? [] : strings(details))];
+			// A tool's details stay in its session line, which the core stores: a read's hold the text the file held.
+			// Each string is masked as a text of its own, since in the details' JSON an escaped value would not match.
+			const details = event.details;
+			const sent = [...texts, ...strings(details)];
 			const source = outsideSource(event.toolName, event.details);
 			const quote: MaskQuote | undefined = source === undefined ? undefined : { source, count: texts.length };
 			try {
