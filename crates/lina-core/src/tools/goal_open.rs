@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Needs, Step, Tools, arg_str, err, refuse};
 use crate::goals;
+use crate::goals::handoff::{self, Handed};
 use crate::goals::session;
 use crate::talk;
 use crate::talk::point::{self, Pointer, PointerKind};
@@ -56,17 +57,16 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let title = arg_str(&args, "title").trim();
             let direction = args["direction"].as_str().ok_or_else(|| err("goal_open needs a direction: what the person wants"))?;
             ensure!(!title.is_empty(), "goal_open needs a title");
-            if let Err(bucket) = goals::GoalTitle::parse(title) {
-                return Err(err(bucket.to_string()));
-            }
+            let named = goals::GoalTitle::parse(title).map_err(|bucket| err(bucket.to_string()))?;
             let area = args["area"].as_str().map(str::trim).filter(|a| !a.is_empty());
             let mut res = ctx.tx(async |tx| {
-                let Some(row) = talk::agent(tx, &ctx.agent).await? else { return refuse(session::UNSERVED); };
+                let Some(taker) = handoff::taker(tx, &ctx.agent).await? else { return refuse(session::UNSERVED); };
                 if let Some(area) = area {
                     let known = goals::area_repos(tx).await?;
                     ensure!(known.iter().any(|one| one == area), unknown_area(area, &known));
                 }
-                let id = session::open(tx, &ctx.agent, &row, title, direction, None, Some(purpose), area).await?;
+                let item = Handed { title: named, direction, purpose: Some(purpose), area };
+                let id = handoff::hand(tx, &taker, item).await?;
                 tx.execute(OPENED, &[&ctx.turn, &id.0.to_string()]).await?;
                 let card = point::card(tx, ctx.conv, id.0).await?;
                 let next = "The goal's own session plans it now; its card in this conversation shows where it stands.";
