@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +38,10 @@ pub const MAC_ACCOUNT_FILE: &str = "mac_account.json";
 pub const MAC_RWX_ACL_PERMS: &str = "list,add_file,search,add_subdirectory,delete_child,read,write,append,execute,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit";
 
 const ACCOUNT_PREFIX: &str = "lina_";
+const GIT_CONFIG_COUNT_ENV: &str = "GIT_CONFIG_COUNT";
+const GIT_CONFIG_KEY_PREFIX: &str = "GIT_CONFIG_KEY_";
+const GIT_CONFIG_VALUE_PREFIX: &str = "GIT_CONFIG_VALUE_";
+const GIT_SAFE_DIRECTORY_KEY: &str = "safe.directory";
 const STAFF_GID: u32 = 20;
 const UID_RANGE_START: u32 = 60_000;
 const UID_RANGE_END: u32 = 65_000;
@@ -323,6 +327,101 @@ pub fn chmod_revoke_acl_args(account: &str, dir: &Path) -> Vec<OsString> {
     ]
 }
 
+fn lexical_abs_path(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut normalized = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    Some(normalized)
+}
+
+/// Appends scoped `safe.directory` entries to `env` using Git's `GIT_CONFIG_COUNT` /
+/// `GIT_CONFIG_KEY_<i>` / `GIT_CONFIG_VALUE_<i>` environment protocol.
+///
+/// Preserves any existing `GIT_CONFIG_COUNT` entries in `env`, deduplicates against existing
+/// `safe.directory` values, and never emits a wildcard (`*`).
+pub fn append_git_safe_directories(env: &mut Vec<(String, String)>, dirs: &[&Path]) {
+    let mut candidates = Vec::new();
+    let mut seen_candidates = HashSet::new();
+    let mut push_candidate = |p: PathBuf| {
+        let s = p.to_string_lossy().into_owned();
+        if !s.is_empty() && s != "*" && seen_candidates.insert(s.clone()) {
+            candidates.push(s);
+        }
+    };
+    for dir in dirs {
+        if dir.as_os_str().is_empty() || *dir == Path::new("*") {
+            continue;
+        }
+        push_candidate(absolute_mount_path(dir));
+        if let Some(lexical) = lexical_abs_path(dir) {
+            push_candidate(lexical);
+        }
+    }
+    if candidates.is_empty() {
+        return;
+    }
+
+    let start_count: usize = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == GIT_CONFIG_COUNT_ENV)
+        .and_then(|(_, v)| v.parse::<usize>().ok())
+        .unwrap_or(0);
+
+    let mut existing_keys: HashMap<usize, String> = HashMap::new();
+    let mut existing_vals: HashMap<usize, String> = HashMap::new();
+    for (k, v) in env.iter() {
+        if let Some(rest) = k.strip_prefix(GIT_CONFIG_KEY_PREFIX)
+            && let Ok(idx) = rest.parse::<usize>()
+        {
+            existing_keys.insert(idx, v.clone());
+        } else if let Some(rest) = k.strip_prefix(GIT_CONFIG_VALUE_PREFIX)
+            && let Ok(idx) = rest.parse::<usize>()
+        {
+            existing_vals.insert(idx, v.clone());
+        }
+    }
+
+    let mut existing_safe: HashSet<String> = HashSet::new();
+    for idx in 0..start_count {
+        if existing_keys
+            .get(&idx)
+            .is_some_and(|k| k.eq_ignore_ascii_case(GIT_SAFE_DIRECTORY_KEY))
+            && let Some(val) = existing_vals.get(&idx)
+        {
+            existing_safe.insert(val.clone());
+        }
+    }
+
+    let mut next_idx = start_count;
+    for path in candidates {
+        if !existing_safe.insert(path.clone()) {
+            continue;
+        }
+        env.push((
+            format!("{GIT_CONFIG_KEY_PREFIX}{next_idx}"),
+            GIT_SAFE_DIRECTORY_KEY.to_owned(),
+        ));
+        env.push((format!("{GIT_CONFIG_VALUE_PREFIX}{next_idx}"), path));
+        next_idx += 1;
+    }
+
+    if next_idx > start_count {
+        env.retain(|(k, _)| k != GIT_CONFIG_COUNT_ENV);
+        env.push((GIT_CONFIG_COUNT_ENV.to_owned(), next_idx.to_string()));
+    }
+}
+
 /// Builds `sudo` argv for running `spec` as `account`.
 ///
 /// Secret keys are preserved via `--preserve-env=K1,K2` and supplied via process environment
@@ -338,7 +437,9 @@ pub fn sudo_exec_args(account: &str, home: &Path, spec: &AccountSpec) -> Vec<OsS
     args.push(format!("HOME={}", home.to_string_lossy()).into());
     args.push(format!("USER={account}").into());
     args.push(format!("LOGNAME={account}").into());
-    for (k, v) in &spec.env {
+    let mut env = spec.env.clone();
+    append_git_safe_directories(&mut env, &[spec.workdir.as_path()]);
+    for (k, v) in &env {
         if matches!(k.as_str(), "HOME" | "USER" | "LOGNAME") {
             continue;
         }
@@ -573,7 +674,9 @@ fn helper_exec_args(account: &str, home: &Path, spec: &AccountSpec) -> Vec<OsStr
     args.push(format!("USER={account}").into());
     args.push("-e".into());
     args.push(format!("LOGNAME={account}").into());
-    for (k, v) in &spec.env {
+    let mut env = spec.env.clone();
+    append_git_safe_directories(&mut env, &[spec.workdir.as_path()]);
+    for (k, v) in &env {
         if matches!(k.as_str(), "HOME" | "USER" | "LOGNAME") {
             continue;
         }
@@ -1856,5 +1959,215 @@ esac
         );
         assert!(state.join(format!("{acct1}.acct")).exists());
         assert!(state.join(format!("{acct2}.acct")).exists());
+    }
+
+    #[test]
+    fn git_safe_directory_env_scopes_paths_and_preserves_existing_git_config() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new("git_safe_env");
+        let real_work = dir.path().join("real-work");
+        let allowed = dir.path().join("allowed-repo");
+        let link_work = dir.path().join("link-work");
+        fs::create_dir_all(&real_work).unwrap();
+        fs::create_dir_all(&allowed).unwrap();
+        symlink(&real_work, &link_work).unwrap();
+
+        let abs_real = absolute_mount_path(&real_work);
+        let abs_allowed = absolute_mount_path(&allowed);
+        let lexical_link = lexical_abs_path(&link_work).unwrap();
+
+        let mut env = vec![
+            ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
+            ("GIT_CONFIG_KEY_0".to_owned(), "user.name".to_owned()),
+            ("GIT_CONFIG_VALUE_0".to_owned(), "Existing User".to_owned()),
+        ];
+        append_git_safe_directories(
+            &mut env,
+            &[link_work.as_path(), allowed.as_path(), Path::new("*")],
+        );
+        // Repeated call with the same paths must be idempotent.
+        let snapshot = env.clone();
+        append_git_safe_directories(&mut env, &[real_work.as_path(), allowed.as_path()]);
+        assert_eq!(env, snapshot);
+
+        let count: usize = env
+            .iter()
+            .find(|(k, _)| k == "GIT_CONFIG_COUNT")
+            .expect("GIT_CONFIG_COUNT updated")
+            .1
+            .parse()
+            .unwrap();
+        assert!(count >= 3, "expected existing entry plus scoped safe dirs");
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "GIT_CONFIG_KEY_0" && v == "user.name")
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "GIT_CONFIG_VALUE_0" && v == "Existing User")
+        );
+
+        let mut safe_dirs = Vec::new();
+        for idx in 1..count {
+            let key = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_KEY_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            let val = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_VALUE_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            assert_eq!(key, "safe.directory");
+            assert_ne!(val, "*", "wildcard safe.directory is forbidden");
+            safe_dirs.push(val.to_owned());
+        }
+        assert!(safe_dirs.contains(&abs_real.to_string_lossy().into_owned()));
+        assert!(safe_dirs.contains(&lexical_link.to_string_lossy().into_owned()));
+        assert!(safe_dirs.contains(&abs_allowed.to_string_lossy().into_owned()));
+
+        let spec = AccountSpec {
+            workdir: real_work.clone(),
+            env: Vec::new(),
+            secret_env: Vec::new(),
+            command: vec!["/usr/bin/git".into(), "status".into()],
+        };
+        let home = dir.path().join("home");
+        let acct = "lina_01234567_89abcdef0123";
+        for args in [
+            sudo_exec_args(acct, &home, &spec),
+            helper_exec_args(acct, &home, &spec),
+        ] {
+            let rendered: Vec<String> = args
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                rendered
+                    .iter()
+                    .any(|a| a == "GIT_CONFIG_KEY_0=safe.directory"),
+                "missing safe.directory key in {rendered:?}"
+            );
+            assert!(
+                rendered
+                    .iter()
+                    .any(|a| a == &format!("GIT_CONFIG_VALUE_0={}", abs_real.display())),
+                "missing scoped workdir value in {rendered:?}"
+            );
+            assert!(
+                !rendered.iter().any(|a| a == "GIT_CONFIG_VALUE_0=*"),
+                "wildcard safe.directory must never appear: {rendered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn account_slot_git_operations_use_scoped_safe_directory() {
+        let dir = TestDir::new("git_ops");
+        let node = dir.path().join("node");
+        let homes = dir.path().join("homes");
+        let state = dir.path().join("helper_state");
+        let log = dir.path().join("helper.log");
+        let work = dir.path().join("work");
+        fs::create_dir_all(&node).unwrap();
+        fs::create_dir_all(&homes).unwrap();
+        fs::create_dir_all(&work).unwrap();
+
+        let run_git = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(&work)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-q", "-b", "main"]);
+        fs::write(work.join("README.md"), "hello\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&[
+            "-c",
+            "user.name=Node",
+            "-c",
+            "user.email=node@example.com",
+            "commit",
+            "-qm",
+            "init",
+        ]);
+
+        let helper = fake_mac_helper(dir.path(), &state, &log);
+        let config = MacAccountConfig {
+            helper: Some(helper),
+            home_root: Some(homes),
+        };
+        let run = Uuid::new_v4();
+        let owner = Owner::for_run(run, Some(Uuid::new_v4()), Duration::from_secs(300))
+            .unwrap()
+            .with_node(node_id_for_folder(&node));
+        prepare_run_temp(&node, &owner).unwrap();
+
+        let slot = MacAccountSlot::create(&node, &config, &owner).unwrap();
+        slot.grant_dirs(&[work.as_path()]).unwrap();
+        let abs_work = absolute_mount_path(&work);
+
+        let script_path = dir.path().join("check-git.sh");
+        write_exec(
+            &script_path,
+            &format!(
+                r#"#!/bin/sh
+set -eu
+[ "$HOME" = "{home}" ]
+safe_dirs="$(git config --get-all safe.directory)"
+printf '%s\n' "$safe_dirs" | grep -Fxq -- "{work}"
+if printf '%s\n' "$safe_dirs" | grep -Fxq -- "*"; then
+  echo "unexpected wildcard safe.directory" >&2
+  exit 1
+fi
+[ "$(git config --get init.defaultBranch)" = "main" ]
+git status --porcelain
+echo "from slot" > slot.txt
+git add slot.txt
+git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
+[ "$(git log -1 --pretty=%s)" = "slot commit" ]
+"#,
+                home = slot.home().display(),
+                work = abs_work.display(),
+            ),
+        );
+
+        let mut env = vec![
+            ("GIT_CONFIG_COUNT".to_owned(), "1".to_owned()),
+            (
+                "GIT_CONFIG_KEY_0".to_owned(),
+                "init.defaultBranch".to_owned(),
+            ),
+            ("GIT_CONFIG_VALUE_0".to_owned(), "main".to_owned()),
+        ];
+        append_git_safe_directories(&mut env, &[work.as_path(), abs_work.as_path()]);
+        let spec = AccountSpec {
+            workdir: abs_work,
+            env,
+            secret_env: Vec::new(),
+            command: vec![script_path.to_string_lossy().into_owned()],
+        };
+        let (prog, args) = slot.engine_launch(&spec);
+        let output = Command::new(prog)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "slot git check failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        slot.remove().unwrap();
     }
 }
