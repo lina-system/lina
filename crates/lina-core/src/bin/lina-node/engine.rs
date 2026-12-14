@@ -136,6 +136,7 @@ impl Session {
             )?,
             tools: package.tools,
             agents: package.agents,
+            worker_activity: true,
             models: config.models,
             model: config.model,
             effort: config.effort,

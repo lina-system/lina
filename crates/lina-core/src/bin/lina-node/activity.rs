@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{CallError, Core, Given, Held, Posted};
-use lina_core::goals::activity::{Activity, Line, Number, Phase, RetryReason, SubagentState};
-use lina_core::wire::frame::{Body, Read, Usage};
+use lina_core::goals::activity::{Activity, Line, Number, Phase};
+use lina_core::wire::frame::{Body, Read, Retry, Subagent, Usage};
 use lina_core::wire::session::Event;
 use masker::Masker;
 use serde_json::Value;
@@ -138,58 +138,33 @@ impl Reducer {
         self.ready.len() >= READY
     }
 
-    pub fn retry(&mut self, id: &str, from: &str, to: &str, reason: &str, now: Stamp) {
-        if self.closing.is_some() {
-            return;
-        }
-        for field in [id, from, to, reason] {
+    fn retry(&mut self, retry: &Retry, now: Stamp) {
+        for field in [&retry.id, &retry.from, &retry.to] {
             self.scan(field.as_bytes());
         }
-        let reason = match reason {
-            "unavailable" => RetryReason::Unavailable,
-            "check_failed" => RetryReason::CheckFailed,
-            "low_confidence" => RetryReason::LowConfidence,
-            _ => return,
-        };
         self.push(
             now,
             Activity::Retry {
-                id: self.ident(id),
-                from: self.ident(from),
-                to: self.ident(to),
-                reason,
+                id: self.ident(&retry.id),
+                from: self.ident(&retry.from),
+                to: self.ident(&retry.to),
+                reason: retry.reason,
             },
         );
     }
 
-    pub fn subagent(
-        &mut self,
-        id: &str,
-        agent: &str,
-        state: &str,
-        model: &str,
-        tokens: u64,
-        now: Stamp,
-    ) {
-        if self.closing.is_some() {
-            return;
-        }
-        for field in [id, agent, state, model] {
+    fn subagent(&mut self, part: &Subagent, now: Stamp) {
+        for field in [&part.id, &part.agent, &part.model] {
             self.scan(field.as_bytes());
         }
         self.push(
             now,
             Activity::Subagent {
-                id: self.ident(id),
-                agent: self.ident(agent),
-                state: match state {
-                    "start" => SubagentState::Start,
-                    "end" => SubagentState::End,
-                    "failed" => SubagentState::Failed,
-                    _ => return,
-                },
-                model: self.ident(model),
-                tokens,
+                id: self.ident(&part.id),
+                agent: self.ident(&part.agent),
+                state: part.state,
+                model: self.ident(&part.model),
+                tokens: part.tokens,
             },
         );
     }
@@ -213,6 +188,8 @@ impl Reducer {
                 .values()
                 .for_each(|v| self.scan_json_strings(v)),
             Event::Unasked(unasked) => self.scan_json_strings(&unasked.arguments),
+            Event::Subagent(part) => self.subagent(part, now),
+            Event::Retry(retry) => self.retry(retry, now),
             Event::ReportCard(_) | Event::Settled { .. } | Event::Held | Event::Stopped => {}
         }
     }

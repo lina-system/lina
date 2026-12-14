@@ -67,6 +67,8 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"read","tool":"read","call":"call_1","kind":"file","source":"/srv/work/notes/plan.md","text":"The plan.\n"}
 {"type":"settled","says":1,"outcome":"failed","error":{"message":"429 slow down","status":429,"retry_after_ms":120000}}
 {"type":"held"}
+{"type":"subagent","id":"0-Checker","agent":"research","state":"start","model":"example-small","tokens":0}
+{"type":"retry","id":"0-Checker","from":"example-small","to":"example-large","reason":"unavailable"}
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
 

@@ -206,6 +206,7 @@ async fn opened(
         round_limit: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
+        worker_activity: false,
     };
     let (handle, mut reports) = pump::start(open, stored.clone(), launch)?;
     handle.say("read-back", When::Now, None);

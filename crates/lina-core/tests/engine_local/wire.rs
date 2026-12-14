@@ -103,6 +103,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     prompt: "You check one claim.".into(),
                     route: None,
                 }],
+                worker_activity: false,
             }),
         },
         "say" => ToEngine::Say {
@@ -165,6 +166,8 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Read(_) => "read",
         FromEngine::Settled(_) => "settled",
         FromEngine::Held => "held",
+        FromEngine::Subagent(_) => "subagent",
+        FromEngine::Retry(_) => "retry",
         FromEngine::Error { .. } => "error",
     }
 }
@@ -172,7 +175,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 13);
+    assert_eq!(engine.len(), 15);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()

@@ -53,6 +53,7 @@ fn open() -> Open {
         write: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
+        worker_activity: false,
     }
 }
 
