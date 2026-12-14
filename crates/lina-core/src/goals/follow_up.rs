@@ -124,7 +124,8 @@ const KO_GROUNDS: &str = "출처 근거 참고 링크";
 /// Question words, which may carry a particle (`뭐가`, `어디서`).
 const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 어떻게";
 /// Endings, written without spaces, of a question.
-const KO_QUESTION_ENDS: &str = "나요 니 냐 까 까요 가요 는지 는지요 습니까";
+const KO_QUESTION_ENDS: &str =
+    "나요 니 냐 까 까요 가요 는지 는지요 습니까 궁금해 궁금해요 궁금합니다";
 
 fn listed(list: &str, word: &str) -> bool {
     list.split_whitespace().any(|w| w == word)
@@ -301,13 +302,36 @@ fn question(words: &[&str]) -> bool {
     }
 }
 
+/// A question word asks only in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the last
+/// word belongs to what the sentence names (`누가 승인했는지 열을 추가해`).
 fn question_ko(words: &[&str], compact: &str) -> bool {
-    let wh =
-        |w: &&str| !w.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| w.starts_with(q));
-    words.iter().any(wh)
-        || KO_QUESTION_ENDS
-            .split_whitespace()
-            .any(|end| compact.ends_with(end))
+    let wh = |w: &str| !w.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| w.starts_with(q));
+    let inner = &words[..words.len().saturating_sub(1)];
+    let asks = words.iter().enumerate().any(|(at, &w)| {
+        wh(w)
+            && !inner
+                .get(at..)
+                .is_some_and(|rest| rest.iter().any(|w| closes(w)))
+    });
+    asks || KO_QUESTION_ENDS
+        .split_whitespace()
+        .any(|end| compact.ends_with(end))
+}
+
+/// A word that ends a clause naming a question: `승인했는지`, `할지`, `무엇인지를`.
+fn closes(word: &str) -> bool {
+    let word = ["를", "가", "도", "는"]
+        .iter()
+        .find_map(|particle| word.strip_suffix(particle))
+        .unwrap_or(word);
+    let Some(stem) = word.strip_suffix('지') else {
+        return false;
+    };
+    // A Hangul syllable's final consonant is its offset from 가 modulo 28: 4 is ㄴ, 8 is ㄹ.
+    stem.chars()
+        .next_back()
+        .and_then(|last| u32::from(last).checked_sub(0xAC00))
+        .is_some_and(|at| at < 11172 && matches!(at % 28, 4 | 8))
 }
 
 #[cfg(test)]
