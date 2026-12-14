@@ -63,9 +63,12 @@ const CONVERSATION: &str =
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
+/// `created_at` is the clock when the turn is queued, not the transaction's start: the goal driver begins its
+/// transaction before it waits on events::LOCK, and an answer committed in that wait is newer than `now()` though the
+/// turn already reacts to it (lina#1233).
 const QUEUE_TURN: &str =
-    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-     VALUES ($1, $2, $3, 'queued', $4, $5)";
+    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
+     VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
 const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
