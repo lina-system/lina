@@ -633,7 +633,7 @@ const PLATFORM_ROWS: &str = "
 
 const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
 /// The constraint and index a later migration adds to a moved table (lina#672), left out of the comparison like a later column.
-const ADDED_AFTER_MOVE: [&str; 2] = ["fire_outcome", "fires_turn"];
+const ADDED_AFTER_MOVE: [&str; 3] = ["fire_outcome", "fire_quiet", "fires_turn"];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
 /// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding

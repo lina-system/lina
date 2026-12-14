@@ -273,10 +273,10 @@ components:
               outcome:
                 type: string
                 enum: [quiet, failed]
-                description: The result reported by the routine. Absent if it reported neither outcome.
+                description: The run's result, set when the routine reports a failure or when a run that asked to finish quietly ends. Absent otherwise.
               reason:
                 type: string
-                description: The reason the routine gave for a failed check. Only present for failed outcomes.
+                description: The reason the routine gave for a failed check, or the call that failed or had no result. Only present for failed outcomes.
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
     Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}
