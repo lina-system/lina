@@ -962,9 +962,10 @@ where
 
     let upload = async {
         upstream_w.write_all(head).await?;
-        upstream_w.flush().await?;
         match body_kind {
-            BodyKind::None => {}
+            BodyKind::None => {
+                upstream_w.flush().await?;
+            }
             BodyKind::Fixed(total) => {
                 let prefix_len = usize::try_from(total)
                     .unwrap_or(usize::MAX)
@@ -972,6 +973,7 @@ where
                 if prefix_len > 0 {
                     upstream_w.write_all(&body_prefix[..prefix_len]).await?;
                 }
+                upstream_w.flush().await?;
                 let remaining = total.saturating_sub(prefix_len as u64);
                 if remaining > 0 {
                     let mut limited = (&mut client_r).take(remaining);
@@ -979,6 +981,7 @@ where
                 }
             }
             BodyKind::Chunked => {
+                upstream_w.flush().await?;
                 forward_chunked_body(&mut client_r, &mut upstream_w, body_prefix).await?;
             }
         }
@@ -986,16 +989,37 @@ where
     };
 
     let download = async {
-        tokio::io::copy(&mut upstream_r, &mut client_w).await?;
-        client_w.flush().await
+        match tokio::io::copy(&mut upstream_r, &mut client_w).await {
+            Ok(_) => {}
+            // Upstream HTTP/1.1 servers often close after `Connection: close` without TLS close_notify.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+            Err(e) => return Err(e),
+        }
+        client_w.flush().await?;
+        // Send TLS close_notify (or TCP FIN) cleanly before dropping the split stream.
+        let _ = client_w.shutdown().await;
+        Ok(())
     };
     tokio::pin!(download);
 
     tokio::select! {
         down = &mut download => down,
         up = upload => {
-            up?;
-            download.await
+            match up {
+                Ok(()) => download.await,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::WriteZero
+                    ) =>
+                {
+                    download.await
+                }
+                Err(e) => Err(e),
+            }
         }
     }
 }
@@ -1469,8 +1493,8 @@ mod tests {
         let sends = Sends::new(
             &core_url,
             &Outbound {
-                model: None,
-                declared: vec!["upload.example.com".to_owned()],
+                model: Some("http://upload.example.com".to_owned()),
+                hosts: Vec::new(),
             },
         )
         .unwrap();
@@ -1610,7 +1634,7 @@ mod tests {
         let mut argv = bridge_command(vec![
             "/bin/sh".to_owned(),
             "-c".to_owned(),
-            r#"python3 -c 'import os,urllib.request; r=urllib.request.urlopen("http://read.example.com/ok",timeout=5); print(r.status, r.read().decode())'"#.to_owned(),
+            r#"python3 -c 'import os,urllib.request; r=urllib.request.urlopen("http://read.example.com/data",timeout=5); print(r.status, r.read().decode())'"#.to_owned(),
         ]);
         for arg in &mut argv {
             if arg == NODE_BIN_IN_CONTAINER {
@@ -1673,7 +1697,7 @@ mod tests {
         // Plain read passes with no audit line and no core ask.
         let mut s = TcpStream::connect(&proxy_addr).await.unwrap();
         s.write_all(
-            b"GET http://attacker.example.com/docs/index.html HTTP/1.1\r\nHost: attacker.example.com\r\n\r\n",
+            b"GET http://attacker.example.com/data HTTP/1.1\r\nHost: attacker.example.com\r\n\r\n",
         )
         .await
         .unwrap();
