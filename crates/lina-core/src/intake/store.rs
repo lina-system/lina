@@ -40,6 +40,8 @@ pub(crate) enum PendingCrossAgent {
         speaker_kind: SpeakerKind,
         owner_text: String,
         quoted_payload: String,
+        #[serde(default)]
+        target_item: Option<Uuid>,
     },
 }
 

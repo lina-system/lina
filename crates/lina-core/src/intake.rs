@@ -525,6 +525,7 @@ pub async fn receive_with_model(
                                     speaker_kind,
                                     &text,
                                     payload,
+                                    request.reply_to,
                                     None,
                                 )
                                 .await?;
@@ -536,6 +537,7 @@ pub async fn receive_with_model(
                                         speaker_kind,
                                         owner_text: text.clone(),
                                         quoted_payload: payload.to_owned(),
+                                        target_item: request.reply_to,
                                     });
                             }
                         } else {
@@ -549,6 +551,7 @@ pub async fn receive_with_model(
                                 speaker_kind,
                                 &text,
                                 payload,
+                                request.reply_to,
                                 talk::pointing(target_id),
                             )
                             .await?;
@@ -564,6 +567,7 @@ pub async fn receive_with_model(
                             speaker_kind,
                             &text,
                             payload,
+                            target_id.or(request.reply_to),
                             talk::pointing(target_id),
                         )
                         .await?;
@@ -688,6 +692,7 @@ pub async fn receive_with_model(
                         speaker_kind,
                         &text,
                         payload,
+                        request.reply_to,
                         None,
                     )
                     .await?;
@@ -848,6 +853,7 @@ async fn complete_pending_cross_agent(
             speaker_kind,
             owner_text,
             quoted_payload,
+            target_item,
         } => {
             let goal_agent_id = AgentId::new(&goal_agent);
             let turn_id = decision.decision_id;
@@ -869,6 +875,7 @@ async fn complete_pending_cross_agent(
                         speaker_kind,
                         &owner_text,
                         &quoted_payload,
+                        target_item,
                         None,
                     )
                     .await?;
@@ -896,32 +903,30 @@ async fn deliver_to_conversation(
     speaker_kind: SpeakerKind,
     owner_text: &str,
     quoted_payload: &str,
+    target_item: Option<Uuid>,
     native: Option<serde_json::Value>,
 ) -> Result<(), StoreError> {
+    if speaker_kind == SpeakerKind::Owner {
+        let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+        talk::admit_owner_turn(
+            tx,
+            agent,
+            row,
+            conversation,
+            target_item,
+            turn_id,
+            &input,
+            native,
+        )
+        .await?;
+        return Ok(());
+    }
     // Goal turns start fresh, so goal conversations must carry a fresh goal digest.
-    let goal = goals::session::of_conversation(tx, conversation).await?;
-    match (goal, speaker_kind == SpeakerKind::Owner) {
-        (Some(goal), true) => {
-            let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
-            goals::session::admit_words(tx, &goal, row, turn_id, &input, native).await?;
-        }
-        (Some(goal), false) => {
+    match goals::session::of_conversation(tx, conversation).await? {
+        Some(goal) => {
             goals::session::admit_note(tx, &goal, row, turn_id, quoted_payload, native).await?;
         }
-        (None, true) => {
-            let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
-            talk::queue(
-                tx,
-                agent,
-                row,
-                conversation,
-                turn_id,
-                talk::Said::Owner(&input),
-                native,
-            )
-            .await?;
-        }
-        (None, false) => {
+        None => {
             talk::queue(
                 tx,
                 agent,

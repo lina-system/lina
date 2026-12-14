@@ -550,32 +550,49 @@ pub(crate) async fn admit(
                 insert_note(tx, &turn, "The person attached a saved Desk source. Workers on tasks added this turn receive it separately if allowed. Do not assume they used it.", json!({"note": {"source_attached": true}})).await?;
                 return Ok(Admission::Admitted(turn));
             }
-            let went = todo::heard(tx, conversation, target.item, input.words()).await?;
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
-            let turn = match goal::of_conversation(tx, conversation).await? {
-                Some(goal) => goal::admit_words(tx, &goal, &row, id, input, native).await?,
-                None => {
-                    queue(
-                        tx,
-                        agent,
-                        &row,
-                        conversation,
-                        id,
-                        Said::Owner(input),
-                        native,
-                    )
-                    .await?
-                }
-            };
-            if let Some(note) = todo::went_ahead_note(&went) {
-                let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
-                insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
-            }
+            let turn = admit_owner_turn(
+                tx,
+                agent,
+                &row,
+                conversation,
+                target.item,
+                id,
+                input,
+                native,
+            )
+            .await?;
             Ok(Admission::Admitted(turn))
         })
         .await
+}
+
+/// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
+/// fresh goal digest when `conversation` is a goal conversation), and appends a `went_ahead`
+/// note if any unanswered card went ahead on its recommendation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_owner_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    item: Option<Uuid>,
+    id: Uuid,
+    input: &Input,
+    native: Option<Value>,
+) -> Result<Turn, StoreError> {
+    let went = todo::heard(tx, conversation, item, input.words()).await?;
+    let turn = match goal::of_conversation(tx, conversation).await? {
+        Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
+        None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
+    };
+    if let Some(note) = todo::went_ahead_note(&went) {
+        let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
+        insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
+    }
+    Ok(turn)
 }
 
 pub(crate) async fn kind(tx: &Transaction<'_>, turn: &Turn) -> Result<Kind, StoreError> {

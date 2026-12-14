@@ -1812,3 +1812,205 @@ async fn goal_resume_refuses_outside_goal_when_stored_rule_is_disabled_or_remove
     );
     assert_eq!(goal_state().await, "stopped");
 }
+
+#[tokio::test]
+async fn owner_intake_settles_open_clarification_cards_and_notes_went_ahead() {
+    let db = support::Database::new("intake_clarify_cards");
+    let store = setup_agents(&db, &["alpha", "beta"]).await;
+    let config = IntakeConfig::default();
+
+    // Establish alpha's main conversation via a normal owner pass.
+    let seed = intake::receive(
+        &store,
+        &owner_req("clarify-seed", "alpha", "hello"),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(seed.route, Route::Pass);
+    let conv = seed.target_id.expect("pass must record conversation id");
+
+    let alpha = AgentId::new("alpha");
+    let card1_key = format!("question:{conv}:clarify:ab12cd");
+    let card1_options = vec!["Monday".to_owned(), "Friday".to_owned()];
+    let card1 = store
+        .scoped(&alpha, async |tx| {
+            let id = goals::todo_open(
+                tx,
+                &alpha,
+                NewTodo {
+                    goal: None,
+                    task: None,
+                    what: "Which day?",
+                    why: "Pick a launch day",
+                    recommend: "Monday",
+                    material: "",
+                    once_key: Some(&card1_key),
+                    options: &card1_options,
+                    due: None,
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .expect("first clarification card must open");
+            tx.execute(
+                "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1",
+                &[&id.0],
+            )
+            .await?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+
+    // 1. A non-owner message ("2") delivered to the conversation must NOT settle owner cards.
+    let agent_msg = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "clarify-agent-non-owner".into(),
+            agent: "alpha".into(),
+            source: Source::Agent,
+            sender: "beta".into(),
+            text: "2".into(),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(agent_msg.route, Route::Pass);
+    assert_eq!(agent_msg.speaker_kind, SpeakerKind::Agent);
+
+    let card_state = |todo_id: uuid::Uuid| {
+        let store = store.clone();
+        let alpha = alpha.clone();
+        async move {
+            store
+                .scoped(&alpha, async |tx| {
+                    let row = tx
+                        .query_one(
+                            "SELECT state, answer, ended_by FROM goals.todos WHERE todo_id = $1",
+                            &[&todo_id],
+                        )
+                        .await?;
+                    Ok((
+                        row.get::<_, String>(0),
+                        row.get::<_, Option<String>>(1),
+                        row.get::<_, Option<String>>(2),
+                    ))
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(card_state(card1.0).await, ("open".into(), None, None));
+
+    // 2. Owner choosing "2" through intake settles the open clarification card cleanly.
+    let answered = intake::receive(
+        &store,
+        &owner_req("clarify-owner-choice", "alpha", "2"),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered.route, Route::Pass);
+    assert_eq!(
+        card_state(card1.0).await,
+        ("done".into(), Some("Friday".into()), Some("person".into()))
+    );
+
+    let went_ahead_count: i64 = store
+        .scoped(&alpha, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT count(*) FROM talk.messages
+                     WHERE agent_id = 'alpha' AND speaker = 'gateway' AND native ? 'went_ahead'",
+                    &[],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(went_ahead_count, 0);
+
+    // 3. An unrelated owner message settles an unanswered card on its recommendation
+    //    and records the went_ahead note on the admitted turn.
+    let card2_key = format!("question:{conv}:clarify:ef3456");
+    let card2_options = vec!["Oak".to_owned(), "Pine".to_owned()];
+    let card2 = store
+        .scoped(&alpha, async |tx| {
+            let id = goals::todo_open(
+                tx,
+                &alpha,
+                NewTodo {
+                    goal: None,
+                    task: None,
+                    what: "Which wood?",
+                    why: "Pick desk material",
+                    recommend: "Oak",
+                    material: "",
+                    once_key: Some(&card2_key),
+                    options: &card2_options,
+                    due: None,
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .expect("second clarification card must open");
+            tx.execute(
+                "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1",
+                &[&id.0],
+            )
+            .await?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+
+    let unrelated = intake::receive(
+        &store,
+        &owner_req("clarify-owner-unrelated", "alpha", "Thanks for the update."),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(unrelated.route, Route::Pass);
+    assert_eq!(
+        card_state(card2.0).await,
+        ("done".into(), Some("Oak".into()), Some("core".into()))
+    );
+
+    let (note_content, note_native): (String, serde_json::Value) = store
+        .scoped(&alpha, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT content, native FROM talk.messages
+                     WHERE agent_id = 'alpha' AND speaker = 'gateway' AND native ? 'went_ahead'
+                     ORDER BY message_id DESC LIMIT 1",
+                    &[],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await
+        .unwrap();
+    assert!(
+        note_content.contains("went ahead on your recommendation"),
+        "expected went_ahead note content, got: {note_content}"
+    );
+    assert_eq!(
+        note_native["went_ahead"],
+        serde_json::json!([card2.0.to_string()])
+    );
+}
