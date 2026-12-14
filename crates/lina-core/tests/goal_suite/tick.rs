@@ -899,3 +899,78 @@ async fn only_the_keeper_sees_the_reason_and_a_regular_turn_cannot_report_for_it
     );
     assert_eq!(fire_rows(&s).await.len(), 1);
 }
+
+#[tokio::test]
+async fn a_quiet_routine_cut_off_by_a_restart_stays_out_of_the_conversation() {
+    let (db, s, conv) = due_routine("tick_quiet_cut", PROMPT).await;
+    let m = Magpie::start(vec![
+        call("routine_no_update", json!({})),
+        Reply::Hold(vec!["Half of ".into()]),
+    ]);
+    let core = Core::start(&db, &m);
+    until("the routine reported quiet", async || {
+        m.requests().len() == 2
+    })
+    .await;
+    drop(core);
+
+    let later = Magpie::start(Vec::new());
+    let core = Core::start(&db, &later);
+    until("the cut-off turn is interrupted", async || {
+        turns(&s, conv)
+            .await
+            .iter()
+            .any(|(_, st)| st == "interrupted")
+    })
+    .await;
+    let sql = "SELECT outcome FROM public.fires";
+    assert_eq!(q1::<String>(&s, sql, &[]).await, "quiet");
+    assert!(history(&core, "/agents/alpha/talk").await.is_empty());
+    assert_eq!(agent_last_message_at(&core).await, Value::Null);
+}
+
+#[tokio::test]
+async fn a_routine_reply_does_not_answer_the_persons_failed_message() {
+    const LABEL: &str = "Messages from the person that no reply has followed yet";
+    let (db, s) = store("tick_owed").await;
+    let refused = Reply::Status(400, json!({"error": {"message": "refused"}}).to_string());
+    let m = Magpie::start(vec![refused]);
+    let core = Core::start(&db, &m);
+    let first = http()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({"parts": [{"type": "text", "text": "First question."}]}))
+        .send()
+        .await
+        .unwrap();
+    let _ = first.text().await.unwrap();
+    let states = "SELECT state FROM talk.turns";
+    until("the person's turn failed", async || {
+        scol1::<String>(&s, "alpha", states, &[]).await == ["failed"]
+    })
+    .await;
+    drop(core);
+
+    let ago = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(2);
+    set(&s, "daily", new("0 0 * * *", "UTC"), ago).await;
+    let later = Magpie::start(vec![
+        text("The check is done."),
+        text("Here is the answer."),
+        text("Here is the answer."),
+    ]);
+    let core = Core::start(&db, &later);
+    let done = "SELECT count(*) FROM talk.turns WHERE state = 'complete'";
+    until("the routine's turn completed", async || {
+        sq1::<i64>(&s, "alpha", done, &[]).await >= 1
+    })
+    .await;
+    talk(&core, "Second question.").await;
+    let carried = later.requests().iter().skip(1).any(|r| {
+        let body = r.body["messages"].to_string();
+        body.contains(LABEL) && body.contains("First question.")
+    });
+    assert!(
+        carried,
+        "no turn after the routine carried the failed message"
+    );
+}
