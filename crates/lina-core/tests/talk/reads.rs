@@ -736,3 +736,95 @@ async fn pre_0276_app_conversation_initializes_prompt_rules_on_warm_turn() {
         json!([{"rule_id": rule_id, "version": 1, "words": "Use tables."}])
     );
 }
+
+#[tokio::test]
+async fn pre_0276_ambiguous_same_day_revision_is_not_misattributed() {
+    let db = alpha_db("talk_reads_pre_0276_ambiguous");
+    let h = home("talk_reads_pre_0276_ambiguous");
+    let own = owner(&db).await;
+    let app_store = store(&db).await;
+    let alpha_id = AgentId::new("alpha");
+
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+         VALUES ('alpha:seed5', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'Use tables.', 'x', now())",
+        &[],
+    )
+    .await
+    .unwrap();
+    let rule_id = Uuid::new_v4();
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed5', 'conduct', 'all', '*', NULL, 'Use tables.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let m = Magpie::start(rs! { says("First."), says("Second.") });
+    let core = core_at(&db, &m, &h);
+
+    // Turn 1 freezes the prompt with rule v1.
+    done(&say(&core, "First turn.").await);
+
+    // Record an active v2 on the same calendar day with whitespace-only differences so v1 and v2 render identically.
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed5', 'conduct', 'all', '*', NULL, 'Use  tables.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // Simulate a pre-0276 warm row whose frozen prompt holds v1 while prompt_rules defaults to [].
+    own.execute(
+        "UPDATE talk.conversations SET prompt_rules = '[]'::jsonb WHERE kind = 'app'",
+        &[],
+    )
+    .await
+    .unwrap();
+
+    // Turn 2 must not misattribute the frozen prompt to undelivered v2.
+    done(&say(&core, "Second turn.").await);
+
+    let turn_ids: Vec<Uuid> = own
+        .query(
+            "SELECT t.turn_id FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
+             WHERE c.kind = 'app' ORDER BY t.seq",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(turn_ids.len(), 2);
+
+    let t2_rule_count: i64 = own
+        .query_one(
+            "SELECT count(*) FROM memory.reads WHERE turn_id = $1 AND via = 'rule'",
+            &[&turn_ids[1]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(t2_rule_count, 0);
+
+    let persisted_rules: Value = own
+        .query_one(
+            "SELECT prompt_rules FROM talk.conversations WHERE kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(persisted_rules, json!([]));
+}

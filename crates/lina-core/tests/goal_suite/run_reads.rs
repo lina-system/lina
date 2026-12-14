@@ -115,9 +115,14 @@ async fn pre_0276_goal_conversation_initializes_prompt_rules_on_next_wake() {
     })
     .await;
 
-    let (goal, conv, _tasks) = open_goal(&s, "alpha", "Legacy goal", "Track well", &[]).await;
+    let spec = NewTask {
+        done_when: "RESULT.md says it is done".into(),
+        brief: "Track items.".into(),
+        ..new_task("Track items", other())
+    };
+    let (goal, conv, _tasks) = open_goal(&s, "alpha", "Legacy goal", "Track well", &[spec]).await;
     let m = keyed(vec![("goal", text("First.")), ("goal", text("Second."))]);
-    let core = driver(&db, &m);
+    let core = Core::start(&db, &m);
 
     // Wake 1 renders the standing rule into system_prompt.
     talk_item(&core, goal.0, "First wake.").await;

@@ -121,23 +121,25 @@ pub(crate) async fn prompt_rule_receipts(
     let Some(section) = prompt_section(stored, RULES_HEADING) else {
         return Ok(Vec::new());
     };
-    let (current, receipts) = rules_with_receipts(tx, agent).await?;
-    if !receipts.is_empty() && holds_rules(stored, &current) {
-        return Ok(receipts);
-    }
     // Only active or replaced versions could have been rendered into a stored prompt; ended versions are never delivered.
+    // Accept a candidate only when it is the sole active/replaced version rendering that exact line, so a same-day
+    // identical or whitespace-only revision cannot be misattributed to an undelivered version.
     let candidates = query_rules(tx, agent, &["active", "replaced"]).await?;
     let mut matched = Vec::new();
     for line in section.lines() {
         if !line.starts_with("- ") {
             continue;
         }
-        if let Some((_, receipt)) = candidates.iter().find(|(rendered, candidate)| {
-            rendered == line
-                && !matched
-                    .iter()
-                    .any(|m: &RuleReceipt| m.rule_id == candidate.rule_id)
-        }) {
+        let mut hits = candidates
+            .iter()
+            .filter(|(rendered, _)| rendered == line)
+            .map(|(_, receipt)| receipt);
+        if let Some(receipt) = hits.next()
+            && hits.next().is_none()
+            && !matched
+                .iter()
+                .any(|m: &RuleReceipt| m.rule_id == receipt.rule_id)
+        {
             matched.push(receipt.clone());
         }
     }
