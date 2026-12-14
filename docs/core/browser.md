@@ -48,7 +48,7 @@ Screenshot sizes and coordinates are in CSS pixels, as Playwright reports elemen
 
 The suite checks the end state from the world, as it does for every target. A host that is not reachable fails every task with the reason.
 
-- **`lina-host-tools`** replays each task's reference solution through the browser host's tool API (`POST /v1/runs`, `/v1/runs/<id>/call`, `/v1/runs/<id>/end`, `/v1/release`), with no model. It proves that the host's tools reach every capability of the groups the host serves, and that the host reports its steps and observations. Groups 5, 6 and 9 need tools the host does not serve yet (#168, #169, #170, #678, #1079), so their tasks fail on this target.
+- **`lina-host-tools`** replays each task's reference solution through the browser host's tool API (`POST /v1/runs`, `/v1/runs/<id>/call`, `/v1/runs/<id>/end`, `/v1/release`), with no model. It proves that the host's tools reach every capability of the groups the host serves, and that the host reports its steps and observations. Groups 5 and 6 need tools the host does not serve yet (#168, #169, #170, #678), so their tasks fail on this target. Group 9 runs on the suite's mock desktop, which the host reaches through the control server.
 - **`manual`** prints each task's instruction and start for a person who drives another agent browser by hand, then reads its final answer, steps, and tokens. See [Record a reference score for another agent browser](#record-a-reference-score-for-another-agent-browser).
 
 ## Run the suite
@@ -107,7 +107,7 @@ The `manual` target cannot see what the other browser showed its model, so it re
 
 ## Browser host (`services/browser`)
 
-The host is a Node package with `playwright-core` 1.64.1, the version of the slot image. One daemon runs one Chromium. Each run gets its own browser context, its own tabs, and its own staging folder, so no run sees another run's cookies, pages, or files. The host serves capability groups 1, 2, 3, 4, 7, 8, and 10.
+The host is a Node package with `playwright-core` 1.64.1, the version of the slot image. One daemon runs one Chromium. Each run gets its own browser context, its own tabs, and its own staging folder, so no run sees another run's cookies, pages, or files. The host serves capability groups 1, 2, 3, 4, 7, 8, 9, and 10. Group 9 drives a desktop: the suite's mock desktop, or a Linux shared desktop of the run's own ([Desktop](#desktop)).
 
 ### Isolation
 
@@ -121,7 +121,7 @@ The host is a Node package with `playwright-core` 1.64.1, the version of the slo
 
 | Endpoint | Request | Response |
 | --- | --- | --- |
-| `POST /v1/runs` | `{"id", "start"}` | `201 {"id"}`: a new run with an empty browser context |
+| `POST /v1/runs` | `{"id", "start"}` | `201 {"id"}`: a new run with an empty browser context. `start.desktop`, when present, is `{"apps": [<name>, ...]}`: the desktop apps the run's own Linux desktop starts, each a name of lowercase letters, digits and hyphens. |
 | `POST /v1/runs/<id>/call` | One tool call, `{"action", ...}` | `200 {"kind", "text", "value"?, "image"?}`, or `422 {"error"}` when the tool failed |
 | `POST /v1/runs/<id>/end` | `{}` | `200 {"steps", "observations"}`, after the host served the calls it had accepted and closed every tab that is not kept. A call that arrives once the end began is refused with `422`. |
 | `POST /v1/release` | `{"id"}` | `200 {}`, after the host served the calls it had accepted and closed the run's contexts. The run stays registered until then. An unknown id is already released. |
@@ -145,6 +145,11 @@ The engine offers one `browser` tool to a session whose `open` frame names a bro
 | `request` | `url`, `method?`, `body?` | An HTTP request with the session of the active profile. |
 | `sign_in` | `item` | Fills the sign-in form of the active tab from a vault item. |
 | `profile` | `name` | Makes a named, empty profile active for the tabs and requests that follow. |
+| `desktop_tree` | none | Every window of the desktop, front window first, with its controls: role, name, id `d<n>`, the states that matter, the actions in braces, text, and screen bounds. The window that has the input focus is `active`. |
+| `desktop_do`, `desktop_set_text` | `node` and `do`, or `node` and `text` | Runs an AT-SPI2 action of a control, or replaces the text of an editable control, whichever window is in front. |
+| `desktop_focus` | `window` | Raises and focuses a window through the window manager. No application receives input. |
+| `desktop_key`, `desktop_type`, `desktop_click` | `key` (such as `ctrl+shift+p`), `text`, or `x` and `y` | XTEST input: a key combination or text to the active window, or a pointer click at screen coordinates. |
+| `hand_off` | `reason` | Hands the desktop and the active tab to the person and waits until they give them back. The result carries the desktop tree as the person left it. |
 
 ### Rules the host enforces
 
@@ -153,6 +158,26 @@ The engine offers one `browser` tool to a session whose `open` frame names a bro
 - **Files.** Downloads land in `<runDir>/staging/downloads` under a plain file name. Uploads take only files under `staging/uploads` or `staging/downloads`, resolved through symbolic links. An absolute path, a `..` segment, a link that leads out, and a file that is not regular are refused.
 - **HTTP.** `request` uses the run's `context.request`, so it carries the profile's cookies. The host follows redirects itself and only within the origin of the request: a redirect to another origin is refused before the second request. Only 301, 302, 303, 307, and 308 with a `Location` are redirects. A 303 becomes a GET without a body, a 301 or 302 becomes a GET only for a POST, and any other method is kept. The model sees only `status`, `url`, `contentType`, and `body`, never a cookie or a `Set-Cookie` header, and the host replaces each current cookie value of 8 or more characters in the body with `[cookie]`. The host disposes each response as soon as it read the body.
 - **Vault values.** `sign_in` reads the item from the run's LINA services (`<control>/vault/<item>`). The host replaces the password, and its JSON-escaped form, in every later result with `[secret]`, so the model never reads it. Items that need a one-time code are refused until #169.
+
+### Desktop
+
+A run's desktop starts at its first desktop call, never before. A run whose `start` names no desktop apps reaches the desktop through its LINA services, `POST <control>/desktop/<call>`: the suite's mock desktop implements that contract (`tests/browser/src/desktop/protocol.ts`). A run whose `start` names desktop apps gets a Linux shared desktop of its own, on a daemon started with `--desktop-apps <dir>`; each app is the executable of that name in `<dir>`, and a daemon without the flag refuses the run's first desktop call. A browser-only run starts no display, window manager, or bus.
+
+- **Ids.** The model sees host ids, `d<n>`, unique within the run and never reused. A tree read gives a control that it saw before in the same epoch the same id. The backend's own id of a Linux control is its AT-SPI2 bus name and object path, which stay the same while the object lives.
+- **Single writer.** One holder sends input at a time, the agent or the person. When the host accepts a `hand_off` call it starts a new epoch and the person holds the desktop. A desktop input call (`desktop_do`, `desktop_set_text`, `desktop_focus`, `desktop_key`, `desktop_type`, `desktop_click`) that arrives while the person holds it is refused at once, and one that was queued before is refused when its turn comes, so no automated input reaches an application during a hand-over. Ids of an earlier epoch are refused too.
+- **Hand-over.** `hand_off` calls `POST <control>/handoff {"reason", "url", "desktop"?}` and waits for `{"returned"}`. `url` is the active tab's address, or empty. `desktop`, for a local desktop, is `{"display", "xauthority"}`: where a live view attaches. When the person gives the desktop back, the host reads the tree again under new ids and records the active window, and only then takes input from the agent again.
+- **Focus before XTEST.** Before `desktop_key` and `desktop_type` the host reads the active window and refuses the call when it is not the window the agent last read, focused, or clicked. XTEST sends keys to the focused window, so a key never reaches a window the agent did not mean.
+- **Secrets.** The text of a `password text` control is never shown. Text over 200 characters is cut.
+
+The Linux shared desktop runs inside the host's container, as the host's unprivileged user, and needs no other container flag: no host X11 socket, no `/dev/uinput`, no extra capability.
+
+- A private `XDG_RUNTIME_DIR` (mode `0700`) under the host's temporary folder holds the X authority file with a random cookie and the apps' home.
+- `Xvfb` chooses its own display (`-displayfd`) and listens on neither TCP nor an abstract socket (`-nolisten tcp -nolisten local`), because the container can share the host's network namespace. `openbox` manages windows, so focus and raise work.
+- `dbus-run-session` gives the desktop a private session bus with the AT-SPI2 bus (`org.a11y.Bus`, `at-spi2-core`). A helper reads the tree and runs actions through `libatspi` (`src/linux/atspi-bridge.py`). Apps start with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` and `ACCESSIBILITY_ENABLED=1`, and the helper turns on the bus's `IsEnabled` status, so GTK, Qt, and Chromium-based apps export their trees. An Electron app needs `--force-renderer-accessibility=complete` on its own command line.
+- Keys, text, and clicks go through XTEST (`xdotool`). A character with no key on the keyboard, such as a Hangul syllable, is bound to a spare keycode for the life of the desktop, so an application never reads a keycode whose binding changed under it.
+- The desktop is ready when `xdpyinfo` answers, the window manager is up, a window has the input focus, and AT-SPI2 lists a window with a named control for every app. The host polls for these with a deadline and never sleeps for a fixed time.
+- Action names come from the toolkit. GTK buttons offer `click`, Electron menu items offer `doDefault`, and an Electron menu bar button offers `open`. The model reads them from the tree.
+- When the run is released, the host stops every process of the desktop, finds any process that left its group by the private folder in its environment, and removes the folder with the authority file. Run the container with `--init`, so that processes an app leaves behind are reaped.
 
 ### Run the host
 
@@ -165,9 +190,11 @@ node src/main.ts --port 7300
 
 To serve `POST /v1/tasks`, name the engine and a model: `--engine <lina-engine> --model <id> --model-url <OpenAI-compatible base URL>`, with `--model-images` when the model takes images. Put the model's key, when it needs one, in `BROWSER_HOST_MODEL_KEY`. The engine unpacks its native add-on into `--engine-home` (default `/tmp/lina-engine-home`) and loads it from there, so that folder must allow execution. In the hardened container, `/tmp` is a `noexec` tmpfs: give the engine a tmpfs of its own, such as `--tmpfs /engine:rw,exec,size=768m,uid=1000,gid=1000` with `--engine-home /engine`, and mount the engine binary read-only.
 
-`npm run suite` starts the daemon on a free port, runs groups 1, 2, 3, 4, 7, 8, and 10 against it with the `lina-host-tools` target, and stops it. Extra arguments go to the suite, such as `--shuffle s1`. Chromium's sandbox needs a container started with the flags above, so the suite cannot run in a container that forbids it.
+`npm run suite` starts the daemon on a free port, runs groups 1, 2, 3, 4, 7, 8, 9, and 10 against it with the `lina-host-tools` target, and stops it. Extra arguments go to the suite, such as `--shuffle s1`. Chromium's sandbox needs a container started with the flags above, so the suite cannot run in a container that forbids it.
 
-`npm test` in `services/browser` runs the host's unit tests: upload confinement, cookie stripping and redirect refusal, refs, dialogs, the end of a run, and the task agent against a scripted engine.
+`npm test` in `services/browser` runs the host's unit tests: upload confinement, cookie stripping and redirect refusal, refs, dialogs, the end of a run, the task agent against a scripted engine, and the desktop's ids and single-writer lock against a scripted desktop.
+
+`scripts/desktop-node.sh run scripts/desktop-real.ts /opt/desktop-apps/bin`, run from the repository root on a Linux machine with Docker, builds the host image and a test image with fixture apps (`test/desktop-apps`: GTK, Qt, and Electron), starts the hardened container, and runs five desktop tasks on real apps through the host's tool API: a GTK toggle button set by a policy, Korean text typed into a Qt editor and saved with Ctrl+S, an Electron menu item, a shortcut sent to the right one of two windows, and a hand-over with no automated input while the person holds the desktop and exactly one after. Each check reads the state files the apps write, and each release is checked for leftover processes and files.
 
 ## Self-tests
 
