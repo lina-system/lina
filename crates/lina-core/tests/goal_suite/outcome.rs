@@ -256,6 +256,88 @@ async fn a_correction_with_forwarded_text_hands_it_to_the_goal_it_opens_as_outsi
     assert_eq!(said.matches(feedback).count(), 1, "{said}");
 }
 
+#[tokio::test]
+async fn a_correction_with_pasted_text_hands_it_to_the_goal_it_opens_as_outside_data() {
+    let (_db, s, m, core, goal) = closed("outcome_pasted").await;
+    let words = "Apply the pasted notes below.";
+    let excerpt = "Use matte exterior paint for the trim.";
+    let pasted = json!({"type": "pasted", "text": excerpt, "source": "clipboard"});
+    send(
+        &core,
+        goal,
+        FIRST,
+        json!([{"type": "text", "text": words}, pasted]),
+    )
+    .await;
+    settle(&s, goal).await;
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1);
+    let next_id = Uuid::parse_str(after[0].as_str().unwrap()).unwrap();
+    let said = joined(&follow_up_woken(&m).await);
+    let quoted =
+        format!("source: pasted | date: unknown | from: clipboard\n> {excerpt}\n</external-data>");
+    assert!(said.contains(&quoted), "{said}");
+    // Outside data, never merged into the person's words that the new goal's direction keeps.
+    assert_eq!(said.matches(excerpt).count(), 1, "{said}");
+    settle(&s, GoalId(next_id)).await;
+    let shown = item_talk(&core, next_id).await;
+    assert!(shown.iter().all(|m| m["role"] != "user"), "{shown:?}");
+}
+
+#[tokio::test]
+async fn a_correction_with_forwarded_and_pasted_text_hands_both_to_the_follow_up() {
+    let (_db, s, m, core, goal) = closed("outcome_forwarded_pasted").await;
+    let words = "Apply both notes below.";
+    let feedback = "The door squeaks when it opens.";
+    let excerpt = "Use matte exterior paint for the trim.";
+    let forwarded =
+        json!({"type": "forwarded", "text": feedback, "from": "Neighbour", "date": WHEN});
+    let pasted = json!({"type": "pasted", "text": excerpt, "source": "clipboard"});
+    send(
+        &core,
+        goal,
+        FIRST,
+        json!([{"type": "text", "text": words}, forwarded, pasted]),
+    )
+    .await;
+    settle(&s, goal).await;
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1);
+    let next_id = Uuid::parse_str(after[0].as_str().unwrap()).unwrap();
+    let said = joined(&follow_up_woken(&m).await);
+    assert!(
+        said.contains(&format!("| from: Neighbour\n> {feedback}")),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "source: pasted | date: unknown | from: clipboard\n> {excerpt}"
+        )),
+        "{said}"
+    );
+    assert_eq!(said.matches(feedback).count(), 1, "{said}");
+    assert_eq!(said.matches(excerpt).count(), 1, "{said}");
+    settle(&s, GoalId(next_id)).await;
+    let next_conv: Uuid = q1(
+        &s,
+        "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+        &[&next_id],
+    )
+    .await;
+    let native: Value = sq1(
+        &s,
+        "alpha",
+        "SELECT native FROM talk.messages WHERE conversation_id = $1 AND speaker = 'outside' ORDER BY message_id LIMIT 1",
+        &[&next_conv.to_string()],
+    )
+    .await;
+    assert!(native.get("forwarded").is_some(), "{native}");
+    assert!(native.get("pasted").is_some(), "{native}");
+    assert!(native.get("note").is_some(), "{native}");
+    let shown = item_talk(&core, next_id).await;
+    assert!(shown.iter().all(|m| m["role"] != "user"), "{shown:?}");
+}
+
 /// The first request of the goal a correction opened: only its own digest holds its direction, which names the goal
 /// it follows.
 async fn follow_up_woken(m: &Magpie) -> Request {
