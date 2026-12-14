@@ -146,9 +146,9 @@ async fn confirm_links_person_search_and_split_separates_search_and_drops_cross_
     let both_line: i64 = sc! {
         &s, "alpha",
         |tx| Ok(tx.query_one(
-            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-15', 'Mira met at the station after suggesting a warm jacket.', $2)",
+            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-15', 'Mira brought the printed trail map to the station.', $2)",
             &[&page, &vec![m3, s1]],
-        ).await?.get(0))
+        ).await?.get::<_, Option<i64>>(0).expect("both_line added"))
     };
     let both_refs: Vec<String> = sc! {
         &s, "alpha",
@@ -160,16 +160,16 @@ async fn confirm_links_person_search_and_split_separates_search_and_drops_cross_
     let single_line: i64 = sc! {
         &s, "alpha",
         |tx| Ok(tx.query_one(
-            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-14', 'Mira recommended a warm jacket.', $2)",
+            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-14', 'Mira prefers wool gloves in winter.', $2)",
             &[&page, &vec![m3]],
-        ).await?.get(0))
+        ).await?.get::<_, Option<i64>>(0).expect("single_line added"))
     };
     let cross_confirmed: i64 = sc! {
         &s, "alpha",
         |tx| Ok(tx.query_one(
-            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-14', 'Mira planned the weekend station meetup.', $2)",
+            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-14', 'Mira catches the early train on Saturdays.', $2)",
             &[&page, &vec![m3]],
-        ).await?.get(0))
+        ).await?.get::<_, Option<i64>>(0).expect("cross_confirmed added"))
     };
     ex! { o, "UPDATE memory.lines SET confirmed_by_channel = $1 WHERE line_id = $2", s1, cross_confirmed };
     sc! {
