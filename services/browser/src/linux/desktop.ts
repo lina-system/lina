@@ -140,6 +140,9 @@ export function xdotoolCombo(combo: string): string {
   return [...parts, keysym].join("+");
 }
 
+/** The keysym of a character that has no key: the Unicode range of keysyms. */
+const keysymOf = (ch: string) => `U${ch.codePointAt(0)!.toString(16).toUpperCase()}`;
+
 interface Window {
   id: string;
   pid: number;
@@ -160,21 +163,24 @@ interface ReadyApp {
 
 class LinuxDesktop implements DesktopBackend {
   readonly view: { display: string; xauthority: string };
-  private readonly children: Child[] = [];
-  private readonly appGroups = new Map<string, number>();
-  private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-  private bridge: Child | null = null;
-  private bridgeBuffer = "";
-  private nextRequest = 1;
-  private windows = new Map<string, Window>();
-  private closing: Promise<void> | null = null;
+  readonly #children: Child[] = [];
+  readonly #appGroups = new Map<string, number>();
+  readonly #pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  #bridge: Child | null = null;
+  #bridgeBuffer = "";
+  #nextRequest = 1;
+  #windows = new Map<string, Window>();
+  #closing: Promise<void> | null = null;
+  /** Characters bound to spare keycodes, least recently used first. Null until the keyboard map is read. */
+  #bound: Map<string, number> | null = null;
+  #free: number[] = [];
 
-  private readonly folder: string;
-  private readonly env: NodeJS.ProcessEnv;
+  readonly #folder: string;
+  readonly #env: NodeJS.ProcessEnv;
 
   private constructor(folder: string, env: NodeJS.ProcessEnv, display: string) {
-    this.folder = folder;
-    this.env = env;
+    this.#folder = folder;
+    this.#env = env;
     this.view = { display, xauthority: path.join(folder, "Xauthority") };
   }
 
@@ -206,8 +212,8 @@ class LinuxDesktop implements DesktopBackend {
     try {
       const display = await startXvfb(base);
       desktop = new LinuxDesktop(folder, { ...base, DISPLAY: display.display }, display.display);
-      desktop.children.push(display.child);
-      await desktop.boot(executables);
+      desktop.#children.push(display.child);
+      await desktop.#boot(executables);
       return desktop;
     } catch (error) {
       if (desktop) await desktop.close();
@@ -218,70 +224,70 @@ class LinuxDesktop implements DesktopBackend {
     }
   }
 
-  private async boot(executables: { name: string; file: string }[]): Promise<void> {
+  async #boot(executables: { name: string; file: string }[]): Promise<void> {
     const deadline = Date.now() + READY_MS;
-    const wm = spawnGroup("openbox", "openbox", ["--sm-disable"], this.env, ["ignore", "ignore"]);
-    this.children.push(wm);
-    await this.until(deadline, async () => ((await this.rootProperty("_NET_SUPPORTING_WM_CHECK")) ? null : "the window manager is not up"));
+    const wm = spawnGroup("openbox", "openbox", ["--sm-disable"], this.#env, ["ignore", "ignore"]);
+    this.#children.push(wm);
+    await this.#until(deadline, async () => ((await this.#rootProperty("_NET_SUPPORTING_WM_CHECK")) ? null : "the window manager is not up"));
 
-    const bridge = spawnGroup("atspi bridge", "dbus-run-session", ["--", "python3", BRIDGE], this.env, ["pipe", "ignore", "pipe", "pipe"]);
-    this.bridge = bridge;
-    this.children.push(bridge);
+    const bridge = spawnGroup("atspi bridge", "dbus-run-session", ["--", "python3", BRIDGE], this.#env, ["pipe", "ignore", "pipe", "pipe"]);
+    this.#bridge = bridge;
+    this.#children.push(bridge);
     // Activated services share the bridge's stdout and print on it, so replies travel on fd 3.
-    (bridge.process.stdio[3] as NodeJS.ReadableStream).on("data", (chunk: Buffer | string) => this.onBridge(Buffer.from(chunk)));
-    bridge.process.once("close", () => this.failPending(new Error(`the AT-SPI bridge exited: ${bridge.stderr.trim()}`)));
-    await this.until(deadline, async () => (this.busAddress ? null : "the session bus is not up"), () => bridge.stderr.trim());
+    (bridge.process.stdio[3] as NodeJS.ReadableStream).on("data", (chunk: Buffer | string) => this.#onBridge(Buffer.from(chunk)));
+    bridge.process.once("close", () => this.#failPending(new Error(`the AT-SPI bridge exited: ${bridge.stderr.trim()}`)));
+    await this.#until(deadline, async () => (this.#busAddress ? null : "the session bus is not up"), () => bridge.stderr.trim());
 
-    const appEnv = { ...this.env, DBUS_SESSION_BUS_ADDRESS: this.busAddress ?? "" };
+    const appEnv = { ...this.#env, DBUS_SESSION_BUS_ADDRESS: this.#busAddress ?? "" };
     for (const { name, file } of executables) {
       const app = spawnGroup(name, file, [], appEnv, ["ignore", "ignore"]);
-      this.children.push(app);
-      this.appGroups.set(name, app.pgid);
-      await this.until(deadline, () => this.appMissing([name]), () => app.stderr.trim());
+      this.#children.push(app);
+      this.#appGroups.set(name, app.pgid);
+      await this.#until(deadline, () => this.#appMissing([name]), () => app.stderr.trim());
     }
-    await this.until(deadline, async () => {
-      const missing = await this.appMissing([...this.appGroups.keys()]);
+    await this.#until(deadline, async () => {
+      const missing = await this.#appMissing([...this.#appGroups.keys()]);
       if (missing) return missing;
-      return (await this.rootProperty("_NET_ACTIVE_WINDOW")) ? null : "no window has the input focus";
+      return (await this.#rootProperty("_NET_ACTIVE_WINDOW")) ? null : "no window has the input focus";
     });
   }
 
-  private busAddress: string | null = null;
+  #busAddress: string | null = null;
 
-  private onBridge(chunk: Buffer): void {
-    this.bridgeBuffer += chunk.toString("utf8");
+  #onBridge(chunk: Buffer): void {
+    this.#bridgeBuffer += chunk.toString("utf8");
     let newline: number;
-    while ((newline = this.bridgeBuffer.indexOf("\n")) >= 0) {
-      const line = this.bridgeBuffer.slice(0, newline);
-      this.bridgeBuffer = this.bridgeBuffer.slice(newline + 1);
+    while ((newline = this.#bridgeBuffer.indexOf("\n")) >= 0) {
+      const line = this.#bridgeBuffer.slice(0, newline);
+      this.#bridgeBuffer = this.#bridgeBuffer.slice(newline + 1);
       const message = JSON.parse(line) as BridgeReply & { hello?: string };
       if (message.hello !== undefined) {
-        this.busAddress = message.hello;
+        this.#busAddress = message.hello;
         continue;
       }
-      const waiter = this.pending.get(message.id);
+      const waiter = this.#pending.get(message.id);
       if (!waiter) continue;
-      this.pending.delete(message.id);
+      this.#pending.delete(message.id);
       if (message.error !== undefined) waiter.reject(new Error(message.error));
       else waiter.resolve(message.ok);
     }
   }
 
-  private failPending(error: Error): void {
-    for (const waiter of this.pending.values()) waiter.reject(error);
-    this.pending.clear();
+  #failPending(error: Error): void {
+    for (const waiter of this.#pending.values()) waiter.reject(error);
+    this.#pending.clear();
   }
 
-  private ask<T>(request: Record<string, unknown>): Promise<T> {
-    const stdin = this.bridge?.process.stdin;
-    if (!stdin || this.closing) return Promise.reject(new Error("the desktop is closed"));
-    const id = this.nextRequest++;
+  #ask<T>(request: Record<string, unknown>): Promise<T> {
+    const stdin = this.#bridge?.process.stdin;
+    if (!stdin || this.#closing) return Promise.reject(new Error("the desktop is closed"));
+    const id = this.#nextRequest++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
+        this.#pending.delete(id);
         reject(new Error(`the AT-SPI bridge did not answer ${String(request.op)} in 30s`));
       }, 30_000);
-      this.pending.set(id, {
+      this.#pending.set(id, {
         resolve: (v) => (clearTimeout(timer), resolve(v as T)),
         reject: (e) => (clearTimeout(timer), reject(e)),
       });
@@ -290,7 +296,7 @@ class LinuxDesktop implements DesktopBackend {
   }
 
   /** Polls `missing` until it returns null; fails with what was still missing at the deadline. */
-  private async until(deadline: number, missing: () => Promise<string | null>, detail: () => string = () => ""): Promise<void> {
+  async #until(deadline: number, missing: () => Promise<string | null>, detail: () => string = () => ""): Promise<void> {
     let last: string | null = "never checked";
     while (Date.now() < deadline) {
       try {
@@ -299,7 +305,7 @@ class LinuxDesktop implements DesktopBackend {
         last = (e as Error).message;
       }
       if (last === null) return;
-      for (const child of this.children) {
+      for (const child of this.#children) {
         if (child.process.exitCode !== null && child.process.exitCode !== 0) throw new Error(`${child.name} exited with code ${child.process.exitCode}: ${child.stderr.trim()}`);
       }
       await sleep(POLL_MS);
@@ -309,11 +315,11 @@ class LinuxDesktop implements DesktopBackend {
   }
 
   /** Names the first app without a window that has a named control, or null when every one has. */
-  private async appMissing(names: string[]): Promise<string | null> {
-    await run("xdpyinfo", [], this.env, 5_000);
-    const ready = await this.ask<ReadyApp[]>({ op: "ready" });
+  async #appMissing(names: string[]): Promise<string | null> {
+    await run("xdpyinfo", [], this.#env, 5_000);
+    const ready = await this.#ask<ReadyApp[]>({ op: "ready" });
     for (const name of names) {
-      const pgid = this.appGroups.get(name);
+      const pgid = this.#appGroups.get(name);
       const pids = pgid === undefined ? [] : await pidsInGroup(pgid);
       const app = ready.find((a) => pids.includes(a.pid));
       if (!app) return `${name} is not in the accessibility tree`;
@@ -322,40 +328,40 @@ class LinuxDesktop implements DesktopBackend {
     return null;
   }
 
-  private x(args: string[]): Promise<string> {
-    return run("xdotool", args, this.env);
+  #x(args: string[]): Promise<string> {
+    return run("xdotool", args, this.#env);
   }
 
-  private async rootProperty(name: string): Promise<string | null> {
-    const out = await run("xprop", ["-root", name], this.env, 5_000);
+  async #rootProperty(name: string): Promise<string | null> {
+    const out = await run("xprop", ["-root", name], this.#env, 5_000);
     const id = /# (0x[0-9a-f]+)/i.exec(out)?.[1];
     return id && Number(id) !== 0 ? id : null;
   }
 
   /** The X window of a top-level accessible: same process, same title. */
-  private async xWindowOf(window: Window): Promise<string | null> {
+  async #xWindowOf(window: Window): Promise<string | null> {
     let ids: string[];
     try {
-      ids = (await this.x(["search", "--pid", String(window.pid), "--name", ".*"])).split("\n").filter(Boolean);
+      ids = (await this.#x(["search", "--pid", String(window.pid), "--name", ".*"])).split("\n").filter(Boolean);
     } catch {
       return null;
     }
     for (const id of ids) {
-      const name = (await this.x(["getwindowname", id]).catch(() => "")).trimEnd();
+      const name = (await this.#x(["getwindowname", id]).catch(() => "")).trimEnd();
       if (name === window.name) return `0x${Number(id).toString(16)}`;
     }
     return null;
   }
 
   async tree(): Promise<AccessibleNode[]> {
-    const nodes = await this.ask<(AccessibleNode & { pid: number })[]>({ op: "tree" });
-    this.windows = new Map(nodes.map((n) => [n.id, { id: n.id, pid: n.pid, name: n.name }]));
-    const stackText = await run("xprop", ["-root", "_NET_CLIENT_LIST_STACKING"], this.env, 5_000);
+    const nodes = await this.#ask<(AccessibleNode & { pid: number })[]>({ op: "tree" });
+    this.#windows = new Map(nodes.map((n) => [n.id, { id: n.id, pid: n.pid, name: n.name }]));
+    const stackText = await run("xprop", ["-root", "_NET_CLIENT_LIST_STACKING"], this.#env, 5_000);
     const stack = [...stackText.matchAll(/0x[0-9a-f]+/gi)].map((m) => Number(m[0])).reverse();
-    const active = await this.rootProperty("_NET_ACTIVE_WINDOW");
+    const active = await this.#rootProperty("_NET_ACTIVE_WINDOW");
     const placed = await Promise.all(
       nodes.map(async (node) => {
-        const x = await this.xWindowOf({ id: node.id, pid: node.pid, name: node.name });
+        const x = await this.#xWindowOf({ id: node.id, pid: node.pid, name: node.name });
         const { pid: _pid, ...rest } = node;
         const states = rest.states.filter((s) => s !== "active");
         if (x !== null ? Number(x) === Number(active) : node.states.includes("active")) states.push("active");
@@ -367,60 +373,106 @@ class LinuxDesktop implements DesktopBackend {
   }
 
   async doAction(id: string, action: string): Promise<void> {
-    await this.ask({ op: "do", node: id, action });
+    await this.#ask({ op: "do", node: id, action });
   }
 
   async setText(id: string, text: string): Promise<void> {
-    await this.ask({ op: "set_text", node: id, text });
+    await this.#ask({ op: "set_text", node: id, text });
   }
 
   async focus(windowId: string): Promise<void> {
-    let window = this.windows.get(windowId);
+    let window = this.#windows.get(windowId);
     if (!window) {
       await this.tree();
-      window = this.windows.get(windowId);
+      window = this.#windows.get(windowId);
     }
     if (!window) throw new Error(`no window ${windowId} on the desktop: read the tree again`);
-    const x = await this.xWindowOf(window);
+    const x = await this.#xWindowOf(window);
     if (x === null) throw new Error(`the window manager has no window titled ${JSON.stringify(window.name)} for ${windowId}`);
-    await this.x(["windowactivate", "--sync", String(Number(x))]);
+    await this.#x(["windowactivate", "--sync", String(Number(x))]);
   }
 
   async key(combo: string): Promise<void> {
-    await this.x(["key", "--delay", "20", "--", xdotoolCombo(combo)]);
+    await this.#x(["key", "--delay", "20", "--", xdotoolCombo(combo)]);
   }
 
   async type(text: string): Promise<void> {
-    // A character the keyboard has no key for is typed through a key that xdotool binds to it for an instant. An
-    // application that reads the keyboard map after the key is gone drops or garbles the character, so each of
-    // those characters goes on its own with a short gap, and plain ASCII goes in one piece.
-    for (const part of text.match(/[\x00-\x7f]+|[^\x00-\x7f]/gu) ?? []) {
-      await this.x(["type", "--delay", "25", "--", part]);
-      if (/[^\x00-\x7f]/u.test(part)) await sleep(40);
+    // ASCII has keys in the keyboard map. Any other character gets a spare keycode that stays bound to it, and is
+    // sent by keysym: nothing is bound and reverted around a key press, so no application reads a stale map.
+    for (const run of text.match(/[\x00-\x7f]+|[^\x00-\x7f]+/gu) ?? []) {
+      if (/^[\x00-\x7f]/u.test(run)) {
+        await this.#x(["type", "--delay", "25", "--", run]);
+        continue;
+      }
+      const chars = [...run];
+      const spares = await this.#spareKeycodes();
+      // A run longer than the spare keycodes recycles the least recently used ones, so bind in pieces of that size.
+      for (let i = 0; i < chars.length; i += spares.length || 1) {
+        const piece = chars.slice(i, i + (spares.length || 1));
+        await this.#bind(piece);
+        await this.#x(["key", "--delay", "25", "--", ...piece.map(keysymOf)]);
+      }
     }
+  }
+
+  /** Keycodes that carry no symbol in the keyboard map the desktop started with. Read once. */
+  async #spareKeycodes(): Promise<number[]> {
+    if (!this.#bound) {
+      const map = await run("xmodmap", ["-pke"], this.#env, 5_000);
+      this.#free = [...map.matchAll(/^keycode\s+(\d+)\s+=\s*$/gm)].map((m) => Number(m[1]));
+      if (this.#free.length === 0) throw new Error("the keyboard map has no spare keycode for typing");
+      this.#bound = new Map();
+    }
+    return this.#free;
+  }
+
+  /** Binds each character not yet bound to a spare keycode, recycling the least recently used when none is left.
+   * Characters of `piece` are marked used, so one piece never evicts its own. */
+  async #bind(piece: string[]): Promise<void> {
+    const bound = this.#bound!;
+    const edits: string[] = [];
+    for (const ch of piece) {
+      const keycode = bound.get(ch);
+      if (keycode !== undefined) {
+        bound.delete(ch);
+        bound.set(ch, keycode);
+        continue;
+      }
+      const used = new Set(bound.values());
+      let target = this.#free.find((k) => !used.has(k));
+      if (target === undefined) {
+        const victim = [...bound.keys()].find((c) => !piece.includes(c))!;
+        target = bound.get(victim)!;
+        bound.delete(victim);
+      }
+      bound.set(ch, target);
+      const sym = `0x${(0x1000000 + ch.codePointAt(0)!).toString(16)}`;
+      edits.push("-e", `keycode ${target} = ${sym} ${sym}`);
+    }
+    if (edits.length > 0) await run("xmodmap", edits, this.#env, 5_000);
   }
 
   async click(x: number, y: number): Promise<void> {
     if (!Number.isInteger(x) || !Number.isInteger(y)) throw new Error("click needs whole screen coordinates");
-    await this.x(["mousemove", "--sync", String(x), String(y), "sleep", "0.1", "click", "1"]);
+    await this.#x(["mousemove", "--sync", String(x), String(y), "sleep", "0.1", "click", "1"]);
   }
 
   close(): Promise<void> {
-    this.closing ??= this.stop();
-    return this.closing;
+    this.#closing ??= this.#stop();
+    return this.#closing;
   }
 
-  private async stop(): Promise<void> {
-    this.failPending(new Error("the desktop is closed"));
-    this.bridge?.process.stdin?.end();
-    const groups = [...this.children].reverse();
+  async #stop(): Promise<void> {
+    this.#failPending(new Error("the desktop is closed"));
+    this.#bridge?.process.stdin?.end();
+    const groups = [...this.#children].reverse();
     for (const child of groups) signalGroup(child.pgid, "SIGTERM");
     const deadline = Date.now() + STOP_MS;
     while (Date.now() < deadline && groups.some((c) => groupAlive(c.pgid))) await sleep(POLL_MS);
     for (const child of groups) signalGroup(child.pgid, "SIGKILL");
     // Activated services such as the accessibility bus can leave their group; the folder in their environment finds them.
     for (let round = 0; round < 20; round++) {
-      const stray = await pidsOfFolder(this.folder);
+      const stray = await pidsOfFolder(this.#folder);
       if (stray.length === 0) break;
       for (const pid of stray) {
         try {
@@ -432,7 +484,7 @@ class LinuxDesktop implements DesktopBackend {
       await sleep(POLL_MS);
     }
     await Promise.all(groups.map((c) => c.exited));
-    await fs.rm(this.folder, { recursive: true, force: true });
+    await fs.rm(this.#folder, { recursive: true, force: true });
   }
 }
 

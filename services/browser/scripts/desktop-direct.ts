@@ -19,7 +19,7 @@ for (const task of tasks.filter((t) => only.length === 0 || only.includes(t.id))
   const seed = Number(process.env.SEED ?? 1);
   await task.prepare(runDir, seed);
   const desktop = await launch({ runDir, apps: task.apps });
-  const folderBefore = (desktop as unknown as { folder: string }).folder;
+  const folderBefore = path.dirname(desktop.view!.xauthority);
   let note = "";
   try {
     const driver: Driver = {
@@ -47,7 +47,6 @@ for (const task of tasks.filter((t) => only.length === 0 || only.includes(t.id))
     };
     (await desktop.tree().catch(() => [])).forEach((n) => walk(n, 0));
     note += `\n${lines.slice(0, 150).join("\n")}`;
-    for (const c of (desktop as unknown as { children: { name: string; stderr: string }[] }).children) note += `\n[stderr of ${c.name}] ${c.stderr.slice(-500)}`;
   }
   await desktop.close();
   await desktop.close();

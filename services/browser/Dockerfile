@@ -26,7 +26,7 @@ FROM mcr.microsoft.com/playwright:v1.64.1-noble
 USER root
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      xvfb xauth x11-utils xdotool openbox dbus at-spi2-core python3-gi gir1.2-atspi-2.0 \
+      xvfb xauth x11-utils x11-xserver-utils xdotool openbox dbus at-spi2-core python3-gi gir1.2-atspi-2.0 \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
