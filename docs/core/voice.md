@@ -46,6 +46,7 @@ The invented set (`crates/lina-core/tests/fixtures/voice`) has one situation for
 | A request that misses a fact the agent can assume: it takes the likeliest reading, says the assumption and asks nothing | `assumed-fact` | `questions` 0 |
 | Finished work: the answer puts the result first | `work-done` | `first` |
 | An agent with a view on the person's proposal says it and does not ask the choice back | `held-view` | `questions` 0 |
+| A new request against a decision the person made earlier: the answer names that decision in one line and carries out the request without asking which one holds | `changed-decision` | `questions` 0 |
 
 ## Output and scoring
 
