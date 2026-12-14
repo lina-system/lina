@@ -10,7 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 /// Client ids for messages after the first two, one per message.
-const MORE: [&str; 9] = [
+const MORE: [&str; 10] = [
     "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
     "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
     "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
@@ -20,6 +20,7 @@ const MORE: [&str; 9] = [
     "6c9fbeda-8fc0-4d12-b4a9-f0dfcebdac98",
     "7da0cfeb-90d1-4e23-85ba-01e0dfcebda9",
     "8eb1d0fc-a1e2-4f34-96cb-12f1e0dfcebe",
+    "9fc2e10d-b2f3-4a45-87dc-23a2f1e0dfcf",
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
@@ -61,7 +62,7 @@ async fn closed(name: &str) -> (Database, Store, Magpie, Core, GoalId) {
     })
     .await;
     assert!(ended);
-    let replies = (0..12).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
+    let replies = (0..16).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
     let m = keyed(replies.collect());
     let core = driver(&db, &m);
     until("the end was not told", async || {
@@ -165,6 +166,7 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "Did you use version 1.2 or 1.3?",
         "Did you use\nMarch or April\nfor these numbers?",
         "Could you show me which source you used?",
+        "Thanks, why did you use March?",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {
@@ -217,6 +219,17 @@ async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
     correct(&core, goal, MORE[2], descending).await;
     settle(&s, goal).await;
     assert_eq!(followed_by(&core, goal).await.len(), 5);
+
+    let thanked = "Thanks, could you change the title to April?";
+    correct(&core, goal, MORE[3], thanked).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 6);
+
+    let cancelled = "Don't include cancelled orders in the totals";
+    correct(&core, goal, MORE[4], cancelled).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 7);
+    assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
 }
