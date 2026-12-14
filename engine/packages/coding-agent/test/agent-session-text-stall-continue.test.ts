@@ -54,14 +54,14 @@ it("preserves streamed text and drops unfinished tool calls on an empty watchdog
 			const stream = createAssistantMessageEventStream();
 			if (contexts.length === 1) {
 				const partial = assistantMessage(
+					model,
 					[
 						{ type: "text", text: partialText },
 						{ type: "toolCall", id: "pending", name: "write", arguments: { path: "src/" } },
 					],
-					{ model, stopReason: "stop" },
+					{ stopReason: "stop" },
 				);
-				const emptyTimeoutError = assistantMessage([], {
-					model,
+				const emptyTimeoutError = assistantMessage(model, [], {
 					stopReason: "error",
 					errorId: AIError.create(AIError.Flag.Transient, AIError.Flag.Timeout),
 					errorMessage: "Stream stalled while waiting for the next event",
@@ -76,8 +76,7 @@ it("preserves streamed text and drops unfinished tool calls on an empty watchdog
 					stream.push({ type: "error", reason: "error", error: emptyTimeoutError });
 				});
 			} else {
-				const done = assistantMessage([{ type: "text", text: "Here is the rest." }], {
-					model,
+				const done = assistantMessage(model, [{ type: "text", text: "Here is the rest." }], {
 					stopReason: "stop",
 				});
 				queueMicrotask(() => {
