@@ -1,7 +1,9 @@
 /** `lina-engine lina` frame loop entry point (docs/core/engine.md). */
 import * as path from "node:path";
+import { logRejectedRequestMetadataOnly } from "@lina-engine/ai/utils/http-inspector";
 import { setAgentDir, setLogsDir } from "@lina-engine/utils/dirs";
 import { readLines } from "@lina-engine/utils/stream";
+import { disableDocumentCache } from "../packages/coding-agent/src/utils/markit";
 import { useOwnBlobsDir } from "./blobs";
 import { moveFramesOffStdout } from "./channel";
 import { FrameError, PROTOCOL_VERSION, parseCoreFrame, sendFrame, sendFramesTo } from "./frames";
@@ -24,6 +26,8 @@ export async function runLinaEngine(): Promise<void> {
 		setLogsDir(path.join(home, "logs"));
 		process.env.XDG_STATE_HOME = prepareState(home);
 		setAgentDir(home);
+		disableDocumentCache();
+		logRejectedRequestMetadataOnly();
 		useOwnBlobsDir(home);
 		const stored: string[] = [];
 		for await (const bytes of readLines(Bun.stdin.stream())) {
