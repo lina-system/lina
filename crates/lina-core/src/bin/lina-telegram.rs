@@ -591,6 +591,54 @@ impl Client {
             .header("x-lina-client", "telegram")
     }
 
+    fn core_get(&self, route: &str) -> reqwest::RequestBuilder {
+        self.http
+            .get(format!("{}/{route}", self.config.core))
+            .header("x-lina-token", &self.app_token)
+            .header("x-lina-client", "telegram")
+    }
+
+    /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
+    /// so Telegram obeys the same do-not-disturb and pacing state as every other channel.
+    async fn deliver_released(&self, after: &mut Option<String>) -> Result<usize, Error> {
+        let mut req = self
+            .core_get("outgoing/released")
+            .query(&[("agent", self.config.agent.as_str())]);
+        if let Some(cursor) = after.as_deref() {
+            req = req.query(&[("after", cursor)]);
+        }
+        let resp = req.send().await.map_err(Error::http)?;
+        if !resp.status().is_success() {
+            return Err(refusal(resp).await);
+        }
+        let payload: Value = resp.json().await.map_err(Error::http)?;
+        let Some(rows) = payload["released"].as_array() else {
+            return Ok(0);
+        };
+        let mut delivered = 0;
+        for row in rows {
+            let title = row["title"].as_str().unwrap_or_default().trim();
+            let body = row["body"].as_str().unwrap_or_default().trim();
+            let text = if body.is_empty() {
+                title.to_owned()
+            } else {
+                format!("{title}\n{body}")
+            };
+            if !text.is_empty() {
+                for part in split(&text) {
+                    let msg = json!({"chat_id": self.config.owner, "text": part});
+                    self.bot_api("sendMessage", msg, Duration::from_secs(30))
+                        .await?;
+                }
+                delivered += 1;
+            }
+            if let Some(sent_at) = row["sent_at_rfc3339"].as_str() {
+                *after = Some(sent_at.to_owned());
+            }
+        }
+        Ok(delivered)
+    }
+
     async fn talk(&self, parts: &[Value]) -> Result<Vec<String>, Error> {
         let resp = self
             .core_post(&format!("agents/{}/talk", self.config.agent))
@@ -693,9 +741,16 @@ async fn run(config: Config) -> Result<Infallible, Error> {
         config,
     };
     let mut receipts = Receipts::load(&client.config.receipts)?;
+    let mut released_after = Some(
+        DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+            .to_rfc3339_opts(SecondsFormat::Secs, true),
+    );
     eprintln!("lina-telegram: polling");
     let mut offset = None;
     loop {
+        if let Err(error) = client.deliver_released(&mut released_after).await {
+            eprintln!("lina-telegram: outgoing sync failed: {error}");
+        }
         let poll = json!({
             "offset": offset, "timeout": POLL_SECONDS, "allowed_updates": ["message"],
         });

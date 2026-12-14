@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use serde_json::{Value, json};
 use tokio_postgres::types::{Json, ToSql};
 
+use crate::outgoing::{Class, InterruptionLevel, Kind, Released};
 use crate::permissions::words;
 use crate::store::{StoreError, Transaction};
 
@@ -167,4 +168,100 @@ pub async fn push_shown(
 pub async fn push_gone(tx: &Transaction<'_>, subscription: &str) -> Result<(), StoreError> {
     tx.execute(GONE, &[&subscription]).await?;
     Ok(())
+}
+
+/// Builds the Web Push `ShowMessage` JSON payload for a dispatcher-released notification.
+///
+/// Includes `interruptionLevel` (`time-sensitive` for `now`, `active` for `reach_out`, `passive`
+/// for `later` digests and DND summaries) and `badge` only when `badge_count > 0`.
+pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Value> {
+    let cut = |text: &str| match text.char_indices().nth(MOST) {
+        Some(_) => text.chars().take(MOST - 1).chain(['\u{2026}']).collect(),
+        None => text.to_owned(),
+    };
+    let mut msg = match released {
+        Released::Single { row, interruption } => {
+            if row.class == Class::Listed || *interruption == InterruptionLevel::None {
+                return None;
+            }
+            let tag = match (&row.item_kind, &row.item_id) {
+                (Some(kind), Some(id)) => format!("{kind}:{id}"),
+                _ => format!("outgoing:{}", row.id.0),
+            };
+            let push_kind = match row.kind {
+                Kind::Approval => "blocked",
+                Kind::Question | Kind::HandOver => "question",
+                _ => "ask",
+            };
+            let target = row.item_id.clone().unwrap_or_else(|| row.id.0.to_string());
+            let mut value = json!({
+                "v": 1,
+                "type": "show",
+                "tag": tag,
+                "kind": push_kind,
+                "target": target,
+                "at": row.sent_at.unwrap_or(row.created_at).timestamp(),
+                "title": cut(&row.title),
+                "body": cut(&row.body),
+                "interruptionLevel": interruption.as_str(),
+            });
+            if let Some(att) = &row.attention {
+                value["recommend"] = json!(cut(&att.recommended));
+            }
+            value
+        }
+        Released::DndSummary {
+            ids,
+            titles,
+            interruption,
+            at,
+            ..
+        } => {
+            if ids.is_empty() {
+                return None;
+            }
+            let body = titles.join("\n");
+            json!({
+                "v": 1,
+                "type": "show",
+                "tag": format!("dnd-summary:{at}"),
+                "kind": "ask",
+                "target": "",
+                "at": at,
+                "title": "While quiet",
+                "body": cut(&body),
+                "interruptionLevel": interruption.as_str(),
+            })
+        }
+        Released::LaterDigest {
+            ids,
+            entries,
+            interruption,
+            at,
+        } => {
+            if ids.is_empty() {
+                return None;
+            }
+            let body = entries
+                .iter()
+                .map(|e| format!("{} - {}", e.agent, e.title))
+                .collect::<Vec<_>>()
+                .join("\n");
+            json!({
+                "v": 1,
+                "type": "show",
+                "tag": format!("later-digest:{at}"),
+                "kind": "ask",
+                "target": "",
+                "at": at,
+                "title": "Waiting items",
+                "body": cut(&body),
+                "interruptionLevel": interruption.as_str(),
+            })
+        }
+    };
+    if badge_count > 0 {
+        msg["badge"] = json!(badge_count);
+    }
+    Some(msg)
 }

@@ -11,6 +11,7 @@ use super::{
     Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event,
     exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
+use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
@@ -294,7 +295,9 @@ pub async fn todo_approval(
     todo: TodoId,
     approval: &Value,
 ) -> Result<(), StoreError> {
-    exec(tx, APPROVAL, &[&todo.0, approval]).await
+    exec(tx, APPROVAL, &[&todo.0, approval]).await?;
+    outgoing::mark_todo_approval(tx, todo.0).await?;
+    Ok(())
 }
 
 pub async fn todo_open(
@@ -345,6 +348,52 @@ async fn insert(
         return Ok(None);
     };
     event(tx, Kind::Todo, todo.0).await?;
+    if new.opened_by == OpenedBy::Agent {
+        let todo_str = todo.0.to_string();
+        let once_key = format!("todo:{todo_str}");
+        let due_at = new
+            .due
+            .and_then(|d| d.and_hms_opt(23, 59, 59))
+            .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc));
+        let (purpose, attention) = if !new.options.is_empty() && !new.recommend.trim().is_empty() {
+            (
+                outgoing::Purpose::Attention,
+                Some(Attention {
+                    question: new.what.to_owned(),
+                    options: new.options.to_vec(),
+                    recommended: new.recommend.to_owned(),
+                }),
+            )
+        } else {
+            (outgoing::Purpose::Answer, None)
+        };
+        let res = outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: keeper.as_str(),
+                kind: outgoing::Kind::Question,
+                purpose: Some(purpose),
+                item_kind: Some("todo"),
+                item_id: Some(&todo_str),
+                title: new.what,
+                body: new.why,
+                attention,
+                due_at,
+                deliver_after: None,
+                once_key: Some(&once_key),
+                blocking: !new.held || new.judgement || new.goal.is_some(),
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            outgoing::now_utc(),
+            "UTC",
+        )
+        .await;
+        if let Err(OutgoingError::Store(err)) = res {
+            return Err(err);
+        }
+    }
     match (goal.get::<_, Option<Uuid>>(0), new.once_key) {
         (Some(goal), None) => touch(tx, GoalId(goal)).await?,
         (Some(goal), Some(_)) => exec(tx, RAISED, &[&goal]).await?,
@@ -548,6 +597,7 @@ pub async fn todo_close(
         return Ok(false);
     };
     event(tx, Kind::Todo, todo.0).await?;
+    outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     // A write the card asks for (lina#403) is allowed only by the person's own approve, while its task is planned.
     let approved = matches!(ended_by, EndedBy::Person)
         && stored == Some(crate::permissions::ask::todo::APPROVE)
@@ -646,6 +696,7 @@ pub async fn todo_default(
         return Ok(None);
     };
     event(tx, Kind::Todo, todo.0).await?;
+    outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     let (what, recommend): (&str, &str) = (row.get(1), row.get(2));
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
         crate::permissions::ask::todo::answered(tx, once_key, row.get(4), recommend).await?;

@@ -262,9 +262,16 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
+    let id_str = id.to_string();
     let mut item = app
         .shared(async |tx| {
-            goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await
+            let found =
+                goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await?;
+            if found.is_some() {
+                crate::outgoing::drop_for_item(tx, "todo", &id_str).await?;
+                crate::outgoing::drop_for_item(tx, "goal", &id_str).await?;
+            }
+            Ok(found)
         })
         .await?
         .ok_or_else(unknown_item)?;

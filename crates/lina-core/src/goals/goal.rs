@@ -6,6 +6,7 @@ use super::{
     GoalId, Kind, RunId, TaskId, TodoId, artifact, emit, event, exec, exec_hit, exists, lock,
     lock_exec_event, query_col, query_map, query_opt_col, run, touch,
 };
+use crate::outgoing::{self, NewOutgoing, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str =
@@ -58,6 +59,30 @@ const AREA: &str = "UPDATE goals.goals SET area = $2, changed_at = now(), wake_t
     WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
 const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
+const GOAL_META: &str = "SELECT agent, title, line FROM goals.goals WHERE goal_id = $1";
+const GOAL_DONE_AND_VERIFIED: &str = "SELECT EXISTS (
+        SELECT 1 FROM goals.goals g
+        WHERE g.goal_id = $1 AND g.state = 'done'
+          AND (
+              EXISTS (
+                  SELECT 1 FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                  WHERE t.goal_id = g.goal_id
+                    AND (
+                        r.state IN ('proven', 'accepted')
+                        OR EXISTS (
+                            SELECT 1 FROM goals.run_checks c
+                            WHERE c.run_id = r.run_id AND c.observation IS NOT NULL
+                        )
+                    )
+              )
+              OR NOT EXISTS (SELECT 1 FROM goals.tasks t WHERE t.goal_id = g.goal_id)
+          )
+    )";
+const ITEM_HAS_ACTIVE_RUN: &str = "SELECT EXISTS (
+        SELECT 1 FROM goals.runs r JOIN goals.tasks t USING (task_id)
+        WHERE (t.goal_id = $1 OR t.task_id = $1 OR r.run_id = $1)
+          AND r.state IN ('queued', 'running', 'checking')
+    )";
 const CURRENT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
 const KEPT_AREA: &str = "SELECT area FROM goals.goals WHERE goal_id = $1 AND agent = $2";
 const WAKE: &str = "UPDATE goals.goals SET wake_tries = wake_tries + 1, wakes = wakes + 1 WHERE goal_id = $1 AND state = 'open'";
@@ -176,6 +201,9 @@ pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<
     for row in tx.query(FIRST, &[&goal.0]).await? {
         touch(tx, GoalId(row.get(0))).await?;
     }
+    if why != "person" {
+        record_goal_end_outgoing(tx, goal, true).await?;
+    }
     Ok(true)
 }
 
@@ -247,7 +275,70 @@ async fn end(
     for row in tx.query(HAND_BACK, &[&goal.0]).await? {
         emit(tx, Kind::Task, row.get(0), Some(row.get(1))).await?;
     }
+    if why != "person" {
+        record_goal_end_outgoing(tx, goal, false).await?;
+    }
     Ok(true)
+}
+
+async fn record_goal_end_outgoing(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    stopped: bool,
+) -> Result<(), StoreError> {
+    let Some(meta) = tx.query_opt(GOAL_META, &[&goal.0]).await? else {
+        return Ok(());
+    };
+    let (agent, title, line): (&str, &str, &str) = (meta.get(0), meta.get(1), meta.get(2));
+    let id_str = goal.0.to_string();
+    let purpose = if !stopped && goal_done_and_verified(tx, goal.0).await? {
+        outgoing::Purpose::Result
+    } else {
+        outgoing::Purpose::Answer
+    };
+    let once_key = if stopped {
+        format!("goal_stop:{id_str}")
+    } else {
+        format!("goal_end:{id_str}")
+    };
+    let res = outgoing::record(
+        tx,
+        NewOutgoing {
+            agent,
+            kind: outgoing::Kind::GoalEnd,
+            purpose: Some(purpose),
+            item_kind: Some("goal"),
+            item_id: Some(&id_str),
+            title,
+            body: line,
+            attention: None,
+            due_at: None,
+            deliver_after: None,
+            once_key: Some(&once_key),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: false,
+            failed_or_stopped_run: stopped,
+        },
+        outgoing::now_utc(),
+        "UTC",
+    )
+    .await;
+    match res {
+        Ok(_) => Ok(()),
+        Err(OutgoingError::Store(err)) => Err(err),
+        Err(_) => Ok(()),
+    }
+}
+
+/// True when `goal` is `done` and has recorded verification checks (or accepted/proven runs, or no tasks).
+pub async fn goal_done_and_verified(tx: &Transaction<'_>, goal: Uuid) -> Result<bool, StoreError> {
+    query_col(tx, GOAL_DONE_AND_VERIFIED, &[&goal]).await
+}
+
+/// True when any run linked to `item` (goal, task, or run id) is actively executing.
+pub async fn item_has_active_run(tx: &Transaction<'_>, item: Uuid) -> Result<bool, StoreError> {
+    query_col(tx, ITEM_HAS_ACTIVE_RUN, &[&item]).await
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -30,6 +30,8 @@ use tokio::time::{self, Instant};
 use url::{Host, Url};
 
 use super::{App, AppState, JsonRes, Refusal, json_body, tagged};
+use crate::goals::drive;
+use crate::outgoing;
 use crate::push::{self, Owed};
 use crate::store::{self, StoreError};
 
@@ -173,7 +175,67 @@ async fn unsubscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) 
     Ok(Json(json!({"ok": true, "removed": removed})))
 }
 
-/// Sweeps once at start, then on `work` events (or [`RETRY`] after an incomplete sweep); store commits wake the watch.
+/// Single outgoing dispatcher loop: runs on commit wakeups (`outgoing`, `goals`, `settings`) and
+/// on [`outgoing::DISPATCH_TICK`] (10 seconds), releasing due notifications and DND summaries.
+pub(super) async fn dispatcher(app: Arc<App>) {
+    let mut wake = app.services.store.subscribe();
+    let mut cursor = None;
+    loop {
+        let should_run = match cursor {
+            None => {
+                cursor = read(app.services.store.last_event().await);
+                true
+            }
+            Some(after) => match read(app.services.store.events_after(after).await) {
+                Some(events) => {
+                    if let Some(last) = events.last() {
+                        cursor = Some(last.seq);
+                    }
+                    events
+                        .iter()
+                        .any(|e| matches!(e.source.as_str(), "outgoing" | "goals" | "settings"))
+                }
+                None => false,
+            },
+        };
+        if should_run {
+            let zone = read(drive::person_zone(&app.services.store).await)
+                .unwrap_or_else(|| "UTC".to_owned());
+            if let Some(batch) = read(
+                app.services
+                    .store
+                    .shared(async |tx| {
+                        outgoing::dispatch_due(tx, outgoing::now_utc(), &zone, None).await
+                    })
+                    .await,
+            ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
+            {
+                app.services.store.notify();
+            }
+        }
+        tokio::select! {
+            _ = wake.changed() => {}
+            () = time::sleep(outgoing::DISPATCH_TICK) => {
+                // Force a periodic tick run even without new events (for DND expiry and todos.times).
+                let zone = read(drive::person_zone(&app.services.store).await)
+                    .unwrap_or_else(|| "UTC".to_owned());
+                if let Some(batch) = read(
+                    app.services
+                        .store
+                        .shared(async |tx| {
+                            outgoing::dispatch_due(tx, outgoing::now_utc(), &zone, None).await
+                        })
+                        .await,
+                ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
+                {
+                    app.services.store.notify();
+                }
+            }
+        }
+    }
+}
+
+/// Sweeps once at start, then on `goals` or `outgoing` events (or [`RETRY`] after an incomplete sweep); store commits wake the watch.
 pub(super) async fn sender(app: Arc<App>, vapid: Vapid) {
     let client = Client::builder()
         .timeout(SEND_TIMEOUT)
@@ -192,7 +254,9 @@ pub(super) async fn sender(app: Arc<App>, vapid: Vapid) {
                     if let Some(last) = events.last() {
                         cursor = Some(last.seq);
                     }
-                    events.iter().any(|e| e.source == "goals")
+                    events
+                        .iter()
+                        .any(|e| matches!(e.source.as_str(), "goals" | "outgoing" | "settings"))
                         || retry_at.is_some_and(|at| Instant::now() >= at)
                 }
                 None => false,

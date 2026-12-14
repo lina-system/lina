@@ -7,6 +7,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::picture::Picture;
+use crate::outgoing::{self, NewOutgoing, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::{events, goals};
 
@@ -112,6 +113,33 @@ pub async fn report_save(
         goals::report_image_add(tx, &id, &agent, position, image.media, &image.bytes).await?;
     }
     tx.execute(CREATED, &[&id]).await?;
+    let once_key = format!("report:{id}");
+    let out = outgoing::record(
+        tx,
+        NewOutgoing {
+            agent: a,
+            kind: outgoing::Kind::Report,
+            purpose: Some(outgoing::Purpose::Answer),
+            item_kind: Some("report"),
+            item_id: Some(&id),
+            title: report.title,
+            body: report.summary,
+            attention: None,
+            due_at: None,
+            deliver_after: None,
+            once_key: Some(&once_key),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: false,
+            failed_or_stopped_run: false,
+        },
+        outgoing::now_utc(),
+        "UTC",
+    )
+    .await;
+    if let Err(OutgoingError::Store(err)) = out {
+        return Err(err);
+    }
     let ptr = Pointer::to(PointerKind::Report, id.clone());
     let message = insert(tx, &agent, conversation, report.line, &ptr, None)
         .await?
