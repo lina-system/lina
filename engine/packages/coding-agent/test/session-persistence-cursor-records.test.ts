@@ -1,15 +1,15 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { AssistantMessage, CursorHistoryPayload } from "@oh-my-pi/pi-ai";
-import { BlobStore, isBlobRef, parseBlobRef } from "@oh-my-pi/pi-coding-agent/session/blob-store";
-import type { FileEntry, SessionMessageEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
+import type { AssistantMessage, CursorHistoryPayload } from "@lina-engine/ai";
+import { BlobStore, isBlobRef, parseBlobRef } from "@lina-engine/coding-agent/session/blob-store";
+import type { FileEntry, SessionMessageEntry } from "@lina-engine/coding-agent/session/session-entries";
 import {
 	resolveBlobRefsInEntries,
 	resolveBlobRefsInEntriesSync,
-} from "@oh-my-pi/pi-coding-agent/session/session-loader";
-import { prepareEntryForPersistence } from "@oh-my-pi/pi-coding-agent/session/session-persistence";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/session-loader";
+import { prepareEntryForPersistence } from "@lina-engine/coding-agent/session/session-persistence";
+import { TempDir } from "@lina-engine/utils";
 import { assistantMsg } from "./utilities";
 
 const root = TempDir.createSync("@session-cursor-records-");

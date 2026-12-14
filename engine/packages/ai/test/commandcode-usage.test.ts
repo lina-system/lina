@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
-import { type } from "@oh-my-pi/omptype";
-import type { FetchImpl } from "@oh-my-pi/pi-ai/types";
+import { type } from "@lina-engine/schema";
+import type { FetchImpl } from "@lina-engine/ai/types";
 import {
 	type UsageFetchContext,
 	type UsageFetchParams,
@@ -9,8 +9,8 @@ import {
 	type UsageReport,
 	type UsageStatus,
 	usageReportSchema,
-} from "@oh-my-pi/pi-ai/usage";
-import { commandCodeRankingStrategy, commandCodeUsageProvider } from "@oh-my-pi/pi-ai/usage/commandcode";
+} from "@lina-engine/ai/usage";
+import { commandCodeRankingStrategy, commandCodeUsageProvider } from "@lina-engine/ai/usage/commandcode";
 
 type Route = { status?: number; body: unknown };
 type SeenRequest = { url: string; headers?: Record<string, string> };

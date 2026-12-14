@@ -1,6 +1,6 @@
 import { describe, it } from "bun:test";
 import * as path from "node:path";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { TempDir } from "@lina-engine/utils";
 
 const probe = path.join(import.meta.dir, "fixtures/sdk-async-routing-probe.ts");
 

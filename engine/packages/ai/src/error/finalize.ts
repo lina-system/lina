@@ -1,3 +1,4 @@
+import { isRecord } from "@lina-engine/utils";
 import type { Api } from "../types";
 import { callerAbortReason } from "./abort";
 import type { AbortSourceTracker } from "../utils/abort";
@@ -44,6 +45,8 @@ export interface FinalizeResult {
 	message: string;
 	/** The error is a usage limit for the requested model alone ({@link isModelScopedLimit}). */
 	modelScoped: boolean;
+	/** Only the explicit error.code. The provider's normalized code can also come from error.type. */
+	code?: string;
 }
 
 /**
@@ -60,6 +63,8 @@ export async function finalize(error: unknown, opts: FinalizeOptions = {}): Prom
 	const aborted = opts.abortTracker ? opts.abortTracker.wasCallerAbort() : opts.signal?.aborted === true;
 	const errorStatus = status(error);
 	const currentStatus = errorStatus ?? opts.capturedErrorResponse?.status;
+	const body = opts.capturedErrorResponse?.bodyJson;
+	const code = isRecord(body) && isRecord(body.error) ? body.error.code : undefined;
 
 	let message: string;
 	try {
@@ -104,6 +109,7 @@ export async function finalize(error: unknown, opts: FinalizeOptions = {}): Prom
 		stopReason: aborted ? "aborted" : "error",
 		message,
 		modelScoped: isModelScopedLimit(error),
+		...(typeof code === "string" && { code }),
 	};
 }
 

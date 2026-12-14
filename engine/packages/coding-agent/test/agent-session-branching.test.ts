@@ -1,9 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { ThinkingLevel } from "@lina-engine/agent-core";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { ImageContent, UserMessage } from "@oh-my-pi/pi-ai";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import type { ImageContent, UserMessage } from "@lina-engine/ai";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { assistantMessage, useSessionHarness, userMessage } from "./helpers/agent-session-8";
 
 const harness = useSessionHarness();

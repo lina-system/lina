@@ -14,6 +14,7 @@ use lina_core::goals::{
     StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
 };
 use lina_core::nodes::{self, MachineId};
+use lina_core::permissions;
 use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::push;
 use lina_core::settings::{self, SettingsEdit, SettingsWrite};
@@ -231,6 +232,8 @@ fn new_task(title: &str, tool: Option<&str>, secrets: Vec<secrets::Entry>) -> Ne
         after: vec![],
         needs: TaskNeeds::default(),
         secrets,
+        proof: Vec::new(),
+        outward: Vec::new(),
     }
 }
 fn new_todo<'a>(
@@ -304,10 +307,11 @@ async fn serve_core(
         cors: None,
         engine: server::engine(),
         forge: None,
+        forge_sync: None,
         goal_driver: gd,
         hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
         home,
-        large_files: None,
         lease: Duration::from_secs(90),
         model,
         owner,
@@ -315,6 +319,7 @@ async fn serve_core(
         secrets,
         spool: None,
         store,
+        preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
@@ -688,7 +693,7 @@ fn task_fields(req: &Request) -> Value {
 #[tokio::test]
 async fn a_planned_task_keeps_what_it_is_for_apart_from_its_check() {
     let (db, s) = store("purpose_kept").await;
-    let t = json!({"title": "Pick a shop", "purpose": PURPOSE, "done_when": CHECK, "kind": "other", "brief": "Name one shop."});
+    let t = json!({"title": "Pick a shop", "purpose": PURPOSE, "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."});
     let plan_r = call("call_plan", "plan", json!({"add": [t]}));
     let (po, pl) = (purpose_open(), text("The goal is open."));
     let rep = vec![
@@ -719,8 +724,8 @@ async fn a_planned_task_keeps_what_it_is_for_apart_from_its_check() {
 #[tokio::test]
 async fn plan_refuses_a_task_with_no_purpose() {
     let (db, s) = store("purpose_refused").await;
-    let omit = json!({"add": [{"title": "Pick a shop", "done_when": CHECK, "kind": "other", "brief": "Name one shop."}]});
-    let blank = json!({"add": [{"title": "Pick a shop", "purpose": "   ", "done_when": CHECK, "kind": "other", "brief": "Name one shop."}]});
+    let omit = json!({"add": [{"title": "Pick a shop", "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."}]});
+    let blank = json!({"add": [{"title": "Pick a shop", "purpose": "   ", "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one shop."}]});
     let (c1, c2) = (
         call("call_omit", "plan", omit),
         call("call_blank", "plan", blank),
@@ -753,7 +758,7 @@ async fn plan_refuses_a_task_with_no_purpose() {
 #[tokio::test]
 async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
     let (db, s) = store("subagent_refused").await;
-    let task = |title: &str| json!({"title": title, "purpose": PURPOSE, "done_when": CHECK, "kind": "other", "brief": "Name one vendor."});
+    let task = |title: &str| json!({"title": title, "purpose": PURPOSE, "done_when": CHECK, "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Name one vendor."});
     let mut look = task("Look up one vendor");
     look["tool"] = json!("subagent");
     let args = json!({"add": [task("Pick a shop"), look], "line": "I look the vendors up."});
@@ -778,7 +783,11 @@ async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
 }
 
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
-    let g = |index, memory| nodes::Gpu { index, memory };
+    let g = |index, memory| nodes::Gpu {
+        index,
+        memory,
+        vendor: None,
+    };
     let gpus = vec![g(0, 4000), g(1, 16_000)];
     let facts = nodes::Facts {
         os: nodes::Os::Linux,
@@ -794,6 +803,7 @@ async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
         steady: true,
         fast_link: true,
         hostname: String::new(),
+        os_only: false,
     };
     shared(s, async |tx| {
         nodes::machine_invite(tx, name, &AgentId::new(AGENT), name, LEASE).await?;
@@ -829,7 +839,7 @@ async fn a_planned_task_carries_the_needs_of_its_tool_s_row() {
     fs::write(skill.join("SKILL.md"), md).unwrap();
     let tk = |title: &str, skills: &[&str], needs: Value| {
         json!({
-            "title": title, "purpose": "A clip to show", "done_when": "RESULT.md names clip.md",
+            "title": title, "purpose": "A clip to show", "done_when": "RESULT.md names clip.md", "proof": [{"kind": "file", "what": "the file the result names"}],
             "kind": "other", "brief": "Render one.", "tool": GPU_TOOL, "skills": skills, "needs": needs,
         })
     };
@@ -1043,7 +1053,7 @@ fn secret_plan(task: Value) -> (&'static str, Reply) {
 fn secret_task(tool: Option<&str>, secrets: Value) -> Value {
     let mut t = json!({
         "title": "Sign in", "purpose": "Sign in to the service.",
-        "done_when": "RESULT.md says signed in", "kind": "other",
+        "done_when": "RESULT.md says signed in", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other",
         "brief": "Sign in to the service.", "secrets": secrets,
     });
     if let Some(tool) = tool {
@@ -1125,8 +1135,32 @@ async fn secret_queued(s: &Store, secrets: Vec<secrets::Entry>) -> RunId {
     task.purpose = "Sign in to the service.".into();
     task.done_when = "RESULT.md says signed in".into();
     task.brief = "Sign in to the service.".into();
-    let (_, _, tasks) = open_goal(s, "Sign in", "do it", &[task]).await;
+    let items: Vec<&str> = task.secrets.iter().map(|e| e.item.as_str()).collect();
+    let words = format!("Sign in with {}.", items.join(" and "));
+    let (goal, _, tasks) = open_goal(s, "Sign in", "do it", &[task.clone()]).await;
+    person_said(s, goal, &words).await;
     queue_run(s, tasks[0], "Sign in to the service.", None).await
+}
+/// The person's message on the goal, recorded as their decision (what `plan` writes for `decided` by the person).
+async fn person_said(s: &Store, goal: GoalId, words: &str) -> i64 {
+    let message = owner_said(s, words, 0.0).await;
+    decided_on(s, goal, words, message).await
+}
+/// The person's message, said `minutes_ago`.
+async fn owner_said(s: &Store, words: &str, minutes_ago: f64) -> i64 {
+    let said = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256, ts)
+        VALUES (gen_random_uuid()::text, 'agent', 'alpha', 'agent', 'user', 'owner', $1, 'synthetic',
+        now() - make_interval(secs => $2::float8 * 60)) RETURNING message_id";
+    scoped(s, async |tx| {
+        Ok(tx.query_one(said, &[&words, &minutes_ago]).await?.get(0))
+    })
+    .await
+}
+/// The person's decision recorded now on `message`.
+async fn decided_on(s: &Store, goal: GoalId, words: &str, message: i64) -> i64 {
+    let decided = "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, message_id)
+        VALUES ($1, 'alpha', $2, 'person', $3) RETURNING decision_id";
+    q1(s, decided, &[&goal.0, &words, &message]).await
 }
 async fn box_machine(s: &Store) -> String {
     let token = "synthetic-token-box".to_owned();
@@ -1138,9 +1172,16 @@ async fn box_machine(s: &Store) -> String {
     token
 }
 async fn poll(core: &str, token: &str) -> Value {
+    poll_offering(core, token, &["claude"]).await
+}
+/// A poll by a node that offers only the worker engine: it takes the work a plan saves, which names the engine.
+async fn poll_engine(core: &str, token: &str) -> Value {
+    poll_offering(core, token, &["lina-engine"]).await
+}
+async fn poll_offering(core: &str, token: &str, tools: &[&str]) -> Value {
     let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [],
         "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true});
-    let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
+    let body = json!({"room": 1, "tools": tools, "claims": [], "facts": facts});
     let u = format!("{core}/api/lina/node/poll");
     let r = client().post(u).bearer_auth(token);
     let r = r.json(&body).send().await.unwrap();
@@ -1250,6 +1291,7 @@ async fn claims_deliver_secrets_in_variables_or_fail_unverified_when_unreadable_
 async fn a_part_that_asks_for_a_file_ends_unstarted_once_and_its_session_reads_why() {
     let (db, s) = store("task_secrets_file_session").await;
     let (goal, _, _) = open_goal(&s, "Sign in", "do it", &[]).await;
+    person_said(&s, goal, "Sign in with the mail account.").await;
     let v = vault(&[("mail", &[("password", MAIL_PW), ("key", "-----a-key-----")])]).await;
     let mail = json!([
         {"item": "mail", "field": "password", "env": "MAIL_PASSWORD"},
@@ -1279,7 +1321,7 @@ async fn a_part_that_asks_for_a_file_ends_unstarted_once_and_its_session_reads_w
         .await
     };
     until("a queued run", async || runs().await.len() == 1).await;
-    assert!(poll(&core, &token).await == Value::Null);
+    assert!(poll_engine(&core, &token).await == Value::Null);
 
     let refused = "secrets: \"mail\" is asked for as a file in MAIL_KEY_FILE, and a run is given values only in variables; it did not start";
     wait_goal(&m, 3).await;
@@ -1288,7 +1330,7 @@ async fn a_part_that_asks_for_a_file_ends_unstarted_once_and_its_session_reads_w
     // The session rejects the run; nothing queues the task again, and no later poll hands it out.
     wait_goal(&m, 4).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(poll(&core, &token).await == Value::Null);
+    assert!(poll_engine(&core, &token).await == Value::Null);
     let ran = runs().await;
     let rejected = Some("It asks for the key as a file.");
     assert!(
@@ -1413,7 +1455,7 @@ fn says(words: &str) -> (&'static str, Reply) {
 }
 fn plans() -> (&'static str, Reply) {
     let task = json!({"title": "Sand the legs", "purpose": "Sand the legs", "kind": "other",
-        "done_when": "RESULT.md names notes.md", "brief": "Sand the legs, and upload notes.md."});
+        "done_when": "RESULT.md names notes.md", "proof": [{"kind": "file", "what": "the file the result names"}], "brief": "Sand the legs, and upload notes.md."});
     ("goal", call("call-plan", "plan", json!({"add": [task]})))
 }
 fn asks_on(task: i32, what: &str) -> (&'static str, Reply) {
@@ -1479,6 +1521,49 @@ fn held<'a>(g: Option<GoalId>, what: &'a str, opts: &'a [String]) -> NewTodo<'a>
         ..new_todo(g, None, what, opts)
     }
 }
+
+#[tokio::test]
+async fn a_held_judgement_can_go_ahead_before_it_is_shown() {
+    let (_db, s) = store("todo_shown_after_default").await;
+    shared(&s, async |tx| {
+        push::push_subscribe(tx, "https://push.example/phone", &[4; 65], &[7; 16], None).await
+    })
+    .await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let options = ["Oak".to_owned(), "Pine".to_owned()];
+    let what = "Which wood?";
+    let mut question = held(Some(goal), what, &options);
+    question.recommend = "Oak";
+    let id = insert_todo(&s, question).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, id, what, "Oak", true).await
+    })
+    .await;
+    for shown in [false, true] {
+        if shown {
+            assert!(shared(&s, async |tx| goals::todo_release(tx, id).await).await);
+        }
+        let single = shared(&s, async |tx| goals::item(tx, id.0, Duration::ZERO).await).await;
+        let item = serde_json::to_value(single.unwrap()).unwrap();
+        let parent = shared(&s, async |tx| goals::item(tx, goal.0, Duration::ZERO).await).await;
+        let row = serde_json::to_value(parent.unwrap()).unwrap();
+        let decision = &row["goal"]["decisions"][0];
+        assert_eq!(decision["origin"], "default");
+        if shown {
+            assert!(decision.get("held_todo").is_none());
+        } else {
+            assert_eq!(decision["held_todo"], id.0.to_string());
+        }
+        assert!(pushed(&s).await.is_empty());
+        assert_eq!(item["todo"]["shown"], shown);
+        assert_eq!(item["todo"]["went_ahead"], true);
+        assert_eq!(item["on_person"], false);
+        let list = shared(&s, async |tx| goals::items(tx, &Filter::default()).await).await;
+        let rows = serde_json::to_value(list).unwrap();
+        assert!(rows.as_array().unwrap().contains(&item));
+    }
+}
+
 async fn asked_count(s: &Store, count: i64) {
     until("the goal session did not ask", async || {
         let todos: i64 = scalar(s, "SELECT count(*) FROM goals.todos").await;
@@ -3077,4 +3162,441 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
     );
     assert_eq!(waiting().await, &all[2..]);
     assert_eq!(delivered().await, [], "the answer sends nothing more");
+}
+
+/// Each verdict of Permissions on a vault item of the goal's tasks (lina#572), oldest first.
+async fn grounds(s: &Store, goal: GoalId) -> Vec<Value> {
+    let q = "SELECT data -> 'secret_grounds' FROM goals.decisions WHERE goal_id = $1 AND data ? 'secret_grounds' ORDER BY decision_id";
+    q_all(s, q, &[&goal.0], |r| r.get::<_, Json<Value>>(0).0).await
+}
+async fn queued_now(s: &Store, task: TaskId) -> Option<RunId> {
+    let new = NewRun {
+        brief: "Sign in to the service.",
+        started_by: StartedBy::Plan,
+        tool: None,
+    };
+    shared(s, async |tx| goals::run_queue(tx, task, new).await).await
+}
+/// A goal with a task that signs in with "mail" and a task that needs no vault item.
+async fn mail_and_plain(s: &Store, title: &str) -> (GoalId, Uuid, TaskId, TaskId) {
+    let tasks = [
+        new_task("Sign in", None, vec![mail_pw()]),
+        new_task("List the vendors", None, vec![]),
+    ];
+    let (goal, conv, ids) = open_goal(s, title, "do it", &tasks).await;
+    (goal, conv, ids[0], ids[1])
+}
+/// A goal with two tasks that sign in with "mail" and a task that needs no vault item.
+async fn two_mail_and_plain(s: &Store, title: &str) -> (GoalId, [TaskId; 3]) {
+    let tasks = [
+        new_task("Sign in", None, vec![mail_pw()]),
+        new_task("Read the inbox", None, vec![mail_pw()]),
+        new_task("List the vendors", None, vec![]),
+    ];
+    let (goal, _, ids) = open_goal(s, title, "do it", &tasks).await;
+    (goal, [ids[0], ids[1], ids[2]])
+}
+fn verdict(task: i32, verdict: &str, why: &str, words: Option<i64>) -> Value {
+    let mut v = json!({"task": task, "item": "mail", "verdict": verdict, "why": why});
+    if let Some(words) = words {
+        v["words"] = json!(words);
+    }
+    v
+}
+/// The "mail" item archived through the secrets tool in the goal's conversation, as its row records it.
+async fn archived_in_lina(s: &Store, conv: Uuid) {
+    let turn = "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES (gen_random_uuid(), 'alpha', $1, 'complete', 'm', 'medium') RETURNING turn_id";
+    let call = "INSERT INTO talk.tool_calls (conversation_id, call_id, agent_id, turn_id, state, tool_name)
+        VALUES ($1, 'archive-mail', 'alpha', $2, 'done', 'secrets')";
+    scoped(s, async |tx| {
+        let t: Uuid = tx.query_one(turn, &[&conv]).await?.get(0);
+        tx.execute(call, &[&conv, &t]).await?;
+        let by = permissions::SecretBy::Call {
+            conversation: conv,
+            call: "archive-mail",
+        };
+        let used = permissions::SecretUse {
+            action: permissions::SecretAction::Archive,
+            title: "mail",
+            item: "item-mail",
+            vault: "stand-in",
+            by,
+        };
+        permissions::secret_use(tx, used).await
+    })
+    .await;
+}
+async fn count(s: &Store, sql: &str) -> i64 {
+    scalar(s, sql).await
+}
+const CARDS: &str = "SELECT count(*) FROM goals.todos";
+const USED: &str = "SELECT count(*) FROM permissions.secret_uses WHERE action = 'use'";
+/// When the vault was last read for an item, which every claim that reads it moves.
+async fn read_at(s: &Store) -> Option<String> {
+    scalar(s, "SELECT max(read_at)::text FROM permissions.connections").await
+}
+
+#[tokio::test]
+async fn a_task_is_queued_on_the_persons_words_that_name_its_vault_item() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_words", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, _, sign_in, _) = mail_and_plain(s, "Order chairs").await;
+    let words = person_said(s, goal, "Sign in to the shop with the mail account.").await;
+
+    let run = queued_now(s, sign_in)
+        .await
+        .expect("the person's words name the item");
+    let allowed = json!({"task": 1, "item": "mail", "verdict": "allowed", "why": secrets::ALLOWED, "words": words});
+    assert_eq!(grounds(s, goal).await, [allowed]);
+    assert_eq!(count(s, CARDS).await, 0);
+    let given = env.poll().await;
+    assert_eq!(given["run"], json!(run.0));
+    assert_eq!(env.uses().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_earlier_use_or_words_on_another_goal_are_no_ground_and_only_that_task_waits() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_none", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (earlier, _, used, _) = mail_and_plain(s, "Order desks").await;
+    person_said(s, earlier, "Sign in with the mail account.").await;
+    let first = queued_now(s, used).await.unwrap();
+    assert_eq!(env.poll().await["run"], json!(first.0));
+    let (uses, reads) = (env.uses().await, read_at(s).await);
+    assert_eq!((uses.len(), reads.is_some()), (1, true));
+
+    let (goal, _, sign_in, plain) = mail_and_plain(s, "Order chairs").await;
+    assert!(queued_now(s, sign_in).await.is_none());
+    assert!(queued_now(s, sign_in).await.is_none());
+    let other = queued_now(s, plain)
+        .await
+        .expect("the task with no vault item goes on");
+    let held = json!({"task": 1, "item": "mail", "verdict": "held", "why": secrets::NO_WORDS});
+    assert_eq!(
+        grounds(s, goal).await,
+        [held],
+        "one verdict however often it is asked"
+    );
+    assert_eq!(runs(s, sign_in).await, 0);
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert_eq!(env.poll().await, Value::Null);
+    assert_eq!(
+        (env.uses().await, read_at(s).await),
+        (uses, reads),
+        "nothing more is read from the vault"
+    );
+    assert_eq!(count(s, CARDS).await, 0);
+}
+
+#[tokio::test]
+async fn archiving_the_item_after_the_words_withdraws_them_until_the_person_names_it_again() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_withdrawn", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, conv, sign_in, plain) = mail_and_plain(s, "Order chairs").await;
+    let words = person_said(s, goal, "Sign in with the mail account.").await;
+    archived_in_lina(s, conv).await;
+
+    assert!(
+        queued_now(s, sign_in).await.is_none(),
+        "the item is in the vault, but the words came before its archive"
+    );
+    let other = queued_now(s, plain).await.unwrap();
+    let held = json!({"task": 1, "item": "mail", "verdict": "held", "why": secrets::WITHDRAWN, "words": words});
+    assert_eq!(grounds(s, goal).await, std::slice::from_ref(&held));
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert_eq!(env.poll().await, Value::Null);
+    // The archive row is the only use row: no claim read the item.
+    assert_eq!(
+        (
+            count(s, USED).await,
+            read_at(s).await,
+            count(s, CARDS).await
+        ),
+        (0, None, 0)
+    );
+
+    let again = person_said(s, goal, "Use the mail account again.").await;
+    let run = queued_now(s, sign_in)
+        .await
+        .expect("new words after the archive are a ground");
+    let allowed = json!({"task": 1, "item": "mail", "verdict": "allowed", "why": secrets::ALLOWED, "words": again});
+    assert_eq!(grounds(s, goal).await, [held, allowed]);
+    assert_eq!(env.poll().await["run"], json!(run.0));
+}
+
+#[tokio::test]
+async fn an_item_gone_from_the_vault_stops_its_run_at_the_claim_and_not_its_neighbour() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_gone", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, _, sign_in, plain) = mail_and_plain(s, "Order chairs").await;
+    person_said(s, goal, "Sign in with the mail account.").await;
+    // Gone outside LINA: no row says so, so the words still stand and only the vault can tell.
+    env.vault.archive("mail").await.unwrap();
+
+    let run = queued_now(s, sign_in).await.expect("the words still stand");
+    let other = queued_now(s, plain).await.unwrap();
+    assert_eq!(env.poll().await, Value::Null);
+    let (state, cause, ..) = env.run(run).await;
+    assert_eq!(
+        (state.as_str(), cause.as_deref()),
+        ("unverified", Some("secrets: no item titled \"mail\""))
+    );
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert!(env.uses().await.is_empty());
+    assert_eq!(count(s, CARDS).await, 0);
+
+    // Archived through LINA, the same absence holds the task before its run: the vault is not read for it.
+    let (goal2, conv2, sign_in2, plain2) = mail_and_plain(s, "Order desks").await;
+    let words = person_said(s, goal2, "Sign in with the mail account.").await;
+    archived_in_lina(s, conv2).await;
+    let reads = read_at(s).await;
+    assert!(queued_now(s, sign_in2).await.is_none());
+    assert!(queued_now(s, plain2).await.is_some());
+    let held = json!({"task": 1, "item": "mail", "verdict": "held", "why": secrets::WITHDRAWN, "words": words});
+    assert_eq!(grounds(s, goal2).await, [held]);
+    assert_eq!(runs(s, sign_in2).await, 0);
+    assert_eq!(read_at(s).await, reads);
+}
+
+#[tokio::test]
+async fn a_held_task_wakes_its_goal_once_while_the_others_run() {
+    let (db, s) = store("grounds_wake").await;
+    let (goal, _, sign_in, plain) = mail_and_plain(&s, "Order chairs").await;
+    let v = vault(&[("mail", &[("password", MAIL_PW)])]).await;
+    let m = Magpie::keyed(
+        session,
+        vec![("goal", text("Task 1 waits for the person."))],
+    );
+    let _core = serve_core("grounds_wake", &db, &m, Some(v), true).await;
+
+    until("the plain task's run", async || runs(&s, plain).await == 1).await;
+    wait_goal(&m, 1).await;
+    let woken = asked(&m, "goal");
+    let texts = woken[0].body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(opening::text);
+    let digest = texts.collect::<Vec<_>>().join("\n");
+    assert!(digest.contains("a task waits before it runs"), "{digest}");
+    assert!(digest.contains(secrets::NO_WORDS), "{digest}");
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(
+        asked(&m, "goal").len(),
+        1,
+        "the session is woken once for the hold"
+    );
+    assert_eq!(runs(&s, sign_in).await, 0);
+    assert_eq!(grounds(&s, goal).await.len(), 1);
+    assert_eq!(count(&s, CARDS).await, 0);
+    assert_eq!(read_at(&s).await, None);
+    let state: String = q1(
+        &s,
+        "SELECT state FROM goals.goals WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert_eq!(state, "open");
+}
+
+#[tokio::test]
+async fn words_that_hold_the_item_only_inside_another_word_are_no_ground() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_inside", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, [sign_in, inbox, plain]) = two_mail_and_plain(s, "Order chairs").await;
+    person_said(s, goal, "Check my email, the mailchimp list and mail-2.").await;
+
+    assert!(queued_now(s, sign_in).await.is_none());
+    let other = queued_now(s, plain)
+        .await
+        .expect("the task with no vault item goes on");
+    assert_eq!(
+        grounds(s, goal).await,
+        [verdict(1, "held", secrets::NO_WORDS, None)]
+    );
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert_eq!(env.poll().await, Value::Null);
+    let nothing_read = (
+        count(s, USED).await,
+        read_at(s).await,
+        count(s, CARDS).await,
+    );
+    assert_eq!(nothing_read, (0, None, 0));
+
+    let words = person_said(s, goal, "Sign in with mail.").await;
+    assert!(queued_now(s, sign_in).await.is_some());
+    // Newer words that hold the title only inside another word leave the ground as it was.
+    person_said(s, goal, "Forward the receipt to my gmail.").await;
+    assert!(queued_now(s, inbox).await.is_some());
+    let allowed = |task| verdict(task, "allowed", secrets::ALLOWED, Some(words));
+    let held = verdict(1, "held", secrets::NO_WORDS, None);
+    assert_eq!(grounds(s, goal).await, [held, allowed(1), allowed(2)]);
+    assert_eq!(count(s, CARDS).await, 0);
+}
+
+#[tokio::test]
+async fn the_persons_latest_words_that_say_not_to_use_the_item_hold_it_even_after_it_was_allowed() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_refused", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, [sign_in, inbox, plain]) = two_mail_and_plain(s, "Order chairs").await;
+    let no = person_said(s, goal, "Don't use mail for this.").await;
+
+    assert!(queued_now(s, sign_in).await.is_none());
+    let other = queued_now(s, plain)
+        .await
+        .expect("the task with no vault item goes on");
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert_eq!(env.poll().await, Value::Null);
+    let nothing_read = (
+        count(s, USED).await,
+        read_at(s).await,
+        count(s, CARDS).await,
+    );
+    assert_eq!(nothing_read, (0, None, 0));
+
+    let yes = person_said(s, goal, "mail로 로그인해").await;
+    assert!(queued_now(s, sign_in).await.is_some());
+    let no_again = person_said(s, goal, "이제 mail 쓰지 마").await;
+    assert!(
+        queued_now(s, inbox).await.is_none(),
+        "the latest words refuse the item"
+    );
+    assert!(queued_now(s, inbox).await.is_none());
+    let want = [
+        verdict(1, "held", secrets::REFUSED, Some(no)),
+        verdict(1, "allowed", secrets::ALLOWED, Some(yes)),
+        verdict(2, "held", secrets::REFUSED, Some(no_again)),
+    ];
+    assert_eq!(grounds(s, goal).await, want);
+    assert_eq!(runs(s, inbox).await, 0);
+    assert_eq!(count(s, CARDS).await, 0);
+    assert_eq!(
+        read_at(s).await,
+        None,
+        "the vault is not read for the held task"
+    );
+}
+
+#[tokio::test]
+async fn the_newest_message_decides_whichever_decision_was_recorded_last() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_order", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (no, yes) = ("Don't use the mail account.", "Use the mail account.");
+
+    let (allowed, _, sign_in, _) = mail_and_plain(s, "Order chairs").await;
+    let (older, newer) = (owner_said(s, no, 60.0).await, owner_said(s, yes, 1.0).await);
+    let words = decided_on(s, allowed, yes, newer).await;
+    decided_on(s, allowed, no, older).await;
+    let run = queued_now(s, sign_in)
+        .await
+        .expect("the newer message allows the item");
+    let want = verdict(1, "allowed", secrets::ALLOWED, Some(words));
+    assert_eq!(grounds(s, allowed).await, [want]);
+    assert_eq!(env.poll().await["run"], json!(run.0));
+
+    let (refused, _, sign_in, _) = mail_and_plain(s, "Order desks").await;
+    let (older, newer) = (owner_said(s, yes, 60.0).await, owner_said(s, no, 1.0).await);
+    let words = decided_on(s, refused, no, newer).await;
+    decided_on(s, refused, yes, older).await;
+    assert!(
+        queued_now(s, sign_in).await.is_none(),
+        "the newer message refuses the item"
+    );
+    let want = verdict(1, "held", secrets::REFUSED, Some(words));
+    assert_eq!(grounds(s, refused).await, [want]);
+
+    let (withdrawn, conv, sign_in, _) = mail_and_plain(s, "Order lamps").await;
+    let older = owner_said(s, yes, 60.0).await;
+    archived_in_lina(s, conv).await;
+    let words = decided_on(s, withdrawn, yes, older).await;
+    assert!(
+        queued_now(s, sign_in).await.is_none(),
+        "words said before the archive are withdrawn, however late they are recorded"
+    );
+    let want = verdict(1, "held", secrets::WITHDRAWN, Some(words));
+    assert_eq!(grounds(s, withdrawn).await, [want]);
+    assert_eq!(env.poll().await, Value::Null);
+}
+
+async fn talk_history(url: String) -> Vec<Value> {
+    let r = authed_req(Method::GET, url, None).await;
+    assert!(r.status() == StatusCode::OK);
+    r.json::<Value>().await.unwrap()["messages"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// A message to one goal from the chat's write field (lina#793): the chat shows it as one line pointing at that goal,
+/// the goal's conversation holds it once, no turn of the chat starts, and it answers no question, the goal's own
+/// included, even in the words of one of its options.
+#[tokio::test]
+async fn a_message_to_a_goal_is_one_line_to_it_in_the_chat_and_answers_no_question() {
+    let (db, s) = store("goal_talk_line").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    // With the goal driver off the goal's question does not go ahead and wake the goal, so its one turn is the message.
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let wood = NewTodo {
+        why: "The build waits on it.",
+        recommend: "Oak",
+        judgement: true,
+        ..new_todo(Some(goal), None, "Which wood?", &woods)
+    };
+    insert_todo(&s, wood).await;
+    let day =
+        json!({"question": "Which day?", "choices": ["Pine", "Friday"], "recommend": "Friday"});
+    let rep = vec![
+        ("app", call("call-day", "clarify", day)),
+        ("app", text("I asked.")),
+        says("Noted."),
+    ];
+    let m = Magpie::keyed(session, rep);
+    let c = Core::start(&db, &m);
+    asked_count(&s, 1).await;
+    post_app(&c, "Book the build.").await;
+    asked_count(&s, 2).await;
+    let chat_turns = asked(&m, "app").len();
+    post_goal(&c, goal, "Pine").await;
+    asked_count(&s, 2).await;
+
+    let sql = "SELECT state, answer, ended_by FROM goals.todos WHERE what = $1";
+    for what in ["Which wood?", "Which day?"] {
+        let row = shared(&s, async |tx| Ok(tx.query_one(sql, &[&what]).await?)).await;
+        let got: (String, Option<String>, Option<String>) = (row.get(0), row.get(1), row.get(2));
+        assert_eq!(got, ("open".to_owned(), None, None), "{what}");
+    }
+    assert_eq!(
+        asked(&m, "app").len(),
+        chat_turns,
+        "a message to a goal starts no turn of the chat"
+    );
+    let chat = talk_history(format!("{}/alpha/talk", c.agents)).await;
+    let lines: Vec<&Value> = chat.iter().filter(|m| m["text"] == "Pine").collect();
+    assert_eq!(lines.len(), 1, "{chat:?}");
+    assert_eq!(
+        (&lines[0]["role"], &lines[0]["ref"]),
+        (
+            &json!("user"),
+            &json!({"kind": "item", "id": goal.0.to_string()})
+        ),
+        "{chat:?}"
+    );
+    assert!(
+        chat.iter().all(|m| m["content"] != "Noted."),
+        "the goal's reply stays in the goal: {chat:?}"
+    );
+    let on_goal = talk_history(format!("{}/goals/items/{}/talk", api(&c), goal.0)).await;
+    assert_eq!(
+        on_goal.iter().filter(|m| m["text"] == "Pine").count(),
+        1,
+        "{on_goal:?}"
+    );
 }

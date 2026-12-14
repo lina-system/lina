@@ -1,0 +1,12 @@
+{
+  "rental": {
+    "rent": ["rental-cli", "rent"],
+    "release": ["rental-cli", "release", "{lease}"],
+    "status": ["rental-cli", "status", "{lease}"]
+  },
+  "gate": ["spend-gate"],
+  "tool": "gpu.rent",
+  "gpu": {"memory_gb": 24},
+  "max_minutes": 30,
+  "judging": {"judges": ["judge-1", "judge-2", "judge-3"], "quorum": 2, "threshold": 7}
+}

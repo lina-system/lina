@@ -47,7 +47,7 @@ const MODELS_DOWN = { source: "magpie", message: "magpie did not answer; the mod
 
 export function modelsView(scene: SettingsScene, at: number): SettingsModels {
   const settings = currentSettings(scene), fallback = settings.worker?.models?.fallback ?? null;
-  const runners = runnerTable(settings).filter(([, r]) => r.on !== false).map(([name, r]) => ({ name, ...check(name, r.model, r.fallback_model || fallback, settings, scene) }));
+  const runners = Object.entries(settings.worker?.runners ?? {}).filter(([, r]) => r.on !== false).map(([name, r]) => ({ name, ...check(name, r.model, r.fallback_model || fallback, settings, scene) }));
   const modes = Object.entries(settings.worker?.models?.defaults ?? {}).map(([mode, value]) => ({ mode, ...check(`${mode} 기본`, value, fallback, settings, scene) }));
   const fallbackCheck = check(FALLBACK_WHO, fallback ?? undefined, null, settings, scene);
   const warnings = [...runners, ...modes, fallbackCheck].map((e) => e.warning).filter((line): line is string => Boolean(line));

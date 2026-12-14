@@ -4,13 +4,13 @@ import { href } from "../router";
 import { clockAt } from "../time";
 import { CRUMB, KIND_TITLE, NOW_WORD, SEP, SOURCE_WORD, STOP_WAIT, STOP_WORD, W, reasonWord, stateLabel } from "../words";
 import { holdsRefsOnly, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "./fold";
-import { buildRecordLists, readingOf, runningAgents, stopResult, todoList, type AgentGoals, type TodoList } from "./items";
+import { buildRecordLists, latestRun, readingOf, runningAgents, stopResult, todoList, type AgentGoals, type TodoList } from "./items";
 import { cardKind, type CardKind } from "./kind";
 import { choices, goalAsk, todoTitle } from "./todos";
 
 export interface ModelInput { readonly items?: readonly Item[]; readonly agents?: readonly AgentCard[]; readonly cardsAt?: number; readonly finalMore?: boolean; readonly failed: readonly string[]; readonly pending?: Pending; readonly seen?: ReadonlyMap<string, number>; }
 export interface Pending { readonly hidden: ReadonlySet<string>; }
-export interface Agent { readonly id: string; readonly name: string; readonly letter: string; readonly avatar: boolean; readonly index: number; readonly href: string; readonly lastMessageAt: number | null; }
+export interface Agent { readonly id: string; readonly name: string; readonly letter: string; readonly color: string | null; readonly index: number; readonly href: string; readonly lastMessageAt: number | null; }
 export interface StopReasonText { readonly lead: string; readonly text: string; readonly folded: boolean; }
 export interface CardRow {
   readonly key: string; readonly kind: "card"; readonly work: CardKind; readonly id: string; readonly href: string;
@@ -120,10 +120,14 @@ export const unseenAgents = (agents: readonly Pick<Agent, "id" | "lastMessageAt"
   new Set(agents.filter((a) => a.lastMessageAt !== null && a.lastMessageAt > (seen.get(a.id) ?? Number.NEGATIVE_INFINITY)).map((a) => a.id));
 
 type GoalFacts = { readonly id: string; readonly title?: string; readonly state: WorkState; readonly reason: string | null; readonly stateSince: number | null };
-function foldState(goal: GoalFacts, cards: readonly CardRow[]): GoalFacts {
-  if (goal.state === "done") return goal;
+function foldState(goal: GoalFacts, cards: readonly CardRow[], items: ReadonlyMap<string, Item>): GoalFacts {
+  if (goal.state === "done" || goal.state === "stopped") return goal;
   const stopped = cards.filter((c) => c.state === "stopped");
-  if (stopped.length) return { ...goal, state: "stopped", reason: null, stateSince: maxOf(stopped.map((c) => c.stateAt)) };
+  const live = (card: CardRow) => {
+    const item = items.get(card.id);
+    return item?.kind === "task" && item.state === "running" && latestRun(item)?.state === "running";
+  };
+  if (stopped.length && !cards.some(live)) return { ...goal, state: "stopped", reason: null, stateSince: maxOf(stopped.map((c) => c.stateAt)) };
   const running = cards.filter((c) => c.state === "in_progress");
   if (!running.length) return goal;
   const started = running.map((c) => c.startedAt).filter((at): at is number => at !== null);
@@ -135,7 +139,7 @@ export function buildModel(input: ModelInput, now: number): Model {
   const today = localDay(now), rawAgents = input.agents ?? [];
   const agents: Agent[] = rawAgents.map((p, index) => ({
     id: p.id, name: p.name, letter: Array.from(p.name)[0]?.toUpperCase() ?? "",
-    avatar: "avatar" in p ? (p as { avatar?: unknown }).avatar === true : false, index, href: href({ name: "talk", id: p.id }), lastMessageAt: p.last_message_at ?? null,
+    color: p.color, index, href: href({ name: "talk", id: p.id }), lastMessageAt: p.last_message_at ?? null,
   }));
   const names = new Map(agents.map((a) => [a.id, a.name])), lists = buildRecordLists(input.items ?? [], rawAgents), waitingSince = new Map<string, number>();
   for (const todo of lists.todos) waitingSince.set(todo.agent, Math.min(todo.since, waitingSince.get(todo.agent) ?? todo.since));
@@ -149,7 +153,7 @@ export function buildModel(input: ModelInput, now: number): Model {
   }
   const goals: GoalRow[] = lists.goals.map((g) => {
     const { state, reason } = readingOf(g, tasks);
-    return foldState({ id: g.id, state, reason, stateSince: g.since }, [...cards.values()].filter((c) => itemMap.get(c.id)?.goal_id === g.id && !unlisted.has(c.id)));
+    return foldState({ id: g.id, state, reason, stateSince: g.since }, [...cards.values()].filter((c) => itemMap.get(c.id)?.goal_id === g.id && !unlisted.has(c.id)), itemMap);
   });
   const errors = [...new Set(input.failed)].map((s) => SOURCE_WORD[s] ?? SOURCE_WORD.detail).filter((w, i, all) => all.indexOf(w) === i);
   return {
@@ -182,7 +186,7 @@ export function todoState(model: Pick<Model, "cards" | "unlisted" | "items">, to
 }
 export function goalState(model: Pick<Model, "cards" | "unlisted" | "items">, goal: Item) {
   const { state, reason } = readingOf(goal, tasksOf(model.items));
-  const fold = foldState({ id: goal.id, state, reason, stateSince: goal.since }, [...model.cards.values()].filter((c) => !model.unlisted.has(c.id) && model.items.get(c.id)?.goal_id === goal.id));
+  const fold = foldState({ id: goal.id, state, reason, stateSince: goal.since }, [...model.cards.values()].filter((c) => !model.unlisted.has(c.id) && model.items.get(c.id)?.goal_id === goal.id), model.items);
   return { state: fold.state, reason: fold.reason, stateSince: fold.stateSince };
 }
 export const itemChoices = (item: Item) => choices(item);

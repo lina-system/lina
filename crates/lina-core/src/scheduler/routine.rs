@@ -6,9 +6,15 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use super::cron::{RoutineError, next_slot};
+use super::cron::{MAX_ROUTINES, MINUTES, RoutineError, checked_slot, next_slot};
 use super::{RoutineId, event, exec, exec_hit, lock, query_col, query_map};
+use crate::permissions::{decision, redact};
 use crate::store::{AgentId, StoreError, Transaction};
+
+const COUNT: &str =
+    "SELECT count(*) FROM public.routines WHERE keeper = $1 AND state <> 'removed' AND job IS NULL";
+const RECENT: &str =
+    "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id = $1 AND fired_at > $2)";
 
 const STORED: &str = "SELECT cron, zone, prompt, state = 'on' FROM public.routines
     WHERE keeper = $1 AND name = $2 AND state <> 'removed'";
@@ -50,8 +56,7 @@ const AUTOMATION_FIRES: &str =
     FROM (SELECT *, row_number() OVER (PARTITION BY routine_id ORDER BY slot DESC) AS n
           FROM public.fires WHERE routine_id = ANY($1)) AS ranked
     WHERE n <= 10 ORDER BY routine_id, n";
-const FIRE: &str =
-    "INSERT INTO public.fires (routine_id, slot, missed, turn_id) VALUES ($1, $2, $3, $4)";
+const FIRE: &str = "INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at) VALUES ($1, $2, $3, $4, $5)";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RoutineChange<'a> {
@@ -89,6 +94,7 @@ pub struct JobDue {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Fire {
+    pub at: DateTime<Utc>,
     pub slot: DateTime<Utc>,
     pub missed: i32,
     pub next_due: DateTime<Utc>,
@@ -148,10 +154,23 @@ pub async fn routine_set(
         .on
         .or_else(|| stored.as_ref().map(|r| r.get(3)))
         .unwrap_or(true);
-    let next_due = match next_slot(&cron, &zone, now) {
+    if (stored.is_none() && redact::stored(name) != name)
+        || (change.prompt.is_some() && redact::stored(&prompt) != prompt)
+    {
+        return Ok(Err(RoutineError::Secret));
+    }
+    let schedule = if change.cron.is_some() {
+        checked_slot
+    } else {
+        next_slot
+    };
+    let next_due = match schedule(&cron, &zone, now) {
         Ok(due) => due,
         Err(err) => return Ok(Err(err)),
     };
+    if stored.is_none() && query_col::<i64>(tx, COUNT, &[&keeper.as_str()]).await? >= MAX_ROUTINES {
+        return Ok(Err(RoutineError::Full));
+    }
     let state = if on { "on" } else { "off" };
     let id: Uuid = query_col(
         tx,
@@ -169,6 +188,10 @@ pub async fn routine_set(
         ],
     )
     .await?;
+    if stored.is_none() {
+        let evidence = serde_json::json!({"cron": cron, "zone": zone, "prompt": prompt});
+        decision::routine(tx, keeper, conv, name, id, evidence).await?;
+    }
     event(tx, id).await?;
     Ok(Ok(RoutineId(id)))
 }
@@ -225,9 +248,22 @@ async fn advance(
     .await
 }
 
+async fn recent(
+    tx: &Transaction<'_>,
+    id: RoutineId,
+    now: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let since = now - chrono::TimeDelta::minutes(i64::from(MINUTES));
+    query_col(tx, RECENT, &[&id.0, &SystemTime::from(since)]).await
+}
+
 pub async fn routine_fire(tx: &Transaction<'_>, due: &Due, fire: Fire) -> Result<bool, StoreError> {
     lock(tx).await?;
     if !advance(tx, due.routine, due.next_due, fire.next_due).await? {
+        return Ok(false);
+    }
+    if recent(tx, due.routine, fire.at).await? {
+        event(tx, due.routine.0).await?;
         return Ok(false);
     }
     exec(
@@ -238,6 +274,7 @@ pub async fn routine_fire(tx: &Transaction<'_>, due: &Due, fire: Fire) -> Result
             &SystemTime::from(fire.slot),
             &fire.missed,
             &fire.turn,
+            &SystemTime::from(fire.at),
         ],
     )
     .await?;
@@ -293,6 +330,9 @@ pub async fn routine_run(
     now: DateTime<Utc>,
 ) -> Result<Option<(Uuid, String)>, StoreError> {
     lock(tx).await?;
+    if recent(tx, id, now).await? {
+        return Ok(None);
+    }
     let Some(row) = tx
         .query_opt(
             RUN,

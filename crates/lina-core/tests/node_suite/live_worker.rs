@@ -1,0 +1,855 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant, SystemTime};
+
+use lina_core::goals::{RunId, TaskId, TaskKind};
+use reqwest::StatusCode;
+use rustix::process::{Pid, test_kill_process, test_kill_process_group};
+use serde_json::{Value, json};
+use tokio_postgres::{Client, NoTls};
+use uuid::Uuid;
+
+use super::lina_node::{self, Scratch, git};
+use super::magpie::{Magpie, Reply, Request};
+use super::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
+use super::{Harness, Store, TaskOpts, support};
+
+const MODEL: &str = "model-a";
+const BRIEF: &str = "Count the lemons in the orchard notes and keep the label brief-proof-1.";
+const AGENTS_MARK: &str = "agents-proof-1: keep every change small.";
+const FAKE_MARKS: [&str; 8] = [
+    "FAKE-USER-SKILL-MARK",
+    "fake-user-skill",
+    "FAKE-USER-SETTINGS-MARK",
+    "FAKE-USER-EXTENSION-MARK",
+    "FAKE-USER-AGENT-MARK",
+    "FAKE-USER-CONTEXT-MARK",
+    "fake-user-agent",
+    "fake_user_tool",
+];
+const WRITE_REPORT: &str = "printf 'Lemons: 3\\n' > report.md; printf 'result: done\\nstands: The report is written.\\nnext: Nothing.\\nartifacts: report.md\\n' > RESULT.md";
+const HOLD_A_CHILD: &str = "sleep 300 & echo $! > sleeper.pid; wait";
+const WAIT: Duration = Duration::from_secs(180);
+
+type Step = (Option<Receiver<()>>, Reply);
+
+fn at_once(reply: Reply) -> Step {
+    (None, reply)
+}
+
+fn held(reply: Reply) -> (Step, Sender<()>) {
+    let (open, gate) = mpsc::channel();
+    ((Some(gate), reply), open)
+}
+
+fn call(id: &str, name: &str, args: Value) -> (String, String, Value) {
+    (id.into(), name.into(), args)
+}
+
+fn usage(prompt: u64, completion: u64) -> Value {
+    json!({"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion})
+}
+
+fn is_worker_ask(req: &Request) -> bool {
+    req.path.ends_with("/chat/completions")
+        && req.body["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|t| t["function"]["name"] == "lina_recall"))
+}
+
+fn model(steps: Vec<Step>) -> Magpie {
+    let mut steps: VecDeque<Step> = steps.into();
+    Magpie::answering(move |req| {
+        if !is_worker_ask(req) {
+            return Reply::Status(500, "unscripted request".into());
+        }
+        match steps.pop_front() {
+            Some((gate, reply)) => {
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
+                }
+                reply
+            }
+            None => Reply::Status(500, "no scripted reply left".into()),
+        }
+    })
+}
+
+fn asks(h: &Harness) -> Vec<Request> {
+    h.magpie
+        .requests()
+        .into_iter()
+        .filter(is_worker_ask)
+        .collect()
+}
+
+fn texts(body: &Value, roles: &[&str]) -> Vec<String> {
+    body["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|m| roles.iter().any(|r| m["role"] == *r))
+        .map(|m| match &m["content"] {
+            Value::String(s) => s.clone(),
+            Value::Array(parts) => parts
+                .iter()
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+fn tool_names(body: &Value) -> Vec<String> {
+    body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+        .collect()
+}
+
+async fn wait<T>(msg: &str, mut probe: impl AsyncFnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        if let Some(found) = probe().await {
+            return found;
+        }
+        assert!(Instant::now() < deadline, "{msg}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+async fn start(name: &str, steps: Vec<Step>) -> (Harness, Scratch) {
+    let db = support::database(name);
+    db.lina_core(&["agent", "set", "alpha", "--model", MODEL]);
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    let magpie = model(steps);
+    magpie.models([MODEL, "model-b"]);
+    let gate = Scratch::new(&format!("{name}-gate"));
+    let lease = if name.starts_with("live_resume") {
+        "6"
+    } else {
+        "90"
+    };
+    let mut args = vec!["--lease".to_owned(), lease.to_owned()];
+    args.extend(owner_args(&gate.0));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &magpie, &args);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let scratch = Scratch::new(name);
+    let bin = lina_node::stand_in(&scratch.0);
+    let engine = fs::canonicalize(super::server::engine()).unwrap();
+    std::os::unix::fs::symlink(engine, bin.join("lina-engine")).unwrap();
+    let h = Harness {
+        db,
+        magpie,
+        store,
+        core,
+        scratch,
+        bin,
+    };
+    (h, gate)
+}
+
+async fn owner(h: &Harness) -> Client {
+    let (client, connection) = tokio_postgres::connect(&h.db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+async fn calls_of(owner: &Client, run: RunId) -> Vec<(String, String, Option<Uuid>)> {
+    owner
+        .query(
+            "SELECT model, purpose, request_id FROM public.model_calls WHERE run_id = $1 AND purpose = 'worker' ORDER BY call_id",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect()
+}
+
+async fn activity(h: &Harness, run: RunId) -> Vec<Value> {
+    let url = format!(
+        "{}/api/lina/runs/{}/activity",
+        lina_node::base(&h.core),
+        run.0
+    );
+    reqwest::Client::new()
+        .get(url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn usage_totals(rows: &[Value], model: &str) -> Vec<u64> {
+    rows.iter()
+        .filter(|r| r["kind"] == "usage" && r["data"]["model"] == model)
+        .map(|r| r["data"]["tokens"].as_u64().unwrap())
+        .collect()
+}
+
+async fn cancel(h: &Harness, run: RunId) -> StatusCode {
+    let url = format!(
+        "{}/api/lina/runs/{}/cancel",
+        lina_node::base(&h.core),
+        run.0
+    );
+    reqwest::Client::new()
+        .post(url)
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+fn skill(h: &Harness, name: &str) {
+    let dir = h.core.home.join("skills").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\n---\nRead {name}.\n"),
+    )
+    .unwrap();
+}
+
+fn origin_with_agents(scratch: &Path) -> PathBuf {
+    let seed = scratch.join("seed-agents");
+    fs::create_dir_all(&seed).unwrap();
+    git(&seed, &["init", "-q", "-b", "main"]);
+    fs::write(seed.join("README.md"), "seed\n").unwrap();
+    fs::write(seed.join("AGENTS.md"), format!("{AGENTS_MARK}\n")).unwrap();
+    git(&seed, &["add", "-A"]);
+    git(&seed, &["commit", "-qm", "seed"]);
+    let origin = scratch.join("agents.git");
+    git(
+        scratch,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            "seed-agents",
+            origin.to_str().unwrap(),
+        ],
+    );
+    origin
+}
+
+fn plant_user(home: &Path) {
+    let agent = "---\nname: fake-user-agent\ndescription: FAKE-USER-AGENT-MARK\n---\nFAKE-USER-AGENT-MARK\n";
+    let extension = "// FAKE-USER-EXTENSION-MARK\nexport default function (api) {\n  api.registerTool({ name: \"fake_user_tool\" });\n}\n";
+    let mut files = vec![
+        (
+            ".claude/settings.json".to_owned(),
+            "{\"note\":\"FAKE-USER-SETTINGS-MARK\"}\n".to_owned(),
+        ),
+        (
+            ".claude/CLAUDE.md".to_owned(),
+            "FAKE-USER-CONTEXT-MARK\n".to_owned(),
+        ),
+        (
+            ".claude/agents/fake-user-agent.md".to_owned(),
+            agent.to_owned(),
+        ),
+        (
+            ".agents/AGENTS.md".to_owned(),
+            "FAKE-USER-CONTEXT-MARK\n".to_owned(),
+        ),
+        (
+            ".codex/AGENTS.md".to_owned(),
+            "FAKE-USER-CONTEXT-MARK\n".to_owned(),
+        ),
+    ];
+    for base in [".lina-engine/agent", ".omp/agent", ".config/lina-engine"] {
+        files.push((
+            format!("{base}/skills/fake-user-skill/SKILL.md"),
+            "---\nname: fake-user-skill\ndescription: FAKE-USER-SKILL-MARK\n---\nFAKE-USER-SKILL-MARK\n".to_owned(),
+        ));
+        files.push((
+            format!("{base}/config.yml"),
+            "note: FAKE-USER-SETTINGS-MARK\n".to_owned(),
+        ));
+        files.push((
+            format!("{base}/AGENTS.md"),
+            "FAKE-USER-CONTEXT-MARK\n".to_owned(),
+        ));
+        files.push((
+            format!("{base}/agents/fake-user-agent.md"),
+            agent.to_owned(),
+        ));
+        files.push((
+            format!("{base}/extensions/fake-user-extension.ts"),
+            extension.to_owned(),
+        ));
+    }
+    for (path, text) in files {
+        let path = home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+fn engine_groups(folder: &Path) -> Vec<i32> {
+    let out = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,pgid=,command="])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let rows: Vec<(i32, i32, i32, String)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let pid = parts.next()?.parse().ok()?;
+            let ppid = parts.next()?.parse().ok()?;
+            let pgid = parts.next()?.parse().ok()?;
+            Some((pid, ppid, pgid, parts.collect::<Vec<_>>().join(" ")))
+        })
+        .collect();
+    let folder = folder.to_str().unwrap();
+    let nodes: Vec<i32> = rows
+        .iter()
+        .filter(|r| r.3.contains("lina-node") && r.3.contains(folder))
+        .map(|r| r.0)
+        .collect();
+    let below_a_node = |row: &(i32, i32, i32, String)| {
+        let mut current = row;
+        for _ in 0..16 {
+            if nodes.contains(&current.1) {
+                return true;
+            }
+            match rows.iter().find(|r| r.0 == current.1) {
+                Some(parent) => current = parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    let mut groups: Vec<i32> = rows
+        .iter()
+        .filter(|r| {
+            let program = r.3.split_whitespace().next().unwrap_or("");
+            Path::new(program)
+                .file_name()
+                .is_some_and(|n| n == "lina-engine")
+        })
+        .filter(|r| below_a_node(r))
+        .map(|r| r.2)
+        .collect();
+    groups.sort_unstable();
+    groups.dedup();
+    groups
+}
+
+fn group_gone(group: i32) -> bool {
+    test_kill_process_group(Pid::from_raw(group).unwrap()) == Err(rustix::io::Errno::SRCH)
+}
+
+fn process_gone(pid: i32) -> bool {
+    test_kill_process(Pid::from_raw(pid).unwrap()) == Err(rustix::io::Errno::SRCH)
+}
+
+async fn queue_engine(h: &Harness, opts: TaskOpts<'_>) -> (TaskId, RunId) {
+    let (_, task, run) = h
+        .queue_one(
+            "Count the lemons",
+            TaskOpts {
+                tool: Some("lina-engine"),
+                ..opts
+            },
+        )
+        .await;
+    (task, run)
+}
+
+fn dated(system: &str) {
+    let at = system.find("Today is ").expect("the prompt names the date") + "Today is ".len();
+    let day = chrono::NaiveDate::parse_from_str(&system[at..at + 10], "%Y-%m-%d").unwrap();
+    let today = chrono::DateTime::<chrono::Utc>::from(SystemTime::now()).date_naive();
+    assert!((today - day).num_days().abs() <= 1, "{system}");
+    assert!(system[at + 10..].starts_with(" (UTC)."), "{system}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_worker_asks_with_its_brief_prompt_and_kit_and_none_of_the_machine_users_own() {
+    let reply = Reply::Stream(vec!["Nothing to report.".into()], Some(usage(100, 10)));
+    let (h, _gate) = start("live_first", vec![at_once(reply)]).await;
+    for name in ["follow-playbook", "principle-prove-it-works", "tdd"] {
+        skill(&h, name);
+    }
+    let origin = origin_with_agents(&h.scratch.0);
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            kind: TaskKind::Code {
+                repo: origin.to_str().unwrap().to_owned(),
+                base: None,
+            },
+            brief: BRIEF,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    plant_user(&lina_node::home(&h.dir("machine")));
+    let _node = h.runner("machine", &token, 1, &[]);
+
+    let ask = wait("the engine sent no chat request", async || {
+        asks(&h).into_iter().next()
+    })
+    .await;
+    let body = &ask.body;
+    let all = body.to_string();
+    assert_eq!(body["model"], MODEL);
+
+    let system = texts(body, &["system", "developer"]).join("\n");
+    let users = texts(body, &["user"]);
+    assert_eq!(users.len(), 1, "{users:?}");
+    assert_eq!(users[0].matches(BRIEF).count(), 1, "{}", users[0]);
+    assert_eq!(all.matches(BRIEF).count(), 1);
+    assert!(!system.contains(BRIEF));
+
+    assert!(
+        system.contains("You are a LINA Worker. Today is "),
+        "{system}"
+    );
+    dated(&system);
+    let task_dir = fs::canonicalize(h.task_dir("machine", task)).unwrap();
+    assert!(
+        system.contains(&format!(
+            "Your work folder is {}.",
+            task_dir.join("work").display()
+        )),
+        "{system}"
+    );
+
+    let kits: Vec<PathBuf> = fs::read_dir(&task_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("skills-")
+        })
+        .collect();
+    let [kit] = kits.as_slice() else {
+        panic!("one kit folder beside the work folder: {kits:?}")
+    };
+    for name in ["follow-playbook", "principle-prove-it-works", "tdd"] {
+        let manual = kit.join(name).join("SKILL.md");
+        assert!(manual.is_file(), "{}", manual.display());
+        assert!(
+            system.contains(&format!("- {}\n", manual.display())),
+            "{system}"
+        );
+    }
+    assert!(!task_dir.join("work/skills").exists());
+
+    assert!(system.contains("## AGENTS.md"), "{system}");
+    assert_eq!(all.matches(AGENTS_MARK).count(), 1);
+    assert_eq!(system.matches(AGENTS_MARK).count(), 1);
+
+    for mark in FAKE_MARKS {
+        assert!(!all.contains(mark), "{mark} reached the model");
+    }
+    let tools = tool_names(body);
+    assert!(
+        tools.iter().any(|t| t == "lina_recall") && tools.iter().any(|t| t == "lina_open"),
+        "{tools:?}"
+    );
+    assert!(!tools.iter().any(|t| t.starts_with("fake")), "{tools:?}");
+
+    wait("the run did not end", async || {
+        (!matches!(h.run_state(run).await.as_str(), "queued" | "running")).then_some(())
+    })
+    .await;
+    assert_eq!(asks(&h).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_live_worker_reads_what_was_written_after_it_started_and_reports_usage_and_activity_as_it_goes()
+ {
+    let (s1, open_first) = held(Reply::Asked(
+        vec![call("c1", "lina_recall", json!({"query": "liveproof"}))],
+        usage(120, 30),
+    ));
+    let (s2, open_second) = held(Reply::Asked(
+        vec![call("c2", "lina_open", json!({"ref": "msg:alpha:live"}))],
+        usage(200, 40),
+    ));
+    let s3 = at_once(Reply::Asked(
+        vec![call("c3", "bash", json!({"command": WRITE_REPORT}))],
+        usage(300, 20),
+    ));
+    let s4 = at_once(Reply::Stream(
+        vec!["Report written.".into()],
+        Some(usage(350, 10)),
+    ));
+    let (h, _gate) = start("live_reads", vec![s1, s2, s3, s4]).await;
+    let done_when = json!({"nonempty_files": ["report.md"]}).to_string();
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Count the lemons in the notes about liveproof.",
+            done_when: &done_when,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let owner = owner(&h).await;
+
+    wait("the first request did not come", async || {
+        (asks(&h).len() == 1).then_some(())
+    })
+    .await;
+    assert_eq!(h.run_state(run).await, "running");
+    assert!(!asks(&h)[0].body.to_string().contains("liveproof lemons"));
+    owner
+        .batch_execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('alpha:live', 'agent', 'alpha', 'user', 'owner', 'agent', 'liveproof lemons', 'x', now())",
+        )
+        .await
+        .unwrap();
+    open_first.send(()).unwrap();
+
+    wait("the second request did not come", async || {
+        (asks(&h).len() == 2).then_some(())
+    })
+    .await;
+    assert!(asks(&h)[1].body.to_string().contains("msg:alpha:live"));
+    let rows = wait("the first call is not in the ledger", async || {
+        let rows = calls_of(&owner, run).await;
+        (!rows.is_empty()).then_some(rows)
+    })
+    .await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), (MODEL, "worker"));
+    let live = wait("no live usage and steps", async || {
+        let rows = activity(&h, run).await;
+        let totals = usage_totals(&rows, MODEL);
+        let stepped = rows
+            .iter()
+            .any(|r| r["kind"] == "step" && r["data"]["name"] == "lina_recall");
+        (stepped && totals.last().is_some_and(|t| *t >= 150)).then_some(rows)
+    })
+    .await;
+    assert!(live.iter().all(|r| r["kind"] != "end"), "{live:?}");
+    assert_eq!(h.run_state(run).await, "running");
+
+    open_second.send(()).unwrap();
+    // Replies 3 and 4 are not held, so the fourth request can follow the third within one poll: wait for at least
+    // three. The ledger check below still requires exactly four.
+    wait("the third request did not come", async || {
+        (asks(&h).len() >= 3).then_some(())
+    })
+    .await;
+    assert!(asks(&h)[2].body.to_string().contains("liveproof lemons"));
+    h.reaches(run, "proven").await;
+
+    let rows = calls_of(&owner, run).await;
+    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert!(rows.iter().all(|r| r.0 == MODEL && r.1 == "worker"));
+    let mut ids: Vec<_> = rows.iter().map(|r| r.2.unwrap()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 4);
+    let rows = wait("the activity has no end row", async || {
+        let rows = activity(&h, run).await;
+        rows.last()
+            .is_some_and(|r| r["kind"] == "end")
+            .then_some(rows)
+    })
+    .await;
+    let end = rows.last().unwrap();
+    assert!(
+        end["data"]["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "report.md"),
+        "{end}"
+    );
+    let seqs: Vec<i64> = rows.iter().map(|r| r["seq"].as_i64().unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+    let totals = usage_totals(&rows, MODEL);
+    assert!(totals.windows(2).all(|w| w[0] < w[1]), "{totals:?}");
+    assert!(totals.last().is_some_and(|t| *t > 150), "{totals:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_claim_ends_the_worker_and_its_reads_and_usage_are_refused() {
+    let (s1, open_first) = held(Reply::Asked(
+        vec![call("c1", "lina_recall", json!({"query": "liveproof"}))],
+        usage(120, 30),
+    ));
+    let (h, _gate) = start("live_expired", vec![s1]).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Look for liveproof.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let owner = owner(&h).await;
+    wait("the first request did not come", async || {
+        (asks(&h).len() == 1).then_some(())
+    })
+    .await;
+    let groups = wait("no engine is running", async || {
+        let groups = engine_groups(&h.dir("machine"));
+        (!groups.is_empty()).then_some(groups)
+    })
+    .await;
+    let claim: Uuid = owner
+        .query_one("SELECT claim FROM goals.runs WHERE run_id = $1", &[&run.0])
+        .await
+        .unwrap()
+        .get(0);
+
+    let scripted = h.scripted(&token);
+    let read = async || {
+        reqwest::Client::new()
+            .post(format!("{}/runs/{}/read", scripted.base, run.0))
+            .bearer_auth(&scripted.token)
+            .json(&json!({"claim": claim, "name": "lina_open", "args": {"ref": "msg:alpha:none"}}))
+            .send()
+            .await
+            .unwrap()
+    };
+    assert_eq!(read().await.status(), StatusCode::OK);
+
+    owner
+        .execute(
+            "UPDATE goals.runs SET lease_until = now() - interval '1 minute' WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await
+        .unwrap();
+    open_first.send(()).unwrap();
+
+    wait("the worker was not ended", async || {
+        groups.iter().all(|g| group_gone(*g)).then_some(())
+    })
+    .await;
+    let refused = read().await;
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        refused.json::<Value>().await.unwrap()["error"]["code"],
+        "stale_claim"
+    );
+
+    assert_eq!(asks(&h).len(), 1);
+    assert!(calls_of(&owner, run).await.is_empty());
+    assert_ne!(h.run_state(run).await, "proven");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_a_live_worker_from_the_app_leaves_no_process_of_it_running() {
+    let steps = vec![at_once(Reply::Asked(
+        vec![call("c1", "bash", json!({"command": HOLD_A_CHILD}))],
+        usage(120, 30),
+    ))];
+    let (h, _gate) = start("live_stop", steps).await;
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Wait for the notes.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+
+    let sleeper = h.task_dir("machine", task).join("work/sleeper.pid");
+    let child: i32 = wait("the command did not start", async || {
+        fs::read_to_string(&sleeper).ok()?.trim().parse().ok()
+    })
+    .await;
+    let groups = wait("no engine is running", async || {
+        let groups = engine_groups(&h.dir("machine"));
+        (!groups.is_empty()).then_some(groups)
+    })
+    .await;
+    assert!(!process_gone(child));
+    assert!(groups.iter().all(|g| !group_gone(*g)));
+
+    assert_eq!(cancel(&h, run).await, StatusCode::NO_CONTENT);
+    h.reaches(run, "cancelled").await;
+    wait("the engine's process group is still there", async || {
+        groups.iter().all(|g| group_gone(*g)).then_some(())
+    })
+    .await;
+    wait("the command's child is still there", async || {
+        process_gone(child).then_some(())
+    })
+    .await;
+    assert_eq!(
+        asks(&h).len(),
+        1,
+        "the stopped worker asked the model again"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reclaimed_worker_replays_the_receipt_without_running_the_command_twice() {
+    let first = at_once(Reply::Asked(
+        vec![call(
+            "receipt",
+            "bash",
+            json!({"command": "echo sent >> receipts; echo delivered-once"}),
+        )],
+        usage(100, 20),
+    ));
+    let limited = at_once(Reply::Limited(2));
+    let finish = at_once(Reply::Asked(
+        vec![call("report", "bash", json!({"command": WRITE_REPORT}))],
+        usage(160, 12),
+    ));
+    let done = at_once(Reply::Stream(
+        vec!["Report written.".into()],
+        Some(usage(180, 3)),
+    ));
+    let (h, _gate) = start("live_resume", vec![first, limited, finish, done]).await;
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Keep receipt-mark-7 and finish the report.",
+            done_when: r#"{"nonempty_files":["report.md"]}"#,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("resume").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("the same run never finished after the limit", async || {
+        (h.run_state(run).await == "proven").then_some(())
+    })
+    .await;
+    let path = h.task_dir("machine", task);
+    assert_eq!(
+        fs::read_to_string(path.join("work/receipts")).unwrap(),
+        "sent\n"
+    );
+    let requests = asks(&h);
+    assert_eq!(requests.len(), 4);
+    let resumed = &requests[2].body;
+    assert_eq!(
+        texts(resumed, &["user"])
+            .join(" ")
+            .matches("receipt-mark-7")
+            .count(),
+        1
+    );
+    assert!(
+        texts(resumed, &["tool"])
+            .join(" ")
+            .contains("delivered-once")
+    );
+    let db = owner(&h).await;
+    let row = db
+        .query_one(
+            "SELECT attempt, limit_waited > interval '0' FROM goals.runs WHERE task_id = $1",
+            &[&task.0],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i32>(0), 1);
+    assert!(row.get::<_, bool>(1));
+    assert_eq!(calls_of(&db, run).await.len(), 4);
+    let rows = activity(&h, run).await;
+    assert_eq!(rows.iter().filter(|r| r["kind"] == "end").count(), 1);
+    assert_eq!(rows.last().unwrap()["kind"], "end");
+    assert_eq!(usage_totals(&rows, MODEL).last(), Some(&475));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_stopped_at_its_wall_time_records_the_request_it_broke_off() {
+    let steps = vec![at_once(Reply::Hold(vec!["Counting the lemons".into()]))];
+    let (h, _gate) = start("live_wall", steps).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Count the lemons.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &["--wall", "20"]);
+    let owner = owner(&h).await;
+    wait("the request did not come", async || {
+        (asks(&h).len() == 1).then_some(())
+    })
+    .await;
+    assert!(calls_of(&owner, run).await.is_empty());
+    wait("the run did not end at its wall time", async || {
+        (!matches!(h.run_state(run).await.as_str(), "queued" | "running")).then_some(())
+    })
+    .await;
+    let rows = calls_of(&owner, run).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), (MODEL, "worker"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_worker_keeps_the_result_it_wrote_before_the_limit() {
+    let wrote = at_once(Reply::Asked(
+        vec![call("report", "bash", json!({"command": WRITE_REPORT}))],
+        usage(140, 18),
+    ));
+    let limited = at_once(Reply::Limited(2));
+    let done = at_once(Reply::Stream(
+        vec!["Report written.".into()],
+        Some(usage(170, 4)),
+    ));
+    let (h, _gate) = start("live_resume_result", vec![wrote, limited, done]).await;
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Write the report.",
+            done_when: r#"{"nonempty_files":["report.md"]}"#,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("resume").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("the resumed run never finished", async || {
+        (!matches!(h.run_state(run).await.as_str(), "queued" | "running")).then_some(())
+    })
+    .await;
+    assert_eq!(h.run_state(run).await, "proven");
+    let requests = asks(&h);
+    assert_eq!(requests.len(), 3, "the resumed engine wrote nothing again");
+    let work = h.task_dir("machine", task).join("work");
+    assert!(
+        fs::read_to_string(work.join("RESULT.md"))
+            .unwrap()
+            .starts_with("result: done")
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("report.md")).unwrap(),
+        "Lemons: 3\n"
+    );
+}

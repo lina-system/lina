@@ -39,5 +39,5 @@ Short declarative sentences with no long dash and no colon as a connector. Lead 
 
 ## Playbooks
 
-Open `playbooks/<kebab-title>.md` and copy its steps into `checklist` first. Large, cross-cutting, unattended, or unmatched work routes to **figure-it-out**:
+Open `playbooks/<kebab-title>.md` and copy its steps into `todo` first. Large, cross-cutting, unattended, or unmatched work routes to **figure-it-out**:
 Investigation, Bug fix, Perf issue, Hillclimb, Runtime forensics, Trace forensics, Feature, Refactoring, Prototype, Visual parity, Authoring a skill, Eval, Babysit, Shipping, Autonomous run, Autopilot-full, Autopilot-stack, Session pickup, Pause safely, Multi-phase plan, Worktree cleanup, Opening a PR.

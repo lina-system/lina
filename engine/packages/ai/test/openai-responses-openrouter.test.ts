@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { streamOpenAICompletions } from "@oh-my-pi/pi-ai/providers/openai-completions";
-import { buildParams, streamOpenAIResponses } from "@oh-my-pi/pi-ai/providers/openai-responses";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
+import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
+import { buildParams, streamOpenAIResponses } from "@lina-engine/ai/providers/openai-responses";
+import { streamSimple } from "@lina-engine/ai/stream";
 import type {
 	AssistantMessage,
 	AssistantMessageEvent,
@@ -11,9 +11,9 @@ import type {
 	ModelSpec,
 	OpenAICompat,
 	SimpleStreamOptions,
-} from "@oh-my-pi/pi-ai/types";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
+} from "@lina-engine/ai/types";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
 
 type Body = Record<string, unknown>;
 type Routing = NonNullable<OpenAICompat["openRouterRouting"]>;

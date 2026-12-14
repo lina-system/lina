@@ -20,6 +20,8 @@ use harness::*;
 mod act_grant;
 #[path = "talk/agent_first.rs"]
 mod agent_first;
+#[path = "talk/approval_retry.rs"]
+mod approval_retry;
 #[path = "talk/asked_again.rs"]
 mod asked_again;
 #[path = "talk/awaiting.rs"]
@@ -34,6 +36,8 @@ mod channels;
 mod compact;
 #[path = "talk/compress.rs"]
 mod compress;
+#[path = "talk/core_calls.rs"]
+mod core_calls;
 #[path = "talk/embed_calls.rs"]
 mod embed_calls;
 #[path = "talk/engine_masks.rs"]
@@ -52,10 +56,14 @@ mod images;
 mod input;
 #[path = "talk/kept.rs"]
 mod kept;
+#[path = "talk/marked_file.rs"]
+mod marked_file;
 #[path = "talk/mcp_servers.rs"]
 mod mcp_servers;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/model_uses.rs"]
+mod model_uses;
 #[path = "talk/nightly.rs"]
 mod nightly;
 #[path = "talk/pages.rs"]
@@ -66,6 +74,8 @@ mod point;
 mod question_default;
 #[path = "talk/read_file.rs"]
 mod read_file;
+#[path = "talk/reads.rs"]
+mod reads;
 #[path = "talk/references.rs"]
 mod references;
 #[path = "talk/refine.rs"]
@@ -74,12 +84,16 @@ mod refine;
 mod remember;
 #[path = "talk/repeat.rs"]
 mod repeat;
+#[path = "talk/report_stream.rs"]
+mod report_stream;
 #[path = "talk/result_bound.rs"]
 mod result_bound;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/safe_retry.rs"]
 mod safe_retry;
+#[path = "talk/search_hits.rs"]
+mod search_hits;
 #[path = "talk/secrets.rs"]
 mod secrets;
 #[path = "talk/skills.rs"]
@@ -96,6 +110,8 @@ mod subagent_rules;
 mod terminal;
 #[path = "talk/todo_own.rs"]
 mod todo_own;
+#[path = "talk/todo_prepare.rs"]
+mod todo_prepare;
 #[path = "talk/turn.rs"]
 mod turn;
 #[path = "talk/unanswered_card.rs"]
