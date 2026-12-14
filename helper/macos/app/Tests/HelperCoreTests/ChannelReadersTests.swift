@@ -754,4 +754,259 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(checkpointedResult.nextRowID, 801)
         XCTAssertEqual(checkpointedResult.messages.map(\.text), ["Checkpointed SQLCipher v4"])
     }
+
+    // MARK: - Snapshot Copy & Step Error Hardening (#1126)
+
+    private func queryInt64(_ db: OpaquePointer, _ sql: String) throws -> Int64 {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw ChannelReadError.storeUnreadable
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw ChannelReadError.storeUnreadable
+        }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
+    private func queryText(_ db: OpaquePointer, _ sql: String) throws -> String {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            throw ChannelReadError.storeUnreadable
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 0) else {
+            throw ChannelReadError.storeUnreadable
+        }
+        return String(cString: ptr)
+    }
+
+    private func flipBytePreservingMtime(at path: String, offset: Int) throws {
+        var st = stat()
+        XCTAssertEqual(stat(path, &st), 0)
+        var data = try Data(contentsOf: URL(fileURLWithPath: path))
+        XCTAssertGreaterThan(data.count, offset)
+        data[offset] ^= 0xFF
+        let fd = open(path, O_WRONLY)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        let written = data.withUnsafeBytes { ptr in
+            pwrite(fd, ptr.baseAddress!.advanced(by: offset), 1, off_t(offset))
+        }
+        XCTAssertEqual(written, 1)
+
+        var times = [
+            timeval(tv_sec: st.st_atimespec.tv_sec, tv_usec: Int32(st.st_atimespec.tv_nsec / 1000)),
+            timeval(tv_sec: st.st_mtimespec.tv_sec, tv_usec: Int32(st.st_mtimespec.tv_nsec / 1000)),
+        ]
+        XCTAssertEqual(utimes(path, &times), 0)
+    }
+
+    private func corruptSQLitePage(at url: URL, pageNumber: Int, pageSize: Int) throws {
+        var data = try Data(contentsOf: url)
+        let pageStart = (pageNumber - 1) * pageSize
+        XCTAssertGreaterThanOrEqual(data.count, pageStart + pageSize)
+        data.replaceSubrange(pageStart..<(pageStart + 64), with: Data(repeating: 0xFF, count: 64))
+        try data.write(to: url, options: .atomic)
+    }
+
+    func testStoreSnapshotCopyRetriesConcurrentWALCheckpointUntilStable() throws {
+        let dir = try makeTempDir()
+        let dbURL = dir.appendingPathComponent("live-wal.db")
+        var writerDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &writerDB), SQLITE_OK)
+        guard let writerDB else { throw ChannelReadError.storeUnreadable }
+        defer { sqlite3_close(writerDB) }
+
+        try execSQL(writerDB, "PRAGMA journal_mode = WAL;")
+        try execSQL(writerDB, "PRAGMA wal_autocheckpoint = 0;")
+        try execSQL(writerDB, "CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT);")
+        try execSQL(writerDB, "INSERT INTO items VALUES (1, 'initial');")
+        try execSQL(writerDB, "PRAGMA wal_checkpoint(PASSIVE);")
+        try execSQL(writerDB, "INSERT INTO items VALUES (2, 'in-wal');")
+
+        var attempts = 0
+        let (integrity, count) = try StoreSnapshotCopy.withReadOnlyCopy(
+            of: dbURL.path,
+            maxAttempts: 4,
+            retryDelayNanoseconds: 0,
+            afterMainCopyHook: { attempt in
+                attempts = attempt
+                if attempt == 1 {
+                    try self.execSQL(writerDB, "INSERT INTO items VALUES (3, 'post-checkpoint');")
+                    try self.execSQL(writerDB, "PRAGMA wal_checkpoint(TRUNCATE);")
+                }
+            }
+        ) { snapshot in
+            var copyDB: OpaquePointer?
+            XCTAssertEqual(sqlite3_open_v2(snapshot.mainFile.path, &copyDB, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+            guard let copyDB else { throw ChannelReadError.storeUnreadable }
+            defer { sqlite3_close(copyDB) }
+            let check = try self.queryText(copyDB, "PRAGMA integrity_check;")
+            let rowCount = try self.queryInt64(copyDB, "SELECT count(*) FROM items;")
+            return (check, rowCount)
+        }
+
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(integrity, "ok")
+        XCTAssertEqual(count, 3)
+    }
+
+    func testStoreSnapshotCopyDetectsHeaderCounterAndWALSaltMutationWithPreservedMtime() throws {
+        let dir = try makeTempDir()
+        let dbURL = dir.appendingPathComponent("header-mutation-wal.db")
+        var writerDB: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL.path, &writerDB), SQLITE_OK)
+        guard let writerDB else { throw ChannelReadError.storeUnreadable }
+        defer { sqlite3_close(writerDB) }
+
+        try execSQL(writerDB, "PRAGMA journal_mode = WAL;")
+        try execSQL(writerDB, "PRAGMA wal_autocheckpoint = 0;")
+        try execSQL(writerDB, "CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT);")
+        try execSQL(writerDB, "INSERT INTO items VALUES (1, 'in-wal');")
+
+        let walPath = dbURL.path + "-wal"
+        XCTAssertTrue(FileManager.default.fileExists(atPath: walPath))
+
+        var attempts = 0
+        try StoreSnapshotCopy.withReadOnlyCopy(
+            of: dbURL.path,
+            maxAttempts: 4,
+            retryDelayNanoseconds: 0,
+            afterMainCopyHook: { attempt in
+                attempts = attempt
+                if attempt == 1 {
+                    // Mutate SQLite file change counter byte (bytes 24..<28) while preserving mtime.
+                    try self.flipBytePreservingMtime(at: dbURL.path, offset: 27)
+                } else if attempt == 2 {
+                    // Mutate WAL header salt byte (bytes 16..<24) while preserving mtime.
+                    try self.flipBytePreservingMtime(at: walPath, offset: 20)
+                }
+            }
+        ) { _ in }
+
+        XCTAssertEqual(attempts, 3)
+    }
+
+    func testStoreSnapshotCopyThrowsStoreUnreadableWhenMutationNeverSettles() throws {
+        let dir = try makeTempDir()
+        let dbURL = try buildMessagesStore(in: dir, walMode: false)
+
+        var attempts = 0
+        XCTAssertThrowsError(
+            try StoreSnapshotCopy.withReadOnlyCopy(
+                of: dbURL.path,
+                maxAttempts: 3,
+                retryDelayNanoseconds: 0,
+                afterMainCopyHook: { attempt in
+                    attempts = attempt
+                    try self.flipBytePreservingMtime(at: dbURL.path, offset: 27)
+                }
+            ) { _ in }
+        ) { error in
+            XCTAssertEqual(error as? ChannelReadError, .storeUnreadable)
+        }
+        XCTAssertEqual(attempts, 3)
+    }
+
+    func testMessagesReaderSurfacesCorruptStepAsStoreUnreadable() throws {
+        // 1. Corrupt the `message` table root page while leaving page 1 (sqlite_master) intact so
+        // sqlite3_prepare_v2 succeeds and sqlite3_step returns SQLITE_CORRUPT.
+        let dir1 = try makeTempDir()
+        let dbURL1 = try buildMessagesStore(in: dir1, walMode: false)
+        var db1: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL1.path, &db1), SQLITE_OK)
+        guard let db1 else { throw ChannelReadError.storeUnreadable }
+        let pageSize1 = Int(try queryInt64(db1, "PRAGMA page_size;"))
+        let messageRootPage = Int(try queryInt64(db1, "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'message';"))
+        sqlite3_close(db1)
+        XCTAssertGreaterThan(messageRootPage, 1)
+
+        try corruptSQLitePage(at: dbURL1, pageNumber: messageRootPage, pageSize: pageSize1)
+
+        XCTAssertThrowsError(
+            try MessagesReader.readNew(config: MessagesStoreConfig(storePath: dbURL1.path), afterRowID: 0)
+        ) { error in
+            XCTAssertEqual(error as? ChannelReadError, .storeUnreadable)
+        }
+
+        // 2. Corrupt only the `attachment` table root page so the main query succeeds and
+        // loadAttachments hits a non-SQLITE_DONE step error.
+        let dir2 = try makeTempDir()
+        let dbURL2 = try buildMessagesStore(in: dir2, walMode: false)
+        var db2: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(dbURL2.path, &db2), SQLITE_OK)
+        guard let db2 else { throw ChannelReadError.storeUnreadable }
+        let pageSize2 = Int(try queryInt64(db2, "PRAGMA page_size;"))
+        let attachmentRootPage = Int(try queryInt64(db2, "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'attachment';"))
+        sqlite3_close(db2)
+        XCTAssertGreaterThan(attachmentRootPage, 1)
+
+        try corruptSQLitePage(at: dbURL2, pageNumber: attachmentRootPage, pageSize: pageSize2)
+
+        XCTAssertThrowsError(
+            try MessagesReader.readNew(config: MessagesStoreConfig(storePath: dbURL2.path), afterRowID: 0)
+        ) { error in
+            XCTAssertEqual(error as? ChannelReadError, .storeUnreadable)
+        }
+    }
+
+    func testKakaoTalkReaderSurfacesCorruptStepAsStoreUnreadable() throws {
+        let dir = try makeTempDir()
+        let hwUUID = "55555555-6666-7777-8888-999999999999"
+        let userID = "900500"
+        let plainURL = dir.appendingPathComponent("plain-corrupt-kakao.db")
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(plainURL.path, &db), SQLITE_OK)
+        guard let db else { throw ChannelReadError.storeUnreadable }
+        try execSQL(db, "PRAGMA page_size = 4096;")
+        var reserve: Int32 = Int32(SQLCipherDecryptor.reserveLength)
+        XCTAssertEqual(sqlite3_file_control(db, "main", SQLITE_FCNTL_RESERVE_BYTES, &reserve), SQLITE_OK)
+        try execSQL(db, """
+            CREATE TABLE NTChat (ZCHATID INTEGER PRIMARY KEY, ZTITLE TEXT);
+            CREATE TABLE NTUser (ZUSERID INTEGER PRIMARY KEY, ZNICKNAME TEXT, ZPHONENUMBER TEXT);
+            CREATE TABLE NTChatMessage (
+                ZLOGID INTEGER PRIMARY KEY,
+                ZCHATID INTEGER NOT NULL,
+                ZAUTHORID INTEGER NOT NULL,
+                ZSENTAT REAL NOT NULL,
+                ZMESSAGE TEXT NOT NULL,
+                ZATTACHMENT TEXT
+            );
+            INSERT INTO NTChat VALUES (1, 'Room');
+            INSERT INTO NTUser VALUES (1, 'Alice', NULL);
+            INSERT INTO NTChatMessage VALUES (10, 1, 1, 1797238800, 'Hello', NULL);
+            VACUUM;
+            """)
+        let messageRootPage = Int(try queryInt64(db, "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = 'NTChatMessage';"))
+        sqlite3_close(db)
+        XCTAssertGreaterThan(messageRootPage, 1)
+
+        // Corrupt NTChatMessage's B-tree root page before encrypting so SQLCipher page HMACs stay
+        // valid, sqlite3_prepare_v2 succeeds on page 1, and sqlite3_step fails with SQLITE_CORRUPT.
+        try corruptSQLitePage(at: plainURL, pageNumber: messageRootPage, pageSize: SQLCipherDecryptor.defaultPageSize)
+        let corruptedPlain = try Data(contentsOf: plainURL)
+        try? FileManager.default.removeItem(at: plainURL)
+
+        var key = try SQLCipherDecryptor.deriveKakaoKey(hardwareUUID: hwUUID, userID: userID)
+        defer { SQLCipherDecryptor.zeroBytes(&key) }
+        let salt = Data((0..<16).map { UInt8($0 + 7) })
+        let encrypted = try SQLCipherDecryptor.encryptDatabase(plainSQLite: corruptedPlain, key: key, salt: salt)
+        let encURL = dir.appendingPathComponent("corrupt-kakao.db")
+        try encrypted.write(to: encURL)
+
+        XCTAssertThrowsError(
+            try KakaoTalkReader.readNew(
+                config: KakaoTalkStoreConfig(
+                    storePath: encURL.path,
+                    userID: userID,
+                    hardwareUUIDProvider: { hwUUID }
+                ),
+                afterRowID: 0
+            )
+        ) { error in
+            XCTAssertEqual(error as? ChannelReadError, .storeUnreadable)
+        }
+    }
 }
