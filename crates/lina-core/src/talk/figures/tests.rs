@@ -318,3 +318,115 @@ and **99 USD** [calc:1].";
         ("5", "")
     );
 }
+
+#[test]
+fn preserves_signs_with_leading_currency_codes_and_symbols() {
+    let answer = "\
+Loss was USD -15 [calc:1], \
+also -USD 15 [span:1], \
+gain +USD 15 [calc:2], \
+euro -\u{20ac}20 [span:2], \
+euro2 \u{20ac}-20 [span:2], \
+won -\u{20a9}50,000 [span:3], \
+won2 \u{20a9}-50,000 [span:3], \
+unicode \u{2212}USD 15 [span:1].";
+    let figs = extract_figures(answer);
+    assert_eq!(figs.len(), 8, "{figs:?}");
+    assert_eq!(
+        (
+            figs[0].quantity.value.as_str(),
+            figs[0].quantity.unit.as_str(),
+            &figs[0].link
+        ),
+        ("-15", "USD", &Some(Link::Calc("1".to_owned())))
+    );
+    assert_eq!(
+        (
+            figs[1].quantity.value.as_str(),
+            figs[1].quantity.unit.as_str(),
+            &figs[1].link
+        ),
+        ("-15", "USD", &Some(Link::Span("1".to_owned())))
+    );
+    assert_eq!(
+        (
+            figs[2].quantity.value.as_str(),
+            figs[2].quantity.unit.as_str(),
+            &figs[2].link
+        ),
+        ("15", "USD", &Some(Link::Calc("2".to_owned())))
+    );
+    assert_eq!(
+        (
+            figs[3].quantity.value.as_str(),
+            figs[3].quantity.unit.as_str()
+        ),
+        ("-20", "EUR")
+    );
+    assert_eq!(
+        (
+            figs[4].quantity.value.as_str(),
+            figs[4].quantity.unit.as_str()
+        ),
+        ("-20", "EUR")
+    );
+    assert_eq!(
+        (
+            figs[5].quantity.value.as_str(),
+            figs[5].quantity.unit.as_str()
+        ),
+        ("-50000", "\u{c6d0}")
+    );
+    assert_eq!(
+        (
+            figs[6].quantity.value.as_str(),
+            figs[6].quantity.unit.as_str()
+        ),
+        ("-50000", "\u{c6d0}")
+    );
+    assert_eq!(
+        (
+            figs[7].quantity.value.as_str(),
+            figs[7].quantity.unit.as_str()
+        ),
+        ("-15", "USD")
+    );
+
+    // Source containing `-USD 15` must NOT match positive `15 USD`, and MUST match negative variants.
+    let spans = vec![span(1, "Net change: -USD 15.")];
+    let pos_ans = &extract_figures("Net change was 15 USD [span:1].")[0];
+    assert_eq!(
+        check_passage(Some(1), 0, pos_ans, "1", &spans).status,
+        CheckStatus::NotFound
+    );
+    for neg_answer in [
+        "-USD 15 [span:1]",
+        "USD -15 [span:1]",
+        "-$15 [span:1]",
+        "$-15 [span:1]",
+        "-15 USD [span:1]",
+    ] {
+        let neg_fig = &extract_figures(neg_answer)[0];
+        assert_eq!(
+            check_passage(Some(1), 1, neg_fig, "1", &spans).status,
+            CheckStatus::Matched,
+            "failed to match {neg_answer}"
+        );
+    }
+
+    // Double-signed tokens are rejected and not mis-parsed as valid signed figures.
+    assert!(parse_printed_quantity("-USD -15").is_err());
+    assert!(parse_printed_quantity("USD --15").is_err());
+    assert!(extract_figures("Malformed -USD -15 [span:1], -$ -15, and --15.").is_empty());
+
+    // Markdown bullet list `- USD 15` stays positive `15 USD`.
+    let bullet = extract_figures("- USD 15 [span:1]");
+    assert_eq!(bullet.len(), 1, "{bullet:?}");
+    assert_eq!(
+        (
+            bullet[0].quantity.value.as_str(),
+            bullet[0].quantity.unit.as_str()
+        ),
+        ("15", "USD")
+    );
+}

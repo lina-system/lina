@@ -45,13 +45,18 @@ const TRAILING_UNITS: &[&str] = &[
     "MB", "KB", "bp", "pp",
 ];
 
-const LEADING_WORDS: [(&str, &str); 6] = [
+const LEADING_WORDS: &[(&str, &str)] = &[
     ("usd", "USD"),
     ("krw", "\u{c6d0}"),
     ("eur", "EUR"),
     ("gbp", "GBP"),
     ("jpy", "JPY"),
     ("cny", "CNY"),
+    ("chf", "CHF"),
+    ("cad", "CAD"),
+    ("aud", "AUD"),
+    ("hkd", "HKD"),
+    ("sgd", "SGD"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,21 +91,16 @@ pub fn parse_printed_quantity(raw: &str) -> Result<Quantity, &'static str> {
     if trimmed.is_empty() {
         return Err("Empty figure.");
     }
-    let (sign, rest) = match trimmed.as_bytes()[0] {
-        b'-' => ("-", &trimmed[1..]),
-        b'+' => ("+", &trimmed[1..]),
-        _ => ("", trimmed),
-    };
+    let (sign, rest) = strip_sign(trimmed).unwrap_or(("", trimmed));
     let (prefix_unit, after_prefix) = strip_leading_currency(rest.trim_start());
     let (sign, body) = if sign.is_empty() && !prefix_unit.is_empty() {
-        match after_prefix.as_bytes().first() {
-            Some(b'-') => ("-", &after_prefix[1..]),
-            Some(b'+') => ("+", &after_prefix[1..]),
-            _ => ("", after_prefix),
-        }
+        strip_sign(after_prefix).unwrap_or(("", after_prefix))
     } else {
         (sign, after_prefix)
     };
+    if strip_sign(body).is_some() {
+        return Err("Double sign in figure.");
+    }
     let value = if sign.is_empty() {
         body.to_owned()
     } else {
@@ -109,19 +109,38 @@ pub fn parse_printed_quantity(raw: &str) -> Result<Quantity, &'static str> {
     parse_quantity(&value, prefix_unit)
 }
 
+fn strip_sign(text: &str) -> Option<(&'static str, &str)> {
+    if let Some(rest) = text.strip_prefix('-') {
+        Some(("-", rest))
+    } else if let Some(rest) = text.strip_prefix('\u{2212}') {
+        Some(("-", rest))
+    } else if let Some(rest) = text.strip_prefix('+') {
+        Some(("+", rest))
+    } else {
+        None
+    }
+}
+
 fn strip_leading_currency(text: &str) -> (&'static str, &str) {
-    if let Some(rest) = text.strip_prefix('$') {
-        return ("USD", rest.trim_start());
+    for (symbol, canonical) in [
+        ("$", "USD"),
+        ("\u{20a9}", "\u{c6d0}"),
+        ("\u{20ac}", "EUR"),
+        ("\u{00a3}", "GBP"),
+        ("\u{00a5}", "JPY"),
+    ] {
+        if let Some(rest) = text.strip_prefix(symbol) {
+            return (canonical, rest.trim_start_matches([' ', '\t']));
+        }
     }
-    if let Some(rest) = text.strip_prefix('\u{20a9}') {
-        return ("\u{c6d0}", rest.trim_start());
-    }
-    for (word, canonical) in LEADING_WORDS {
+    for &(word, canonical) in LEADING_WORDS {
         if let Some(rest) = strip_ascii_prefix_ci(text, word)
-            && rest.starts_with(|c: char| c.is_ascii_whitespace())
+            && rest.starts_with([' ', '\t'])
         {
-            let trimmed = rest.trim_start();
-            if trimmed.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) {
+            let trimmed = rest.trim_start_matches([' ', '\t']);
+            if trimmed.starts_with(|c: char| {
+                c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | '\u{2212}')
+            }) {
                 return (canonical, trimmed);
             }
         }
@@ -158,10 +177,17 @@ pub fn extract_quantities(text: &str) -> Vec<Quantity> {
             pos += skip;
             continue;
         }
-        if let Some((fig_end, quantity)) = scan_figure_at(text, pos, text.len()) {
-            out.push(quantity);
-            pos = fig_end;
-            continue;
+        match scan_figure_at(text, pos, text.len()) {
+            ScanOutcome::Figure(fig_end, quantity) => {
+                out.push(quantity);
+                pos = fig_end;
+                continue;
+            }
+            ScanOutcome::Skip(skip_end) => {
+                pos = skip_end;
+                continue;
+            }
+            ScanOutcome::None => {}
         }
         pos += next_char_len(text, pos);
     }
@@ -363,16 +389,23 @@ fn scan_prose(text: &str, start: usize, end: usize, out: &mut Vec<ParsedFigure>)
             pos += skip;
             continue;
         }
-        if let Some((fig_end, quantity)) = scan_figure_at(text, pos, end) {
-            let raw_text = text[pos..fig_end].to_owned();
-            let (next_pos, link) = scan_trailing_link(text, fig_end, end);
-            out.push(ParsedFigure {
-                text: raw_text,
-                quantity,
-                link,
-            });
-            pos = next_pos;
-            continue;
+        match scan_figure_at(text, pos, end) {
+            ScanOutcome::Figure(fig_end, quantity) => {
+                let raw_text = text[pos..fig_end].to_owned();
+                let (next_pos, link) = scan_trailing_link(text, fig_end, end);
+                out.push(ParsedFigure {
+                    text: raw_text,
+                    quantity,
+                    link,
+                });
+                pos = next_pos;
+                continue;
+            }
+            ScanOutcome::Skip(skip_end) => {
+                pos = skip_end;
+                continue;
+            }
+            ScanOutcome::None => {}
         }
         pos += next_char_len(text, pos);
     }
@@ -490,67 +523,79 @@ fn parse_link_body(body: &str) -> Option<Link> {
     }
 }
 
-fn scan_figure_at(text: &str, start: usize, end: usize) -> Option<(usize, Quantity)> {
+enum ScanOutcome {
+    None,
+    Skip(usize),
+    Figure(usize, Quantity),
+}
+
+fn scan_figure_at(text: &str, start: usize, end: usize) -> ScanOutcome {
     if !valid_before_boundary(text, start) {
-        return None;
+        return ScanOutcome::None;
     }
     let slice = &text[start..end];
     if is_list_marker(text, start, end) || date_or_time_len(slice).is_some() {
-        return None;
+        return ScanOutcome::None;
     }
 
     let mut pos = start;
-    // Optional leading sign.
-    let has_sign = matches!(text.as_bytes().get(pos), Some(b'-' | b'+'));
-    if has_sign {
-        pos += 1;
+    // Optional leading sign (no space before currency/number so markdown `- 15` stays positive).
+    let has_sign = if let Some((_, after_sign)) = strip_sign(&text[pos..end]) {
+        pos = end - after_sign.len();
         if pos >= end {
-            return None;
+            return ScanOutcome::None;
         }
+        true
+    } else {
+        false
+    };
+
+    // Optional leading currency symbol or code (shared with `parse_printed_quantity`).
+    let (prefix_unit, after_currency) = strip_leading_currency(&text[pos..end]);
+    let has_leading_currency = !prefix_unit.is_empty();
+    if has_leading_currency {
+        pos = end - after_currency.len();
     }
 
-    // Optional leading currency symbol or code.
-    let mut has_leading_currency = false;
-    let rest = &text[pos..end];
-    if let Some(after) = rest.strip_prefix('$') {
-        has_leading_currency = true;
-        pos = end - after.len();
-    } else if let Some(after) = rest.strip_prefix('\u{20a9}') {
-        has_leading_currency = true;
-        pos = end - after.len();
-    } else if !has_sign {
-        for (word, _) in LEADING_WORDS {
-            if let Some(after) = strip_ascii_prefix_ci(rest, word)
-                && after.starts_with(|c: char| c.is_ascii_whitespace())
+    // Optional sign after a leading currency prefix (`USD -15`, `$-15`); skip malformed double-signed tokens (`-USD -15`, `--15`).
+    if let Some((_, after_sign)) = strip_sign(&text[pos..end]) {
+        if has_sign {
+            let after_pos = end - after_sign.len();
+            if starts_number(&text[after_pos..end])
+                && let Some(num_end) = scan_number_token(text, after_pos, end)
             {
-                let trimmed = after.trim_start();
-                if trimmed.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
-                    has_leading_currency = true;
-                    pos = end - trimmed.len();
-                    break;
-                }
+                let skip_end = scan_trailing_unit(text, num_end, end, false);
+                return ScanOutcome::Skip(skip_end);
             }
+            return ScanOutcome::None;
         }
-    }
-    if has_leading_currency {
-        while pos < end && text.as_bytes()[pos] == b' ' {
-            pos += 1;
-        }
-        if !has_sign && matches!(text.as_bytes().get(pos), Some(b'-' | b'+')) {
-            pos += 1;
+        if has_leading_currency {
+            pos = end - after_sign.len();
+            if let Some((_, after_second)) = strip_sign(&text[pos..end]) {
+                let after_pos = end - after_second.len();
+                if starts_number(&text[after_pos..end])
+                    && let Some(num_end) = scan_number_token(text, after_pos, end)
+                {
+                    let skip_end = scan_trailing_unit(text, num_end, end, false);
+                    return ScanOutcome::Skip(skip_end);
+                }
+                return ScanOutcome::None;
+            }
         }
     }
 
     // Must start with a digit or `.digit`.
     let body_start = pos;
     if !starts_number(&text[pos..end]) {
-        return None;
+        return ScanOutcome::None;
     }
 
     // Scan one or more number (+ optional Korean scale) segments.
     let mut had_scale = false;
     let last_end = loop {
-        let num_end = scan_number_token(text, pos, end)?;
+        let Some(num_end) = scan_number_token(text, pos, end) else {
+            return ScanOutcome::None;
+        };
         pos = num_end;
         let has_dot = text[body_start..num_end].contains('.');
 
@@ -588,7 +633,7 @@ fn scan_figure_at(text: &str, start: usize, end: usize) -> Option<(usize, Quanti
 
     // Reject if jammed directly against an unrecognized ASCII letter/digit/underscore (e.g., "10px", "3rd", "1e5").
     if !valid_after_boundary(text, fig_end, end) {
-        return None;
+        return ScanOutcome::None;
     }
 
     // Reject Korean date suffixes (year/month/day markers) when there is no unit or scale.
@@ -597,12 +642,14 @@ fn scan_figure_at(text: &str, start: usize, end: usize) -> Option<(usize, Quanti
         && fig_end == last_end
         && text[fig_end..end].starts_with(['\u{b144}', '\u{c6d4}', '\u{c77c}'])
     {
-        return None;
+        return ScanOutcome::None;
     }
 
     let raw = &text[start..fig_end];
-    let quantity = parse_printed_quantity(raw).ok()?;
-    Some((fig_end, quantity))
+    match parse_printed_quantity(raw) {
+        Ok(quantity) => ScanOutcome::Figure(fig_end, quantity),
+        Err(_) => ScanOutcome::None,
+    }
 }
 
 fn valid_before_boundary(text: &str, start: usize) -> bool {
