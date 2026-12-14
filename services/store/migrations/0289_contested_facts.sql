@@ -46,6 +46,7 @@ DECLARE
     held_row memory.lines;
     alike bigint;
     held bigint;
+    split_held bigint;
     made bigint;
     norm_subject text := nullif(btrim(write_line.subject_key), '');
     effective_subject text;
@@ -131,7 +132,11 @@ BEGIN
             AND write_line.at > held_row.at
             AND NOT ((held_row.grade = 'owner' OR held_row.in_file) AND NOT memory.person_said(write_line.sources))
         THEN
+            IF held_row.subject_key IS NULL AND norm_subject IS NOT NULL THEN
+                UPDATE memory.lines SET subject_key = norm_subject WHERE line_id = held_row.line_id;
+            END IF;
             -- Preserve held_row.at for refinement-history restoration by inserting a newer row and superseding held_row.
+            split_held := held_row.line_id;
             held := NULL;
         ELSE
             held := held_row.line_id;
@@ -256,6 +261,16 @@ BEGIN
                 INSERT INTO memory.line_events (line_id, kind, reason, sources, channel_source, before)
                 VALUES (made, 'ended', 'superseded', write_line.sources, write_line.channel_source,
                         left(write_line.text, 300));
+            END IF;
+            IF split_held IS NOT NULL THEN
+                UPDATE memory.lines
+                SET state = 'ended', ended_at = now(), end_reason = 'superseded', contested_with = NULL
+                WHERE line_id = split_held AND state IN ('current', 'contested');
+                IF FOUND THEN
+                    INSERT INTO memory.line_events (line_id, kind, reason, sources, channel_source, before)
+                    VALUES (split_held, 'ended', 'superseded', write_line.sources, write_line.channel_source,
+                            left(held_row.text, 300));
+                END IF;
             END IF;
         ELSE
             FOR earlier IN

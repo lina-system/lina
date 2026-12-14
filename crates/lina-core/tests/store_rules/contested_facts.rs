@@ -863,3 +863,96 @@ async fn subject_key_rejects_blank_and_write_line_remains_internal() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn newer_dated_keyed_repeat_of_unkeyed_line_adopts_key_and_supersedes_original() {
+    let (_db, o) = open_owner("contested_unkeyed_newer_repeat").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let m1 = outside(&o, "mu:1", "convu:1").await;
+    let m2 = outside(&o, "mu:2", "convu:2").await;
+    let m3 = outside(&o, "mu:3", "convu:3").await;
+
+    // Day 1: unkeyed fact written via remember_line.
+    let (o1, line_a): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', $2, NULL, NULL, NULL)",
+        &[&page, &m1],
+    )
+    .await;
+    assert_eq!(o1, "added");
+
+    // Day 2: exact same text repeated with subject_key and no keeps must succeed (added, not similar),
+    // supersede the day-1 row while preserving its original date, and leave only the day-2 keyed row current.
+    let (o2, line_a2): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-20'::date, 'Harborline Q1 revenue was 42M USD.', $2, NULL, NULL, 'q1_revenue')",
+        &[&page, &m2],
+    )
+    .await;
+    assert_eq!(o2, "added");
+    assert_ne!(line_a2, line_a);
+
+    let (a_state, a_at, a_reason): (String, String, Option<String>) = r3(
+        &o,
+        "SELECT state, at::text, end_reason FROM memory.lines WHERE line_id = $1",
+        &[&line_a],
+    )
+    .await;
+    let (a2_state, a2_at, a2_key): (String, String, Option<String>) = r3(
+        &o,
+        "SELECT state, at::text, subject_key FROM memory.lines WHERE line_id = $1",
+        &[&line_a2],
+    )
+    .await;
+    let stray_unkeyed: i64 = one(
+        &o,
+        "SELECT count(*) FROM memory.lines WHERE page_slug = $1 AND state IN ('current', 'contested') AND subject_key IS NULL",
+        &[&page],
+    )
+    .await;
+    check! {
+        (a_state, a_at, a_reason) => ("ended".into(), "2026-04-15".into(), Some("superseded".into()));
+        (a2_state, a2_at, a2_key) => ("current".into(), "2026-04-20".into(), Some("q1_revenue".into()));
+        stray_unkeyed => 0;
+    }
+
+    // Day 2 conflicting value with same subject_key reconciles cleanly against line_a2 as contested.
+    let (o3, line_b): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-20'::date, 'Harborline Q1 revenue was 38M USD.', $2, NULL, NULL, 'q1_revenue')",
+        &[&page, &m3],
+    )
+    .await;
+    assert_eq!(o3, "added");
+
+    let (a2_cstate, a2_with): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_a2],
+    )
+    .await;
+    let (b_cstate, b_with): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_b],
+    )
+    .await;
+    let current_count: i64 = one(
+        &o,
+        "SELECT count(*) FROM memory.lines WHERE page_slug = $1 AND state = 'current'",
+        &[&page],
+    )
+    .await;
+    check! {
+        (a2_cstate, a2_with) => ("contested".into(), Some(line_b));
+        (b_cstate, b_with) => ("contested".into(), Some(line_a2));
+        current_count => 0;
+    }
+}
