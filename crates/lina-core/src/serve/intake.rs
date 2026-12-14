@@ -19,6 +19,17 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/intake/decisions", get(list))
 }
 
+pub(super) fn refusal(err: IntakeError) -> Refusal {
+    match err {
+        IntakeError::Invalid(msg) => Refusal::bad_request("invalid_intake", msg),
+        IntakeError::UnknownAgent(agent) => {
+            Refusal::not_found("unknown_agent", format!("unknown agent {agent}"))
+        }
+        IntakeError::GroundsInvalid(msg) => Refusal::conflict("grounds_invalid", msg),
+        IntakeError::Store(e) => Refusal::store(e),
+    }
+}
+
 async fn submit(
     State(app): AppState,
     body: Result<Json<IntakeRequest>, JsonRejection>,
@@ -28,17 +39,14 @@ async fn submit(
     })?;
     let config = app.shared(async |tx| intake::load_config(tx).await).await?;
     let model = config.model_enabled.then_some(&app.services.model);
-    let decision = intake::receive_with_model(&app.services.store, &request, &config, model)
+    let received = intake::receive_for_http(&app.services.store, &request, &config, model)
         .await
-        .map_err(|err| match err {
-            IntakeError::Invalid(msg) => Refusal::bad_request("invalid_intake", msg),
-            IntakeError::UnknownAgent(agent) => {
-                Refusal::not_found("unknown_agent", format!("unknown agent {agent}"))
-            }
-            IntakeError::GroundsInvalid(msg) => Refusal::conflict("grounds_invalid", msg),
-            IntakeError::Store(e) => Refusal::store(e),
-        })?;
-    Ok(Json(decision))
+        .map_err(refusal)?;
+    if let Some(turn) = received.queued_turn {
+        let mut waiting = app.waiting.lock().await;
+        super::talk::push_quiet(&app, &mut waiting, turn);
+    }
+    Ok(Json(received.decision))
 }
 
 async fn list(State(app): AppState, uri: Uri) -> JsonRes<Value> {

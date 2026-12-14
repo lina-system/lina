@@ -142,6 +142,33 @@ pub async fn receive(
     receive_with_model(store, request, config, None).await
 }
 
+/// Result of running intake inside the HTTP server, carrying any queued turn to schedule.
+pub(crate) struct Received {
+    pub decision: IntakeDecision,
+    pub queued_turn: Option<talk::Turn>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassDelivery {
+    Deliver,
+    CallerDelivers,
+}
+
+/// Check whether a completed intake decision already exists for `request_key`.
+pub(crate) async fn has_completed_decision(
+    store: &Store,
+    agent: &AgentId,
+    request_key: &str,
+) -> Result<bool, StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            Ok(store::find_by_request_key(tx, request_key)
+                .await?
+                .is_some_and(|stored| stored.pending.is_none()))
+        })
+        .await
+}
+
 /// Receive one item through the unified intake pipeline, optionally calling `model` for
 /// pre-filtered items that no deterministic rule placed.
 pub async fn receive_with_model(
@@ -150,6 +177,39 @@ pub async fn receive_with_model(
     config: &IntakeConfig,
     model: Option<&Magpie>,
 ) -> Result<IntakeDecision, IntakeError> {
+    receive_inner(store, request, config, model, PassDelivery::Deliver)
+        .await
+        .map(|received| received.decision)
+}
+
+/// Receive one item through HTTP intake (`POST /api/lina/intake`), returning any queued turn.
+pub(crate) async fn receive_for_http(
+    store: &Store,
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    model: Option<&Magpie>,
+) -> Result<Received, IntakeError> {
+    receive_inner(store, request, config, model, PassDelivery::Deliver).await
+}
+
+/// Receive one item from ordinary owner chat (`POST /agents/{agent}/talk`), leaving `pass`
+/// delivery to the chat handler so the turn is admitted once with full client input and SSE stream.
+pub(crate) async fn receive_for_owner_chat(
+    store: &Store,
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    model: Option<&Magpie>,
+) -> Result<Received, IntakeError> {
+    receive_inner(store, request, config, model, PassDelivery::CallerDelivers).await
+}
+
+async fn receive_inner(
+    store: &Store,
+    request: &IntakeRequest,
+    config: &IntakeConfig,
+    model: Option<&Magpie>,
+    pass_delivery: PassDelivery,
+) -> Result<Received, IntakeError> {
     validate_request(request)?;
     let agent = AgentId::new(request.agent.trim());
     let speaker_kind = request.source.speaker_kind();
@@ -227,12 +287,17 @@ pub async fn receive_with_model(
                 &effective_sender(request),
                 &text,
             );
-            return Ok(*existing);
+            return Ok(Received {
+                decision: *existing,
+                queued_turn: None,
+            });
         }
         PreCheck::Pending(mut stored) => {
-            if let Some(pending) = stored.pending.take() {
-                complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?;
-            }
+            let queued_turn = if let Some(pending) = stored.pending.take() {
+                complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
+            } else {
+                None
+            };
             stored.decision.session_payload = session_payload_for(
                 stored.decision.route,
                 speaker_kind,
@@ -241,7 +306,10 @@ pub async fn receive_with_model(
                 &effective_sender(request),
                 &text,
             );
-            return Ok(stored.decision);
+            return Ok(Received {
+                decision: stored.decision,
+                queued_turn,
+            });
         }
         PreCheck::UnknownAgent => return Err(IntakeError::UnknownAgent(agent.as_str().to_owned())),
         PreCheck::Ready(ctx) => ctx,
@@ -432,14 +500,14 @@ pub async fn receive_with_model(
         &text,
     );
 
-    let mut stored = store
+    let (mut stored, mut queued_turn) = store
         .scoped(&agent, async |tx| {
             let key = request.request_key.trim();
             store::lock_request_key(tx, key).await?;
             // Re-check idempotency inside the serialized write transaction.
             if let Some(mut existing) = store::find_by_request_key(tx, key).await? {
                 existing.decision.deduplicated = true;
-                return Ok(Ok(existing));
+                return Ok(Ok((existing, None)));
             }
 
             let (placement, pinned_node_id) =
@@ -450,6 +518,7 @@ pub async fn receive_with_model(
                     (None, None)
                 };
             let mut pending_cross_agent: Option<store::PendingCrossAgent> = None;
+            let mut queued_turn: Option<talk::Turn> = None;
 
             match route {
                 Route::NewGoal => {
@@ -548,19 +617,21 @@ pub async fn receive_with_model(
                                 store::goal_conversation(tx, goal_uuid).await?
                             {
                                 if goal_agent == agent.as_str() {
-                                    deliver_to_conversation(
-                                        tx,
-                                        &agent,
-                                        &row,
-                                        conv,
-                                        Uuid::new_v4(),
-                                        speaker_kind,
-                                        &text,
-                                        payload,
-                                        question_item,
-                                        None,
-                                    )
-                                    .await?;
+                                    queued_turn = Some(
+                                        deliver_to_conversation(
+                                            tx,
+                                            &agent,
+                                            &row,
+                                            conv,
+                                            Uuid::new_v4(),
+                                            speaker_kind,
+                                            &text,
+                                            payload,
+                                            question_item,
+                                            None,
+                                        )
+                                        .await?,
+                                    );
                                 } else {
                                     pending_cross_agent =
                                         Some(store::PendingCrossAgent::GoalDelivery {
@@ -574,6 +645,25 @@ pub async fn receive_with_model(
                                 }
                             } else {
                                 let conv = talk::app_conversation(tx, &agent, &row).await?;
+                                queued_turn = Some(
+                                    deliver_to_conversation(
+                                        tx,
+                                        &agent,
+                                        &row,
+                                        conv,
+                                        Uuid::new_v4(),
+                                        speaker_kind,
+                                        &text,
+                                        payload,
+                                        question_item,
+                                        talk::pointing(question_item.or(target_id)),
+                                    )
+                                    .await?,
+                                );
+                            }
+                        } else {
+                            let conv = talk::app_conversation(tx, &agent, &row).await?;
+                            queued_turn = Some(
                                 deliver_to_conversation(
                                     tx,
                                     &agent,
@@ -583,26 +673,11 @@ pub async fn receive_with_model(
                                     speaker_kind,
                                     &text,
                                     payload,
-                                    question_item,
-                                    talk::pointing(question_item.or(target_id)),
+                                    target_id.or(question_item),
+                                    talk::pointing(target_id),
                                 )
-                                .await?;
-                            }
-                        } else {
-                            let conv = talk::app_conversation(tx, &agent, &row).await?;
-                            deliver_to_conversation(
-                                tx,
-                                &agent,
-                                &row,
-                                conv,
-                                Uuid::new_v4(),
-                                speaker_kind,
-                                &text,
-                                payload,
-                                target_id.or(question_item),
-                                talk::pointing(target_id),
-                            )
-                            .await?;
+                                .await?,
+                            );
                         }
                     }
                 }
@@ -726,20 +801,24 @@ pub async fn receive_with_model(
                         return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
                     };
                     let conv = talk::app_conversation(tx, &agent, &row).await?;
-                    let payload = session_payload.as_deref().unwrap_or(text.as_str());
-                    deliver_to_conversation(
-                        tx,
-                        &agent,
-                        &row,
-                        conv,
-                        Uuid::new_v4(),
-                        speaker_kind,
-                        &text,
-                        payload,
-                        request.reply_to,
-                        None,
-                    )
-                    .await?;
+                    if pass_delivery == PassDelivery::Deliver {
+                        let payload = session_payload.as_deref().unwrap_or(text.as_str());
+                        queued_turn = Some(
+                            deliver_to_conversation(
+                                tx,
+                                &agent,
+                                &row,
+                                conv,
+                                Uuid::new_v4(),
+                                speaker_kind,
+                                &text,
+                                payload,
+                                request.reply_to,
+                                None,
+                            )
+                            .await?,
+                        );
+                    }
                     target_kind = Some("conversation".to_owned());
                     target_id = Some(conv);
                 }
@@ -780,13 +859,16 @@ pub async fn receive_with_model(
                 pending_cross_agent: pending_cross_agent.as_ref(),
             };
             let (stored, _) = store::insert_decision(tx, &new).await?;
-            Ok(Ok(stored))
+            Ok(Ok((stored, queued_turn)))
         })
         .await??;
 
     // Complete any deferred cross-agent work (on initial run or retry recovery).
-    if let Some(pending) = stored.pending.take() {
-        complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?;
+    if let Some(pending) = stored.pending.take()
+        && let Some(turn) =
+            complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
+    {
+        queued_turn = Some(turn);
     }
 
     // 6. Populate session delivery payload only when the route delivers content to a session.
@@ -800,7 +882,10 @@ pub async fn receive_with_model(
         &text,
     );
 
-    Ok(stored.decision)
+    Ok(Received {
+        decision: stored.decision,
+        queued_turn,
+    })
 }
 
 fn session_payload_for(
@@ -841,7 +926,7 @@ async fn complete_pending_cross_agent(
     agent: &AgentId,
     decision: &mut IntakeDecision,
     pending: store::PendingCrossAgent,
-) -> Result<(), IntakeError> {
+) -> Result<Option<talk::Turn>, IntakeError> {
     match pending {
         store::PendingCrossAgent::PrepGoal {
             assignee,
@@ -895,6 +980,7 @@ async fn complete_pending_cross_agent(
                 })
                 .await?;
             decision.linked_goal_id = Some(goal_id);
+            Ok(None)
         }
         store::PendingCrossAgent::GoalDelivery {
             goal_agent,
@@ -906,16 +992,16 @@ async fn complete_pending_cross_agent(
         } => {
             let goal_agent_id = AgentId::new(&goal_agent);
             let turn_id = decision.decision_id;
-            store
+            let delivered = store
                 .scoped(&goal_agent_id, async |tx| {
                     store::lock_cross_agent(tx, decision.decision_id).await?;
                     if store::turn_exists(tx, turn_id).await? {
-                        return Ok(Ok(()));
+                        return Ok(Ok(None));
                     }
                     let Some(row) = talk::agent(tx, &goal_agent_id).await? else {
                         return Ok(Err(IntakeError::UnknownAgent(goal_agent.clone())));
                     };
-                    deliver_to_conversation(
+                    let turn = deliver_to_conversation(
                         tx,
                         &goal_agent_id,
                         &row,
@@ -928,7 +1014,7 @@ async fn complete_pending_cross_agent(
                         None,
                     )
                     .await?;
-                    Ok(Ok(()))
+                    Ok(Ok(Some(turn)))
                 })
                 .await??;
             store
@@ -937,9 +1023,9 @@ async fn complete_pending_cross_agent(
                     store::complete_cross_agent(tx, decision.decision_id, None).await
                 })
                 .await?;
+            Ok(delivered)
         }
     }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -954,10 +1040,10 @@ async fn deliver_to_conversation(
     quoted_payload: &str,
     target_item: Option<Uuid>,
     native: Option<serde_json::Value>,
-) -> Result<(), StoreError> {
+) -> Result<talk::Turn, StoreError> {
     if speaker_kind == SpeakerKind::Owner {
         let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
-        talk::admit_owner_turn(
+        return talk::admit_owner_turn(
             tx,
             agent,
             row,
@@ -967,13 +1053,12 @@ async fn deliver_to_conversation(
             &input,
             native,
         )
-        .await?;
-        return Ok(());
+        .await;
     }
     // Goal turns start fresh, so goal conversations must carry a fresh goal digest.
     match goals::session::of_conversation(tx, conversation).await? {
         Some(goal) => {
-            goals::session::admit_note(tx, &goal, row, turn_id, quoted_payload, native).await?;
+            goals::session::admit_note(tx, &goal, row, turn_id, quoted_payload, native).await
         }
         None => {
             talk::queue(
@@ -985,10 +1070,9 @@ async fn deliver_to_conversation(
                 talk::Said::Core(talk::Opener::Note, quoted_payload),
                 native,
             )
-            .await?;
+            .await
         }
     }
-    Ok(())
 }
 
 /// Check whether an outside-opened goal's recorded grounds still hold against the current config.
