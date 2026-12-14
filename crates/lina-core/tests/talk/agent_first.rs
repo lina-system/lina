@@ -51,6 +51,7 @@ async fn opened_with(name: &str, bodies: Vec<Value>) -> (Database, Magpie) {
         cron: Some("0 0 1 1 *"),
         zone: Some("UTC"),
         prompt: Some(ROUTINE),
+        condition: None,
         on: None,
     };
     let set_at = DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(3 * 366);

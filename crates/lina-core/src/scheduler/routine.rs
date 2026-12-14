@@ -46,7 +46,7 @@ const RUN: &str = "WITH live AS (
         SELECT routine_id, $3::timestamptz, 0, $4::uuid FROM live)
     SELECT conversation_id, prompt FROM live";
 const AUTOMATIONS: &str = "SELECT routine_id, name, cron || ' ' || zone, state,
-        CASE WHEN state = 'on' THEN extract(epoch FROM next_due)::bigint END
+        CASE WHEN state = 'on' THEN extract(epoch FROM next_due)::bigint END, prompt
     FROM public.routines
     WHERE keeper = $1 AND state <> 'removed' AND ($2::uuid IS NULL OR routine_id = $2)
     ORDER BY name, routine_id";
@@ -63,6 +63,7 @@ pub struct RoutineChange<'a> {
     pub cron: Option<&'a str>,
     pub zone: Option<&'a str>,
     pub prompt: Option<&'a str>,
+    pub condition: Option<&'a str>,
     pub on: Option<bool>,
 }
 
@@ -129,6 +130,42 @@ pub struct Automation {
     pub fires: Vec<Fired>,
 }
 
+const MONITOR: &str = "\u{1e}lina-monitor-v1 ";
+
+struct RoutinePrompt<'a> {
+    public_condition: Option<&'a str>,
+    private_action: &'a str,
+}
+
+fn split_monitor(prompt: &str) -> RoutinePrompt<'_> {
+    match prompt
+        .strip_prefix(MONITOR)
+        .and_then(|s| s.split_once('\n'))
+    {
+        Some((condition, action)) => RoutinePrompt {
+            public_condition: Some(condition),
+            private_action: action,
+        },
+        None => RoutinePrompt {
+            public_condition: None,
+            private_action: prompt,
+        },
+    }
+}
+
+fn instruction(prompt: &str) -> String {
+    let RoutinePrompt {
+        public_condition,
+        private_action: action,
+    } = split_monitor(prompt);
+    match public_condition {
+        Some(condition) => format!(
+            "Check this condition: {condition}\nIf false, call routine_no_update. If the check fails, call routine_report_failure. Only if true:\n{action}"
+        ),
+        None => action.to_owned(),
+    }
+}
+
 /// Creates or updates a routine, always computing `next_due` from `now` so resumed routines skip missed slots.
 pub async fn routine_set(
     tx: &Transaction<'_>,
@@ -145,19 +182,37 @@ pub async fn routine_set(
             .map(str::to_owned)
             .or_else(|| stored.as_ref().map(|r| r.get(col)))
     };
-    let (Some(cron), Some(zone), Some(prompt)) = (
+    let previous = stored.as_ref().map(|row| split_monitor(row.get(2)));
+    let (Some(cron), Some(zone), Some(action)) = (
         field(change.cron, 0),
         field(change.zone, 1),
-        field(change.prompt, 2),
+        change
+            .prompt
+            .or_else(|| previous.as_ref().map(|p| p.private_action)),
     ) else {
         return Ok(Err(RoutineError::Incomplete));
+    };
+    if action.starts_with(MONITOR) {
+        return Ok(Err(RoutineError::Condition));
+    }
+    let condition = change
+        .condition
+        .or_else(|| previous.and_then(|p| p.public_condition));
+    let prompt = match condition.map(str::trim) {
+        Some(text) if !text.is_empty() => {
+            if text.contains(['\r', '\n']) || redact::stored(text) != text {
+                return Ok(Err(RoutineError::Condition));
+            }
+            format!("{MONITOR}{text}\n{action}")
+        }
+        _ => action.to_owned(),
     };
     let on = change
         .on
         .or_else(|| stored.as_ref().map(|r| r.get(3)))
         .unwrap_or(true);
     if (stored.is_none() && redact::stored(name) != name)
-        || (change.prompt.is_some() && redact::stored(&prompt) != prompt)
+        || (change.prompt.is_some() && redact::stored(action) != action)
     {
         return Ok(Err(RoutineError::Secret));
     }
@@ -191,7 +246,8 @@ pub async fn routine_set(
     )
     .await?;
     if stored.is_none() {
-        let evidence = serde_json::json!({"cron": cron, "zone": zone, "prompt": prompt});
+        let evidence =
+            serde_json::json!({"cron": cron, "zone": zone, "prompt": instruction(&prompt)});
         decision::routine(tx, keeper, conv, name, id, evidence).await?;
     }
     event(tx, id).await?;
@@ -208,7 +264,7 @@ pub async fn routines_due(
         conversation: row.get(2),
         cron: row.get(3),
         zone: row.get(4),
-        prompt: row.get(5),
+        prompt: instruction(row.get(5)),
         next_due: row.get::<_, SystemTime>(6).into(),
     })
     .await
@@ -345,7 +401,7 @@ pub async fn routine_run(
         return Ok(None);
     };
     event(tx, id.0).await?;
-    Ok(Some((row.get(0), row.get(1))))
+    Ok(Some((row.get(0), instruction(row.get(1)))))
 }
 
 pub async fn automations(
@@ -369,11 +425,15 @@ async fn read(
     id: Option<Uuid>,
 ) -> Result<Vec<Automation>, StoreError> {
     let mut automations = query_map(tx, AUTOMATIONS, &[&keeper.as_str(), &id], |row| {
+        let (kind, when) = match split_monitor(row.get(5)).public_condition {
+            Some(condition) => ("monitor", condition.to_owned()),
+            None => ("routine", row.get(2)),
+        };
         Automation {
             id: row.get(0),
-            kind: "routine",
+            kind,
             name: row.get(1),
-            when: row.get(2),
+            when,
             state: row.get(3),
             next_run: row.get(4),
             fires: Vec::new(),

@@ -1539,6 +1539,36 @@ async fn a_resumed_goal_uses_fresh_wakes_inside_drive_lock() {
 }
 
 #[tokio::test]
+async fn an_answer_given_while_a_pass_waits_on_drive_lock_gets_three_tries_in_all() {
+    let replies = (0..9).map(|_| ("goal", failed())).collect();
+    let (_db, s, _m, owner, server, start) = prepare_driver("goal_answer_mid_pass", replies).await;
+    let (goal, conv, _) = one_task(&s).await;
+    shared(&s, async |tx| goals::goal_stop(tx, goal, "paused").await).await;
+    let todo = open_todo(&s, "alpha", new_todo(Some(goal), "Which city?")).await;
+    let lk = "SELECT pg_advisory_lock(hashtextextended('public.events', 0))";
+    owner.execute(lk, &[]).await.unwrap();
+    start.send(()).unwrap();
+    // The run activity notifier waits on the lock too, so the pass is one of two waiters.
+    let q = "SELECT count(*) >= 2 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted";
+    let both = async || owner.query_one(q, &[]).await.unwrap().get::<_, bool>(0);
+    until("the pass did not wait on events::LOCK", both).await;
+    let answer = "UPDATE goals.todos SET state = 'done', answer = 'Lisbon', ended_by = 'person', state_at = now()
+        WHERE todo_id = $1";
+    owner.execute(answer, &[&todo.0]).await.unwrap();
+    let un = "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))";
+    owner.execute(un, &[]).await.unwrap();
+    let failed = "SELECT count(*) FROM talk.turns WHERE conversation_id = $1 AND state = 'failed'";
+    until("the answer did not get three attempts", async || {
+        sq1::<i64>(&s, "alpha", failed, &[&conv]).await >= 3
+    })
+    .await;
+    let (_, _, later) = one_task(&s).await;
+    wait_runs(&s, later, 1).await;
+    assert_eq!(turn_states(&s, conv).await, ["failed", "failed", "failed"]);
+    server.abort();
+}
+
+#[tokio::test]
 async fn goal_end_skips_goal_no_longer_done_or_stopped() {
     let (_db, s, _m, owner, server, start) =
         prepare_driver("goal_end_stale_state", vec![("app", text("Noted."))]).await;

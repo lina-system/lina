@@ -24,6 +24,18 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {description: The node no longer holds this claim, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '500': {$ref: '#/components/responses/StoreError'}
+  /runs/{run}/act:
+    post:
+      operationId: nodeWorkerAct
+      description: A worker engine run's `lina_act` call (lina#165). `begin` declares an outward act before the run does it, and `end` reports how it ended, each in one transaction while the node, the claim, the lease and the engine hold the run. Send each call once; a lost answer is not asked again. Stop the run on a stale claim.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WorkerAct'}}}}
+      responses:
+        '200': {description: 'begin: answer go, done, outcome_unknown or wait, with the act key, or refused for a kind Permissions does not list. end: recorded done, failed or outcome_unknown, or null with why.', content: {application/json: {schema: {$ref: '#/components/schemas/WorkerActAnswer'}}}}
+        '400': {description: 'Code invalid_act: the arguments are not a begin or an end.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: The node no longer holds this claim, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '500': {$ref: '#/components/responses/StoreError'}
   /runs/{run}/usage:
     post:
       operationId: nodeUsage
@@ -349,6 +361,39 @@ components:
               properties:
                 ref: {type: string, minLength: 1, description: A search hit reference}
                 at: {type: integer, minimum: 0}
+    WorkerAct:
+      type: object
+      additionalProperties: false
+      required: [claim, args]
+      properties:
+        claim: {type: string, format: uuid}
+        args:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [call, kind, summary, content]
+              properties:
+                call: {type: string, enum: [begin]}
+                kind: {type: string, description: 'One of the kinds Permissions lists for a run (docs/core/permissions.md, Outward acts of a run). Any other kind answers refused and records nothing.'}
+                summary: {type: string, minLength: 1, maxLength: 500}
+                content: {description: Everything the act sends. Its key is the sha256 of the kind and this content with object keys in order; it is not stored.}
+            - type: object
+              additionalProperties: false
+              required: [call, key, result]
+              properties:
+                call: {type: string, enum: [end]}
+                key: {type: string, pattern: '^[0-9a-f]{64}$'}
+                ok: {type: boolean, description: 'true: it took effect. false: it did not happen. Left out: the run cannot tell.'}
+                result: {type: string, maxLength: 4000}
+    WorkerActAnswer:
+      type: object
+      properties:
+        answer: {type: string, enum: [go, done, outcome_unknown, wait, refused]}
+        key: {type: string}
+        result: {type: string, nullable: true}
+        todo: {type: string, format: uuid}
+        recorded: {type: string, nullable: true, enum: [done, failed, outcome_unknown, null]}
+        why: {type: string}
     Skills:
       type: object
       required: [version, skills]

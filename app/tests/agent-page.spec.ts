@@ -68,6 +68,31 @@ test("pause, run once while paused and resume in the same agent's history", asyn
   await expect(routine).toHaveCount(0);
 });
 
+test("a monitor shows its condition and keeps earlier outcomes across manual checks", async ({ page }) => {
+  await gotoSynthetic(page, "#/talk/ag-1/me");
+  const side = page.getByTestId("side-panel");
+  const monitor = side.getByRole("button", { name: /Inventory/ });
+  await expect(monitor).toContainText("모니터");
+  await expect(monitor).toContainText("Stock below 10");
+  await monitor.click();
+  const rows = side.getByRole("list", { name: "실행 기록" }).getByRole("listitem");
+  await expect(rows.first()).toContainText("실패");
+  await expect(rows.first()).toContainText("Inventory unavailable");
+  await expect(rows.last()).toContainText("변경 없음");
+  expect(await findClippedText(side)).toEqual([]);
+  await side.getByRole("button", { name: "일시 중지" }).click();
+  const resume = side.getByRole("button", { name: "재개" });
+  await expect(resume).toBeEnabled();
+  await side.getByRole("button", { name: "지금 실행" }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(1)).toContainText("Inventory unavailable");
+  await resume.click();
+  await expect(side.getByRole("button", { name: "일시 중지" })).toBeEnabled();
+  await checkCorners(side.getByTestId("automation-detail"));
+  await side.getByTestId("side-back").click();
+  await expect(monitor).toContainText("사용 중");
+});
+
 test.describe("routine permissions", () => {
   test.use({ serviceWorkers: "block" });
 

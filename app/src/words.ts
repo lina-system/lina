@@ -37,6 +37,8 @@ export const W = {
   activity: "활동", search: "검색", searchNone: "결과 없음", panel: "패널", resize: "폭 조절", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
+  reply: "답글", react: "반응", share: "공유", moreActions: "더보기",
+  copyLink: "링크 복사", saveToDesk: "데스크에 저장", addToTodo: "할 일로",
   byDefault: "기본값", ownerWords: "내 말", todos: "할 일", cards: "작업", runs: "실행", todo: "할 일",
   plan: "계획", noPlan: "계획 없음", evidence: "근거",
   preview: "미리보기", previewOpen: "미리보기 열기", previewClosed: "미리보기가 닫혀 있음",
@@ -148,6 +150,7 @@ export const W = {
 };
 
 export const AUTOMATION = {
+  monitor: "모니터", quiet: "변경 없음", failed: "실패",
   title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
   history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };
@@ -194,7 +197,7 @@ export const REPORT_WORD = {
   foldHolds: (word: string) => `안에 ${word}`, zoomIn: "확대", zoomOut: "축소", zoomFit: "맞춤", drawing: "그리는 중", total: "합계",
 } as const;
 
-export const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
+export const PUSH_LINE = { ask: "결정 필요", reply: W.reply, blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
 export const PUSH_RECOMMEND = "추천";
 export const KIND_TITLE = { code: "코드 작업", docs: "문서 작업", research: "조사", device: "기기 작업" } as const;
 export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", google: "Gemini", xai: "Grok" };

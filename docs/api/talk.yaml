@@ -6,6 +6,7 @@ paths:
     parameters: [{name: item_id, in: path, required: true, schema: {type: string}}]
     post:
       operationId: talkWithItemAgent
+      description: A reply to a clarification is queued only while that question is shown and open. A fresh reply to a closed question returns 409 not_open without posting. Read the original item for its outcome. Repeating an accepted id returns duplicate.
       parameters: [{$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TalkRequest'}}}}
       responses: {'200': {content: {text/event-stream: {schema: {$ref: '#/components/schemas/AgentTalkEvent'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '413': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '502': {$ref: '#/components/responses/ErrorResponse'}, '503': {$ref: '#/components/responses/ErrorResponse'}}

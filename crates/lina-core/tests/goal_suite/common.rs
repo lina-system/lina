@@ -566,7 +566,7 @@ pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)>
     let url = format!("{}/goals/items/{id}/talk", api(core));
     talk_to(url, json!([{"type": "text", "text": msg}])).await
 }
-async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
+pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();

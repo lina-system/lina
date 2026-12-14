@@ -13,7 +13,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check:personal": "node scripts/check-personal-data.ts",
     "tokens": "node scripts/design-tokens.mjs",
-    "check:design": "node scripts/design-tokens.mjs --check && node scripts/check-design-values.mjs",
+    "check:design": "node scripts/design-tokens.mjs --check && node scripts/check-design-values.mjs && node ../docs/design/prototype/check-canon.mjs",
     "test": "npm run generate && npm run check:personal && npm run check:design && npm run typecheck && vitest run && node scripts/renamed-field-fails.mjs",
     "build": "npm run generate && tsc -p tsconfig.json --noEmit && vite build",
     "build:work": "npm run generate && tsc -p tsconfig.json --noEmit && VITE_LINA_MODE=work vite build --outDir dist-work",

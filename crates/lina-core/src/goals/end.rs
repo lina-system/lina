@@ -20,7 +20,9 @@ macro_rules! endable {
     ($desk:literal) => {
         concat!(
             "g.state IN ('done', 'stopped') AND g.task_id IS NULL AND NOT (g.state = 'done' AND g.state_why = 'person')
-            AND (g.state_at > now() - interval '1 day' OR EXISTS (
+            AND NOT ",
+            crate::goals::drive::no_wake_shell!("g.goal_id"),
+            " AND (g.state_at > now() - interval '1 day' OR EXISTS (
                 SELECT FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
                 WHERE t.goal_id = g.goal_id AND a.committed_at > g.state_at
                   AND a.committed_at > now() - interval '1 day'))

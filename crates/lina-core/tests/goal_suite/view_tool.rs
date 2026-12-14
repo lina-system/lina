@@ -215,6 +215,47 @@ async fn an_agent_makes_a_view_in_its_conversation_and_it_and_the_person_change_
     );
 }
 
+#[tokio::test]
+async fn a_notice_reply_names_the_agents_view_and_answers_the_original_question() {
+    let (db, _store) = store("view_notice_reply").await;
+    let args = desk("notice");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let m = Magpie::start(vec![
+        call_id("call_lookup", "tool_search", json!({"query": "view"})),
+        view("call_guide", json!({"do": "guide"})),
+        view(
+            "call_make",
+            json!({"do": "make", "definition": queue("Reviews"), "line": "Review queue."}),
+        ),
+        call_id(
+            "call_day",
+            "clarify",
+            json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"}),
+        ),
+        text("Which day works?"),
+        text("Friday it is."),
+    ]);
+    let core = Core::start_with_args(&db, &m, &args);
+    talk(&core, "Make a review queue and ask me when to review it.").await;
+    let made = tool_result(m.requests().last().unwrap(), "call_make");
+    let view_id = made["definition"]["id"].as_str().unwrap();
+    let messages = history(&core, "/agents/alpha/talk").await;
+    let question = messages
+        .iter()
+        .find(|m| m["ref"]["kind"] == "item")
+        .unwrap();
+    let id: Uuid = question["ref"]["id"].as_str().unwrap().parse().unwrap();
+    let reference = json!({"type": "reference", "kind": "view", "target": view_id});
+    let parts = json!([{"type": "text", "text": "2"}, reference]);
+    talk_to(format!("{}/goals/items/{id}/talk", api(&core)), parts).await;
+    assert_eq!(item(&core, id).await["todo"]["answer"], "Friday");
+    let messages = history(&core, "/agents/alpha/talk").await;
+    let reply = messages.iter().rev().find(|m| m["role"] == "user").unwrap();
+    assert_eq!(reply["ref"], question["ref"]);
+    assert_eq!(reply["parts"][0], reference);
+    assert!(joined(m.requests().last().unwrap()).contains(&format!("@view:{view_id}")));
+}
+
 /// Three files in the inbox that an accepted run of `goal` left, so the goal's agent may read them.
 async fn mixes(s: &Store, git: &Git, goal: GoalId, task: TaskId) -> Vec<Value> {
     let queued = NewRun {

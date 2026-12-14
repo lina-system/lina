@@ -605,11 +605,12 @@ export interface components {
             /** Format: uuid */
             id: string;
             /** @enum {string} */
-            kind: "routine";
+            kind: "routine" | "monitor";
             name: string;
             next_run: number | null;
             /** @enum {string} */
             state: "on" | "off";
+            /** @description Cron and time zone for a routine, or the condition checked by a monitor. */
             when: string;
         };
         By: {

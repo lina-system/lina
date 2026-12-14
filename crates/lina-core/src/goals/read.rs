@@ -173,6 +173,8 @@ macro_rules! item_select {
                                AND NOT starts_with(coalesce(w.once_key, ''), 'question:')
                                AND w.once_key IS DISTINCT FROM 'linking'
                                AND (w.goal_id IS NULL OR g.state IN ('done', 'stopped')))))
+                          || CASE WHEN w.once_key ~ '^question:[^:]+:clarify:[^:]+$' AND w.approval IS NULL
+                                  THEN jsonb_build_object('clarification', true) ELSE '{}'::jsonb END
                           || CASE WHEN w.recommend <> '' THEN jsonb_build_object('recommend', w.recommend)
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.once_key ~ '^decision:[1-9][0-9]*$'
