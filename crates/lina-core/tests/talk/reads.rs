@@ -223,7 +223,7 @@ async fn talk_turn_records_receipts_survives_restart_keeps_rule_words_and_hides_
     // No app API read returns inner rows or exposes memory.reads.
     let history_json = hist(&core2).await.to_string();
     lacks! { &history_json; sentinel, "inner-1", "memory.reads" };
-    for path in ["/goals/items", "/desk/views", "/reports", "/notices"] {
+    for path in ["/agents", "/goals/items", "/reports", "/notices"] {
         let body = get_json(&core2, path).await.to_string();
         lacks! { &body; sentinel, "inner-1", "memory.reads" };
     }

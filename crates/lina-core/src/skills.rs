@@ -85,7 +85,7 @@ pub fn version(dir: &Path) -> String {
         hasher.update(rel.as_bytes());
         hasher.update([0]);
         if let Ok(bytes) = fs::read(dir.join(&rel)) {
-            hasher.update(&(bytes.len() as u64).to_be_bytes());
+            hasher.update((bytes.len() as u64).to_be_bytes());
             hasher.update(bytes);
         }
     }

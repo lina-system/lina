@@ -120,9 +120,10 @@ async fn inner_notes_belong_only_to_talk_turns_and_leave_when_their_source_is_fo
     assert!(query_strs(&agent(&db, "b").await, q).await.is_empty());
     refused! { &a, SqlState::INSUFFICIENT_PRIVILEGE =>
         "INSERT INTO memory.reads(turn_id, via, inner_id, words) VALUES ('00000000-0000-0000-0000-0000000000d2', 'inner', 'goal-note', 'Never in a goal.')";
-    }
-    refused! { &a, SqlState::CHECK_VIOLATION =>
         "INSERT INTO memory.reads(run_id, via, inner_id, words) SELECT run_id, 'inner', 'run-note', 'Never in a run.' FROM goals.runs";
+    }
+    refused! { &owner, SqlState::CHECK_VIOLATION =>
+        "INSERT INTO memory.reads(agent_id, run_id, via, inner_id, words) SELECT 'a', run_id, 'inner', 'run-note', 'Never in a run.' FROM goals.runs";
     }
     let sample_msg: i64 = owner
         .query_one(
