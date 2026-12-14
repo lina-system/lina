@@ -34,9 +34,19 @@ async fn seed_source_span(
     published_on: Option<&str>,
     body: &str,
 ) -> i64 {
-    let sql = "WITH c AS (
+    let sql = "WITH existing AS (
+                   SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'
+               ),
+               ins AS (
                    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-                   VALUES (gen_random_uuid(), $1, 'app', 'x') RETURNING conversation_id
+                   SELECT gen_random_uuid(), $1, 'app', 'x'
+                   WHERE NOT EXISTS (SELECT 1 FROM existing)
+                   RETURNING conversation_id
+               ),
+               c AS (
+                   SELECT conversation_id FROM existing
+                   UNION ALL
+                   SELECT conversation_id FROM ins
                ),
                t AS (
                    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
