@@ -633,9 +633,17 @@ impl MacAccountSlot {
         Ok(())
     }
 
-    /// Lets the run account, and no other, read `dir` (such as the run's answers or a persistent
-    /// shared build cache), and records `dir` so teardown and crash sweep revoke the read ACL.
+    /// Lets the run account, and no other, read `dir`: a folder of the node's user with mode 0700
+    /// that the account cannot write, such as the run's answers (lina#573). The run's folder goes
+    /// with the sweep, so nothing revokes it.
     pub fn grant_read(&self, dir: &Path) -> Result<(), MacSlotError> {
+        let dir = absolute_mount_path(dir);
+        self.apply_read_acl(&dir)
+    }
+
+    /// Lets the run account read a persistent host directory (such as a shared build cache) and
+    /// records `dir` in the account record so teardown and crash sweep revoke the read ACL.
+    pub fn grant_read_persistent(&self, dir: &Path) -> Result<(), MacSlotError> {
         let dir = absolute_mount_path(dir);
         if !is_valid_account_name(&self.account) {
             return Err(MacSlotError::Config(format!(
@@ -653,17 +661,27 @@ impl MacAccountSlot {
             }
         }
         self.persist_record()?;
+        self.apply_read_acl(&dir)
+    }
+
+    fn apply_read_acl(&self, dir: &Path) -> Result<(), MacSlotError> {
+        if !is_valid_account_name(&self.account) {
+            return Err(MacSlotError::Config(format!(
+                "refusing invalid account name: {}",
+                self.account
+            )));
+        }
         let granted = match &self.backend {
             // The node's user owns the folder, so it sets the entry without privilege.
             AccountBackend::NativeMacos => run_checked(
-                Command::new("chmod").args(chmod_read_acl_args(&self.account, &dir)),
+                Command::new("chmod").args(chmod_read_acl_args(&self.account, dir)),
                 "chmod_read_acl",
             ),
             AccountBackend::Helper(helper) => run_checked(
                 Command::new(helper)
                     .arg("grant-read")
                     .arg(&self.account)
-                    .arg(&dir),
+                    .arg(dir),
                 "helper_grant_read",
             ),
         };
@@ -2068,8 +2086,9 @@ esac
         let state = dir.path().join("helper_state");
         let log = dir.path().join("helper.log");
         let work = dir.path().join("work");
+        let answers = dir.path().join("answers");
         let shared_cache = dir.path().join("shared_cache");
-        for d in [&node, &homes, &work, &shared_cache] {
+        for d in [&node, &homes, &work, &answers, &shared_cache] {
             fs::create_dir_all(d).unwrap();
         }
 
@@ -2079,9 +2098,10 @@ esac
             home_root: Some(homes),
         };
         let abs_work = absolute_mount_path(&work);
+        let abs_answers = absolute_mount_path(&answers);
         let abs_cache = absolute_mount_path(&shared_cache);
 
-        // Normal teardown path.
+        // Normal teardown path: persistent read grants are revoked, ephemeral grants are not.
         let run1 = Uuid::new_v4();
         let owner1 = Owner::for_run(run1, Some(Uuid::new_v4()), Duration::from_secs(300))
             .unwrap()
@@ -2090,7 +2110,8 @@ esac
         let slot1 = MacAccountSlot::create(&node, &config, &owner1).unwrap();
         let acct1 = slot1.account().to_owned();
         slot1.grant_dirs(&[work.as_path()]).unwrap();
-        slot1.grant_read(&shared_cache).unwrap();
+        slot1.grant_read(&answers).unwrap();
+        slot1.grant_read_persistent(&shared_cache).unwrap();
 
         let rec1: AccountRecord = serde_json::from_slice(
             &fs::read(
@@ -2103,10 +2124,19 @@ esac
         .unwrap();
         assert!(rec1.granted_dirs.contains(&abs_work));
         assert!(rec1.granted_read_dirs.contains(&abs_cache));
+        assert!(!rec1.granted_read_dirs.contains(&abs_answers));
 
         slot1.remove().unwrap();
 
         let log_text = fs::read_to_string(&log).unwrap();
+        assert!(
+            log_text.contains(&format!("grant-read {acct1} {}", abs_answers.display())),
+            "missing answers grant-read in log:\n{log_text}"
+        );
+        assert!(
+            !log_text.contains(&format!("revoke {acct1} {}", abs_answers.display())),
+            "ephemeral answers grant-read must not be revoked:\n{log_text}"
+        );
         assert!(
             log_text.contains(&format!("grant-read {acct1} {}", abs_cache.display())),
             "missing cache grant-read in log:\n{log_text}"
@@ -2124,7 +2154,7 @@ esac
         prepare_run_temp(&node, &owner2).unwrap();
         let slot2 = MacAccountSlot::create(&node, &config, &owner2).unwrap();
         let acct2 = slot2.account().to_owned();
-        slot2.grant_read(&shared_cache).unwrap();
+        slot2.grant_read_persistent(&shared_cache).unwrap();
         std::mem::forget(slot2);
 
         let report = sweep_once_with_active(&node, &config, &|_| false, &|_| false, i64::MAX);

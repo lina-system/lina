@@ -1022,7 +1022,8 @@ async fn start(
                 .map_err(io::Error::other)?;
             slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
             if let Some(ref cache_root) = build_cache_for_grant {
-                slot.grant_read(cache_root).map_err(io::Error::other)?;
+                slot.grant_read_persistent(cache_root)
+                    .map_err(io::Error::other)?;
             }
             Ok(slot)
         })
