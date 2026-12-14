@@ -4,7 +4,6 @@ import type { ReadResult } from "../data/source";
 import { dateClock } from "../time";
 import { useApp } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
-import { setTalkTarget } from "../ui/talk-target";
 import { W } from "../words";
 import { prepareTalkDraft } from "./talk";
 import "./notebook.css";
@@ -29,8 +28,7 @@ function Idea({ entry }: Pick<NotebookDetail, "entry">) {
 function Detail({ entry, tries }: NotebookDetail) {
   const { store } = useApp(), side = useSideNav();
   function ask(reopen: boolean) {
-    setTalkTarget(store, entry.agent, null);
-    prepareTalkDraft(store.source, entry.agent, W.notebookRequest(entry.id, reopen));
+    prepareTalkDraft(store, entry.agent, W.notebookRequest(entry.id, reopen));
     side.close(entry.agent);
     window.setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea")?.focus());
   }

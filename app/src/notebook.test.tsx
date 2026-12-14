@@ -48,6 +48,28 @@ test.each([["주간 묶음 발송", "다시 열기", "다시 열어 줘"], ["목
   expect(send).not.toHaveBeenCalled();
 });
 
+test("canceling a notebook request sends the restored draft to its original goal", async () => {
+  const source = new SyntheticSource({ todoList: true });
+  const goal = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+  const app = await openApp("#/talk/ag-1", { source });
+  const chat = within(app.getByTestId("agent-talk"));
+  fireEvent.click(await chat.findByRole("button", { name: "릴리스 노트 정리 인용" }));
+  fireEvent.input(chat.getByRole("textbox", { name: "메시지" }), { target: { value: "Draft" } });
+  expect(chat.getByTestId("talk-target").textContent).toContain("릴리스 노트 정리");
+  fireEvent.click(app.getByTestId("talk-panel"));
+  const panel = within(await app.findByTestId("side-panel"));
+  fireEvent.click(await panel.findByText("실험 노트"));
+  fireEvent.click(await panel.findByText("목차 자동 생성"));
+  fireEvent.click(await panel.findByRole("button", { name: "버리기" }));
+  await chat.findByDisplayValue(/버려 줘/);
+  expect(chat.queryByTestId("talk-target")).toBeNull();
+  fireEvent.click(await chat.findByRole("button", { name: "취소" }));
+  await chat.findByDisplayValue("Draft");
+  fireEvent.click(chat.getByRole("button", { name: "보내기" }));
+  expect(agent).not.toHaveBeenCalled();
+  await waitFor(() => expect(goal).toHaveBeenCalledWith("G1", expect.objectContaining({ parts: [{ type: "text", text: "Draft" }] })));
+});
+
 test("an agent with no entries sees an empty notebook", async () => {
   const { panel } = await notebook(new SyntheticSource(), "ag-2");
   await panel.findByText("기록 없음");
