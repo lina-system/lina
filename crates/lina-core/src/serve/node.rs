@@ -48,6 +48,10 @@ const AGENT: &str = "SELECT goals.agent FROM goals.runs AS runs
     JOIN goals.tasks USING (task_id) JOIN goals.goals AS goals USING (goal_id) WHERE runs.run_id = $1";
 const KIND: &str =
     "SELECT t.kind FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
+const KIT_CHANGED: &str = "skills: the skills folder changed while the run waited at a usage limit";
+/// Whether a run that waited at a usage limit read its kit at another version than `$2` before it stopped.
+const KIT_MOVED: &str = "SELECT EXISTS (SELECT FROM memory.reads m JOIN goals.runs r USING (run_id)
+    WHERE m.run_id = $1 AND m.via = 'skill' AND m.skill_version <> $2 AND r.pin IS NOT NULL)";
 
 #[derive(Deserialize)]
 struct Join {
@@ -209,8 +213,7 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
         .filter(|run| run.needs.skills.as_deref() != Some(folder.version.as_str()))
     {
         if run.resumes {
-            let cause = "skills: the skills folder changed while the run waited at a usage limit";
-            goals::run_unjoined(tx, run.run, cause).await?;
+            goals::run_unjoined(tx, run.run, KIT_CHANGED).await?;
             continue;
         }
         let role = agent_role(tx, run.run.0).await?;
@@ -296,6 +299,20 @@ async fn give(
             }
         }
     };
+    if let Some(kit) = worker.as_ref().map(|w| &w.kit) {
+        tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+            .await?;
+        let moved: bool = tx
+            .query_one(KIT_MOVED, &[&claimed.run.0, &kit.version])
+            .await?
+            .get(0);
+        tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+            .await?;
+        if moved {
+            goals::run_unstarted(tx, claimed.run, claimed.claim, KIT_CHANGED).await?;
+            return Ok(None);
+        }
+    }
     let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
     if !rule_receipts.is_empty() || run_skills.is_some_and(|s| !s.skills.is_empty()) {
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])

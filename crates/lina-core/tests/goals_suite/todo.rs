@@ -165,13 +165,15 @@ async fn the_person_opens_again_a_to_do_they_ended() {
 async fn an_answer_the_core_and_an_open_to_do_are_refused_and_an_unknown_id_is_missing() {
     let db = db_init("reopen_refused", &["alpha"]);
     let (s, magpie) = (store(&db, 1).await, Magpie::start(Vec::new()));
-    let answer = open_key(
-        &s,
-        "Which day",
-        None,
-        Some(EndedBy::Agent(Source::Evidence)),
-    )
-    .await;
+    let days = ["Monday".to_owned(), "Tuesday".to_owned()];
+    let asked = NewTodo {
+        options: &days,
+        recommend: "Monday",
+        opened_by: OpenedBy::Agent,
+        ..new_todo(None, None, "Which day")
+    };
+    let answer = open_todo(&s, "alpha", asked).await.expect("opens");
+    ok! { close_todo(&s, answer, Some("done"), EndedBy::Agent(Source::Evidence)).await };
     let core_ended = open_key(&s, "The tool passed", None, Some(EndedBy::Core)).await;
     let open = open_key(&s, "Still open", None, None).await;
     let (core, _) = start_gated(&db, &magpie, "reopen-refused");

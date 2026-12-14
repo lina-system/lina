@@ -82,7 +82,8 @@ public enum MessagesReader {
 
             var records: [ChannelMessageRecord] = []
             var maxRowID = afterRowID
-            while sqlite3_step(stmt) == SQLITE_ROW {
+            var stepResult = sqlite3_step(stmt)
+            while stepResult == SQLITE_ROW {
                 let rowID = sqlite3_column_int64(stmt, 0)
                 let msgGUID = nonEmpty(sqliteText(stmt, 1)) ?? String(rowID)
                 let chatGUID = nonEmpty(sqliteText(stmt, 2)) ?? "chat-\(rowID)"
@@ -92,7 +93,7 @@ public enum MessagesReader {
                 let handleID = nonEmpty(sqliteText(stmt, 7))
                 let rawDate = sqlite3_column_int64(stmt, 8)
                 let text = nonEmpty(sqliteText(stmt, 9)) ?? extractAttributedBody(stmt, 10) ?? ""
-                let attachments = loadAttachments(db: db, messageRowID: rowID)
+                let attachments = try loadAttachments(db: db, messageRowID: rowID)
 
                 let sender = isFromMe ? account : (handleID ?? "unknown")
                 let senderPhone: String?
@@ -129,12 +130,16 @@ public enum MessagesReader {
                 if rowID > maxRowID {
                     maxRowID = rowID
                 }
+                stepResult = sqlite3_step(stmt)
+            }
+            guard stepResult == SQLITE_DONE else {
+                throw ChannelReadError.storeUnreadable
             }
             return (records, maxRowID)
         }
     }
 
-    private static func loadAttachments(db: OpaquePointer, messageRowID: Int64) -> [ChannelAttachment] {
+    private static func loadAttachments(db: OpaquePointer, messageRowID: Int64) throws -> [ChannelAttachment] {
         let sql = """
             SELECT
                 coalesce(a.transfer_name, a.filename, ''),
@@ -145,18 +150,28 @@ public enum MessagesReader {
             ORDER BY a.ROWID ASC
             """
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+        let prepareRC = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        if prepareRC == SQLITE_ERROR {
             return []
+        }
+        guard prepareRC == SQLITE_OK, let stmt else {
+            throw ChannelReadError.storeUnreadable
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_int64(stmt, 1, messageRowID)
 
         var out: [ChannelAttachment] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            guard let rawName = nonEmpty(sqliteText(stmt, 0)) else { continue }
-            let name = (rawName as NSString).lastPathComponent
-            let kind = nonEmpty(sqliteText(stmt, 1)) ?? "file"
-            out.append(ChannelAttachment(name: name, kind: kind))
+        var stepResult = sqlite3_step(stmt)
+        while stepResult == SQLITE_ROW {
+            if let rawName = nonEmpty(sqliteText(stmt, 0)) {
+                let name = (rawName as NSString).lastPathComponent
+                let kind = nonEmpty(sqliteText(stmt, 1)) ?? "file"
+                out.append(ChannelAttachment(name: name, kind: kind))
+            }
+            stepResult = sqlite3_step(stmt)
+        }
+        guard stepResult == SQLITE_DONE else {
+            throw ChannelReadError.storeUnreadable
         }
         return out
     }

@@ -2,6 +2,7 @@
 //! Rendered inside the caller's agent-scoped transaction so RLS controls visibility.
 
 use serde::{Deserialize, Serialize};
+use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::goals::session::one_line;
@@ -21,7 +22,8 @@ const RELATIONSHIP_HEADING: &str = "## You and the person";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 
 const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD')
-    FROM memory.standing_rules WHERE kind = 'conduct' AND status = 'active' AND scope IN ('all', 'agent') ORDER BY scope <> 'all', said_at, rule_id";
+    FROM memory.standing_rules WHERE kind = 'conduct' AND status = ANY($2) AND scope IN ('all', 'agent')
+    ORDER BY (status = 'active') DESC, scope <> 'all', said_at, rule_id, version DESC";
 const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
     FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
 const OWN_PAGE: &str =
@@ -77,28 +79,71 @@ pub async fn rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, Stor
     Ok(rules_with_receipts(tx, agent).await?.0)
 }
 
+fn rule_item(row: &Row) -> (String, RuleReceipt) {
+    let statement: &str = row.get(2);
+    let rendered = format!("- {} ({})", one_line(statement), row.get::<_, &str>(3));
+    let receipt = RuleReceipt {
+        rule_id: row.get(0),
+        version: row.get(1),
+        words: statement.to_owned(),
+    };
+    (rendered, receipt)
+}
+
+async fn query_rules(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    statuses: &[&str],
+) -> Result<Vec<(String, RuleReceipt)>, StoreError> {
+    Ok(tx
+        .query(RULES, &[&agent.as_str(), &statuses])
+        .await?
+        .iter()
+        .map(rule_item)
+        .collect())
+}
+
 pub async fn rules_with_receipts(
     tx: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
-    let items: Vec<(String, RuleReceipt)> = tx
-        .query(RULES, &[&agent.as_str()])
-        .await?
-        .iter()
-        .map(|r| {
-            let statement: &str = r.get(2);
-            let rendered = format!("- {} ({})", one_line(statement), r.get::<_, &str>(3));
-            let receipt = RuleReceipt {
-                rule_id: r.get(0),
-                version: r.get(1),
-                words: statement.to_owned(),
-            };
-            (rendered, receipt)
-        })
-        .collect();
+    let items = query_rules(tx, agent, &["active"]).await?;
     let lines: Vec<String> = items.iter().map(|(line, _)| line.clone()).collect();
     let (text, kept) = listed(&lines);
     Ok((text, items.into_iter().take(kept).map(|(_, r)| r).collect()))
+}
+
+pub(crate) async fn prompt_rule_receipts(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    stored: &str,
+) -> Result<Vec<RuleReceipt>, StoreError> {
+    let Some(section) = prompt_section(stored, RULES_HEADING) else {
+        return Ok(Vec::new());
+    };
+    // Only active or replaced versions could have been rendered into a stored prompt; ended versions are never delivered.
+    // Accept a candidate only when it is the sole active/replaced version rendering that exact line, so a same-day
+    // identical or whitespace-only revision cannot be misattributed to an undelivered version.
+    let candidates = query_rules(tx, agent, &["active", "replaced"]).await?;
+    let mut matched = Vec::new();
+    for line in section.lines() {
+        if !line.starts_with("- ") {
+            continue;
+        }
+        let mut hits = candidates
+            .iter()
+            .filter(|(rendered, _)| rendered == line)
+            .map(|(_, receipt)| receipt);
+        if let Some(receipt) = hits.next()
+            && hits.next().is_none()
+            && !matched
+                .iter()
+                .any(|m: &RuleReceipt| m.rule_id == receipt.rule_id)
+        {
+            matched.push(receipt.clone());
+        }
+    }
+    Ok(matched)
 }
 
 pub(crate) fn prompt_line_ids(stored: &str) -> Vec<i64> {

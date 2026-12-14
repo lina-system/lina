@@ -57,6 +57,11 @@ const HELD: &str = "SELECT EXISTS (SELECT FROM goals.runs r
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND r.lease_until > clock_timestamp()
       AND r.tool = 'lina-engine')";
 const RESUMES: &str = "SELECT pin IS NOT NULL FROM goals.runs WHERE run_id = $1";
+/// The model the run's own first request named. A run that resumes after a usage limit stays on it, though the agent's
+/// model changed while it waited.
+const STARTED_ON: &str =
+    "SELECT model FROM public.model_calls WHERE run_id = $1 AND purpose = 'worker'
+    ORDER BY call_id LIMIT 1";
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new().route(
@@ -79,7 +84,16 @@ pub(super) async fn engine(app: &App, run: Uuid) -> Result<Result<Engine, String
         let Some(agent) = crate::talk::agent(tx, &owner).await? else {
             return Ok(Err("model: the goal's agent has no model chosen".to_owned()));
         };
-        let (model, effort): (String, String) = (agent.get("model"), agent.get("reasoning_effort"));
+        let resume: bool = tx.query_one(RESUMES, &[&run]).await?.get(0);
+        let started_on = if resume {
+            tx.query_opt(STARTED_ON, &[&run])
+                .await?
+                .map(|row| row.get::<_, String>(0))
+        } else {
+            None
+        };
+        let model: String = started_on.unwrap_or_else(|| agent.get("model"));
+        let effort: String = agent.get("reasoning_effort");
         let window = u64::try_from(agent.get::<_, i32>("context_window")).unwrap_or(0);
         let effort: Effort = match effort.parse() {
             Ok(effort) => effort,
@@ -95,7 +109,6 @@ pub(super) async fn engine(app: &App, run: Uuid) -> Result<Result<Engine, String
                 models.push(services.model.worker_model(&choice.model, window, true));
             }
         }
-        let resume: bool = tx.query_one(RESUMES, &[&run]).await?.get(0);
         Ok(Ok(Engine {
             models,
             model,

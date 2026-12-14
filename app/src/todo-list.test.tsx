@@ -466,3 +466,33 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     ]);
   });
 });
+
+describe("to-dos with evidence are checked together", () => {
+  test("each shows its evidence line, and one button checks the picked ones as the person's", async () => {
+    const src = new SyntheticSource({ todoList: true });
+    const first = await openApp("#/todos", { source: src });
+    const shown = (await waitFor(() => first.getAllByTestId("todo-row"))).map((e) => e.dataset.id!);
+    first.unmount();
+    const [a, b, c] = shown.map((id) => todoOf(src, id)).filter((e) => e.todo.endable);
+    a.todo.evidence = { kind: "approval_mail", line: "11월 경비 보고가 결재됨" };
+    b.todo.evidence = { kind: "sent_mail", line: "서명한 계약서를 보냄" };
+    c.todo.evidence = { kind: "approval_notice", line: "휴가 신청이 승인됨" };
+    const again = new SyntheticSource({ scene: src.scene });
+    const checkSpy = vi.spyOn(again, "check"), answerSpy = vi.spyOn(again, "answer");
+    const v = await openApp("#/todos", { source: again });
+    const row = (id: string) => waitFor(() => v.getAllByTestId("todo-row").find((e) => e.dataset.id === id)!);
+    expect(within(await row(a.id)).getByTestId("todo-evidence").textContent).toBe(`결재 메일${SEP}11월 경비 보고가 결재됨`);
+    expect(v.getAllByTestId("todo-evidence").length).toBe(3);
+    expect(v.getByTestId("todo-evidence-check").textContent).toBe("근거 있는 3건 확인");
+    fireEvent.click(within(await row(c.id)).getByRole("checkbox"));
+    await waitFor(() => expect(v.getByTestId("todo-evidence-check").textContent).toBe("근거 있는 2건 확인"));
+    fireEvent.click(v.getByTestId("todo-evidence-check"));
+    await waitFor(() => expect(checkSpy).toHaveBeenCalledTimes(1));
+    expect([...checkSpy.mock.calls[0][0]].sort()).toEqual([a.id, b.id].sort());
+    await waitFor(() => expect(v.queryAllByTestId("todo-row").some((e) => e.dataset.id === a.id || e.dataset.id === b.id)).toBe(false));
+    expect([a, b].map((e) => [e.state, e.todo.answered_by, e.todo.answer])).toEqual([["done", "person", ""], ["done", "person", ""]]);
+    expect([c.state === "done", answerSpy.mock.calls.length]).toEqual([false, 0]);
+    const whole = await again.check([c.id, "none"]);
+    expect([whole.ok, !whole.ok && whole.code, c.state === "done"]).toEqual([false, "no_evidence", false]);
+  });
+});

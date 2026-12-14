@@ -33,9 +33,11 @@ const ASKED: &str = "SELECT 'todo:' || i.item_id, i.item_id::text, floor(extract
 /// Unresolved outgoing rows already released by the single dispatcher (`state = 'sent'`).
 const OUTGOING_RELEASED: &str = "SELECT o.id, o.agent, o.kind, o.purpose, o.item_kind, o.item_id,
         o.class, o.state, o.title, o.body, o.attention, o.due_at, o.deliver_after, o.sent_at,
-        o.once_key, o.created_at, o.updated_at, o.delivery_kind, o.delivery_tag, w.approval
+        o.once_key, o.created_at, o.updated_at, o.delivery_kind, o.delivery_tag, w.approval,
+        coalesce(nullif(btrim(a.name), ''), o.agent)
     FROM public.outgoing o
     LEFT JOIN goals.todos w ON o.item_kind = 'todo' AND o.item_id = w.todo_id::text
+    LEFT JOIN world.agent_list a ON a.id = o.agent
     WHERE o.state = 'sent' AND o.resolved_at IS NULL AND o.class <> 'listed'
     ORDER BY o.sent_at, o.id";
 /// The messages owed now, as `wanted(tag, message)` from the arrays `$1` and `$2`.
@@ -139,8 +141,8 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
     let released_rows = tx.query(OUTGOING_RELEASED, &[]).await?;
     if !released_rows.is_empty() {
         let badge_count = outgoing::open_now_badge_count(tx).await?;
-        let mut dnd_groups: BTreeMap<String, Vec<OutgoingRow>> = BTreeMap::new();
-        let mut digest_groups: BTreeMap<String, Vec<OutgoingRow>> = BTreeMap::new();
+        let mut dnd_groups: BTreeMap<String, Vec<(OutgoingRow, String)>> = BTreeMap::new();
+        let mut digest_groups: BTreeMap<String, Vec<(OutgoingRow, String)>> = BTreeMap::new();
         let mut singles: Vec<(OutgoingRow, Option<Value>)> = Vec::new();
 
         for pg_row in &released_rows {
@@ -148,6 +150,7 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
             let delivery_kind: &str = pg_row.get(17);
             let delivery_tag: Option<String> = pg_row.get(18);
             let approval: Option<Value> = pg_row.get::<_, Option<Json<Value>>>(19).map(|Json(a)| a);
+            let agent_name: String = pg_row.get(20);
             match delivery_kind {
                 "dnd_summary" => {
                     let key = delivery_tag.unwrap_or_else(|| {
@@ -156,7 +159,7 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
                             row.sent_at.unwrap_or(row.created_at).timestamp()
                         )
                     });
-                    dnd_groups.entry(key).or_default().push(row);
+                    dnd_groups.entry(key).or_default().push((row, agent_name));
                 }
                 "later_digest" => {
                     let key = delivery_tag.unwrap_or_else(|| {
@@ -165,7 +168,10 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
                             row.sent_at.unwrap_or(row.created_at).timestamp()
                         )
                     });
-                    digest_groups.entry(key).or_default().push(row);
+                    digest_groups
+                        .entry(key)
+                        .or_default()
+                        .push((row, agent_name));
                 }
                 _ => singles.push((row, approval)),
             }
@@ -195,16 +201,16 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
         for rows in dnd_groups.into_values() {
             let at = rows
                 .first()
-                .map(|r| r.sent_at.unwrap_or(r.created_at).timestamp())
+                .map(|(r, _)| r.sent_at.unwrap_or(r.created_at).timestamp())
                 .unwrap_or(0);
             let mut ids = Vec::with_capacity(rows.len());
             let mut titles = Vec::with_capacity(rows.len());
             let mut agents = Vec::with_capacity(rows.len());
-            for row in rows {
+            for (row, agent_name) in rows {
                 ids.push(row.id.0);
                 titles.push(row.title);
-                if !agents.contains(&row.agent) {
-                    agents.push(row.agent);
+                if !agents.contains(&agent_name) {
+                    agents.push(agent_name);
                 }
             }
             let rel = Released::DndSummary {
@@ -225,15 +231,15 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
         for rows in digest_groups.into_values() {
             let at = rows
                 .first()
-                .map(|r| r.sent_at.unwrap_or(r.created_at).timestamp())
+                .map(|(r, _)| r.sent_at.unwrap_or(r.created_at).timestamp())
                 .unwrap_or(0);
             let mut ids = Vec::with_capacity(rows.len());
             let mut entries = Vec::with_capacity(rows.len());
-            for row in rows {
+            for (row, agent_name) in rows {
                 ids.push(row.id.0);
                 entries.push(DigestEntry {
                     id: row.id.0,
-                    agent: row.agent,
+                    agent: agent_name,
                     title: row.title,
                 });
             }
@@ -373,6 +379,7 @@ pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Val
                 "target": "",
                 "at": at,
                 "title": "While quiet",
+                "worded": true,
                 "body": cut(&body),
                 "interruptionLevel": interruption.as_str(),
             })
@@ -399,6 +406,7 @@ pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Val
                 "target": "",
                 "at": at,
                 "title": "Waiting items",
+                "worded": true,
                 "body": cut(&body),
                 "interruptionLevel": interruption.as_str(),
             })

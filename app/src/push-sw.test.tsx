@@ -371,6 +371,34 @@ describe("service worker & PWA manifest", () => {
       ["later-digest:1", true],
       ["todo:urgent", undefined],
     ]);
+
+    // LaterDigest and DndSummary keep their title and all item lines (including English agent IDs mixed with Korean
+    // titles or resolved display names) while staying silent (passive).
+    const swDigest = worker();
+    const mixedDigestBody = "alpha - \uC608\uC0B0\uC744 \uC2B9\uC778\uD574 \uC8FC\uC138\uC694\n\uBBFC\uC218 - \uC77C\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694";
+    const summaryBody = "Pick next week venue\n\uC608\uC0B0\uC744 \uC2B9\uC778\uD574 \uC8FC\uC138\uC694";
+    await swDigest.push(
+      show({
+        tag: "later-digest:1700000000",
+        title: "Waiting items",
+        worded: true,
+        body: mixedDigestBody,
+        interruptionLevel: "passive",
+      }),
+    );
+    await swDigest.push(
+      show({
+        tag: "dnd-summary:1700000001",
+        title: "While quiet",
+        worded: true,
+        body: summaryBody,
+        interruptionLevel: "passive",
+      }),
+    );
+    expect(swDigest.shown().map((n) => [n.title, n.body, n.silent])).toEqual([
+      ["Waiting items", `${PUSH_LINE.ask}\n${mixedDigestBody}`, true],
+      ["While quiet", `${PUSH_LINE.ask}\n${summaryBody}`, true],
+    ]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

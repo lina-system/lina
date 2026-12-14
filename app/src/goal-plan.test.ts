@@ -26,6 +26,14 @@ test("the latest attempt affects only its own step even when titles are identica
   ]);
 });
 
+test("a step whose run waits at a usage limit carries the time it resumes, and no other step does", () => {
+  const items = [task(1, "running", [], [makeRun({ state: "queued", limit_until: 1_800_000_000 })]),
+    task(2, "running", [], [makeRun({ state: "queued", limit_until: null })]),
+    task(3, "running", [], [makeRun({ state: "unverified", limit_until: 1_800_000_000 })])];
+  expect(goalSteps(goal, items).map(({ until }) => until)).toEqual([1_800_000_000, null, null]);
+  expect(goalSteps(goal, items).slice(0, 2).map(({ state, reason }) => [state, reason])).toEqual([["planned", "queued"], ["planned", "queued"]]);
+});
+
 test.each(["cancelled", "rejected"] as const)("a %s attempt stops only the step without an open request", (state) => {
   const runs = [makeRun({ state, attempt: 2 }), makeRun({ state: "accepted" })];
   const items = [task(1, "waiting", [], runs), { ...task(2, "waiting", [], runs), detail: ["Choose a format"] },

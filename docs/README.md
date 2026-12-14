@@ -80,6 +80,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 - [docs/core/voice.md](core/voice.md): `lina-core voice check` offline persona evaluation harness
 - [docs/core/grade.md](core/grade.md): `lina-core goals grade` real checks and blind review of hard goals
 - [docs/core/browser.md](core/browser.md): `tests/browser` fixture task suite and scorer for the browser host
+- [docs/core/bench.md](core/bench.md): `turn_path` benchmark of turn, first-text, tool, search and engine-start latency
 
 ## Operations and delivery
 

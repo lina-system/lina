@@ -49,6 +49,37 @@ export async function writeArtifact(path: string, content: string): Promise<numb
 }
 
 /**
+ * How a host keeps a session's text on disk: the text to write in its place (masked), or undefined when it must
+ * not be written at all. A rejection counts as undefined.
+ */
+export type KeepText = (text: string) => Promise<string | undefined>;
+
+export const MEDIA_ATTACHMENT_PREFIX = "attachment://media/";
+const MEDIA_ITEM_BYTES = 16 << 20;
+const MEDIA_TOTAL_BYTES = 64 << 20;
+
+class SessionMedia {
+	readonly #items = new Map<string, { content: Buffer; contentType: string }>();
+	#remaining = MEDIA_TOTAL_BYTES;
+
+	hold(data: string, contentType: string): string | undefined {
+		const size = Buffer.byteLength(data, "base64");
+		// Charge even empty items for their map entry. Never evict an address a result still names.
+		const cost = Math.max(1024, size + Buffer.byteLength(contentType));
+		if (size > MEDIA_ITEM_BYTES || cost > this.#remaining) return undefined;
+		// A later process can replay the old address, so a counter starting at zero would alias a new item.
+		const uri = `${MEDIA_ATTACHMENT_PREFIX}${crypto.randomUUID()}`;
+		this.#items.set(uri, { content: Buffer.from(data, "base64"), contentType });
+		this.#remaining -= cost;
+		return uri;
+	}
+
+	get(uri: string): { content: Buffer; contentType: string } | undefined {
+		return this.#items.get(uri);
+	}
+}
+
+/**
  * Spill surface shared by a session and the subagents that adopt its manager.
  * {@link ArtifactManager} implements it on the owning thread; a subagent worker
  * holds a remote implementation whose ids come from the owner
@@ -62,10 +93,24 @@ export interface ArtifactManagerApi {
 	 * `getArtifactsDir()` and `resolveLocalRoot` key off; null without a session file.
 	 */
 	readonly sessionDir: string | null;
-	/** Claim the next spill id and its file without writing content. */
+	/**
+	 * False when the host keeps the session's text through a {@link KeepText}: text then reaches the folder only
+	 * whole and as the host answers it, through {@link save} or {@link keep}, and never streams into a claimed file.
+	 */
+	readonly streams: boolean;
+	readonly media?: SessionMedia;
+	/** Check the input before a member or row changes. The returned callback sees the encoded output. */
+	beforeContainerWrite?: (
+		agent: string,
+		call: string,
+		file: string,
+	) => Promise<((output: string) => Promise<void>) | undefined>;
+	/** Claim the next spill id and its file without writing content. Refused when the folder does not stream. */
 	allocatePath(): Promise<{ id: string; path: string }>;
-	/** Save `content` as a new spill; returns its id. */
-	save(content: string): Promise<string>;
+	/** Save `content` as a new spill, as {@link keep} answers it; its id, or undefined when it is not kept. */
+	save(content: string): Promise<string | undefined>;
+	/** The text to write anywhere in the session's folder for `text`, or undefined when it must not be written. */
+	keep(text: string): Promise<string | undefined>;
 	exists(id: string): Promise<boolean>;
 	/** Full path of a spill file, or null when it does not exist. */
 	getPath(id: string): Promise<string | null>;
@@ -81,15 +126,17 @@ export interface ArtifactManagerApi {
  *
  * Subagents do not own their own `ArtifactManager`. The parent's instance is
  * adopted via `SessionManager.adoptArtifactManager`, so the whole parent +
- * subagent tree shares one id space and one root.
+ * subagent tree shares one id space, one root and one {@link KeepText}.
  */
 export class ArtifactManager implements ArtifactManagerApi {
+	readonly media?: SessionMedia;
 	#nextId = 0;
 	readonly #dir: string;
 	readonly #sessionDir: string | null;
 	#dirCreated = false;
 	#initPromise: Promise<void> | null = null;
 	readonly #ready: Promise<void> | undefined;
+	readonly #keepText: KeepText | undefined;
 
 	/**
 	 * @param dir The `local://` root that holds spill files. Created lazily on first save.
@@ -97,11 +144,23 @@ export class ArtifactManager implements ArtifactManagerApi {
 	 * @param ready Settles once `dir` is seeded (a session move copying the previous
 	 *   session's files in the background). Id scans and lookups wait for it,
 	 *   so new ids never collide with copied ones. Must not reject.
+	 * @param keepText The host's way to keep text in the folder; without one text is written as it is.
 	 */
-	constructor(dir: string, sessionDir: string | null, ready?: Promise<void>) {
+	constructor(dir: string, sessionDir: string | null, ready?: Promise<void>, keepText?: KeepText) {
 		this.#dir = dir;
 		this.#sessionDir = sessionDir;
 		this.#ready = ready;
+		this.#keepText = keepText;
+		if (keepText) this.media = new SessionMedia();
+	}
+
+	get streams(): boolean {
+		return this.#keepText === undefined;
+	}
+
+	async keep(text: string): Promise<string | undefined> {
+		if (!this.#keepText) return text;
+		return this.#keepText(text).catch(() => undefined);
 	}
 
 	get dir(): string {
@@ -141,6 +200,11 @@ export class ArtifactManager implements ArtifactManagerApi {
 	 * replaced atomically by {@link writeArtifact}.
 	 */
 	async allocatePath(): Promise<{ id: string; path: string }> {
+		if (this.#keepText) throw new Error("this session keeps text only through save or keep");
+		return this.#claim();
+	}
+
+	async #claim(): Promise<{ id: string; path: string }> {
 		await this.#ensureDir();
 		for (;;) {
 			const id = String(this.#nextId++);
@@ -155,10 +219,12 @@ export class ArtifactManager implements ArtifactManagerApi {
 		}
 	}
 
-	/** Save content as a new spill and return its id. */
-	async save(content: string): Promise<string> {
-		const { id, path } = await this.allocatePath();
-		await writeArtifact(path, content);
+	/** Save content, as {@link keep} answers it, as a new spill and return its id; undefined when it is not kept. */
+	async save(content: string): Promise<string | undefined> {
+		const kept = await this.keep(content);
+		if (kept === undefined) return undefined;
+		const { id, path } = await this.#claim();
+		await writeArtifact(path, kept);
 		return id;
 	}
 

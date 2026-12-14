@@ -299,6 +299,18 @@ pub struct NewRisk<'a> {
     pub once_key: Option<&'a str>,
 }
 
+/// Input for synchronizing an unresolved `public.outgoing` snapshot when its source item changes.
+#[derive(Clone, Debug)]
+pub struct OutgoingSync<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    pub purpose: Purpose,
+    pub attention: Option<Attention>,
+    pub due_at: Option<DateTime<Utc>>,
+    pub requeue: bool,
+    pub promote_blocking: bool,
+}
+
 /// Full row from `public.outgoing`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutgoingRow {
@@ -350,13 +362,59 @@ const HAS_ACKNOWLEDGEMENT: &str = "SELECT EXISTS (
     )";
 
 const PROMOTE_DUE_TODAY: &str = "UPDATE public.outgoing
-    SET class = 'now', updated_at = $1
-    WHERE state IN ('pending', 'held')
+    SET class = 'now',
+        state = CASE WHEN state = 'sent' THEN 'pending' ELSE state END,
+        updated_at = $1
+    WHERE resolved_at IS NULL
+      AND (
+          state IN ('pending', 'held')
+          OR (state = 'sent' AND delivery_kind IN ('later_digest', 'dnd_summary'))
+      )
       AND class = 'later'
       AND kind IN ('question', 'approval', 'hand_over')
       AND due_at IS NOT NULL
       AND (due_at AT TIME ZONE $2)::date <= ($1::timestamptz AT TIME ZONE $2)::date
     RETURNING id";
+
+const SYNC_FOR_ITEM: &str = "UPDATE public.outgoing
+    SET title = $3,
+        body = $4,
+        purpose = $5,
+        attention = $6,
+        due_at = $7,
+        class = CASE
+            WHEN kind IN ('question', 'approval', 'hand_over')
+                 AND (class = 'later' OR ($11 AND class = 'listed'))
+                 AND $7::timestamptz IS NOT NULL
+                 AND ($7::timestamptz AT TIME ZONE $9)::date <= ($8::timestamptz AT TIME ZONE $9)::date
+            THEN 'now'
+            WHEN kind IN ('question', 'approval', 'hand_over')
+                 AND $11
+                 AND class = 'listed'
+            THEN 'later'
+            ELSE class
+        END,
+        state = CASE
+            WHEN $10 THEN 'pending'
+            WHEN state = 'sent'
+                 AND delivery_kind IN ('later_digest', 'dnd_summary')
+                 AND class = 'later'
+                 AND kind IN ('question', 'approval', 'hand_over')
+                 AND $7::timestamptz IS NOT NULL
+                 AND ($7::timestamptz AT TIME ZONE $9)::date <= ($8::timestamptz AT TIME ZONE $9)::date
+            THEN 'pending'
+            ELSE state
+        END,
+        resolved_at = CASE WHEN $10 THEN NULL ELSE resolved_at END,
+        delivery_kind = CASE WHEN $10 THEN 'single' ELSE delivery_kind END,
+        delivery_tag = CASE WHEN $10 THEN NULL ELSE delivery_tag END,
+        updated_at = $8
+    WHERE item_kind = $1
+      AND item_id = $2
+      AND (
+          (resolved_at IS NULL AND state IN ('pending', 'held', 'sent'))
+          OR ($10 AND state IN ('dropped', 'sent'))
+      )";
 
 const SELECT_CLASS: &str = "SELECT class FROM public.outgoing WHERE id = $1";
 const UPDATE_CLASS: &str =
@@ -594,7 +652,8 @@ async fn insert_row(
 }
 
 /// Promotes `later` blocking `question`/`approval`/`hand_over` rows whose `due_at` is today or
-/// earlier in `zone` to `now`. Strictly upgrade-only.
+/// earlier in `zone` to `now`. Unresolved rows previously sent in a `later_digest` or
+/// `dnd_summary` re-enter `pending` for a single urgent delivery. Strictly upgrade-only.
 pub async fn promote_due_today(
     tx: &Transaction<'_>,
     now: DateTime<Utc>,
@@ -607,6 +666,52 @@ pub async fn promote_due_today(
         .iter()
         .map(|row| OutgoingId(row.get(0)))
         .collect())
+}
+
+/// Synchronizes unresolved `public.outgoing` rows for `(item_kind, item_id)` with revised
+/// snapshot fields inside the caller's transaction.
+pub async fn sync_for_item(
+    tx: &Transaction<'_>,
+    item_kind: &str,
+    item_id: &str,
+    sync: OutgoingSync<'_>,
+    now: DateTime<Utc>,
+    zone: &str,
+) -> Result<u64, OutgoingError> {
+    if sync.purpose == Purpose::Attention {
+        let attention = sync.attention.as_ref().ok_or_else(|| {
+            OutgoingError::InvalidAttention(
+                "attention purpose requires attention payload".to_owned(),
+            )
+        })?;
+        attention.validate()?;
+    }
+    let attention_json = sync
+        .attention
+        .as_ref()
+        .map(|a| serde_json::to_value(a).map(Json))
+        .transpose()
+        .map_err(|e| OutgoingError::InvalidAttention(e.to_string()))?;
+    let due_sys = sync.due_at.map(SystemTime::from);
+    let now_sys = SystemTime::from(now);
+    Ok(tx
+        .execute(
+            SYNC_FOR_ITEM,
+            &[
+                &item_kind,
+                &item_id,
+                &sync.title,
+                &sync.body,
+                &sync.purpose.as_str(),
+                &attention_json,
+                &due_sys,
+                &now_sys,
+                &zone,
+                &sync.requeue,
+                &sync.promote_blocking,
+            ],
+        )
+        .await?)
 }
 
 /// Upgrades an outgoing row's class. Refuses any downgrade (`new_class.rank() < current.rank()`).

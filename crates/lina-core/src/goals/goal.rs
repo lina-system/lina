@@ -230,6 +230,98 @@ pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, Sto
     lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await
 }
 
+/// Words that name a place to put work rather than a piece of work.
+const BUCKETS: [&str; 37] = [
+    "admin",
+    "backlog",
+    "bits",
+    "catchall",
+    "chores",
+    "ends",
+    "errands",
+    "etc",
+    "everything",
+    "followup",
+    "followups",
+    "general",
+    "inbox",
+    "items",
+    "later",
+    "leftovers",
+    "list",
+    "misc",
+    "miscellaneous",
+    "note",
+    "notes",
+    "odds",
+    "other",
+    "others",
+    "pieces",
+    "random",
+    "someday",
+    "stuff",
+    "sundry",
+    "tasks",
+    "things",
+    "todo",
+    "todos",
+    "uncategorized",
+    "unsorted",
+    "various",
+    "work",
+];
+/// Words a bucket title joins its bucket words with: "odds and ends", "my to-dos", "things to do".
+const JOINERS: [&str; 11] = [
+    "a", "all", "and", "do", "for", "my", "of", "our", "some", "the", "to",
+];
+
+/// A goal title that names one piece of work. A title made only of bucket words ("Misc", "Other tasks",
+/// "Odds and ends") would gather unrelated work under one goal, so it does not parse (lina#67).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoalTitle<'a>(&'a str);
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "'{0}' names a bucket for work, not one piece of work: open a goal for each item, titled by what it does"
+)]
+pub struct CatchAll(pub String);
+
+impl<'a> GoalTitle<'a> {
+    pub fn parse(title: &'a str) -> Result<Self, CatchAll> {
+        if catch_all(title) {
+            return Err(CatchAll(title.to_owned()));
+        }
+        Ok(Self(title))
+    }
+
+    pub fn as_str(self) -> &'a str {
+        self.0
+    }
+}
+
+/// Words a hyphen writes as one: any other hyphen, mark or space splits words, and a number labels a bucket.
+const COMPOUNDS: [(&str, &str); 3] = [
+    ("to-do", "todo"),
+    ("catch-all", "catchall"),
+    ("follow-up", "followup"),
+];
+
+fn catch_all(title: &str) -> bool {
+    let lower = COMPOUNDS
+        .iter()
+        .fold(title.to_lowercase(), |text, (written, word)| {
+            text.replace(written, word)
+        });
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let bucket = |word: &&str| BUCKETS.contains(word);
+    let joiner = |word: &&str| JOINERS.contains(word) || word.bytes().all(|b| b.is_ascii_digit());
+    let named = words.iter().any(bucket) || words.windows(2).any(|w| matches!(w, ["to", "do"]));
+    named && words.iter().all(|word| bucket(word) || joiner(word))
+}
+
 pub fn valid_area(name: &str) -> bool {
     !name.is_empty()
         && name != crate::forge::INBOX
@@ -550,7 +642,70 @@ pub async fn decision_add(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_area;
+    use super::{CatchAll, GoalTitle, valid_area};
+
+    #[test]
+    fn a_title_made_only_of_bucket_words_is_a_catch_all() {
+        for title in [
+            "Misc",
+            "misc.",
+            "General",
+            "Other",
+            "TODO",
+            "To-do",
+            "to do",
+            "Things to do",
+            "Tasks",
+            "Inbox",
+            " Notes ",
+            "Admin",
+            "Various",
+            "Stuff",
+            "Catch-all",
+            "Other tasks",
+            "Misc / other",
+            "General admin",
+            "Other-tasks",
+            "Follow-ups",
+            "Odds and ends",
+            "Odds & ends",
+            "My to-dos",
+            "Random stuff 2",
+        ] {
+            assert_eq!(
+                GoalTitle::parse(title),
+                Err(CatchAll(title.to_owned())),
+                "{title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_that_names_the_work_is_kept_as_written() {
+        for title in [
+            "Renew the domain",
+            "Buy chairs",
+            "Look up vendors",
+            "Sort the inbox",
+            "Tidy the notes",
+            "Other vendors",
+            "Admin panel login",
+            "Follow-up with the vendor",
+            "Meeting notes for Friday",
+            "Do it",
+            "To the coast",
+            "2026",
+            "Plan",
+            "write",
+            "의자를 산다",
+        ] {
+            assert_eq!(
+                GoalTitle::parse(title).map(GoalTitle::as_str),
+                Ok(title),
+                "{title:?}"
+            );
+        }
+    }
 
     #[test]
     fn valid_area_accepts_single_segments_and_rejects_unsafe_names() {

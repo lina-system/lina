@@ -104,6 +104,7 @@ export class Actions {
     await this.guarded(`preview:${run}`, (s) => s.openPreview(run), (r) => { if (r.ok) address = r.data.address; else this.errors.set(`preview:${run}`, { line: r.status === 404 ? W.previewClosed : W.writeFailed }); });
     return address;
   }
+  checkTogether(ids: readonly string[]): Promise<boolean> { return this.guarded(CHECK_TOGETHER, (s) => s.check(ids), (r) => { if (!r.ok) this.errors.set(CHECK_TOGETHER, { line: writeError("answer", r) }); }); }
   async choose(id: string, body: Answer) { await this.guarded(cardKey(id), (s) => s.answer(id, body), (r) => { if (!r.ok) this.errors.set(cardKey(id), { line: writeError("answer", r) }); }); }
 
   private async sendAnswer(key: string, target: DecisionTarget, body: Answer): Promise<void> {
@@ -116,6 +117,7 @@ export class Actions {
   }
 }
 
+export const CHECK_TOGETHER = "check:evidence";
 export const ActionsCtx = createContext<Actions | null>(null);
 export const useActions = () => needContext(ActionsCtx, "useActions");
 export function useActionsFor(store: Store, closeNotifications?: (match: CloseMatch) => void): Actions {
