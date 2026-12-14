@@ -48,7 +48,7 @@ CREATE INDEX intake_decisions_target_idx
     ON public.intake_decisions (target_id)
     WHERE target_id IS NOT NULL;
 
-GRANT SELECT, INSERT ON public.intake_decisions TO lina_app;
+GRANT SELECT, INSERT, UPDATE ON public.intake_decisions TO lina_app;
 
 -- Grounds recorded when an outside notice opens a goal, checked again when the goal resumes.
 CREATE TABLE public.intake_goal_grounds (

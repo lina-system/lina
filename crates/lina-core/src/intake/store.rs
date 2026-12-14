@@ -80,6 +80,18 @@ fn decision_from_row(row: &Row) -> IntakeDecision {
     }
 }
 
+pub(crate) async fn lock_request_key(
+    tx: &Transaction<'_>,
+    request_key: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&request_key],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn find_by_request_key(
     tx: &Transaction<'_>,
     request_key: &str,
@@ -90,6 +102,32 @@ pub(crate) async fn find_by_request_key(
         .await?
         .as_ref()
         .map(decision_from_row))
+}
+
+pub(crate) async fn set_linked_goal(
+    tx: &Transaction<'_>,
+    decision_id: Uuid,
+    linked_goal_id: Uuid,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE public.intake_decisions SET linked_goal_id = $2 WHERE decision_id = $1",
+        &[&decision_id, &linked_goal_id],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn goal_conversation(
+    tx: &Transaction<'_>,
+    goal_id: Uuid,
+) -> Result<Option<(Uuid, String)>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT conversation_id, agent FROM goals.goals WHERE goal_id = $1",
+            &[&goal_id],
+        )
+        .await?;
+    Ok(row.map(|r| (r.get(0), r.get(1))))
 }
 
 pub(crate) async fn insert_decision(

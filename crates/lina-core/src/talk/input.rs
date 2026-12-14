@@ -422,8 +422,20 @@ impl Taken {
                     source,
                     text: redact::stored(text),
                 };
-                self.parts
-                    .push(json!({"type": "pasted", "source": pasted.source}));
+                let preview: String = pasted
+                    .text
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .unwrap_or("")
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect();
+                self.parts.push(json!({
+                    "type": "pasted",
+                    "source": pasted.source,
+                    "preview": (!preview.is_empty()).then_some(preview),
+                }));
                 self.pasted.push(pasted);
             }
         }

@@ -618,3 +618,317 @@ async fn work_kit_and_placement_and_cli_intake_file() {
     assert_eq!(parsed["route"], "idea");
     assert_eq!(parsed["request_key"], "cli-intake-1");
 }
+
+#[tokio::test]
+async fn pass_and_attach_goal_deliver_messages_and_queue_turns_in_target_sessions() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "beta"]).await;
+
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "vip-mail".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("vip@example.com".into()),
+        contains: Some("incident".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    // 1. Aside does not write to talk.messages or talk.turns.
+    let aside_dec = intake::receive(
+        &store,
+        &owner_req("deliver-aside-1", "alpha", "aside: keep this out of chat"),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(aside_dec.route, Route::Aside);
+
+    let (msg_count_after_aside, turn_count_after_aside): (i64, i64) = store
+        .shared(async |tx| {
+            let msgs: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM talk.messages WHERE agent_id = 'alpha'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            let turns: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM talk.turns WHERE agent_id = 'alpha'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            Ok((msgs, turns))
+        })
+        .await
+        .unwrap();
+    assert_eq!(msg_count_after_aside, 0);
+    assert_eq!(turn_count_after_aside, 0);
+
+    // 2. Owner pass persists owner message and queues a turn in alpha's app conversation.
+    let owner_pass = intake::receive(
+        &store,
+        &owner_req("deliver-owner-pass", "alpha", "Status check on deploy?"),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner_pass.route, Route::Pass);
+    assert_eq!(owner_pass.target_kind.as_deref(), Some("conversation"));
+    let app_conv = owner_pass.target_id.expect("app conversation id");
+
+    // 3. Agent pass persists quoted external-data message and queues a turn in alpha's app conversation.
+    let agent_pass = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "deliver-agent-pass".into(),
+            agent: "alpha".into(),
+            source: Source::Agent,
+            sender: "beta".into(),
+            text: "Release notes draft ready.".into(),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(agent_pass.route, Route::Pass);
+    assert_eq!(agent_pass.target_id, Some(app_conv));
+
+    let (app_msgs, app_turns): (Vec<(String, String)>, i64) = store
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT speaker, content FROM talk.messages
+                     WHERE agent_id = 'alpha' AND conversation_id = $1
+                     ORDER BY message_id",
+                    &[&app_conv.to_string()],
+                )
+                .await?;
+            let msgs = rows
+                .into_iter()
+                .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+                .collect();
+            let turns: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM talk.turns
+                     WHERE agent_id = 'alpha' AND conversation_id = $1 AND state = 'queued'",
+                    &[&app_conv],
+                )
+                .await?
+                .get(0);
+            Ok((msgs, turns))
+        })
+        .await
+        .unwrap();
+    assert_eq!(app_msgs.len(), 2);
+    assert_eq!(app_msgs[0].0, "owner");
+    assert!(app_msgs[0].1.contains("Status check on deploy?"));
+    assert_eq!(app_msgs[1].0, "gateway");
+    assert!(app_msgs[1].1.contains("<external-data>"));
+    assert!(app_msgs[1].1.contains("> Release notes draft ready."));
+    assert_eq!(app_turns, 2);
+
+    // 4. Open a goal and attach a thread follow-up -> persisted in the goal's conversation with a queued turn.
+    let opened = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "deliver-goal-open".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "vip@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "vip@example.com".into(),
+                when: "2026-12-14T12:00:00Z".into(),
+                what: "Billing incident alert".into(),
+                source_id: "mail-deliver-1".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-deliver-1".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let goal_id = opened.target_id.expect("goal id");
+
+    let goal_conv: uuid::Uuid = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+                    &[&goal_id],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+
+    let attached = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "deliver-goal-attach".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "vip@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "vip@example.com".into(),
+                when: "2026-12-14T12:05:00Z".into(),
+                what: "Attached billing error stack trace.".into(),
+                source_id: "mail-deliver-2".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-deliver-1".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.route, Route::AttachGoal);
+    assert_eq!(attached.target_id, Some(goal_id));
+
+    let (goal_msgs, goal_turns): (Vec<(String, String)>, i64) = store
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT speaker, content FROM talk.messages
+                     WHERE agent_id = 'alpha' AND conversation_id = $1
+                     ORDER BY message_id",
+                    &[&goal_conv.to_string()],
+                )
+                .await?;
+            let msgs = rows
+                .into_iter()
+                .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+                .collect();
+            let turns: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM talk.turns
+                     WHERE agent_id = 'alpha' AND conversation_id = $1 AND state = 'queued'",
+                    &[&goal_conv],
+                )
+                .await?
+                .get(0);
+            Ok((msgs, turns))
+        })
+        .await
+        .unwrap();
+    assert!(goal_msgs.iter().any(|(speaker, content)| {
+        speaker == "gateway"
+            && content.contains("<external-data>")
+            && content.contains("> Attached billing error stack trace.")
+    }));
+    assert!(goal_turns >= 1);
+}
+
+#[tokio::test]
+async fn concurrent_duplicate_new_goal_serializes_and_creates_one_goal() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "vip-mail".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("vip@example.com".into()),
+        contains: Some("incident".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    let req = IntakeRequest {
+        request_key: "concurrent-new-goal-1".into(),
+        agent: "alpha".into(),
+        source: Source::Outside,
+        sender: "vip@example.com".into(),
+        text: String::new(),
+        outside: Some(OutsideNotice {
+            who: "vip@example.com".into(),
+            when: "2026-12-14T12:10:00Z".into(),
+            what: "Concurrent incident alert".into(),
+            source_id: "mail-conc-1".into(),
+            channel: Some("mail".into()),
+            thread_key: Some("thread-conc-1".into()),
+            is_bot: false,
+        }),
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+
+    let (first, second) = tokio::join!(
+        intake::receive(&store, &req, &config),
+        intake::receive(&store, &req, &config),
+    );
+    let d1 = first.unwrap();
+    let d2 = second.unwrap();
+
+    assert_eq!(d1.route, Route::NewGoal);
+    assert_eq!(d2.route, Route::NewGoal);
+    assert_eq!(d1.decision_id, d2.decision_id);
+    assert_eq!(d1.target_id, d2.target_id);
+    assert!(d1.target_id.is_some());
+    assert_ne!(d1.deduplicated, d2.deduplicated);
+
+    let (goal_count, decision_count): (i64, i64) = store
+        .shared(async |tx| {
+            let goals: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM goals.goals WHERE agent = 'alpha'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            let decisions: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM public.intake_decisions WHERE request_key = $1",
+                    &[&"concurrent-new-goal-1"],
+                )
+                .await?
+                .get(0);
+            Ok((goals, decisions))
+        })
+        .await
+        .unwrap();
+    assert_eq!(goal_count, 1);
+    assert_eq!(decision_count, 1);
+}

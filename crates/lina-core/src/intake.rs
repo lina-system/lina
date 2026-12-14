@@ -374,16 +374,32 @@ pub async fn receive_with_model(
         .map(|n| n.when.as_str())
         .unwrap_or("");
 
+    let session_payload = match route {
+        Route::Pass | Route::AttachGoal => Some(rules::quote_for_session(
+            speaker_kind,
+            &outside_source_label,
+            outside_date,
+            &ctx.sender,
+            &text,
+        )),
+        Route::NewGoal
+        | Route::OwnerTodo
+        | Route::Idea
+        | Route::Aside
+        | Route::Observe
+        | Route::RoutineProposal => None,
+    };
     let mut prep_goal_owner: Option<(AgentId, String, String)> = None;
+    let mut deferred_goal_delivery: Option<(AgentId, Uuid)> = None;
 
-    let (mut decision, placement) = store
+    let mut decision = store
         .scoped(&agent, async |tx| {
-            // Re-check idempotency inside the write transaction.
-            if let Some(mut existing) =
-                store::find_by_request_key(tx, request.request_key.trim()).await?
-            {
+            let key = request.request_key.trim();
+            store::lock_request_key(tx, key).await?;
+            // Re-check idempotency inside the serialized write transaction.
+            if let Some(mut existing) = store::find_by_request_key(tx, key).await? {
                 existing.deduplicated = true;
-                return Ok(Ok((existing, None)));
+                return Ok(Ok(existing));
             }
 
             let placement = if matches!(route, Route::NewGoal | Route::AttachGoal | Route::OwnerTodo)
@@ -450,11 +466,61 @@ pub async fn receive_with_model(
                     } else {
                         "goal".to_owned()
                     });
+                    let Some(row) = talk::agent(tx, &agent).await? else {
+                        return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
+                    };
+                    let payload = session_payload.as_deref().unwrap_or(text.as_str());
                     if let Some(goal_uuid) = target_id
                         && target_kind.as_deref() == Some("goal")
-                        && let Some(key) = ctx.thread_key.as_deref()
                     {
-                        store::link_thread_goal(tx, key, goal_uuid, &agent).await?;
+                        if let Some(key) = ctx.thread_key.as_deref() {
+                            store::link_thread_goal(tx, key, goal_uuid, &agent).await?;
+                        }
+                        if let Some((conv, goal_agent)) =
+                            store::goal_conversation(tx, goal_uuid).await?
+                        {
+                            if goal_agent == agent.as_str() {
+                                deliver_to_conversation(
+                                    tx,
+                                    &agent,
+                                    &row,
+                                    conv,
+                                    speaker_kind,
+                                    &text,
+                                    payload,
+                                    None,
+                                )
+                                .await?;
+                            } else {
+                                deferred_goal_delivery = Some((AgentId::new(&goal_agent), conv));
+                            }
+                        } else {
+                            let conv = talk::app_conversation(tx, &agent, &row).await?;
+                            deliver_to_conversation(
+                                tx,
+                                &agent,
+                                &row,
+                                conv,
+                                speaker_kind,
+                                &text,
+                                payload,
+                                talk::pointing(target_id),
+                            )
+                            .await?;
+                        }
+                    } else {
+                        let conv = talk::app_conversation(tx, &agent, &row).await?;
+                        deliver_to_conversation(
+                            tx,
+                            &agent,
+                            &row,
+                            conv,
+                            speaker_kind,
+                            &text,
+                            payload,
+                            talk::pointing(target_id),
+                        )
+                        .await?;
                     }
                 }
                 Route::OwnerTodo => {
@@ -544,39 +610,27 @@ pub async fn receive_with_model(
                     target_id = Some(idea_id);
                     target_kind = Some("routine_proposal".to_owned());
                 }
-                Route::Aside | Route::Observe | Route::Pass => {}
-            }
-
-            // If the linked prep goal belongs to a different agent, defer decision insert until after it opens.
-            if prep_goal_owner.is_some() {
-                let placeholder = IntakeDecision {
-                    decision_id: Uuid::nil(),
-                    request_key: request.request_key.trim().to_owned(),
-                    agent: agent.as_str().to_owned(),
-                    source: request.source,
-                    speaker_kind,
-                    sender: ctx.sender.clone(),
-                    source_id: source_id.clone(),
-                    thread_key: ctx.thread_key.clone(),
-                    route,
-                    decided_by: decided_by.clone(),
-                    target_kind: target_kind.clone(),
-                    target_id,
-                    linked_goal_id,
-                    assigned_agent: assigned_agent.clone(),
-                    work_kind: Some(work_kind.clone()),
-                    work_size: Some(work_size),
-                    work_kit: Some(work_kit.clone()),
-                    placement: placement.clone(),
-                    accept_mode,
-                    would_route,
-                    reason: reason.clone(),
-                    timeline_line: String::new(),
-                    created_at: 0,
-                    deduplicated: false,
-                    session_payload: None,
-                };
-                return Ok(Ok((placeholder, placement)));
+                Route::Pass => {
+                    let Some(row) = talk::agent(tx, &agent).await? else {
+                        return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
+                    };
+                    let conv = talk::app_conversation(tx, &agent, &row).await?;
+                    let payload = session_payload.as_deref().unwrap_or(text.as_str());
+                    deliver_to_conversation(
+                        tx,
+                        &agent,
+                        &row,
+                        conv,
+                        speaker_kind,
+                        &text,
+                        payload,
+                        None,
+                    )
+                    .await?;
+                    target_kind = Some("conversation".to_owned());
+                    target_id = Some(conv);
+                }
+                Route::Aside | Route::Observe => {}
             }
 
             let timeline_line = rules::format_timeline_line(
@@ -589,7 +643,7 @@ pub async fn receive_with_model(
                 &reason,
             );
             let new = store::NewDecision {
-                request_key: request.request_key.trim(),
+                request_key: key,
                 agent: &agent,
                 source: request.source,
                 speaker_kind,
@@ -612,13 +666,15 @@ pub async fn receive_with_model(
                 timeline_line: &timeline_line,
             };
             let (decision, _) = store::insert_decision(tx, &new).await?;
-            Ok(Ok((decision, placement)))
+            Ok(Ok(decision))
         })
         .await??;
 
-    // If `owner_todo` assigned a different agent, open the linked prep goal in that agent's RLS scope,
-    // then persist the intake decision pointing to `linked_goal_id`.
-    if let Some((assignee, prep_title, prep_direction)) = prep_goal_owner {
+    // If `owner_todo` assigned a different agent, open the linked prep goal in that agent's RLS scope
+    // and attach its id to the already-recorded intake decision.
+    if !decision.deduplicated
+        && let Some((assignee, prep_title, prep_direction)) = prep_goal_owner
+    {
         let prep_goal = store
             .scoped(&assignee, async |tx| {
                 let Some(row) = talk::agent(tx, &assignee).await? else {
@@ -638,45 +694,39 @@ pub async fn receive_with_model(
                 Ok(Ok(goal))
             })
             .await??;
-        linked_goal_id = Some(prep_goal.0);
-        decision = store
+        store
             .scoped(&agent, async |tx| {
-                let timeline_line = rules::format_timeline_line(
-                    request.source,
-                    route,
-                    &decided_by,
-                    target_id,
-                    assigned_agent.as_deref(),
-                    would_route,
-                    &reason,
-                );
-                let new = store::NewDecision {
-                    request_key: request.request_key.trim(),
-                    agent: &agent,
-                    source: request.source,
-                    speaker_kind,
-                    sender: &ctx.sender,
-                    source_id: source_id.as_deref(),
-                    thread_key: ctx.thread_key.as_deref(),
-                    route,
-                    decided_by: &decided_by,
-                    target_kind: target_kind.as_deref(),
-                    target_id,
-                    linked_goal_id,
-                    assigned_agent: assigned_agent.as_deref(),
-                    work_kind: Some(work_kind.as_str()),
-                    work_size: Some(work_size),
-                    work_kit: Some(work_kit.as_str()),
-                    placement: placement.as_deref(),
-                    accept_mode,
-                    would_route,
-                    reason: &reason,
-                    timeline_line: &timeline_line,
-                };
-                let (saved, _) = store::insert_decision(tx, &new).await?;
-                Ok(saved)
+                store::set_linked_goal(tx, decision.decision_id, prep_goal.0).await
             })
             .await?;
+        decision.linked_goal_id = Some(prep_goal.0);
+    }
+
+    if !decision.deduplicated
+        && let Some((goal_agent, conv)) = deferred_goal_delivery
+    {
+        let payload = session_payload.as_deref().unwrap_or(text.as_str());
+        store
+            .scoped(&goal_agent, async |tx| {
+                let Some(row) = talk::agent(tx, &goal_agent).await? else {
+                    return Ok(Err(IntakeError::UnknownAgent(
+                        goal_agent.as_str().to_owned(),
+                    )));
+                };
+                deliver_to_conversation(
+                    tx,
+                    &goal_agent,
+                    &row,
+                    conv,
+                    speaker_kind,
+                    &text,
+                    payload,
+                    None,
+                )
+                .await?;
+                Ok(Ok(()))
+            })
+            .await??;
     }
 
     // 6. Populate session delivery payload only when the route delivers content to a session.
@@ -698,6 +748,44 @@ pub async fn receive_with_model(
     };
 
     Ok(decision)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn deliver_to_conversation(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    speaker_kind: SpeakerKind,
+    owner_text: &str,
+    quoted_payload: &str,
+    native: Option<serde_json::Value>,
+) -> Result<(), StoreError> {
+    if speaker_kind == SpeakerKind::Owner {
+        let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+        talk::queue(
+            tx,
+            agent,
+            row,
+            conversation,
+            Uuid::new_v4(),
+            talk::Said::Owner(&input),
+            native,
+        )
+        .await?;
+    } else {
+        talk::queue(
+            tx,
+            agent,
+            row,
+            conversation,
+            Uuid::new_v4(),
+            talk::Said::Core(talk::Opener::Note, quoted_payload),
+            native,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Check whether an outside-opened goal's recorded grounds still hold against the current config.

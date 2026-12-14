@@ -26,17 +26,26 @@ export const partsOf = (text: string, attached: Attached): TalkPart[] => [
   ...(attached.pasted ?? []).map((block) => ({ type: "pasted" as const, text: block.text, ...(block.source ? { source: block.source } : {}) })),
 ];
 
+/** Short single-line summary of a pasted block for composer and thread chips. */
+export function pastedPreview(text: string): string {
+  const line = text.split(/\r?\n/).map((each) => each.trim()).find((each) => each.length > 0) ?? "";
+  const compact = line.replace(/\s+/g, " ");
+  return compact.length > 48 ? `${compact.slice(0, 45)}...` : compact;
+}
+
 /** What a sent message shows under its words: from what was sent, or from the history's `parts`. */
 export type Shown =
   | { readonly kind: "sent-picture"; readonly url: string }
   | { readonly kind: "kept-picture"; readonly message: string; readonly position: number }
   | { readonly kind: "reference"; readonly reference: "file" | "url"; readonly target: string }
   | { readonly kind: "view"; readonly id: string }
-  | { readonly kind: "file"; readonly name: string };
+  | { readonly kind: "file"; readonly name: string }
+  | { readonly kind: "pasted"; readonly preview: string };
 
 export const shownOfSent = (attached: Attached): Shown[] => [
   ...attached.pictures.map((picture): Shown => ({ kind: "sent-picture", url: picture.url })),
   ...attached.references.map((reference): Shown => (reference.kind === "view" ? { kind: "view", id: reference.target } : { kind: "reference", reference: reference.kind, target: reference.target })),
+  ...(attached.pasted ?? []).map((block): Shown => ({ kind: "pasted", preview: pastedPreview(block.text) })),
 ];
 
 export function shownOfHistory(message: AgentTalkHistory["messages"][number]): Shown[] {
@@ -44,6 +53,7 @@ export function shownOfHistory(message: AgentTalkHistory["messages"][number]): S
   return (message.parts ?? []).map((part): Shown => {
     if (part.type === "image" || part.type === "screen_capture") return { kind: "kept-picture", message: message.id, position: position++ };
     if (part.type === "file") return { kind: "file", name: part.name };
+    if (part.type === "pasted") return { kind: "pasted", preview: pastedPreview(part.preview ?? part.source ?? "pasted") };
     // A view is named by its id (lina#26), which is never shown: the chip says only that the message is about a view.
     return part.kind === "view" ? { kind: "view", id: part.target } : { kind: "reference", reference: part.kind, target: part.target };
   });
@@ -166,6 +176,13 @@ export function AttachedRow({ attached, onChange }: { attached: Attached; onChan
         <Chip key={`${reference.kind}:${reference.target}`} kind={reference.kind} label={nameOf(reference)} testid="attach-chip"
           remove={{ label: W.talkRemoveReference(nameOf(reference)), onClick: () => onChange({ ...attached, references: attached.references.filter((each) => each !== reference) }) }} />
       ))}
+      {(attached.pasted ?? []).map((block) => {
+        const preview = pastedPreview(block.text);
+        return (
+          <Chip key={`pasted:${block.id}`} kind={null} label={preview} testid="attach-pasted"
+            remove={{ label: W.talkRemoveReference(preview), onClick: () => onChange({ ...attached, pasted: (attached.pasted ?? []).filter((each) => each !== block) }) }} />
+        );
+      })}
     </div>
   );
 }
@@ -206,7 +223,7 @@ function KeptPicture({ agent, message, position, number }: { agent: string; mess
 
 /** The pictures and the references of a sent message, under its words. */
 export function SentAttachments({ agent, shown }: { agent: string | null; shown: readonly Shown[] }) {
-  const pictures = shown.filter((each) => each.kind === "sent-picture" || each.kind === "kept-picture"), chips = shown.filter((each) => each.kind === "reference" || each.kind === "file" || each.kind === "view");
+  const pictures = shown.filter((each) => each.kind === "sent-picture" || each.kind === "kept-picture"), chips = shown.filter((each) => each.kind === "reference" || each.kind === "file" || each.kind === "view" || each.kind === "pasted");
   return (
     <div class="talk-sent" data-testid="talk-sent">
       {pictures.length ? (
@@ -218,7 +235,7 @@ export function SentAttachments({ agent, shown }: { agent: string | null; shown:
       ) : null}
       {chips.length ? (
         <div class="talk-chips">
-          {chips.map((each, index) => each.kind === "file" ? <Chip key={index} kind={null} label={each.name} testid="talk-chip" /> : each.kind === "reference" ? <Chip key={index} kind={each.reference} label={each.target} testid="talk-chip" /> : each.kind === "view" ? <Chip key={index} kind={null} label={W.talkViewReference} testid="talk-chip" /> : null)}
+          {chips.map((each, index) => each.kind === "file" ? <Chip key={index} kind={null} label={each.name} testid="talk-chip" /> : each.kind === "reference" ? <Chip key={index} kind={each.reference} label={each.target} testid="talk-chip" /> : each.kind === "view" ? <Chip key={index} kind={null} label={W.talkViewReference} testid="talk-chip" /> : each.kind === "pasted" ? <Chip key={index} kind={null} label={each.preview} testid="talk-chip" /> : null)}
         </div>
       ) : null}
     </div>

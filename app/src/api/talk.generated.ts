@@ -353,7 +353,16 @@ export interface components {
              */
             type: "image";
         };
-        MessagePart: components["schemas"]["MessageImage"] | components["schemas"]["MessageScreenCapture"] | components["schemas"]["MessageFile"] | components["schemas"]["MessageReference"];
+        MessagePart: components["schemas"]["MessageImage"] | components["schemas"]["MessageScreenCapture"] | components["schemas"]["MessageFile"] | components["schemas"]["MessageReference"] | components["schemas"]["MessagePasted"];
+        MessagePasted: {
+            preview?: string | null;
+            source?: string | null;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "pasted";
+        };
         MessageRef: {
             id: string;
             /** @enum {string} */

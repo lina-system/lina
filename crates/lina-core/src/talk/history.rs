@@ -174,6 +174,12 @@ enum Part {
         kind: Kind,
         target: String,
     },
+    Pasted {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<String>,
+    },
 }
 
 /// What the history shows of the input a row kept.
