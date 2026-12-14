@@ -27,6 +27,7 @@ type Decision = GoalItem["goal"]["decisions"][number];
 
 export function decisionLine({ sentence, data }: Decision): string {
   if (!data) return sentence ?? "";
+  if (data.kind !== "vault_write") return "";
   return [SECRET_WRITE[data.action], data.title, data.fields?.join(", "), data.vault, data.restorable ? W.restorable : null].filter(Boolean).join(SEP);
 }
 
