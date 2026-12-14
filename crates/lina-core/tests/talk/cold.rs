@@ -21,7 +21,7 @@ fn file(name: &str) -> String {
 }
 
 async fn conversation(name: &str, args: &[&str], replies: Vec<Reply>) -> (Database, Magpie, Core) {
-    conversation_with(name, args, Magpie::start(replies)).await
+    conversation_with(name, args, scripted_turns(replies)).await
 }
 
 async fn conversation_with(name: &str, args: &[&str], m: Magpie) -> (Database, Magpie, Core) {
@@ -39,7 +39,7 @@ const SUBAGENT_TOKENS: &str = "8";
 /// A gateway whose lead answers `plan` in order and whose subagents answer at once.
 fn with_subagents(plan: Vec<Reply>) -> Magpie {
     let mut plan = plan.into_iter();
-    Magpie::answering(move |req| {
+    Magpie::answering_with_background(source_facts, move |req| {
         if subagent(req) {
             Reply::Stream(vec!["Looked.".into()], Some(usage(7, 1)))
         } else {
@@ -342,7 +342,7 @@ async fn a_shortened_result_opens_whole_for_its_own_agent_and_no_other() {
     assert!(carried(&requests(&m)[2]) == [short(whole, &uid)]);
     drop(core);
     let opened = |id: &str| call1(id, "open", json!({"ref": format!("msg:{uid}")}));
-    let m = Magpie::start(rs! {
+    let m = scripted_turns(rs! {
         opened("call_open"), says("Opened."),
         opened("call_peek"), says("No."),
         opened("call_after"), says("Gone."),
