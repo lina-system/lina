@@ -136,6 +136,7 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
         seq! {
             ans.conforms(row.file, row.operation);
             let range = if ok { 200..300 } else { 400..500 }; assert!(range.contains(&ans.status), "{} {}: {} {}", row.operation, call.path, ans.status, ans.body);
+            if row.operation == "GET /agents/{agent}/notebook/{id}" && !ok { super::assert_err(&ans, 404, "unknown_notebook_entry"); }
             if row.operation == "GET /goals/items" && ok { let ks: BTreeSet<_> = mapv(arr(&ans.json()["items"]), |i| i["kind"].as_str().unwrap().to_owned()).into_iter().collect(); assert_eq!(ks, BTreeSet::from(["goal", "task", "todo"].map(String::from))); }
             answers.push(ans);
         }
@@ -158,6 +159,21 @@ async fn picture_message(store: &Store, conversation: Uuid, uid: &str) {
         })
         .await
         .unwrap();
+}
+
+async fn notebook_entries(store: &Store) -> (Uuid, Uuid) {
+    let q = "INSERT INTO memory.notebook (agent_id, idea, expected) VALUES ($1, 'Warm the pan first', 'sear: even') RETURNING id";
+    let mut ids = Vec::new();
+    for agent in ["alpha", "beta"] {
+        let id = store
+            .scoped(&AgentId::new(agent), async |tx| {
+                Ok(tx.query_one(q, &[&agent]).await?.get::<_, Uuid>(0))
+            })
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    (ids[0], ids[1])
 }
 
 #[tokio::test]
@@ -183,6 +199,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
+    let (note, foreign_note) = notebook_entries(&store).await;
     let water = plan(&store, garden, &[task("Water them", None)]).await[0];
     let (site, _) = seed::goal(&store, "alpha", "Show the site").await;
     let serves = plan(&store, site, &[task("Serve it", None)]).await[0];
@@ -418,6 +435,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "GET /agents/{agent}/talk/messages/{message}/images/{position}" => to(format!("/agents/alpha/talk/messages/{picture}/images/0")), to(format!("/agents/alpha/talk/messages/{picture}/images/1"));
         "talk" "GET /agents/{agent}/talk/sources" => to("/agents/alpha/talk/sources"), to("/agents/nobody/talk/sources");
         "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
+        "talk" "GET /agents/{agent}/notebook" => to("/agents/alpha/notebook"), to("/agents/nobody/notebook");
+        "talk" "GET /agents/{agent}/notebook/{id}" => to(format!("/agents/alpha/notebook/{note}")), to(format!("/agents/alpha/notebook/{foreign_note}"));
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "goals" "POST /goals/search" => with("/goals/search", json!({"query": "milk"})), with("/goals/search", json!({"query": " "}));
         "goals" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");

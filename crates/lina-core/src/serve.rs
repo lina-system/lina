@@ -15,6 +15,7 @@ mod items;
 mod large_files;
 mod magpie;
 mod node;
+mod notebook;
 mod outgoing;
 mod preview;
 mod push;
@@ -295,6 +296,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .merge(items::routes())
         .route("/goals/search", post(work_search::search))
         .merge(magpie::routes())
+        .merge(notebook::routes())
         .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())
