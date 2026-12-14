@@ -94,12 +94,19 @@ test('a final stage built FROM an earlier stage keeps the labels that stage set'
 });
 
 test('a layer that takes the base digest as a build argument passes once the builder gives it', t => {
-  const recipe = thin().replaceAll(BASE, '${BASE_DIGEST}').replace('FROM ', 'ARG BASE_DIGEST\nFROM ');
+  const recipe = thin().replaceAll(BASE, '${BASE_DIGEST}').replace('FROM ', 'ARG BASE_DIGEST\nFROM ').replace('\nLABEL', '\nARG BASE_DIGEST\nLABEL');
   const given = run(t, recipe, '--tag', 'thumbs-42:vips', '--build-arg', `BASE_DIGEST=${BASE}`);
   assert.equal(given.status, 0, given.lines.join('\n'));
   const unset = run(t, recipe, '--tag', 'thumbs-42:vips');
   assert.equal(unset.status, 1);
   assert.match(unset.lines.join('\n'), /is not pinned/);
+});
+
+test('an ARG declared only before FROM does not reach the stage, as in docker build', t => {
+  const recipe = thin().replaceAll(BASE, '${BASE_DIGEST}').replace('FROM ', 'ARG BASE_DIGEST\nFROM ');
+  const out = run(t, recipe, '--tag', 'thumbs-42:vips', '--build-arg', `BASE_DIGEST=${BASE}`);
+  assert.equal(out.status, 1);
+  assert.deepEqual(out.lines.map(l => l.replace(/^.*?:\d+: /, '')), ['label lina.base.digest must be the sha256:<digest> of the base in FROM']);
 });
 
 test('the base slot image recipe holds the base contract', t => {

@@ -78,8 +78,12 @@ function expiresAt(value) {
 function check(text, opts) {
   const problems = [];
   const at = (line, msg) => problems.push({ line, msg });
-  const args = { ...opts.buildArgs };
-  const sub = s => s.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, k) => (k in args ? args[k] : m));
+  // docker build's ARG scopes: an ARG before the first FROM is global and serves FROM lines; a stage sees only the
+  // ARGs it declares, and a declaration without a default takes the global value.
+  const given = opts.buildArgs;
+  const global = {};
+  let scope = global;
+  const sub = (s, vars = scope) => s.replace(/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g, (m, k) => (k in vars ? vars[k] : m));
   const stages = new Map();
   let from = null;
   let labels = {};
@@ -93,12 +97,15 @@ function check(text, opts) {
           : w.map(x => (x.includes('=') ? [x.slice(0, x.indexOf('=')), x.slice(x.indexOf('=') + 1)] : [x, undefined]));
         for (const [k, v] of pairs) {
           if (SECRET_NAME.test(k)) at(ins.line, `${ins.op} ${k} puts a secret into the image; pass it to the container at start with -e ${k}`);
-          if (ins.op === 'ARG' && !(k in opts.buildArgs) && v !== undefined) args[k] = v;
+          if (ins.op !== 'ARG') continue;
+          const value = k in given ? given[k] : v !== undefined ? sub(v) : scope === global ? undefined : global[k];
+          if (value !== undefined) scope[k] = value;
         }
         break;
       }
       case 'FROM': {
-        const ref = sub(w.filter(x => !x.startsWith('--'))[0] ?? '');
+        const ref = sub(w.filter(x => !x.startsWith('--'))[0] ?? '', global);
+        scope = {};
         const as = w.findIndex(x => x.toUpperCase() === 'AS');
         const pinned = ref.match(/@(sha256:[0-9a-f]{64})$/);
         const parent = stages.get(ref);
