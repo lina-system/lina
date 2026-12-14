@@ -60,7 +60,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
-       lina-core node set <name> [--name <new-name>] [--keeper <agent>]
+       lina-core node set <name> [--name <new-name>] [--keeper <agent>] [--os-only true|false]
        lina-core node remove <name>
        lina-core node renew <name>
        lina-core node probe <name>
@@ -705,22 +705,33 @@ async fn machine_invite(name: &str, flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+fn parse_os_only(value: &str) -> Result<bool, Error> {
+    match value {
+        "true" | "on" => Ok(true),
+        "false" | "off" => Ok(false),
+        _ => Err(Error::Usage),
+    }
+}
+
 async fn machine_set(name: &str, flags: &[&str]) -> Result<(), Error> {
     if flags.is_empty() {
         return Err(Error::Usage);
     }
-    let (mut new_name, mut keeper) = (None, None);
+    let (mut new_name, mut keeper, mut os_only) = (None, None, None);
     parse_pairs(flags, |flag, value| {
         match flag {
             "--name" if new_name.is_none() => new_name = Some(value),
             "--keeper" if keeper.is_none() => keeper = Some(AgentId::new(value)),
+            "--os-only" if os_only.is_none() => os_only = Some(parse_os_only(value)?),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
     let updated = store
-        .shared(async |tx| nodes::machine_update(tx, name, new_name, keeper.as_ref()).await)
+        .shared(async |tx| {
+            nodes::machine_update(tx, name, new_name, keeper.as_ref(), os_only).await
+        })
         .await??;
     println!("{}", serde_json::json!(updated));
     Ok(())

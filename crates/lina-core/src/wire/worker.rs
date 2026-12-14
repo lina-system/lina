@@ -220,15 +220,16 @@ impl Journal {
             .custom_flags(libc::O_NOFOLLOW);
         let file = options.create_new(create).open(path)?;
         file.try_lock()?;
-        if !create {
-            truncate_partial_record(&file)?;
-        }
-        Ok(Self {
+        let journal = Self {
             file,
             hidden,
             offsets: vec![0],
             pending: VecDeque::new(),
-        })
+        };
+        if !create {
+            truncate_partial_record(&journal.file)?;
+        }
+        Ok(journal)
     }
 
     fn replay(&mut self) -> io::Result<Vec<String>> {
@@ -331,5 +332,38 @@ impl Journal {
             Value::Object(map) => map.iter().all(|(k, v)| safe(k) && self.safe(v)),
             _ => true,
         }
+    }
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // Unlock explicitly rather than relying on close(fd): a concurrent process spawn on another
+        // thread duplicates the fd across fork until exec, keeping the flock held after drop.
+        let _ = self.file.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_a_journal_releases_its_lock_even_with_a_cloned_fd() {
+        let root = std::env::temp_dir().join(format!("lina-journal-lock-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        fs::create_dir_all(root.join(run.to_string())).unwrap();
+
+        let journal = Journal::open(&root, run, true, Vec::new()).unwrap();
+        let inherited = journal.file.try_clone().unwrap();
+        drop(journal);
+
+        let reopened = Journal::recover_usage(&root, run);
+        let error = reopened.err();
+        drop(inherited);
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            error.is_none(),
+            "reopen failed while duplicated fd was still open: {error:?}"
+        );
     }
 }

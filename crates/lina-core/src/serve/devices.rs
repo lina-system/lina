@@ -111,18 +111,34 @@ async fn node_update(
     body: Result<Bytes, BytesRejection>,
 ) -> JsonRes {
     use nodes::UpdateError;
-    let invalid =
-        || Refusal::bad_request("invalid_request", "send name, keeper or both as strings");
-    let mut fields: std::collections::HashMap<String, String> =
-        json_body(body).ok_or_else(invalid)?;
-    let new_name = fields.remove("name");
-    let keeper = fields.remove("keeper").map(AgentId::new);
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_request",
+            "send name or keeper as strings, os_only as a boolean, or a combination",
+        )
+    };
+    let mut fields: Map<String, Value> = json_body(body).ok_or_else(invalid)?;
+    let new_name = match fields.remove("name") {
+        None => None,
+        Some(Value::String(s)) => Some(s),
+        Some(_) => return Err(invalid()),
+    };
+    let keeper = match fields.remove("keeper") {
+        None => None,
+        Some(Value::String(s)) => Some(AgentId::new(s)),
+        Some(_) => return Err(invalid()),
+    };
+    let os_only = match fields.remove("os_only") {
+        None => None,
+        Some(Value::Bool(b)) => Some(b),
+        Some(_) => return Err(invalid()),
+    };
     if !fields.is_empty() {
         return Err(invalid());
     }
     let updated = app
         .shared(async |tx| {
-            nodes::machine_update(tx, &name, new_name.as_deref(), keeper.as_ref()).await
+            nodes::machine_update(tx, &name, new_name.as_deref(), keeper.as_ref(), os_only).await
         })
         .await?
         .map_err(|error| {

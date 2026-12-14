@@ -792,11 +792,13 @@ export class SyntheticSource implements Source {
     const nodes = this.scene.devices.nodes, node = nodes.find((e) => e.name === name), next = "name" in change ? change.name.trim() : undefined;
     if (next !== undefined && (next.length < 1 || [...next].length > 64)) return fail(400, "name must be 1 to 64 characters", "invalid_name");
     if (!node) return fail(404, "no node has this name", "node_not_found");
-    if (change.keeper !== undefined && !this.scene.agents.agents.some((e) => e.id === change.keeper)) return fail(400, "no agent has this keeper ID", "invalid_keeper");
+    const keeper = "keeper" in change ? change.keeper : undefined;
+    if (keeper !== undefined && !this.scene.agents.agents.some((e) => e.id === keeper)) return fail(400, "no agent has this keeper ID", "invalid_keeper");
     if (next !== undefined && next !== name && nodes.some((e) => e.name === next)) return fail(409, "a node already has this name", "node_exists");
-    Object.assign(node, { name: next ?? node.name, keeper: change.keeper ?? node.keeper });
+    const osOnly = "os_only" in change && change.os_only !== undefined ? change.os_only : node.osOnly;
+    Object.assign(node, { name: next ?? node.name, keeper: keeper ?? node.keeper, osOnly });
     this.changed(work("machine", node.name));
-    return okData({ name: node.name, keeper: node.keeper });
+    return okData({ name: node.name, keeper: node.keeper, os_only: node.osOnly });
   }
   async removeNode(name: string, renew: boolean): Promise<WriteResult<NodeChange>> {
     if (!this.scene.settings.writable) return fail(403, "this is written only from the owner's devices", "not_owner_device");
