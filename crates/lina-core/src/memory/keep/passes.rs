@@ -39,7 +39,7 @@ const LIFT: &str = "UPDATE memory.channel_passes SET held_at = NULL, told = true
 const HELD: &str =
     "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = $1 AND node = $2";
 
-async fn is_held(client: &Client, channel: &str, machine: &str) -> Result<bool, KeepError> {
+pub async fn is_held(client: &Client, channel: &str, machine: &str) -> Result<bool, KeepError> {
     Ok(client
         .query_opt(HELD, &[&channel, &machine])
         .await?
@@ -76,6 +76,26 @@ async fn ensure_open(client: &Client, channel: &str, machine: &str) -> Result<()
     Ok(())
 }
 
+pub async fn record_good(
+    client: &Client,
+    channel: &str,
+    machine: &str,
+    at: &str,
+    count: i32,
+) -> Result<(), KeepError> {
+    let (channel, machine, at) = validate_base(channel, machine, at)?;
+    if count < 0 {
+        return Err(KeepError::Pass(
+            "<messages> must be a whole number, 0 or more".to_owned(),
+        ));
+    }
+    ensure_open(client, channel, machine).await?;
+    client
+        .execute(GOOD, &[&channel, &machine, &at, &count])
+        .await?;
+    Ok(())
+}
+
 pub async fn good(
     client: &Client,
     channel: &str,
@@ -83,22 +103,18 @@ pub async fn good(
     at: &str,
     messages: &str,
 ) -> Result<(), KeepError> {
-    let (channel, machine, at) = validate_base(channel, machine, at)?;
     let count = Some(messages)
         .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|t| t.parse::<i32>().ok())
         .ok_or_else(|| {
             KeepError::Pass("<messages> must be a whole number, 0 or more".to_owned())
         })?;
-    ensure_open(client, channel, machine).await?;
-    client
-        .execute(GOOD, &[&channel, &machine, &at, &count])
-        .await?;
+    record_good(client, channel, machine, at, count).await?;
     println!("lina-core: kept a pass of {channel} on {machine}");
     Ok(())
 }
 
-pub async fn failed(
+pub async fn record_failed(
     client: &Client,
     channel: &str,
     machine: &str,
@@ -122,6 +138,17 @@ pub async fn failed(
     client
         .execute(FAILED, &[&channel, &machine, &at, &code, &refused])
         .await?;
+    Ok(())
+}
+
+pub async fn failed(
+    client: &Client,
+    channel: &str,
+    machine: &str,
+    at: &str,
+    code: &str,
+) -> Result<(), KeepError> {
+    record_failed(client, channel, machine, at, code).await?;
     println!("lina-core: kept a failed pass of {channel} on {machine}");
     Ok(())
 }

@@ -517,6 +517,10 @@ export interface components {
             /** @enum {boolean} */
             resync: true;
         };
+        ChannelReader: {
+            field?: string;
+            item: string;
+        };
         CloseMessage: {
             tag: string;
             /** @enum {string} */
@@ -606,6 +610,11 @@ export interface components {
             at: number;
             revisions: components["schemas"]["AuditLine"][];
             version: number;
+        };
+        MailReader: {
+            field?: string;
+            item: string;
+            shared_mailboxes?: string[];
         };
         Model: {
             accounts: number;
@@ -854,6 +863,11 @@ export interface components {
             type?: string;
         };
         Settings: {
+            channel_readers?: {
+                discord?: components["schemas"]["ChannelReader"];
+                mail?: components["schemas"]["MailReader"];
+                slack?: components["schemas"]["ChannelReader"];
+            };
             channels?: {
                 [key: string]: boolean;
             };

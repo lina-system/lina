@@ -1,0 +1,868 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::{Query, State};
+use axum::http::{HeaderMap, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
+use lina_core::memory::keep::channels::{ChannelAttachment, ChannelMessage, ingest};
+use lina_core::memory::readers::{self, Endpoints, NODE};
+use lina_core::permissions::secrets::{Field, Secret, Secrets as _, StandIn, Vault};
+use lina_core::settings::{SettingsEdit, SettingsWrite, settings_revision, settings_write};
+use lina_core::store::{OwnerStore, Store};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio_postgres::Config;
+
+use crate::{owner, shared, store, support};
+
+async fn owner_store_for(db: &support::Database) -> OwnerStore {
+    let cfg: Config = db.owner_dsn().parse().unwrap();
+    OwnerStore::connect(cfg, 2).await.unwrap()
+}
+
+async fn apply_settings(s: &Store, patch: Value) -> SettingsWrite {
+    shared(s, async |tx| {
+        let rev = settings_revision(tx, None).await?.unwrap();
+        let etag = rev.etag();
+        settings_write(
+            tx,
+            &etag,
+            SettingsEdit::Patch(&patch),
+            &json!({"kind": "owner"}),
+            false,
+        )
+        .await
+    })
+    .await
+}
+
+async fn vault_with(items: &[(&str, &str, &str)]) -> Vault {
+    let stand_in = StandIn::default();
+    for &(title, label, value) in items {
+        stand_in
+            .add(
+                title,
+                vec![Field {
+                    label: label.to_owned(),
+                    value: Secret::from(value.to_owned()),
+                    concealed: true,
+                }],
+            )
+            .await
+            .unwrap();
+    }
+    Vault::StandIn {
+        name: "tests".to_owned(),
+        items: stand_in,
+    }
+}
+
+fn ts(rfc3339: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(rfc3339)
+        .unwrap()
+        .with_timezone(&Utc)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecordedCall {
+    method: Method,
+    path: String,
+    query: Option<String>,
+}
+
+async fn start_mock<S>(
+    state: S,
+    handler: fn(State<S>, Method, Uri, HeaderMap, Query<HashMap<String, String>>) -> Response,
+) -> String
+where
+    S: Clone + Send + Sync + 'static,
+{
+    let app = Router::new()
+        .fallback(any(
+            move |st: State<S>,
+                  m: Method,
+                  uri: Uri,
+                  headers: HeaderMap,
+                  q: Query<HashMap<String, String>>| async move {
+                handler(st, m, uri, headers, q)
+            },
+        ))
+        .with_state(state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn discord_mail_and_slack_intake_is_idempotent_and_updates_changed_rows() {
+    let db = support::database("channel_readers_intake");
+    let mut c = owner(&db).await;
+
+    let initial = vec![
+        ChannelMessage {
+            channel: "discord".to_owned(),
+            account: "bot-1".to_owned(),
+            room: "ch-10".to_owned(),
+            room_name: Some("Guild / #general".to_owned()),
+            id: "1001".to_owned(),
+            sender: "u-mira".to_owned(),
+            sender_name: Some("Mira".to_owned()),
+            sender_phone: None,
+            sender_mail: None,
+            ts: "2026-12-01T10:00:00+00:00".to_owned(),
+            text: "Meeting starts at ten.".to_owned(),
+            attachments: vec![ChannelAttachment {
+                name: "notes.txt".to_owned(),
+                kind: "text/plain".to_owned(),
+            }],
+        },
+        ChannelMessage {
+            channel: "mail".to_owned(),
+            account: "rin@example.test".to_owned(),
+            room: "thr-1".to_owned(),
+            room_name: Some("Quarterly plan".to_owned()),
+            id: "mail-1".to_owned(),
+            sender: "tavi@example.test".to_owned(),
+            sender_name: Some("Tavi".to_owned()),
+            sender_phone: None,
+            sender_mail: Some("tavi@example.test".to_owned()),
+            ts: "2026-12-01T11:00:00+00:00".to_owned(),
+            text: "Attached is the draft.".to_owned(),
+            attachments: vec![ChannelAttachment {
+                name: "draft.pdf".to_owned(),
+                kind: "application/pdf".to_owned(),
+            }],
+        },
+        ChannelMessage {
+            channel: "slack".to_owned(),
+            account: "U-RIN".to_owned(),
+            room: "C-OPS".to_owned(),
+            room_name: Some("ops".to_owned()),
+            id: "1764586800.000100".to_owned(),
+            sender: "U-KES".to_owned(),
+            sender_name: Some("Kes".to_owned()),
+            sender_phone: None,
+            sender_mail: None,
+            ts: "2026-12-01T12:00:00+00:00".to_owned(),
+            text: "Deploy finished.".to_owned(),
+            attachments: Vec::new(),
+        },
+    ];
+
+    eq! { ingest(&mut c, &initial).await.unwrap(), 3 };
+    eq! { ingest(&mut c, &initial).await.unwrap(), 0 };
+
+    let before: Vec<(i64, String, String, String, Value)> = rows! {
+        c,
+        "SELECT m.message_id, own.channel, m.key, m.text, m.attachments
+         FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         ORDER BY own.channel"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { before.len(), 3 };
+
+    let mut updated = initial.clone();
+    updated[0].text = "Meeting moved to eleven.".to_owned();
+    updated[1].text = "Attached is the final draft.".to_owned();
+    updated[2].text = "Deploy finished and verified.".to_owned();
+
+    eq! { ingest(&mut c, &updated).await.unwrap(), 3 };
+    eq! { ingest(&mut c, &updated).await.unwrap(), 0 };
+
+    let after: Vec<(i64, String, String, String, Value)> = rows! {
+        c,
+        "SELECT m.message_id, own.channel, m.key, m.text, m.attachments
+         FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         ORDER BY own.channel"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { after.len(), 3 };
+    for (b, a) in before.iter().zip(&after) {
+        eq! { (b.0, &b.1, &b.2), (a.0, &a.1, &a.2) };
+    }
+    eq! { after[0].3, "Meeting moved to eleven." };
+    eq! { after[1].3, "Attached is the final draft." };
+    eq! { after[2].3, "Deploy finished and verified." };
+}
+
+#[derive(Clone)]
+struct DiscordMock {
+    calls: Arc<Mutex<Vec<RecordedCall>>>,
+    pass: Arc<Mutex<u8>>,
+    revoked: Arc<Mutex<bool>>,
+}
+
+fn handle_discord(
+    State(state): State<DiscordMock>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    state.calls.lock().unwrap().push(RecordedCall {
+        method,
+        path: uri.path().to_owned(),
+        query: uri.query().map(str::to_owned),
+    });
+    if *state.revoked.lock().unwrap() {
+        return (
+            StatusCode::FORBIDDEN,
+            axum::Json(json!({"message": "Missing Access"})),
+        )
+            .into_response();
+    }
+    if auth.as_deref() != Some("Bot discord-bot-token-12345") {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({"message": "Unauthorized"})),
+        )
+            .into_response();
+    }
+    match uri.path() {
+        "/users/@me" => axum::Json(json!({"id": "bot-99", "username": "lina-bot"})).into_response(),
+        "/users/@me/guilds" => axum::Json(json!([{"id": "g-1", "name": "Hikers"}])).into_response(),
+        "/guilds/g-1/channels" => axum::Json(json!([
+            {"id": "c-text", "type": 0, "name": "trail-chat"},
+            {"id": "c-dm", "type": 1, "name": "direct"},
+            {"id": "c-voice", "type": 2, "name": "voice-lounge"},
+            {"id": "c-news", "type": 5, "name": "updates"}
+        ]))
+        .into_response(),
+        "/channels/c-text/messages" => {
+            let pass = *state.pass.lock().unwrap();
+            if pass == 1 {
+                axum::Json(json!([{
+                    "id": "5001",
+                    "author": {"id": "u-1", "username": "mira", "global_name": "Mira Solen"},
+                    "content": "Trail opens at dawn.",
+                    "timestamp": "2026-12-01T08:00:00+00:00",
+                    "attachments": [{"filename": "route.png", "content_type": "image/png", "url": "https://cdn.example.test/route.png"}]
+                }]))
+                .into_response()
+            } else if query.get("after").map(String::as_str) == Some("5001") {
+                axum::Json(json!([{
+                    "id": "5002",
+                    "author": {"id": "u-1", "username": "mira", "global_name": "Mira Solen"},
+                    "content": "Bring headlamps.",
+                    "timestamp": "2026-12-01T08:15:00+00:00",
+                    "attachments": []
+                }]))
+                .into_response()
+            } else {
+                axum::Json(json!([])).into_response()
+            }
+        }
+        "/channels/c-news/messages" => axum::Json(json!([])).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last_message() {
+    let db = support::database("channel_reader_discord");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"discord": true},
+            "channel_readers": {"discord": {"item": "Discord Reader"}}
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[("Discord Reader", "credential", "discord-bot-token-12345")]).await;
+    let mock = DiscordMock {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        pass: Arc::new(Mutex::new(1)),
+        revoked: Arc::new(Mutex::new(false)),
+    };
+    let base = start_mock(mock.clone(), handle_discord).await;
+    let endpoints = Endpoints {
+        discord: base,
+        ..Endpoints::default()
+    };
+
+    let r1 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T09:00:00Z"),
+    )
+    .await;
+    eq! { r1.len(), 1 };
+    eq! { (r1[0].channel, r1[0].messages, r1[0].written, r1[0].error_code), ("discord", 1, 1, None) };
+
+    {
+        let calls = mock.calls.lock().unwrap();
+        let allowed = [
+            "/users/@me",
+            "/users/@me/guilds",
+            "/guilds/g-1/channels",
+            "/channels/c-text/messages",
+            "/channels/c-news/messages",
+        ];
+        for call in calls.iter() {
+            eq! { call.method, Method::GET };
+            assert!(
+                allowed.contains(&call.path.as_str()),
+                "unexpected Discord call: {} {}",
+                call.method,
+                call.path
+            );
+        }
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.path.contains("c-dm") || c.path.contains("c-voice"))
+        );
+    }
+
+    *mock.pass.lock().unwrap() = 2;
+    mock.calls.lock().unwrap().clear();
+    let r2 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T09:10:00Z"),
+    )
+    .await;
+    eq! { (r2[0].messages, r2[0].written, r2[0].error_code), (1, 1, None) };
+    {
+        let calls = mock.calls.lock().unwrap();
+        let msg_call = calls
+            .iter()
+            .find(|c| c.path == "/channels/c-text/messages")
+            .unwrap();
+        assert!(
+            msg_call
+                .query
+                .as_deref()
+                .unwrap_or("")
+                .contains("after=5001")
+        );
+    }
+
+    let stored: Vec<(String, String, Value)> = rows! {
+        c,
+        "SELECT m.key, m.text, m.attachments
+         FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         WHERE own.channel = 'discord' ORDER BY m.key"
+        => |r| (r.get(0), r.get(1), r.get(2))
+    };
+    eq! { stored.len(), 2 };
+    eq! { stored[0], ("5001".to_owned(), "Trail opens at dawn.".to_owned(), json!([{"name": "route.png", "kind": "image/png"}])) };
+    eq! { stored[1], ("5002".to_owned(), "Bring headlamps.".to_owned(), json!([])) };
+
+    *mock.revoked.lock().unwrap() = true;
+    mock.calls.lock().unwrap().clear();
+    let r3 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T09:20:00Z"),
+    )
+    .await;
+    eq! { r3[0].error_code, Some("grant_refused") };
+
+    let held: (Option<String>, bool) = c
+        .query_one(
+            "SELECT failed_code, held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'discord' AND node = $1",
+            &[&NODE],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    eq! { held, (Some("grant_refused".to_owned()), true) };
+
+    mock.calls.lock().unwrap().clear();
+    let r4 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T09:30:00Z"),
+    )
+    .await;
+    assert!(r4[0].skipped_held);
+    assert!(mock.calls.lock().unwrap().is_empty());
+}
+
+#[derive(Clone)]
+struct MailMock {
+    calls: Arc<Mutex<Vec<RecordedCall>>>,
+    revoked: Arc<Mutex<bool>>,
+}
+
+fn handle_mail(
+    State(state): State<MailMock>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    state.calls.lock().unwrap().push(RecordedCall {
+        method,
+        path: uri.path().to_owned(),
+        query: uri.query().map(str::to_owned),
+    });
+    if *state.revoked.lock().unwrap() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            axum::Json(json!({"error": {"code": 401}})),
+        )
+            .into_response();
+    }
+    if auth.as_deref() != Some("Bearer mail-oauth-token-12345") {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let body_b64 = URL_SAFE_NO_PAD.encode("See the attached invoice.");
+    let sent_b64 = URL_SAFE_NO_PAD.encode("Thanks, received.");
+    let shared_b64 = URL_SAFE_NO_PAD.encode("Group ticket update.");
+    match uri.path() {
+        "/gmail/v1/users/me/profile" => {
+            axum::Json(json!({"emailAddress": "rin@example.test"})).into_response()
+        }
+        "/gmail/v1/users/me/messages" => match query.get("labelIds").map(String::as_str) {
+            Some("INBOX") => axum::Json(json!({"messages": [{"id": "m-in"}, {"id": "m-shared"}]})).into_response(),
+            Some("SENT") => axum::Json(json!({"messages": [{"id": "m-sent"}]})).into_response(),
+            _ => axum::Json(json!({"messages": []})).into_response(),
+        },
+        "/gmail/v1/users/me/messages/m-in" => axum::Json(json!({
+            "id": "m-in",
+            "threadId": "t-10",
+            "labelIds": ["INBOX"],
+            "internalDate": "1764583200000",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": [
+                    {"name": "From", "value": "Mira Solen <mira@example.test>"},
+                    {"name": "To", "value": "rin@example.test"},
+                    {"name": "Subject", "value": "Invoice for trip"}
+                ],
+                "parts": [
+                    {"mimeType": "text/plain", "filename": "", "body": {"data": body_b64}},
+                    {"mimeType": "application/pdf", "filename": "invoice.pdf", "body": {"attachmentId": "att-1", "size": 9999}}
+                ]
+            }
+        }))
+        .into_response(),
+        "/gmail/v1/users/me/messages/m-sent" => axum::Json(json!({
+            "id": "m-sent",
+            "threadId": "t-10",
+            "labelIds": ["SENT"],
+            "internalDate": "1764583800000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Rin Avel <rin@example.test>"},
+                    {"name": "To", "value": "mira@example.test"},
+                    {"name": "Subject", "value": "Re: Invoice for trip"}
+                ],
+                "body": {"data": sent_b64}
+            }
+        }))
+        .into_response(),
+        "/gmail/v1/users/me/messages/m-shared" => axum::Json(json!({
+            "id": "m-shared",
+            "threadId": "t-shared",
+            "labelIds": ["INBOX"],
+            "internalDate": "1764584400000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Client <client@example.test>"},
+                    {"name": "Delivered-To", "value": "team@example.test"},
+                    {"name": "Subject", "value": "Support request"}
+                ],
+                "body": {"data": shared_b64}
+            }
+        }))
+        .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_attachment_name_and_kind()
+ {
+    let db = support::database("channel_reader_mail");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"mail": true},
+            "channel_readers": {
+                "mail": {
+                    "item": "Mail Reader",
+                    "shared_mailboxes": ["team@example.test"]
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[("Mail Reader", "credential", "mail-oauth-token-12345")]).await;
+    let mock = MailMock {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        revoked: Arc::new(Mutex::new(false)),
+    };
+    let base = start_mock(mock.clone(), handle_mail).await;
+    let endpoints = Endpoints {
+        mail: base,
+        ..Endpoints::default()
+    };
+
+    let r1 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T10:30:00Z"),
+    )
+    .await;
+    eq! { (r1[0].channel, r1[0].messages, r1[0].written, r1[0].error_code), ("mail", 2, 2, None) };
+
+    {
+        let calls = mock.calls.lock().unwrap();
+        let allowed = [
+            "/gmail/v1/users/me/profile",
+            "/gmail/v1/users/me/messages",
+            "/gmail/v1/users/me/messages/m-in",
+            "/gmail/v1/users/me/messages/m-sent",
+            "/gmail/v1/users/me/messages/m-shared",
+        ];
+        for call in calls.iter() {
+            eq! { call.method, Method::GET };
+            assert!(
+                allowed.contains(&call.path.as_str()),
+                "unexpected mail call: {} {}",
+                call.method,
+                call.path
+            );
+        }
+    }
+
+    let stored: Vec<(String, String, Option<String>, String, Value)> = rows! {
+        c,
+        "SELECT m.key, s.key, s.mail, m.text, m.attachments
+         FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         JOIN memory.channel_accounts s ON s.account_id = m.sender
+         WHERE own.channel = 'mail' ORDER BY m.key"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))
+    };
+    eq! { stored.len(), 2 };
+    eq! { stored[0], ("m-in".to_owned(), "mira@example.test".to_owned(), Some("mira@example.test".to_owned()), "See the attached invoice.".to_owned(), json!([{"name": "invoice.pdf", "kind": "application/pdf"}])) };
+    eq! { stored[1], ("m-sent".to_owned(), "rin@example.test".to_owned(), Some("rin@example.test".to_owned()), "Thanks, received.".to_owned(), json!([])) };
+
+    // Pass 2 skips already-stored IDs and queries with `q=after:...`.
+    mock.calls.lock().unwrap().clear();
+    let r2 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T10:40:00Z"),
+    )
+    .await;
+    eq! { (r2[0].messages, r2[0].written, r2[0].error_code), (0, 0, None) };
+    {
+        let calls = mock.calls.lock().unwrap();
+        assert!(
+            !calls
+                .iter()
+                .any(|c| c.path.ends_with("/m-in") || c.path.ends_with("/m-sent"))
+        );
+        let list_call = calls
+            .iter()
+            .find(|c| c.path == "/gmail/v1/users/me/messages")
+            .unwrap();
+        assert!(
+            list_call
+                .query
+                .as_deref()
+                .unwrap_or("")
+                .contains("after%3A")
+        );
+    }
+
+    // Revoked grant records sign_in_refused and holds.
+    *mock.revoked.lock().unwrap() = true;
+    let r3 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T10:50:00Z"),
+    )
+    .await;
+    eq! { r3[0].error_code, Some("sign_in_refused") };
+    let held: bool = q1! { c, "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'mail' AND node = $1", NODE };
+    assert!(held);
+}
+
+#[derive(Clone)]
+struct SlackMock {
+    calls: Arc<Mutex<Vec<RecordedCall>>>,
+    pass: Arc<Mutex<u8>>,
+    revoked: Arc<Mutex<bool>>,
+}
+
+fn handle_slack(
+    State(state): State<SlackMock>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let auth = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    state.calls.lock().unwrap().push(RecordedCall {
+        method,
+        path: uri.path().to_owned(),
+        query: uri.query().map(str::to_owned),
+    });
+    if *state.revoked.lock().unwrap() {
+        return axum::Json(json!({"ok": false, "error": "token_revoked"})).into_response();
+    }
+    if auth.as_deref() != Some("Bearer xoxp-user-token-12345") {
+        return axum::Json(json!({"ok": false, "error": "invalid_auth"})).into_response();
+    }
+    match uri.path() {
+        "/auth.test" => axum::Json(json!({"ok": true, "user_id": "U-RIN"})).into_response(),
+        "/users.conversations" => axum::Json(json!({
+            "ok": true,
+            "channels": [
+                {"id": "C-ENG", "name": "engineering", "is_im": false},
+                {"id": "D-MIRA", "user": "U-MIRA", "is_im": true}
+            ]
+        }))
+        .into_response(),
+        "/conversations.history" => {
+            let pass = *state.pass.lock().unwrap();
+            match query.get("channel").map(String::as_str) {
+                Some("C-ENG") if pass == 1 => axum::Json(json!({
+                    "ok": true,
+                    "messages": [{
+                        "ts": "1764586800.000100",
+                        "user": "U-KES",
+                        "text": "Build is green.",
+                        "files": [{"name": "summary.csv", "mimetype": "text/csv"}]
+                    }]
+                }))
+                .into_response(),
+                Some("D-MIRA") if pass == 1 => axum::Json(json!({
+                    "ok": true,
+                    "messages": [{
+                        "ts": "1764586900.000200",
+                        "user": "U-MIRA",
+                        "text": "Coffee at three?"
+                    }]
+                }))
+                .into_response(),
+                Some("D-MIRA")
+                    if query.get("oldest").map(String::as_str) == Some("1764586900.000200") =>
+                {
+                    axum::Json(json!({
+                        "ok": true,
+                        "messages": [{
+                            "ts": "1764587000.000300",
+                            "user": "U-RIN",
+                            "text": "Sounds good."
+                        }]
+                    }))
+                    .into_response()
+                }
+                _ => axum::Json(json!({"ok": true, "messages": []})).into_response(),
+            }
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn slack_reader_uses_only_its_read_calls_reads_channels_and_dms_and_handles_revoked_grant() {
+    let db = support::database("channel_reader_slack");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"slack": true},
+            "channel_readers": {"slack": {"item": "Slack Reader", "field": "user_auth"}}
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[("Slack Reader", "user_auth", "xoxp-user-token-12345")]).await;
+    let mock = SlackMock {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        pass: Arc::new(Mutex::new(1)),
+        revoked: Arc::new(Mutex::new(false)),
+    };
+    let base = start_mock(mock.clone(), handle_slack).await;
+    let endpoints = Endpoints {
+        slack: base,
+        ..Endpoints::default()
+    };
+
+    let r1 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T12:10:00Z"),
+    )
+    .await;
+    eq! { (r1[0].channel, r1[0].messages, r1[0].written, r1[0].error_code), ("slack", 2, 2, None) };
+
+    {
+        let calls = mock.calls.lock().unwrap();
+        let allowed = [
+            "/auth.test",
+            "/users.conversations",
+            "/conversations.history",
+        ];
+        for call in calls.iter() {
+            eq! { call.method, Method::GET };
+            assert!(
+                allowed.contains(&call.path.as_str()),
+                "unexpected Slack call: {} {}",
+                call.method,
+                call.path
+            );
+        }
+    }
+
+    *mock.pass.lock().unwrap() = 2;
+    mock.calls.lock().unwrap().clear();
+    let r2 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T12:20:00Z"),
+    )
+    .await;
+    eq! { (r2[0].messages, r2[0].written, r2[0].error_code), (1, 1, None) };
+    {
+        let calls = mock.calls.lock().unwrap();
+        let dm_call = calls
+            .iter()
+            .find(|c| {
+                c.path == "/conversations.history"
+                    && c.query.as_deref().unwrap_or("").contains("channel=D-MIRA")
+            })
+            .unwrap();
+        let q = dm_call.query.as_deref().unwrap_or("");
+        assert!(q.contains("oldest=1764586900.000200") && q.contains("inclusive=false"));
+    }
+
+    let stored: Vec<(String, String, String, Value)> = rows! {
+        c,
+        "SELECT r.key, m.key, m.text, m.attachments
+         FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         WHERE own.channel = 'slack' ORDER BY m.key"
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3))
+    };
+    eq! { stored.len(), 3 };
+    eq! { stored[0], ("C-ENG".to_owned(), "1764586800.000100".to_owned(), "Build is green.".to_owned(), json!([{"name": "summary.csv", "kind": "text/csv"}])) };
+    eq! { stored[1], ("D-MIRA".to_owned(), "1764586900.000200".to_owned(), "Coffee at three?".to_owned(), json!([])) };
+    eq! { stored[2], ("D-MIRA".to_owned(), "1764587000.000300".to_owned(), "Sounds good.".to_owned(), json!([])) };
+
+    *mock.revoked.lock().unwrap() = true;
+    let r3 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        ts("2026-12-01T12:30:00Z"),
+    )
+    .await;
+    eq! { r3[0].error_code, Some("sign_in_refused") };
+    let held: bool = q1! { c, "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'slack' AND node = $1", NODE };
+    assert!(held);
+}
+
+#[tokio::test]
+async fn channel_reader_settings_require_vault_item_and_reject_inline_credentials() {
+    let db = support::database("channel_reader_settings");
+    let s = store(&db, 2).await;
+
+    let bad = apply_settings(
+        &s,
+        json!({
+            "channel_readers": {
+                "discord": {"item": "Discord Reader", "token": "never-in-settings"}
+            }
+        }),
+    )
+    .await;
+    assert!(matches!(bad, SettingsWrite::Invalid(_)));
+
+    let missing_item = apply_settings(
+        &s,
+        json!({
+            "channel_readers": {
+                "slack": {}
+            }
+        }),
+    )
+    .await;
+    assert!(matches!(missing_item, SettingsWrite::Invalid(_)));
+
+    let good = apply_settings(
+        &s,
+        json!({
+            "channels": {"discord": true, "mail": true, "slack": true},
+            "channel_readers": {
+                "discord": {"item": "Discord Reader"},
+                "mail": {"item": "Mail Reader", "shared_mailboxes": ["group@example.test"]},
+                "slack": {"item": "Slack Reader", "field": "credential"}
+            }
+        }),
+    )
+    .await;
+    assert!(matches!(good, SettingsWrite::Written { .. }));
+}

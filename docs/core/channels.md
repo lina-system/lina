@@ -17,6 +17,32 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 - `lina-core keep channels leave-out <channel> <account> <room>`: excludes a room permanently and cascades to delete its stored messages and derived Brain lines.
 - `lina-core keep channels pass|failed <channel> <node> <at> <messages|code>` and `held|lift <channel> <node>`: records poll health. Refusal codes (`sign_in_refused`, `grant_refused`, `challenge`, `signed_out`, `rate_limited`) set `held_at` and emit `channel_failing` or `channel_silent` notices when `channels.<name>` is enabled.
 
+## Channel readers (Discord, mail, Slack)
+
+### Where the readers run and why
+
+The Discord, mail, and Slack readers (`crates/lina-core/src/memory/readers/`) run as a 10-minute background routine inside `lina-core serve` rather than as a separate daemon beside the core:
+
+- **Single credential boundary:** only the core holds the install vault (`--secrets` and `LINA_SECRETS_TOKEN`). Running the readers in the core keeps sign-in tokens inside one process and avoids handing vault access or raw secrets to another program.
+- **Single database writer:** only the core holds `LINA_STORE_OWNER_DSN` to write `memory.channel_*` and `memory.channel_passes`. A separate daemon would require either its own owner DSN or new HTTP ingest and pass-reporting endpoints.
+- **No local device dependency:** unlike `lina-helper` on macOS (which must run on the owner's Mac to read local KakaoTalk and Messages stores), Discord, mail, and Slack are HTTPS APIs directly reachable from the core host.
+
+### Settings and vault sign-in
+
+Each reader runs only when both switched on in `settings.channels.<name>` (`true`) and configured in `settings.channel_readers.<name>`:
+
+- `item` (required): vault item title in the install vault; never a secret value in settings or files.
+- `field` (optional, default `credential`): vault field label holding the read-only token.
+- `shared_mailboxes` (`mail` only, optional): mailbox addresses or labels marked as shared by a group; matching mailboxes and messages are left out.
+
+### Read-only call sets and pass reporting
+
+Each reader is built in its own module with a closed `Call` enum and HTTP `GET` only, capped at 50 calls per pass, resuming from the last message stored per room and skipping `left_out` rooms. Passes are recorded in `memory.channel_passes` under node `core`. A revoked grant (`401`, `403`, `429`, or Slack auth/scope errors) records a refusal code (`sign_in_refused`, `grant_refused`, `rate_limited`), sets `held_at`, and stops further passes until lifted.
+
+- **Discord (`readers/discord.rs`):** bot token (`Authorization: Bot`), server text and announcement channels only (no direct messages). Allowed calls: `GET /users/@me`, `GET /users/@me/guilds`, `GET /guilds/{guild_id}/channels`, `GET /channels/{channel_id}/messages`.
+- **Mail (`readers/mail.rs`):** account read-only OAuth token (`Authorization: Bearer`), inbox and sent, skipping `shared_mailboxes`, keeping attachments as `{name, kind}` only. Allowed calls: `GET /gmail/v1/users/me/profile`, `GET /gmail/v1/users/me/messages`, `GET /gmail/v1/users/me/messages/{id}`.
+- **Slack (`readers/slack.rs`):** user token with read grants (`Authorization: Bearer`), channels the user is in and direct messages. Allowed calls: `GET /auth.test`, `GET /users.conversations`, `GET /conversations.history`.
+
 ## Identity linking (`roster`)
 
 - `lina-core roster answer <pair> same|different|later` and `lina-core roster split <channel> <account>`: confirm or split external accounts into owner-approved identities (`crates/lina-core/src/memory/people.rs`). Identity linking always waits for owner confirmation. Triggers keep `memory.pages.roster_person` synced (`owner` / `roster:<n>`).

@@ -332,6 +332,27 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
+    let reading = Arc::clone(&app);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let endpoints = crate::memory::readers::Endpoints::default();
+        loop {
+            interval.tick().await;
+            let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+            let reports = crate::memory::readers::run_once(
+                &reading.services.store,
+                &reading.owner_store,
+                reading.services.secrets.as_deref(),
+                &endpoints,
+                now,
+            )
+            .await;
+            if reports.iter().any(|r| r.written > 0) {
+                reading.services.refine.notify_one();
+            }
+        }
+    });
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
         let s = &removing.services;
