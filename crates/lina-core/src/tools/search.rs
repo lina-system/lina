@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use tokio_postgres::Row;
 
 use super::{Needs, Step, Tools, arg_str, store_err};
+use crate::memory::reads;
 use crate::memory::recall::{Hit, Session};
 use crate::memory::reembed;
 use crate::model::{self, Embed as _, EmbedFor, Embedding, SearchSource};
@@ -237,7 +238,24 @@ pub(super) async fn search(
         }
         Hit::Plain(hit)
     });
-    Ok(session.pack(records, limit, missing, super::RESULT_MAX))
+    let (answer, refs) = session.pack_with_refs(records, limit, missing, super::RESULT_MAX);
+    let line_ids: Vec<i64> = refs
+        .iter()
+        .filter_map(|r| r.strip_prefix("line:")?.parse().ok())
+        .collect();
+    if !line_ids.is_empty() {
+        let target = match source {
+            SearchSource::Turn(id) => reads::Target::Turn(id),
+            SearchSource::Run(id) => reads::Target::Run(id),
+        };
+        store
+            .scoped(agent, async |tx| {
+                reads::record_lines(tx, target, "search", &line_ids).await
+            })
+            .await
+            .map_err(store_err)?;
+    }
+    Ok(answer)
 }
 
 fn line_id(row: &Row) -> Option<i64> {

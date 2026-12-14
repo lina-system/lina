@@ -37,11 +37,22 @@ impl Session {
     pub(crate) fn pack<'a>(
         &self,
         hits: impl Iterator<Item = Hit<'a>>,
-        mut remaining: i32,
+        remaining: i32,
         missing: Option<String>,
         byte_limit: usize,
     ) -> Value {
+        self.pack_with_refs(hits, remaining, missing, byte_limit).0
+    }
+
+    pub(crate) fn pack_with_refs<'a>(
+        &self,
+        hits: impl Iterator<Item = Hit<'a>>,
+        mut remaining: i32,
+        missing: Option<String>,
+        byte_limit: usize,
+    ) -> (Value, Vec<String>) {
         let mut answer = json!({"hits": []});
+        let mut refs = Vec::new();
         if let Some(why) = missing {
             answer["vector_leg"] = json!(format!("missing: {why}"));
             if !fits(&answer, byte_limit) {
@@ -92,16 +103,17 @@ impl Session {
                 continue;
             }
             if memory {
-                seen.insert(reference);
+                seen.insert(reference.clone());
                 memories += 1;
             }
+            refs.push(reference);
             answer = next;
             remaining -= 1;
             if remaining == 0 {
                 break;
             }
         }
-        answer
+        (answer, refs)
     }
 }
 

@@ -1,6 +1,10 @@
 //! Stored system prompt briefing (docs/core/pages.md): fixed rules, owner card, and agent relationship card.
 //! Rendered inside the caller's agent-scoped transaction so RLS controls visibility.
 
+use std::collections::HashSet;
+
+use uuid::Uuid;
+
 use crate::goals::session::one_line;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -17,7 +21,7 @@ const PERSON_HEADING: &str = "## The person";
 const RELATIONSHIP_HEADING: &str = "## You and the person";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 
-const RULES: &str = "SELECT statement, to_char(said_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
+const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD')
     FROM memory.standing_rules WHERE kind = 'conduct' AND status = 'active' AND scope IN ('all', 'agent') ORDER BY scope <> 'all', said_at, rule_id";
 const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
     FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
@@ -27,6 +31,13 @@ const LINES: &str = "SELECT '- ' || text || ' (' || at || CASE WHEN grade = 'ext
     FROM memory.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed)
         AND state IN ('current', 'contested') AND strpos(memory.fold($2), memory.fold(text)) = 0 ORDER BY at DESC, line_id DESC LIMIT $3";
 const SHARED_PAGE: &str = "person:owner";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleReceipt {
+    pub rule_id: Uuid,
+    pub version: i32,
+    pub words: String,
+}
 
 #[derive(Default)]
 pub struct Briefing {
@@ -57,13 +68,90 @@ pub async fn render(tx: &Transaction<'_>, agent: &AgentId) -> Result<Briefing, S
 }
 
 pub async fn rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<String, StoreError> {
-    let lines: Vec<String> = tx
+    Ok(rules_with_receipts(tx, agent).await?.0)
+}
+
+pub async fn rules_with_receipts(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<(String, Vec<RuleReceipt>), StoreError> {
+    let (text, items) = rules_with_receipts_and_lines(tx, agent).await?;
+    Ok((text, items.into_iter().map(|(_, r)| r).collect()))
+}
+
+pub(crate) async fn prompt_rules(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    stored: &str,
+) -> Result<Vec<RuleReceipt>, StoreError> {
+    let Some(section) = prompt_section(stored, RULES_HEADING) else {
+        return Ok(Vec::new());
+    };
+    let present: HashSet<&str> = section.lines().collect();
+    let (_, items) = rules_with_receipts_and_lines(tx, agent).await?;
+    Ok(items
+        .into_iter()
+        .filter(|(line, _)| present.contains(line.as_str()))
+        .map(|(_, receipt)| receipt)
+        .collect())
+}
+
+pub(crate) fn prompt_line_ids(stored: &str) -> Vec<i64> {
+    let mut ids = Vec::new();
+    for heading in [PERSON_HEADING, RELATIONSHIP_HEADING] {
+        let Some(section) = prompt_section(stored, heading) else {
+            continue;
+        };
+        for line in section.lines() {
+            if let Some(body) = line.strip_prefix("- ").and_then(|l| l.strip_suffix(')'))
+                && let Some((_, tail)) = body.rsplit_once(", line:")
+                && let Ok(id) = tail.parse::<i64>()
+            {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+async fn rules_with_receipts_and_lines(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<(String, Vec<(String, RuleReceipt)>), StoreError> {
+    let items: Vec<(String, RuleReceipt)> = tx
         .query(RULES, &[&agent.as_str()])
         .await?
         .iter()
-        .map(|r| format!("- {} ({})", one_line(r.get(0)), r.get::<_, &str>(1)))
+        .map(|r| {
+            let statement: &str = r.get(2);
+            let rendered = format!("- {} ({})", one_line(statement), r.get::<_, &str>(3));
+            let receipt = RuleReceipt {
+                rule_id: r.get(0),
+                version: r.get(1),
+                words: statement.to_owned(),
+            };
+            (rendered, receipt)
+        })
         .collect();
-    Ok(listed(&lines))
+    let lines: Vec<String> = items.iter().map(|(line, _)| line.clone()).collect();
+    let (text, kept) = listed(&lines);
+    Ok((text, items.into_iter().take(kept).collect()))
+}
+
+fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
+    let rest = if let Some(after) = stored.strip_prefix(&format!("{heading}\n")) {
+        after
+    } else {
+        let needle = format!("\n\n{heading}\n");
+        let start = stored.find(&needle)? + needle.len();
+        &stored[start..]
+    };
+    let end = ["\n\n## ", "\n\nYou are "]
+        .into_iter()
+        .filter_map(|stop| rest.find(stop))
+        .min()
+        .unwrap_or(rest.len());
+    Some(&rest[..end])
 }
 
 pub fn holds_rules(stored: &str, rules: &str) -> bool {
@@ -75,13 +163,13 @@ pub fn holds_rules(stored: &str, rules: &str) -> bool {
     stored.contains(&pat) == want
 }
 
-fn listed(lines: &[String]) -> String {
+fn listed(lines: &[String]) -> (String, usize) {
     if lines.is_empty() {
-        return String::new();
+        return (String::new(), 0);
     }
     let all = format!("{RULES_HEADING}\n{}", lines.join("\n"));
     if all.chars().count() <= RULES_CAP {
-        return all;
+        return (all, lines.len());
     }
     // Reserve space for the longest possible count line.
     let room = RULES_CAP - left_out(lines.len()).chars().count() - 1;
@@ -96,7 +184,7 @@ fn listed(lines: &[String]) -> String {
         section.push_str(line);
         kept += 1;
     }
-    format!("{section}\n{}", left_out(lines.len() - kept))
+    (format!("{section}\n{}", left_out(lines.len() - kept)), kept)
 }
 
 fn left_out(count: usize) -> String {

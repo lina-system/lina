@@ -954,6 +954,18 @@ async fn setup(
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
+    let prompt = if final_record {
+        "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned()
+    } else {
+        row.get(5)
+    };
+    if !final_record {
+        let line_ids = crate::memory::briefing::prompt_line_ids(&prompt);
+        crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
+        let rules = crate::memory::briefing::prompt_rules(tx, &turn.agent, &prompt).await?;
+        crate::memory::reads::record_rules(tx, crate::memory::reads::Target::Turn(turn.id), &rules)
+            .await?;
+    }
     Ok(Setup {
         kind,
         final_record,
@@ -967,11 +979,7 @@ async fn setup(
         folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
-        prompt: if final_record {
-            "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned()
-        } else {
-            row.get(5)
-        },
+        prompt,
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         awaiting: row.get(11),

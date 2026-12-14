@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::{self, Turn};
@@ -72,6 +73,46 @@ pub fn folders(home: &Path, agent: &AgentId) -> [PathBuf; 2] {
         home.join("agents").join(agent.as_str()).join("skills"),
         home.join("skills"),
     ]
+}
+
+/// Content-addressed version of a skill folder from its sorted files.
+pub fn version(dir: &Path) -> String {
+    let mut paths = Vec::new();
+    collect_files(dir, Path::new(""), &mut paths);
+    paths.sort();
+    let mut hasher = Sha256::new();
+    for rel in paths {
+        hasher.update(rel.as_bytes());
+        hasher.update([0]);
+        if let Ok(bytes) = fs::read(dir.join(&rel)) {
+            hasher.update(&(bytes.len() as u64).to_be_bytes());
+            hasher.update(bytes);
+        }
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn collect_files(dir: &Path, rel: &Path, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = rel.join(entry.file_name());
+        if kind.is_dir() {
+            collect_files(&entry.path(), &path, out);
+        } else if kind.is_file() {
+            out.push(path.to_string_lossy().into_owned());
+        }
+    }
 }
 
 /// First tier holding a name decides (ambiguous or disallowed skills stay there instead of falling through).

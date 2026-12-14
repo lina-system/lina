@@ -1,0 +1,157 @@
+use crate::*;
+
+const SESSION: &str = "INSERT INTO world.agents(agent_id, model) VALUES ('a', 'test'), ('b', 'test');
+    INSERT INTO talk.conversations(conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'a', 'app', 'Sample'),
+        ('00000000-0000-0000-0000-0000000000c2', 'a', 'goal', 'Sample');
+    INSERT INTO talk.turns(turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES
+        ('00000000-0000-0000-0000-0000000000d1', 'a', '00000000-0000-0000-0000-0000000000c1', 'complete', 'm', 'medium'),
+        ('00000000-0000-0000-0000-0000000000d2', 'a', '00000000-0000-0000-0000-0000000000c2', 'complete', 'm', 'medium');
+    INSERT INTO talk.messages(uid, source, agent_id, session_id, role, content, content_sha256, speaker, grade, ts, turn_id)
+        VALUES ('sample', 'agent', 'a', 's', 'user', 'Use tables.', 'x', 'owner', 'owner', now(), '00000000-0000-0000-0000-0000000000d1');";
+
+#[tokio::test]
+async fn receipts_keep_the_original_passages_until_the_source_is_forgotten() {
+    let (db, owner) = open_owner("read_passages").await;
+    exec(&owner, SESSION).await;
+    let a = agent(&db, "a").await;
+    exec(&a, "INSERT INTO memory.sources(agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+        SELECT 'a', turn_id, message_id, 'file', 'fruit', encode(sha256('12 apples, 17 pears'::bytea),'hex'), 19, '12 apples, 17 pears'
+        FROM talk.messages WHERE uid='sample';
+        SELECT memory.add_span(source_id, 0, 9) FROM memory.sources;
+        SELECT memory.add_line(memory.person_page('orchard', false), NULL, current_date, 'Apples', '{}', ARRAY[span_id], 'read') FROM memory.spans;
+        INSERT INTO memory.reads(turn_id, via, line_id)
+            SELECT turn_id, path, line_id FROM memory.sources CROSS JOIN memory.lines CROSS JOIN unnest(ARRAY['search','open','search']) AS route(path)
+            ON CONFLICT DO NOTHING;
+        SELECT memory.add_span(source_id, 11, 19) FROM memory.sources;
+        SELECT memory.add_line(memory.person_page('orchard', false), NULL, current_date, 'Apples', '{}', ARRAY[span_id], 'read') FROM memory.spans WHERE start_char=11;
+        INSERT INTO memory.reads(turn_id, via, span_id) SELECT turn_id, 'open', span_id FROM memory.sources JOIN memory.spans USING(source_id) WHERE start_char=11;
+        INSERT INTO memory.reads(turn_id, via, line_id, line_spans) SELECT turn_id, 'briefing', line_id, line_spans FROM memory.reads WHERE via='search';
+        INSERT INTO memory.reads(turn_id, via, skill, skill_version) SELECT turn_id, 'skill', 'count', v FROM memory.sources CROSS JOIN unnest(ARRAY['v1','v2','v1']) v ON CONFLICT DO NOTHING;").await;
+    let spans = "SELECT via || ':' || (CASE WHEN line_id IS NULL THEN 'direct' ELSE 'line' END) || ':' || passage
+        FROM memory.received_spans('00000000-0000-0000-0000-0000000000d1') ORDER BY 1";
+    assert_eq!(
+        query_strs(&a, spans).await,
+        [
+            "briefing:line:12 apples",
+            "open:direct:17 pears",
+            "open:line:12 apples",
+            "search:line:12 apples"
+        ]
+    );
+    assert!(query_strs(&agent(&db, "b").await, spans).await.is_empty());
+    exec(
+        &owner,
+        "BEGIN; UPDATE memory.sources SET body='22 apples, 27 pears';",
+    )
+    .await;
+    assert!(query_strs(&owner, spans).await.is_empty());
+    exec(
+        &owner,
+        "ROLLBACK; BEGIN; UPDATE talk.messages SET forgotten_at=now();",
+    )
+    .await;
+    let remaining = "SELECT coalesce(skill_version, via) FROM memory.reads ORDER BY 1";
+    assert_eq!(query_strs(&owner, remaining).await, ["v1", "v2"]);
+    exec(&owner, "ROLLBACK").await;
+    exec(&a, "DELETE FROM memory.sources").await;
+    assert_eq!(query_strs(&a, remaining).await, ["v1", "v2"]);
+}
+
+#[tokio::test]
+async fn a_goal_collects_only_its_own_turn_and_run_rules_as_delivered() {
+    let (db, owner) = open_owner("read_rules").await;
+    exec(&owner, SESSION).await;
+    exec(&owner, "INSERT INTO goals.goals(goal_id, agent, conversation_id, title, direction)
+        SELECT gen_random_uuid(), 'a', conversation_id, 'Garden', 'Count' FROM talk.conversations WHERE kind='goal';
+        INSERT INTO goals.tasks(task_id, goal_id, n, title, done_when, kind, brief, tool)
+        SELECT gen_random_uuid(), goal_id, 1, 'Fruit', 'Checked', 'other', 'Count', 'subagent' FROM goals.goals;
+        INSERT INTO goals.runs(run_id, task_id, attempt, brief, started_by) SELECT gen_random_uuid(), task_id, 1, 'Count', 'plan' FROM goals.tasks;").await;
+    let a = agent(&db, "a").await;
+    exec(&a, "SELECT memory.record_standing_rule(gen_random_uuid(),'sample','conduct','all','*',NULL,'Use tables.');
+        INSERT INTO memory.reads(turn_id, via, rule_id, rule_version, words)
+            SELECT turn_id, 'rule', rule_id, version, 'Use tables.' FROM talk.turns CROSS JOIN memory.standing_rules;
+        SELECT memory.record_standing_rule(rule_id,'sample','conduct','all','*',NULL,'Use lists.') FROM memory.standing_rules;
+        INSERT INTO memory.reads(run_id, via, rule_id, rule_version, words)
+            SELECT run_id, 'rule', rule_id, version, 'Use lists.' FROM goals.runs CROSS JOIN memory.standing_rules WHERE status='active';").await;
+    drop(a);
+    let rules = "SELECT (CASE WHEN run_id IS NULL THEN 'turn' ELSE 'run' END) || ':' || rule_version || ':' || words
+        FROM memory.goal_rule_reads WHERE goal_id=(SELECT goal_id FROM goals.goals) ORDER BY rule_version";
+    let a = agent(&db, "a").await;
+    assert_eq!(
+        query_strs(&a, rules).await,
+        ["turn:1:Use tables.", "run:2:Use lists."]
+    );
+    assert!(query_strs(&agent(&db, "b").await, rules).await.is_empty());
+    refused! { &a, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "UPDATE memory.reads SET words='changed'";
+        "INSERT INTO memory.reads(run_id, via, rule_id, rule_version, words) SELECT run_id, 'rule', rule_id, 1, 'Old' FROM goals.runs CROSS JOIN memory.standing_rules";
+    }
+    exec(
+        &owner,
+        "UPDATE memory.standing_rules SET forgotten_at=now() WHERE version=2",
+    )
+    .await;
+    assert_eq!(
+        count_of(&owner, "SELECT count(*) FROM memory.reads", &[]).await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn inner_notes_belong_only_to_talk_turns_and_leave_when_their_source_is_forgotten() {
+    let (db, owner) = open_owner("read_inner").await;
+    exec(&owner, SESSION).await;
+    exec(&owner, "INSERT INTO goals.goals(goal_id, agent, conversation_id, title, direction)
+        SELECT gen_random_uuid(), 'a', conversation_id, 'Garden', 'Count' FROM talk.conversations WHERE kind='goal';
+        INSERT INTO goals.tasks(task_id, goal_id, n, title, done_when, kind, brief, tool)
+        SELECT gen_random_uuid(), goal_id, 1, 'Fruit', 'Checked', 'other', 'Count', 'subagent' FROM goals.goals;
+        INSERT INTO goals.runs(run_id, task_id, attempt, brief, started_by) SELECT gen_random_uuid(), task_id, 1, 'Count', 'plan' FROM goals.tasks;").await;
+    let a = agent(&db, "a").await;
+    exec(
+        &a,
+        "INSERT INTO memory.reads(turn_id, via, inner_id, words, source_message_id)
+        SELECT '00000000-0000-0000-0000-0000000000d1', 'inner', 'note-1', 'Keep calm.', message_id
+        FROM talk.messages WHERE uid='sample';",
+    )
+    .await;
+    let q = "SELECT inner_id || ':' || words FROM memory.reads WHERE via = 'inner'";
+    assert_eq!(query_strs(&a, q).await, ["note-1:Keep calm."]);
+    assert!(query_strs(&agent(&db, "b").await, q).await.is_empty());
+    refused! { &a, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "INSERT INTO memory.reads(turn_id, via, inner_id, words) VALUES ('00000000-0000-0000-0000-0000000000d2', 'inner', 'goal-note', 'Never in a goal.')";
+    }
+    refused! { &a, SqlState::CHECK_VIOLATION =>
+        "INSERT INTO memory.reads(run_id, via, inner_id, words) SELECT run_id, 'inner', 'run-note', 'Never in a run.' FROM goals.runs";
+    }
+    let sample_msg: i64 = owner
+        .query_one(
+            "SELECT message_id FROM talk.messages WHERE uid='sample'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    exec(
+        &owner,
+        "UPDATE talk.messages SET forgotten_at=now() WHERE uid='sample'",
+    )
+    .await;
+    assert_eq!(
+        count_of(
+            &owner,
+            "SELECT count(*) FROM memory.reads WHERE via='inner'",
+            &[]
+        )
+        .await,
+        0
+    );
+    let err = a
+        .batch_execute(&format!(
+            "INSERT INTO memory.reads(turn_id, via, inner_id, words, source_message_id) \
+             VALUES ('00000000-0000-0000-0000-0000000000d1', 'inner', 'note-2', 'Still gone.', {sample_msg})"
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE), "{err}");
+}
