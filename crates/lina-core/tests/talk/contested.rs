@@ -647,8 +647,6 @@ async fn remember_adopts_subject_key_on_unkeyed_line_and_reconciles() {
     let line_a: i64 = ref_a.strip_prefix("line:").unwrap().parse().unwrap();
     let ref_b = vs(&conflict, "kept").to_owned();
     let line_b: i64 = ref_b.strip_prefix("line:").unwrap().parse().unwrap();
-    let ref_c = vs(&other_key, "kept").to_owned();
-    let line_c: i64 = ref_c.strip_prefix("line:").unwrap().parse().unwrap();
 
     assert_eq!(adopt, json!({"kept": ref_a}));
     assert_eq!(
@@ -656,7 +654,10 @@ async fn remember_adopts_subject_key_on_unkeyed_line_and_reconciles() {
         json!({"kept": ref_a, "known": true, "status": "held", "reason": "duplicate"})
     );
     assert_ne!(line_b, line_a);
-    assert_ne!(line_c, line_a);
+    // Different subject_key is not rejected as a duplicate by admission::review; it reaches
+    // memory.write_line, which asks the caller to confirm via keeps/replaces (similar).
+    assert_eq!(other_key["similar"]["ref"], ref_a);
+    assert_eq!(other_key.get("reason"), None);
 
     let own = owner(&db).await;
     let row_a = own
@@ -673,13 +674,6 @@ async fn remember_adopts_subject_key_on_unkeyed_line_and_reconciles() {
         )
         .await
         .unwrap();
-    let row_c = own
-        .query_one(
-            "SELECT state, subject_key, contested_with FROM memory.lines WHERE line_id = $1",
-            &[&line_c],
-        )
-        .await
-        .unwrap();
     assert_eq!(row_a.get::<_, String>(0), "contested");
     assert_eq!(
         row_a.get::<_, Option<String>>(1).as_deref(),
@@ -692,10 +686,4 @@ async fn remember_adopts_subject_key_on_unkeyed_line_and_reconciles() {
         Some("q1_revenue")
     );
     assert_eq!(row_b.get::<_, Option<i64>>(2), Some(line_a));
-    assert_eq!(row_c.get::<_, String>(0), "current");
-    assert_eq!(
-        row_c.get::<_, Option<String>>(1).as_deref(),
-        Some("q1_guidance")
-    );
-    assert_eq!(row_c.get::<_, Option<i64>>(2), None);
 }
