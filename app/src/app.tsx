@@ -8,7 +8,7 @@ import { nowSeconds } from "./data/source";
 import { useClock, useStore, type Store, type Want } from "./data/store";
 import { forgetToken, readToken } from "./data/token";
 import { WORK_ONLY } from "./mode";
-import { buildModel, chatHolding, firstChat, type Model } from "./model";
+import { buildModel, firstChat, type Model } from "./model";
 import { itemAgent } from "./model/items";
 import { heldQuestion, todoTitle } from "./model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
@@ -157,11 +157,11 @@ export function pushHref(model: Model, request: OpenRequest): string {
   return request.hash;
 }
 
-// The chat that holds an item's card: the one the model knows, or, for an item the app has not loaded, its agent's once
-// it is read (lina#33).
-function chatOf(model: Model, store: Store, id: string): string | null {
-  const known = chatHolding(model, id), item = known ? undefined : store.get("item", id);
-  return known ?? (item && model.agents.some((a) => a.id === itemAgent(item)) ? itemAgent(item) : null);
+// The chat that holds an item's card (lina#33), read from the store as it is now, not from the model of the last render:
+// the lists or the item's own read may land between the two, and a stale model would send the card to no chat.
+function chatOf(store: Store, id: string): string | null {
+  const item = store.item(id), agent = item ? itemAgent(item) : null;
+  return agent !== null && (store.get("agents")?.agents ?? []).some((a) => a.id === agent) ? agent : null;
 }
 
 // The list of what waits on the person, opened from a notice with no item of its own, starts at its first row, which
@@ -365,7 +365,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useEffect(() => {
     if (WORK_ONLY || nav.route.name !== "talks") return;
     if (sought) {
-      const agent = chatOf(model, store, sought), read = store.status("item", sought);
+      const agent = chatOf(store, sought), read = store.status("item", sought);
       if (agent) navigate({ name: "talk", id: agent, card: sought }, { replace: true });
       else if (store.status("agents") === "ok" && (read === "ok" || read === "missing" || read === "failed")) navigate({ name: "talks" }, { replace: true });
       return;

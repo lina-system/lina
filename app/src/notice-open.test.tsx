@@ -45,6 +45,14 @@ class Unloaded extends SyntheticSource {
   }
 }
 
+// Every read answers a moment later, as over a network, so a list can land between a render and its effects.
+class Lagging extends SyntheticSource {
+  override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+    await new Promise((resolve) => setTimeout(resolve, name === "item" ? 5 : 15));
+    return super.read(name, id);
+  }
+}
+
 function host(): PushHost & { open(request: OpenRequest): void } {
   let listener: (request: OpenRequest) => void = () => {};
   return { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, show() {}, onOpen: (l) => ((listener = l), () => {}), open: (request) => act(() => listener(request)) as unknown as void };
@@ -76,6 +84,17 @@ describe("a notice opens the chat at its card (lina#33)", () => {
         if (wide) await waitFor(() => expect(document.activeElement).toBe(field(view)));
       });
     }
+  }
+
+  // The browser draws a frame before it runs a render's effects, and the lists can land in between: the address of the
+  // card alone must still reach its chat at the card, never the plain chat list (found on the first browser run).
+  for (const wide of [true, false]) {
+    test(`the card alone, with the lists landing before the frame: the chat at the card (${wide ? "wide" : "phone"})`, async () => {
+      vi.stubGlobal("requestAnimationFrame", () => 0);
+      const source = new Lagging({ cards: true, now: Math.floor(Date.now() / 1000) }), view = await openAt("#/talk?card=G7", source, wide);
+      await waitFor(() => expect(window.location.hash).toBe("#/talk/ag-1?card=G7"), { timeout: 3_000 });
+      await waitFor(() => expect(marked(view, "G7")).not.toBeNull());
+    });
   }
 
   test("an open app goes to the address of the notice, and a notice with no item of its own opens the first row of what waits", async () => {
