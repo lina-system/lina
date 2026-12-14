@@ -14,6 +14,8 @@ test-tools = []
 engine = []
 # Opt-in test against a real S3 large-file store (tests/node_suite/large_files.rs names its variables).
 real-large-files = []
+# Opt-in live check against a real model (tests/contested_live.rs reads MAGPIE_BASE_URL and MAGPIE_API_KEY).
+real-model = []
 
 # The stdio MCP server of tests/talk/mcp_servers.rs; the test-tools feature keeps it out of every build but `cargo test`.
 [[bin]]
@@ -61,6 +63,11 @@ required-features = ["engine"]
 name = "voice"
 path = "tests/voice.rs"
 required-features = ["engine"]
+
+[[test]]
+name = "contested_live"
+path = "tests/contested_live.rs"
+required-features = ["real-model"]
 
 # The fixed turn-path benchmark (docs/core/bench.md): `cargo bench --features engine --bench turn_path`. No test run
 # builds it, so its timings never gate a check.

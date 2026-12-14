@@ -15,7 +15,7 @@ const BASE: [&str; 3] = [
 
 /// Ceiling on the combined length of library/base/*.md.
 #[cfg(test)]
-const BASE_CHARS: usize = 16_097;
+const BASE_CHARS: usize = 16_248;
 
 const GOAL: &str = include_str!("goals/session.md");
 
@@ -158,6 +158,13 @@ mod tests {
         let prompt = system("a", "Alpha", "", "", &Briefing::default(), &[]);
         assert!(prompt.contains("name that page or result and link its address as [name](url)"),
             "no rule to link the page or the search result an answer comes from");
+    }
+
+    #[test]
+    fn tells_an_answer_how_to_handle_contested_versions() {
+        let prompt = system("a", "Alpha", "", "", &Briefing::default(), &[]);
+        assert!(prompt.contains("When a fact has two contested versions, state both versions, name the one you trust with the reason, and open no to-do for the disagreement."),
+            "no rule for contested versions");
     }
 
     #[test]

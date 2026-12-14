@@ -1,0 +1,411 @@
+//! Contested facts and subject-key reconciliation (migration 0287, lina#152):
+//! - Lines on the same page with the same subject key and different values reconcile by date:
+//!   clearly ordered dates end the earlier line with `superseded`; the same date marks both `contested`,
+//!   each pointing to the other.
+//! - `memory.line_trust_evidence` returns grade, source standing, publication date, and independent source count
+//!   under the caller's agent scope.
+//! - A disagreement opens no to-do in `goals.todos`, on the person's own ground or elsewhere.
+
+use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
+
+use crate::*;
+
+async fn said(o: &Client, uid: &str) -> i64 {
+    let q = "INSERT INTO talk.messages (uid, source, agent_id, scope, role, speaker, content, content_sha256)
+             VALUES ($1, 'agent', 'alpha', 'agent', 'user', 'owner', 'owner statement', 'x')
+             RETURNING message_id";
+    one(o, q, &[&uid]).await
+}
+
+async fn outside(o: &Client, uid: &str, conv: &str) -> i64 {
+    let q = "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id)
+             VALUES ($1, 'messages', 'agents', 'user', 'outside statement', 'x', $2)
+             RETURNING message_id";
+    one(o, q, &[&uid, &conv]).await
+}
+
+async fn seed_source_span(
+    o: &Client,
+    agent_id: &str,
+    uid: &str,
+    origin: &str,
+    standing: Option<&str>,
+    published_on: Option<&str>,
+    body: &str,
+) -> i64 {
+    let sql = "WITH c AS (
+                   INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                   VALUES (gen_random_uuid(), $1, 'app', 'x') RETURNING conversation_id
+               ),
+               t AS (
+                   INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                   SELECT gen_random_uuid(), $1, conversation_id, 'complete', 'm', 'medium' FROM c RETURNING turn_id
+               ),
+               m AS (
+                   INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id)
+                   SELECT $2, 'agent', $1, 'tool', 'result', 'x', turn_id FROM t RETURNING turn_id, message_id
+               ),
+               s AS (
+                   INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, standing, origin, sha256, bytes, body, published_on)
+                   SELECT $1, m.turn_id, m.message_id, 'web_page', $3, $4,
+                          encode(sha256(convert_to($6, 'UTF8')), 'hex'), octet_length($6), $6, $5::text::date
+                   FROM m RETURNING source_id
+               )
+               INSERT INTO memory.spans (source_id, agent_id, start_char, end_char, sha256)
+               SELECT s.source_id, $1, 0, char_length($6), encode(sha256(convert_to($6, 'UTF8')), 'hex')
+               FROM s RETURNING span_id";
+    one(
+        o,
+        sql,
+        &[&agent_id, &uid, &standing, &origin, &published_on, &body],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn ordered_dates_on_same_page_and_subject_key_end_earlier_line_as_superseded() {
+    let (_db, o) = open_owner("contested_superseded").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Acme Corp', '{}', false, true)",
+        &[],
+    )
+    .await;
+    let other_page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Beta Corp', '{}', false, true)",
+        &[],
+    )
+    .await;
+    let m1 = outside(&o, "m:1", "conv:1").await;
+    let m2 = outside(&o, "m:2", "conv:2").await;
+    let m3 = outside(&o, "m:3", "conv:3").await;
+    let m4 = outside(&o, "m:4", "conv:4").await;
+
+    // Chronological arrival: older first, then newer ends the older line as superseded.
+    let older: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-01'::date, 'Acme Q1 revenue was 100M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m1],
+    )
+    .await;
+    let newer: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Acme Q1 revenue was 120M USD.', ARRAY[$2::bigint], '{}', 'used', 'Q1_REVENUE')",
+        &[&page, &m2],
+    )
+    .await;
+
+    let (old_state, old_reason, old_with): (String, Option<String>, Option<i64>) = r3(
+        &o,
+        "SELECT state, end_reason, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&older],
+    )
+    .await;
+    let (new_state, new_reason, new_with): (String, Option<String>, Option<i64>) = r3(
+        &o,
+        "SELECT state, end_reason, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&newer],
+    )
+    .await;
+    check! {
+        (old_state, old_reason, old_with) => ("ended".into(), Some("superseded".into()), None);
+        (new_state, new_reason, new_with) => ("current".into(), None, None);
+    }
+    let ended_events: i64 = count_of(
+        &o,
+        "SELECT count(*) FROM memory.line_events WHERE line_id = $1 AND kind = 'ended' AND reason = 'superseded'",
+        &[&older],
+    )
+    .await;
+    assert_eq!(ended_events, 1);
+
+    // Reverse arrival: an even older line arriving later ends immediately as superseded.
+    let late_older: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-03-15'::date, 'Acme Q1 revenue was 95M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m3],
+    )
+    .await;
+    let (late_state, late_reason): (String, Option<String>) = r2(
+        &o,
+        "SELECT state, end_reason FROM memory.lines WHERE line_id = $1",
+        &[&late_older],
+    )
+    .await;
+    check! {
+        (late_state, late_reason) => ("ended".into(), Some("superseded".into()));
+    }
+
+    // Different subject key on the same page and same subject key on a different page stay current.
+    let diff_key: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Acme headcount is 400.', ARRAY[$2::bigint], '{}', 'used', 'headcount')",
+        &[&page, &m4],
+    )
+    .await;
+    let diff_page: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Beta Q1 revenue was 50M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&other_page, &m4],
+    )
+    .await;
+    for id in [newer, diff_key, diff_page] {
+        let state: String = one(
+            &o,
+            "SELECT state FROM memory.lines WHERE line_id = $1",
+            &[&id],
+        )
+        .await;
+        assert_eq!(state, "current");
+    }
+}
+
+#[tokio::test]
+async fn same_date_different_values_mark_both_contested_and_expose_trust_evidence() {
+    let (_db, o) = open_owner("contested_same_date").await;
+    _db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+    _db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let a = agent(&_db, "alpha").await;
+    let b = agent(&_db, "beta").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let filing_span = seed_source_span(
+        &o,
+        "alpha",
+        "alpha:filing",
+        "https://sec.example.org/filings/harborline-q1",
+        Some("official"),
+        Some("2026-04-15"),
+        "Harborline Q1 revenue was 42 million USD.",
+    )
+    .await;
+    let article_span = seed_source_span(
+        &o,
+        "alpha",
+        "alpha:article",
+        "https://news.example.org/harborline-q1",
+        Some("secondary"),
+        Some("2026-04-15"),
+        "Harborline Q1 revenue was 38 million USD.",
+    )
+    .await;
+
+    let filing_line: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42 million USD.', '{}', ARRAY[$2::bigint], 'used', 'q1_revenue')",
+        &[&page, &filing_span],
+    )
+    .await;
+    let article_line: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 38 million USD.', '{}', ARRAY[$2::bigint], 'used', 'q1_revenue')",
+        &[&page, &article_span],
+    )
+    .await;
+
+    let (f_state, f_with): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&filing_line],
+    )
+    .await;
+    let (a_state, a_with): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&article_line],
+    )
+    .await;
+    check! {
+        (f_state, f_with) => ("contested".into(), Some(article_line));
+        (a_state, a_with) => ("contested".into(), Some(filing_line));
+    }
+
+    let contested_events: i64 = count_of(
+        &o,
+        "SELECT count(*) FROM memory.line_events WHERE line_id IN ($1, $2) AND kind = 'contested'",
+        &[&filing_line, &article_line],
+    )
+    .await;
+    assert_eq!(contested_events, 2);
+
+    let rows = a
+        .query(
+            "SELECT line_id, grade, standing, published_on::text, independent_sources
+             FROM memory.line_trust_evidence($1) ORDER BY line_id",
+            &[&vec![filing_line, article_line]],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].get::<_, i64>(0), filing_line);
+    assert_eq!(rows[0].get::<_, String>(1), "external");
+    assert_eq!(
+        rows[0].get::<_, Option<String>>(2).as_deref(),
+        Some("official")
+    );
+    assert_eq!(
+        rows[0].get::<_, Option<String>>(3).as_deref(),
+        Some("2026-04-15")
+    );
+    assert_eq!(rows[0].get::<_, i64>(4), 1);
+    assert_eq!(rows[1].get::<_, i64>(0), article_line);
+    assert_eq!(
+        rows[1].get::<_, Option<String>>(2).as_deref(),
+        Some("secondary")
+    );
+
+    // RLS: beta cannot inspect a private page line of alpha via line_trust_evidence.
+    let own_page: String = one(&a, "SELECT memory.person_page('owner', true)", &[]).await;
+    let msg = said(&o, "alpha:priv").await;
+    let priv_line: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Private note.', ARRAY[$2::bigint], '{}', 'used', 'priv')",
+        &[&own_page, &msg],
+    )
+    .await;
+    let beta_seen = b
+        .query(
+            "SELECT line_id FROM memory.line_trust_evidence($1)",
+            &[&vec![priv_line]],
+        )
+        .await
+        .unwrap();
+    assert!(beta_seen.is_empty());
+}
+
+#[tokio::test]
+async fn protected_owner_line_is_not_superseded_by_external_line() {
+    let (_db, o) = open_owner("contested_owner_guard").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(&a, "SELECT memory.person_page('owner', false)", &[]).await;
+    let owner_line: i64 = one(
+        &o,
+        "INSERT INTO memory.lines (page_slug, at, grade, text, subject_key)
+         VALUES ($1, '2026-04-01', 'owner', 'Monthly rent is 2,000 USD.', 'monthly_rent')
+         RETURNING line_id",
+        &[&page],
+    )
+    .await;
+    let ext = outside(&o, "ext:rent", "conv:rent").await;
+    let _new_line: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Monthly rent is 2,500 USD.', ARRAY[$2::bigint], '{}', 'used', 'monthly_rent')",
+        &[&page, &ext],
+    )
+    .await;
+    let state: String = one(
+        &o,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        &[&owner_line],
+    )
+    .await;
+    assert_eq!(state, "current");
+    let refused: i64 = count_of(
+        &o,
+        "SELECT count(*) FROM memory.line_events WHERE line_id = $1 AND kind = 'refused' AND reason = 'owner_line'",
+        &[&owner_line],
+    )
+    .await;
+    assert_eq!(refused, 1);
+}
+
+#[tokio::test]
+async fn disagreement_opens_no_todo_on_persons_ground_or_elsewhere() {
+    let (_db, o) = open_owner("contested_no_todo").await;
+    let a = agent(&_db, "alpha").await;
+
+    // 1. Disagreement on the person's own ground (money / contract / decision on person:owner).
+    let person_page: String = one(&a, "SELECT memory.person_page('owner', false)", &[]).await;
+    let s1 = said(&o, "alpha:contract1").await;
+    let s2 = said(&o, "alpha:contract2").await;
+    let (_, c1): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-15'::date, 'The retainer contract cap is 12,000 USD.', $2, NULL, NULL, 'retainer_cap')",
+        &[&person_page, &s1],
+    )
+    .await;
+    let (_, c2): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-15'::date, 'The retainer contract cap is 15,000 USD.', $2, NULL, NULL, 'retainer_cap')",
+        &[&person_page, &s2],
+    )
+    .await;
+    let st1: String = one(
+        &o,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        &[&c1],
+    )
+    .await;
+    let st2: String = one(
+        &o,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        &[&c2],
+    )
+    .await;
+    check! { (st1, st2) => ("contested".into(), "contested".into()); }
+
+    // 2. Disagreement on an organization page (outside the person's own ground).
+    let org_page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Northwind', '{}', false, true)",
+        &[],
+    )
+    .await;
+    let e1 = outside(&o, "ext:nw1", "conv:nw1").await;
+    let e2 = outside(&o, "ext:nw2", "conv:nw2").await;
+    let n1: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Northwind ships 500 units per month.', ARRAY[$2::bigint], '{}', 'used', 'monthly_units')",
+        &[&org_page, &e1],
+    )
+    .await;
+    let n2: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Northwind ships 650 units per month.', ARRAY[$2::bigint], '{}', 'used', 'monthly_units')",
+        &[&org_page, &e2],
+    )
+    .await;
+    let nst1: String = one(
+        &o,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        &[&n1],
+    )
+    .await;
+    let nst2: String = one(
+        &o,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        &[&n2],
+    )
+    .await;
+    check! { (nst1, nst2) => ("contested".into(), "contested".into()); }
+
+    // Neither disagreement opens any to-do.
+    let todos: i64 = count_of(&o, "SELECT count(*) FROM goals.todos", &[]).await;
+    assert_eq!(todos, 0);
+}
+
+#[tokio::test]
+async fn subject_key_rejects_blank_and_write_line_remains_internal() {
+    let (_db, o) = open_owner("contested_checks").await;
+    let a = agent(&_db, "alpha").await;
+    assert_refused(
+        &o,
+        "INSERT INTO memory.lines (who, at, grade, text, subject_key) VALUES ('mina', current_date, 'agent', 'x', '   ')",
+        SqlState::CHECK_VIOLATION,
+    )
+    .await;
+    assert_refused(
+        &a,
+        "SELECT * FROM memory.write_line(NULL, 'mina', current_date, 'x', '{}', NULL, '{}', 'used', NULL, NULL, 'k')",
+        SqlState::INSUFFICIENT_PRIVILEGE,
+    )
+    .await;
+}
