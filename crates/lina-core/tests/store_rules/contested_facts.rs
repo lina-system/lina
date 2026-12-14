@@ -1148,7 +1148,7 @@ async fn repeated_channel_evidence_counts_independent_rooms_for_trust_verdict() 
         .await
         .unwrap();
     let verdict = store
-        .scoped(&lina_core::ids::AgentId::new("alpha"), async |tx| {
+        .scoped(&lina_core::store::AgentId::new("alpha"), async |tx| {
             Ok(lina_core::memory::trust::verdicts(tx, &[(line_a, line_b)])
                 .await?
                 .remove(&line_a))
