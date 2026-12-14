@@ -15,6 +15,7 @@ use lina_core::intake::{
 };
 use lina_core::nodes::MachineId;
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::{self, Notice};
 
 async fn setup_agents(db: &support::Database, agents: &[&str]) -> Store {
     for agent in agents {
@@ -2249,5 +2250,259 @@ async fn explicit_todo_id_routes_goal_todo_to_goal_conversation_and_settles_card
     assert_eq!(
         todo_state(standalone_card.0).await,
         ("done".into(), Some(standalone_text), Some("person".into()))
+    );
+}
+
+#[tokio::test]
+async fn outgoing_reply_to_goal_todo_and_notice_routes_to_goal_conversation_and_settles_cards() {
+    let db = support::Database::create().await;
+    let store = setup_agents(&db, &["alpha"]).await;
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "release-alerts".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("release@example.com".into()),
+        contains: Some("release".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    // Establish alpha's main app conversation.
+    let seed = intake::receive(
+        &store,
+        &owner_req("outgoing-reply-seed", "alpha", "hello"),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(seed.route, Route::Pass);
+    let app_conv = seed.target_id.expect("pass must record app conversation");
+
+    // Open a goal and look up its dedicated goal conversation.
+    let opened = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "outgoing-reply-open".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "release@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "release@example.com".into(),
+                when: "2026-12-15T00:00:00Z".into(),
+                what: "Ship the release checklist".into(),
+                source_id: "mail-release-1".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-release-1".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let goal_uuid = opened.target_id.expect("new goal must record target_id");
+    let goal_id = GoalId(goal_uuid);
+
+    let alpha = AgentId::new("alpha");
+    let goal_conv: uuid::Uuid = store
+        .scoped(&alpha, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+                    &[&goal_uuid],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_ne!(goal_conv, app_conv);
+
+    let msg_count_in = |conv: uuid::Uuid, needle: String| {
+        let store = store.clone();
+        let alpha = alpha.clone();
+        async move {
+            store
+                .scoped(&alpha, async |tx| {
+                    let row = tx
+                        .query_one(
+                            "SELECT count(*) FROM talk.messages
+                             WHERE agent_id = 'alpha' AND conversation_id = $1 AND speaker = 'owner' AND content LIKE $2",
+                            &[&conv.to_string(), &format!("%{needle}%")],
+                        )
+                        .await?;
+                    Ok(row.get::<_, i64>(0))
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    let todo_state = |todo_id: uuid::Uuid| {
+        let store = store.clone();
+        let alpha = alpha.clone();
+        async move {
+            store
+                .scoped(&alpha, async |tx| {
+                    let row = tx
+                        .query_one(
+                            "SELECT state, answer, ended_by FROM goals.todos WHERE todo_id = $1",
+                            &[&todo_id],
+                        )
+                        .await?;
+                    Ok((
+                        row.get::<_, String>(0),
+                        row.get::<_, Option<String>>(1),
+                        row.get::<_, Option<String>>(2),
+                    ))
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    // (a) Replying to the public.outgoing ID recorded for a goal-owned question to-do must
+    // route to goal_conv and settle the card via the underlying todo_id (even for free text).
+    let todo_card_key = format!("question:{goal_conv}:clarify:aa11bb");
+    let todo_card_options = vec!["Staging".to_owned(), "Production".to_owned()];
+    let (todo_card, todo_outgoing_id): (uuid::Uuid, uuid::Uuid) = store
+        .scoped(&alpha, async |tx| {
+            let id = goals::todo_open(
+                tx,
+                &alpha,
+                NewTodo {
+                    goal: Some(goal_id),
+                    task: None,
+                    what: "Which environment first?",
+                    why: "Need rollout order",
+                    recommend: "Staging",
+                    material: "",
+                    once_key: Some(&todo_card_key),
+                    options: &todo_card_options,
+                    due: None,
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .expect("goal clarification card must open");
+            tx.execute(
+                "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1",
+                &[&id.0],
+            )
+            .await?;
+            let outgoing_id: uuid::Uuid = tx
+                .query_one(
+                    "SELECT id FROM public.outgoing WHERE item_id = $1",
+                    &[&id.0.to_string()],
+                )
+                .await?
+                .get(0);
+            Ok((id.0, outgoing_id))
+        })
+        .await
+        .unwrap();
+
+    let todo_reply_text = "Deploy to staging first and run smoke checks";
+    let mut todo_reply_req = owner_req("outgoing-goal-todo-reply", "alpha", todo_reply_text);
+    todo_reply_req.reply_to = Some(todo_outgoing_id);
+    let todo_dec = intake::receive(&store, &todo_reply_req, &config)
+        .await
+        .unwrap();
+    assert_eq!(todo_dec.route, Route::AttachGoal);
+    assert_eq!(todo_dec.decided_by, "rule:reply_target");
+    assert_eq!(todo_dec.target_kind.as_deref(), Some("goal"));
+    assert_eq!(todo_dec.target_id, Some(goal_uuid));
+    assert_eq!(msg_count_in(goal_conv, todo_reply_text.into()).await, 1);
+    assert_eq!(msg_count_in(app_conv, todo_reply_text.into()).await, 0);
+    assert_eq!(
+        todo_state(todo_card).await,
+        (
+            "done".into(),
+            Some(todo_reply_text.into()),
+            Some("person".into())
+        )
+    );
+
+    // (b) Replying to the public.outgoing ID recorded for a talk.notices entry pointing to the
+    // goal must resolve through talk.notices to goal_conv and settle the open clarification card.
+    let notice_card_key = format!("question:{goal_conv}:clarify:cc22dd");
+    let notice_card_options = vec!["Canary".to_owned(), "FullRollout".to_owned()];
+    let (notice_card, notice_outgoing_id): (uuid::Uuid, uuid::Uuid) = store
+        .scoped(&alpha, async |tx| {
+            let id = goals::todo_open(
+                tx,
+                &alpha,
+                NewTodo {
+                    goal: Some(goal_id),
+                    task: None,
+                    what: "Pick rollout mode",
+                    why: "Need rollout strategy",
+                    recommend: "Canary",
+                    material: "",
+                    once_key: Some(&notice_card_key),
+                    options: &notice_card_options,
+                    due: None,
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .expect("second goal clarification card must open");
+            tx.execute(
+                "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1",
+                &[&id.0],
+            )
+            .await?;
+            let notice_id =
+                talk::notice_add(tx, &alpha, Notice::Word("Checklist ready"), Some(goal_uuid))
+                    .await?;
+            let outgoing_id: uuid::Uuid = tx
+                .query_one(
+                    "SELECT id FROM public.outgoing WHERE item_id = $1",
+                    &[&notice_id.0.to_string()],
+                )
+                .await?
+                .get(0);
+            Ok((id.0, outgoing_id))
+        })
+        .await
+        .unwrap();
+
+    let notice_reply_text = "FullRollout";
+    let mut notice_reply_req = owner_req("outgoing-notice-reply", "alpha", notice_reply_text);
+    notice_reply_req.reply_to = Some(notice_outgoing_id);
+    let notice_dec = intake::receive(&store, &notice_reply_req, &config)
+        .await
+        .unwrap();
+    assert_eq!(notice_dec.route, Route::AttachGoal);
+    assert_eq!(notice_dec.decided_by, "rule:reply_target");
+    assert_eq!(notice_dec.target_kind.as_deref(), Some("goal"));
+    assert_eq!(notice_dec.target_id, Some(goal_uuid));
+    assert_eq!(msg_count_in(goal_conv, notice_reply_text.into()).await, 1);
+    assert_eq!(msg_count_in(app_conv, notice_reply_text.into()).await, 0);
+    assert_eq!(
+        todo_state(notice_card).await,
+        (
+            "done".into(),
+            Some(notice_reply_text.into()),
+            Some("person".into())
+        )
     );
 }

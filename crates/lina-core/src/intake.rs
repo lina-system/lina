@@ -247,7 +247,7 @@ pub async fn receive_with_model(
         request.source,
         &text,
         request.outside.as_ref(),
-        ctx.reply_target,
+        ctx.reply_target.map(|r| (r.target_id, r.target_kind)),
         ctx.open_thread_goal,
         config,
     );
@@ -492,9 +492,12 @@ pub async fn receive_with_model(
                     }
                 }
                 Route::AttachGoal => {
-                    let mut question_item = request.reply_to;
+                    let mut question_item = ctx
+                        .reply_target
+                        .map(|r| r.question_item)
+                        .unwrap_or(request.reply_to);
                     target_kind = Some(if decided_by == "rule:explicit_todo_id" {
-                        question_item = target_id.or(request.reply_to);
+                        question_item = target_id.or(question_item);
                         if let Some(todo_uuid) = target_id
                             && let Some(goal_uuid) = store::todo_goal(tx, todo_uuid).await?
                         {
@@ -505,7 +508,7 @@ pub async fn receive_with_model(
                         }
                     } else if decided_by == "rule:reply_target" {
                         ctx.reply_target
-                            .map(|(_, kind)| kind)
+                            .map(|r| r.target_kind)
                             .unwrap_or("goal")
                             .to_owned()
                     } else {
@@ -1136,7 +1139,7 @@ enum PreCheck {
 struct PreContext {
     thread_key: Option<String>,
     open_thread_goal: Option<Uuid>,
-    reply_target: Option<(Uuid, &'static str)>,
+    reply_target: Option<store::ResolvedReplyTarget>,
     sender: String,
     sender_on_roster: bool,
     explicit_valid: Option<ExplicitTarget>,

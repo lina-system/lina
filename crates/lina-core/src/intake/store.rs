@@ -426,38 +426,87 @@ pub(crate) async fn todo_goal(
     Ok(row.and_then(|r| r.get(0)))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ResolvedReplyTarget {
+    pub(crate) target_id: Uuid,
+    pub(crate) target_kind: &'static str,
+    pub(crate) question_item: Option<Uuid>,
+}
+
+async fn resolve_todo_target(
+    tx: &Transaction<'_>,
+    todo_id: Uuid,
+) -> Result<Option<ResolvedReplyTarget>, StoreError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT goal_id, todo_id FROM goals.todos WHERE todo_id = $1",
+            &[&todo_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let goal_id: Option<Uuid> = row.get(0);
+    let todo_id: Uuid = row.get(1);
+    Ok(Some(match goal_id {
+        Some(gid) => ResolvedReplyTarget {
+            target_id: gid,
+            target_kind: "goal",
+            question_item: Some(todo_id),
+        },
+        None => ResolvedReplyTarget {
+            target_id: todo_id,
+            target_kind: "todo",
+            question_item: Some(todo_id),
+        },
+    }))
+}
+
+async fn resolve_notice_target(
+    tx: &Transaction<'_>,
+    notice_id: Uuid,
+) -> Result<Option<ResolvedReplyTarget>, StoreError> {
+    let Some(row) = tx
+        .query_opt(
+            "SELECT item_id FROM talk.notices WHERE notice_id = $1",
+            &[&notice_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let item_id: Option<Uuid> = row.get(0);
+    let Some(linked) = item_id else {
+        return Ok(Some(ResolvedReplyTarget {
+            target_id: notice_id,
+            target_kind: "todo",
+            question_item: None,
+        }));
+    };
+    if let Some(resolved) = resolve_todo_target(tx, linked).await? {
+        return Ok(Some(resolved));
+    }
+    let target_kind = if entity_exists(tx, ExplicitTarget::Goal(linked)).await? {
+        "goal"
+    } else {
+        "todo"
+    };
+    Ok(Some(ResolvedReplyTarget {
+        target_id: linked,
+        target_kind,
+        question_item: None,
+    }))
+}
+
 pub(crate) async fn resolve_reply_target(
     tx: &Transaction<'_>,
     reply_to: Uuid,
-) -> Result<Option<(Uuid, &'static str)>, StoreError> {
-    if let Some(row) = tx
-        .query_opt(
-            "SELECT goal_id, todo_id FROM goals.todos WHERE todo_id = $1",
-            &[&reply_to],
-        )
-        .await?
-    {
-        let goal_id: Option<Uuid> = row.get(0);
-        let todo_id: Uuid = row.get(1);
-        return Ok(Some(match goal_id {
-            Some(gid) => (gid, "goal"),
-            None => (todo_id, "todo"),
-        }));
+) -> Result<Option<ResolvedReplyTarget>, StoreError> {
+    if let Some(resolved) = resolve_todo_target(tx, reply_to).await? {
+        return Ok(Some(resolved));
     }
-    if let Some(row) = tx
-        .query_opt(
-            "SELECT coalesce(item_id, notice_id) FROM talk.notices WHERE notice_id = $1",
-            &[&reply_to],
-        )
-        .await?
-    {
-        let target: Uuid = row.get(0);
-        let kind = if entity_exists(tx, ExplicitTarget::Goal(target)).await? {
-            "goal"
-        } else {
-            "todo"
-        };
-        return Ok(Some((target, kind)));
+    if let Some(resolved) = resolve_notice_target(tx, reply_to).await? {
+        return Ok(Some(resolved));
     }
     if let Some(row) = tx
         .query_opt(
@@ -467,16 +516,29 @@ pub(crate) async fn resolve_reply_target(
         .await?
     {
         let item_id: Option<String> = row.get(0);
-        let target = item_id
-            .as_deref()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .unwrap_or(reply_to);
-        let kind = if entity_exists(tx, ExplicitTarget::Goal(target)).await? {
-            "goal"
-        } else {
-            "todo"
-        };
-        return Ok(Some((target, kind)));
+        if let Some(parsed) = item_id.as_deref().and_then(|s| Uuid::parse_str(s).ok()) {
+            if let Some(resolved) = resolve_todo_target(tx, parsed).await? {
+                return Ok(Some(resolved));
+            }
+            if let Some(resolved) = resolve_notice_target(tx, parsed).await? {
+                return Ok(Some(resolved));
+            }
+            let target_kind = if entity_exists(tx, ExplicitTarget::Goal(parsed)).await? {
+                "goal"
+            } else {
+                "todo"
+            };
+            return Ok(Some(ResolvedReplyTarget {
+                target_id: parsed,
+                target_kind,
+                question_item: None,
+            }));
+        }
+        return Ok(Some(ResolvedReplyTarget {
+            target_id: reply_to,
+            target_kind: "todo",
+            question_item: None,
+        }));
     }
     Ok(None)
 }
