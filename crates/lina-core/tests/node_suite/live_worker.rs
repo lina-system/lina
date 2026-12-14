@@ -786,6 +786,93 @@ async fn a_reclaimed_worker_replays_the_receipt_without_running_the_command_twic
     assert_eq!(usage_totals(&rows, MODEL).last(), Some(&475));
 }
 
+/// How far ahead of now the run waits once the gateway gave `reply` to its first request.
+async fn limit_wait_of(name: &str, reply: Reply) -> f64 {
+    let (h, _gate) = start(name, vec![at_once(reply)]).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Count the lemons.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let db = owner(&h).await;
+    let waits = "SELECT state, attempt, cause, extract(epoch FROM limit_until - now())::float8
+        FROM goals.runs WHERE run_id = $1 AND limit_until IS NOT NULL";
+    let (state, attempt, cause, ahead): (String, i32, String, f64) =
+        wait("the run does not wait at the limit", async || {
+            let row = db.query_opt(waits, &[&run.0]).await.unwrap();
+            row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        })
+        .await;
+    assert_eq!(
+        (state.as_str(), attempt, cause.as_str()),
+        ("queued", 1, "usage limit")
+    );
+    assert_eq!(asks(&h).len(), 1, "the run asked again before the reset");
+    ahead
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_answer_from_the_gateway_queues_the_run_until_the_reset_it_names_or_an_hour() {
+    let named = limit_wait_of("live_limit_named", Reply::Limited(600)).await;
+    assert!((540.0..=600.0).contains(&named), "{named}");
+    let quota = json!({"error": {"message": "model gpt-x is out of quota"}}).to_string();
+    let unnamed = limit_wait_of("live_limit_unnamed", Reply::Status(429, quota)).await;
+    assert!((3540.0..=3600.0).contains(&unnamed), "{unnamed}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_resumed_after_a_limit_asks_the_model_it_started_on() {
+    let wrote = at_once(Reply::Asked(
+        vec![call("report", "bash", json!({"command": WRITE_REPORT}))],
+        usage(140, 18),
+    ));
+    let (limited, open_limit) = held(Reply::Limited(2));
+    let done = at_once(Reply::Stream(
+        vec!["Report written.".into()],
+        Some(usage(170, 4)),
+    ));
+    let (h, _gate) = start("live_resume_model", vec![wrote, limited, done]).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Write the report.",
+            done_when: r#"{"nonempty_files":["report.md"]}"#,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("resume").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let db = owner(&h).await;
+    wait("the limited request did not come", async || {
+        (asks(&h).len() == 2).then_some(())
+    })
+    .await;
+    wait("the first call is not in the ledger", async || {
+        (!calls_of(&db, run).await.is_empty()).then_some(())
+    })
+    .await;
+    db.execute(
+        "UPDATE world.agents SET model = 'model-b' WHERE agent_id = 'alpha'",
+        &[],
+    )
+    .await
+    .unwrap();
+    open_limit.send(()).unwrap();
+    wait("the resumed run never finished", async || {
+        (!matches!(h.run_state(run).await.as_str(), "queued" | "running")).then_some(())
+    })
+    .await;
+    assert_eq!(h.run_state(run).await, "proven");
+    let models: Vec<Value> = asks(&h).iter().map(|r| r.body["model"].clone()).collect();
+    assert_eq!(models, [json!(MODEL), json!(MODEL), json!(MODEL)]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_stopped_at_its_wall_time_records_the_request_it_broke_off() {
     let steps = vec![at_once(Reply::Hold(vec!["Counting the lemons".into()]))];
