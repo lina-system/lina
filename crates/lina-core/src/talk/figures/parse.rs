@@ -624,7 +624,7 @@ fn is_list_marker(text: &str, start: usize, end: usize) -> bool {
     }
     let after = &rest[digits..];
     (after.starts_with('.') || after.starts_with(')'))
-        && after[1..].starts_with(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r'))
+        && after[1..].starts_with([' ', '\t', '\n', '\r'])
 }
 
 fn date_or_time_len(slice: &str) -> Option<usize> {
