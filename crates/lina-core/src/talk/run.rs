@@ -23,7 +23,7 @@ use crate::events;
 use crate::goals::session;
 use crate::host::Host;
 use crate::memory::sources::{self, Held, Original};
-use crate::model::{self, Call, Part, Purpose};
+use crate::model::{self, Call, Part, Purpose, cache};
 use crate::permissions::redact;
 use crate::permissions::{keep, policy};
 use crate::prompt;
@@ -271,6 +271,8 @@ struct Setup {
     notes: String,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
+    /// What the core changed in the conversation's prefix since its last request, kept on the next one (lina#20).
+    seen: Vec<(cache::Seen, SystemTime)>,
 }
 
 struct Stream<'a> {
@@ -780,6 +782,9 @@ async fn start(
         {
             setup.prompt = prompt;
             setup.prompt_rules = rules;
+            setup
+                .seen
+                .push((cache::Seen::CompactionCommitted, SystemTime::now()));
         }
         cold::trim(services, turn, &setup.model)
             .await
@@ -1012,6 +1017,7 @@ async fn setup(
         notes: notes.join("\n\n"),
         mcp: row.get(10),
         servers: Vec::new(),
+        seen: Vec::new(),
     })
 }
 
@@ -1190,7 +1196,8 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Usage(usage))) => {
                         if usage.failed { self.stream.end_drafts(DraftEnd::Discarded); }
                         retries.usage(&usage);
-                        *self.usage = self.record(&usage).await;
+                        let object = self.record(&usage).await;
+                        *self.usage = object;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
                         if course == Course::Running
                             && matches!(length, Length::Idle)
@@ -1397,6 +1404,9 @@ impl<'a> Conversing<'a, '_> {
         };
         self.setup.prompt = placed.prompt;
         self.setup.prompt_rules = placed.rules;
+        self.setup
+            .seen
+            .push((cache::Seen::CompactionCommitted, SystemTime::now()));
         self.base = placed.base;
         Ok(true)
     }
@@ -1481,9 +1491,19 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    async fn record(&self, usage: &Usage) -> Option<Value> {
+    async fn record(&mut self, usage: &Usage) -> Option<Value> {
         // Zero-token failed calls store no usage so they do not trip the next turn's compaction trigger.
-        let object = (prompt_tokens(usage) + usage.output > 0).then(|| gateway(usage));
+        let object = (prompt_tokens(usage) + usage.output > 0)
+            .then(|| model::usage_object(usage))
+            .flatten();
+        // A subagent's request carries a prefix of its own, and a failed one takes no part in a stream: the
+        // conversation's events wait for its next request that does.
+        let seen = if usage.subagent || usage.failed {
+            Vec::new()
+        } else {
+            mem::take(&mut self.setup.seen)
+        };
+        let evidence = cache::evidence(usage.cache.as_deref(), &seen);
         let course = model::Course {
             started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
             duration: Duration::from_millis(usage.duration_ms),
@@ -1510,7 +1530,11 @@ impl<'a> Conversing<'a, '_> {
                     .as_deref()
                     .zip(usage.selection.as_deref())
                     .filter(|_| usage.subagent);
-                model::record(tx, purpose, &usage.model, &course, choice).await
+                let row = model::CacheRow {
+                    conversation: self.turn.conversation,
+                    evidence: &evidence,
+                };
+                model::record(tx, purpose, &usage.model, &course, choice, Some(row)).await
             })
             .await;
         if let Err(error) = res {
@@ -1545,20 +1569,6 @@ fn original(read: frame::Read, secrets: &[String]) -> Original {
 
 fn prompt_tokens(usage: &Usage) -> u64 {
     usage.input + usage.cache_read + usage.cache_write
-}
-
-pub(crate) fn gateway(usage: &Usage) -> Value {
-    let prompt = prompt_tokens(usage);
-    let mut object = json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": usage.output,
-        "total_tokens": prompt + usage.output,
-        "prompt_tokens_details": {"cached_tokens": usage.cache_read},
-    });
-    if let Some(cost) = usage.cost {
-        object["cost"] = json!(cost);
-    }
-    object
 }
 
 fn too_long(failed: &frame::Failed) -> bool {

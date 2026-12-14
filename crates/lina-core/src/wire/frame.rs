@@ -416,6 +416,28 @@ pub struct Usage {
     /// A summary request of the engine's own compaction: spent on the turn, but no answer of it.
     #[serde(default)]
     pub compaction: bool,
+    /// What the gateway reported of the request's prompt cache, field by field; none when it reported nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<Box<CacheReport>>,
+}
+
+/// The prompt-cache facts a gateway reported for one request (lina#20). A field it left out stays out: nothing here is
+/// derived from a total, a catalog price or a configured name.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The reusable leading context of this request, which a later request of the same stream can read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eligible_prefix_tokens: Option<u64>,
+    /// The part of this request's cache writes that is new material, not a rewritten prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_suffix_write_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_micro_usd_per_mtok: Option<u64>,
+    /// Epoch milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
 }
 
 /// The first `count` texts of a mask are outside text from `source`: the core quotes them (lina#575).

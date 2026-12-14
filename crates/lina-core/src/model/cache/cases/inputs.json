@@ -1,0 +1,2057 @@
+{
+  "10": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 8320,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "11": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 100000,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 16384,
+        "new_suffix_write": 16384,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "memory_reinserted",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a",
+        "location": "tail"
+      }
+    ]
+  },
+  "12": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 16384,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "13": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": null,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": null,
+        "new_suffix_write": null,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "prompt_tokens": 8320
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "14": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 4096,
+        "cache_write": 12096,
+        "new_suffix_write": 8000,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "15": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 192,
+        "cache_write": 8000,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "16": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": false,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "17": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "2",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t2",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "3",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t3",
+        "started_at": "2032-01-02T01:03:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "n",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "18": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": [
+        "2032-01-02"
+      ]
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "19": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02",
+        "2032-01-03"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T14:58:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T15:03:00Z"
+      },
+      {
+        "call_id": "2",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t2",
+        "started_at": "2032-01-02T14:58:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T15:03:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T14:59:59.999Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "n",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "3",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t3",
+        "started_at": "2032-01-02T15:00:00.000Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "n",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "20": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-03"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": [
+        "2032-01-02"
+      ]
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T14:58:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T15:03:00Z"
+      },
+      {
+        "call_id": "2",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t2",
+        "started_at": "2032-01-02T14:58:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T15:03:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T14:59:59.999Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "n",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "3",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t3",
+        "started_at": "2032-01-02T15:00:00.000Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "n",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "21": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "d",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "2",
+        "agent_id": "b",
+        "conversation_id": "e",
+        "turn_id": "t2",
+        "started_at": "2032-01-02T01:03:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "22": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 4096,
+        "cache_write": 4096,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192
+      },
+      {
+        "call_id": "2",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:03:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 4096,
+        "cache_write": 4096,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "2",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:03:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 4096,
+        "cache_write": 4096,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      },
+      {
+        "event_id": "e2",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:02:30Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "23": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "subagent",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "2",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:03:00Z",
+        "purpose": "search",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": null,
+        "cache_write": null,
+        "new_suffix_write": null,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "3",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:04:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "24": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": null
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T03:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "25": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 4097,
+        "cache_write": 4095,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "26": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 0,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "27": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "2",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t2",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 4096,
+        "cache_write": 4096,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "3",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t3",
+        "started_at": "2032-01-02T01:03:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "n",
+        "input": 128,
+        "output": 32,
+        "cache_read": 4096,
+        "cache_write": 4096,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "28": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "2",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t2",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": null,
+        "total_micro_usd": 40000
+      },
+      {
+        "call_id": "3",
+        "agent_id": "b",
+        "conversation_id": "d",
+        "turn_id": "t3",
+        "started_at": "2032-01-02T01:03:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "n",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "29": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "30": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": null,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "01": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "02": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "memory_reinserted",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a",
+        "location": "prefix"
+      }
+    ]
+  },
+  "03": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z",
+        "instance": "i1"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "instance": "i2"
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "restart_completed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a",
+        "before": "i1",
+        "after": "i2",
+        "affected_turns": [
+          "t0"
+        ]
+      }
+    ]
+  },
+  "04": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:05:01Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "05": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "n",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "06": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "q",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": []
+  },
+  "07": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "frozen_plugin_section_restore_failed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  },
+  "08": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "turn_interrupted",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      },
+      {
+        "event_id": "e2",
+        "kind": "restart_completed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "z",
+        "agent_id": "a"
+      },
+      {
+        "event_id": "e3",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:02:01Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      },
+      {
+        "event_id": "e4",
+        "kind": "memory_reinserted",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a",
+        "location": "tail"
+      }
+    ]
+  },
+  "09": {
+    "settings": {
+      "zone": "Asia/Seoul",
+      "days": [
+        "2032-01-02"
+      ],
+      "min_rewrite_tokens": 4096,
+      "alerts_enabled": true,
+      "threshold_micro_usd": 16000,
+      "already_alerted_days": []
+    },
+    "calls": [
+      {
+        "call_id": "0",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t0",
+        "started_at": "2032-01-02T01:00:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 8192,
+        "cache_write": 0,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": 2,
+        "total_micro_usd": 40000,
+        "eligible_prefix": 8192,
+        "expires_at": "2032-01-02T01:05:00Z"
+      },
+      {
+        "call_id": "1",
+        "agent_id": "a",
+        "conversation_id": "c",
+        "turn_id": "t1",
+        "started_at": "2032-01-02T01:02:00Z",
+        "purpose": "turn",
+        "failed": false,
+        "provider": "p",
+        "model": "m",
+        "input": 128,
+        "output": 32,
+        "cache_read": 0,
+        "cache_write": 8192,
+        "new_suffix_write": 0,
+        "write_micro_usd_per_token": null,
+        "total_micro_usd": 40000
+      }
+    ],
+    "events": [
+      {
+        "event_id": "e1",
+        "kind": "compaction_committed",
+        "at": "2032-01-02T01:01:00Z",
+        "conversation_id": "c",
+        "agent_id": "a"
+      }
+    ]
+  }
+}

@@ -1129,10 +1129,13 @@ async fn a_message_during_a_turn_steers_it_and_one_after_this_opens_the_next() {
 #[tokio::test]
 async fn each_usage_frame_is_a_model_call_row_and_the_last_is_the_turns() {
     let c = TurnCtx::new("usage").await;
-    let failed = json!({"type": "usage", "model": "test-model", "input": 100, "output": 20, "cache_read": 30,
-        "cache_write": 5, "cost": 0.01, "started_at": 1_767_225_600_000_u64, "duration_ms": 1500, "first_token_ms": 300, "failed": true});
-    let answered = json!({"type": "usage", "model": "test-model", "input": 10, "output": 2, "cache_read": 0,
-        "cache_write": 0, "started_at": 1_767_225_602_000_u64, "duration_ms": 800, "failed": false});
+    let all = ["input", "output", "cache_read", "cache_write"];
+    let failed = json!({"type": "usage", "model": "test-model", "measured": true, "provided": all, "prompt_tokens": 135,
+        "input": 100, "output": 20, "cache_read": 30, "cache_write": 5, "cost": 0.01, "started_at": 1_767_225_600_000_u64,
+        "duration_ms": 1500, "first_token_ms": 300, "failed": true});
+    let answered = json!({"type": "usage", "model": "test-model", "measured": true, "provided": all, "prompt_tokens": 10,
+        "input": 10, "output": 2, "cache_read": 0, "cache_write": 0, "started_at": 1_767_225_602_000_u64,
+        "duration_ms": 800, "failed": false});
     let stream = c
         .post(&sending(&[
             failed,
@@ -1144,7 +1147,9 @@ async fn each_usage_frame_is_a_model_call_row_and_the_last_is_the_turns() {
     let calls: Vec<(String, i64, bool, i32, Option<i32>, Value)> = c.owner
         .query("SELECT purpose, (extract(epoch FROM started_at) * 1000)::bigint, failed, duration_ms, first_token_ms, usage FROM public.model_calls WHERE turn_id = $1 AND agent_id = 'alpha' ORDER BY started_at", &[&t[0].0])
         .await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5))).collect();
-    let last = json!({"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12, "prompt_tokens_details": {"cached_tokens": 0}});
+    // A cache write the engine reported stays apart from the reads, and a reported zero stays a zero.
+    let last = json!({"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12,
+        "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0}});
     assert_eq!(
         calls,
         [
@@ -1154,7 +1159,8 @@ async fn each_usage_frame_is_a_model_call_row_and_the_last_is_the_turns() {
                 true,
                 1500,
                 Some(300),
-                json!({"prompt_tokens": 135, "completion_tokens": 20, "total_tokens": 155, "prompt_tokens_details": {"cached_tokens": 30}, "cost": 0.01})
+                json!({"prompt_tokens": 135, "completion_tokens": 20, "total_tokens": 155,
+                    "prompt_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 5}, "cost": 0.01})
             ),
             (
                 "turn".into(),
