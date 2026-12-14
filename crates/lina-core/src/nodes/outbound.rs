@@ -10,7 +10,13 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::kits;
-use crate::permissions::policy;
+use crate::permissions::{policy, redact};
+
+/// Maximum URL target or single header value length allowed on an unlisted read before the gate
+/// treats the request metadata as outbound data.
+const READ_FIELD_LIMIT: usize = 256;
+/// Maximum combined target and header byte count allowed on an unlisted read.
+const READ_METADATA_LIMIT: usize = 1024;
 
 /// What the claim's answer gives a run that is held to the gate (docs/api/platform-node.yaml, `Outbound`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -119,6 +125,74 @@ impl fmt::Display for Origin {
     }
 }
 
+/// Standard HTTP headers that carry client negotiation or caching state rather than worker data.
+fn safe_read_header(name: &str, value: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
+        "host"
+        | "user-agent"
+        | "accept"
+        | "accept-encoding"
+        | "accept-language"
+        | "accept-charset"
+        | "cache-control"
+        | "pragma"
+        | "if-none-match"
+        | "if-modified-since"
+        | "if-range"
+        | "range"
+        | "connection"
+        | "proxy-connection"
+        | "te"
+        | "upgrade-insecure-requests"
+        | "dnt"
+        | "sec-fetch-dest"
+        | "sec-fetch-mode"
+        | "sec-fetch-site"
+        | "sec-fetch-user"
+        | "sec-ch-ua"
+        | "sec-ch-ua-mobile"
+        | "sec-ch-ua-platform" => true,
+        "content-length" => value.trim() == "0",
+        _ => false,
+    }
+}
+
+/// Byte length of request metadata (target plus header names and values) for audit and limits.
+pub fn metadata_bytes(target: &str, headers: &[(&str, &str)]) -> u64 {
+    let mut total = target.len();
+    for (name, value) in headers {
+        total = total.saturating_add(name.len()).saturating_add(value.len());
+    }
+    u64::try_from(total).unwrap_or(u64::MAX)
+}
+
+/// Whether a body-free read to an unlisted host carries potential outbound data in its target
+/// (query string, oversized path, or redactable secret pattern) or headers (non-standard header,
+/// oversized value, or redactable secret pattern).
+pub fn read_carries_data(target: &str, headers: &[(&str, &str)]) -> bool {
+    if target.contains('?') || target.len() > READ_FIELD_LIMIT {
+        return true;
+    }
+    if redact::file_content(target, false) != target {
+        return true;
+    }
+    let mut total = target.len();
+    for &(name, value) in headers {
+        if !safe_read_header(name, value) || value.len() > READ_FIELD_LIMIT {
+            return true;
+        }
+        if redact::file_content(value, false) != value {
+            return true;
+        }
+        total = total.saturating_add(name.len()).saturating_add(value.len());
+        if total > READ_METADATA_LIMIT {
+            return true;
+        }
+    }
+    false
+}
+
 /// Whether a request sends: it has a body, or its method is not one that only fetches.
 pub fn sends(method: &str, body: bool) -> bool {
     body || !matches!(method, "GET" | "HEAD" | "OPTIONS")
@@ -181,6 +255,31 @@ impl Sends {
             Verdict::Listed
         } else {
             Verdict::Ask
+        }
+    }
+
+    /// Classifies a full HTTP request. Body-free reads to unlisted hosts are promoted to
+    /// [`Verdict::Ask`] when their URL target or headers could carry outbound data.
+    pub fn verdict_request(
+        &self,
+        to: &Origin,
+        method: &str,
+        body: bool,
+        target: &str,
+        headers: &[(&str, &str)],
+    ) -> Verdict {
+        let is_listed = self.own(to) || self.declared.contains(to);
+        if sends(method, body) {
+            return if is_listed {
+                Verdict::Listed
+            } else {
+                Verdict::Ask
+            };
+        }
+        if !is_listed && read_carries_data(target, headers) {
+            Verdict::Ask
+        } else {
+            Verdict::Read
         }
     }
 }
@@ -282,5 +381,36 @@ mod tests {
         ] {
             assert!(!public(host, &at), "{host} {at:?}");
         }
+    }
+
+    #[test]
+    fn unlisted_reads_with_query_or_non_standard_or_secret_metadata_must_ask() {
+        let sends = sends_of(&["api.example.com"]);
+        let unlisted = Origin::asked(true, "docs.example.org").unwrap();
+        let listed = Origin::asked(true, "api.example.com").unwrap();
+        let std_headers = [
+            ("Host", "docs.example.org"),
+            ("User-Agent", "curl/8.7.1"),
+            ("Accept", "*/*"),
+        ];
+
+        // Plain package/doc read passes.
+        assert_eq!(sends.verdict_request(&unlisted, "GET", false, "/crates/serde/1.0.0", &std_headers), Verdict::Read);
+        // Query string on unlisted host asks.
+        assert_eq!(sends.verdict_request(&unlisted, "GET", false, "/leak?secret=abc", &std_headers), Verdict::Ask);
+        // Custom, Authorization, or Cookie headers on unlisted host ask.
+        assert_eq!(sends.verdict_request(&unlisted, "GET", false, "/ok", &[("Host", "docs.example.org"), ("X-Exfil", "data")]), Verdict::Ask);
+        assert_eq!(sends.verdict_request(&unlisted, "GET", false, "/ok", &[("Host", "docs.example.org"), ("Authorization", "Bearer tok")]), Verdict::Ask);
+        assert_eq!(sends.verdict_request(&unlisted, "HEAD", false, "/ok", &[("Host", "docs.example.org"), ("Cookie", "sid=1")]), Verdict::Ask);
+        // Redactable secret pattern in path or User-Agent asks.
+        let secret_path = format!("/v1/{}", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789");
+        assert_eq!(sends.verdict_request(&unlisted, "GET", false, &secret_path, &std_headers), Verdict::Ask);
+        let secret_ua = format!("agent/{}", "ghp_1234567890abcdefghijklmnopqrstuvwxyz");
+        assert_eq!(sends.verdict_request(&unlisted, "GET", false, "/ok", &[("Host", "docs.example.org"), ("User-Agent", &secret_ua)]), Verdict::Ask);
+        // Oversized path asks.
+        let long_path = format!("/{}", "a".repeat(300));
+        assert_eq!(sends.verdict_request(&unlisted, "GET", false, &long_path, &std_headers), Verdict::Ask);
+        // Listed host still allows query strings and auth headers on reads.
+        assert_eq!(sends.verdict_request(&listed, "GET", false, "/items?page=2", &[("Host", "api.example.com"), ("Authorization", "Bearer tok")]), Verdict::Read);
     }
 }

@@ -166,6 +166,17 @@ pub struct AccountSpec {
     pub secret_env: Vec<(String, String)>,
     /// Command program followed by its arguments.
     pub command: Vec<String>,
+    /// When set, native macOS launches wrap the command in `sandbox-exec` denying all outbound
+    /// network connections except the node's loopback gate on this port and Unix sockets.
+    pub outbound_port: Option<u16>,
+}
+
+/// Seatbelt profile denying all outbound network connections except local Unix sockets and the
+/// node outbound gate's loopback TCP port.
+pub fn seatbelt_outbound_profile(port: u16) -> String {
+    format!(
+        "(version 1)\n(allow default)\n(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+    )
 }
 
 /// Node-scoped username prefix (`lina_<node8>_`) so one node never reclaims another node's
@@ -456,6 +467,12 @@ pub fn sudo_exec_args(account: &str, home: &Path, spec: &AccountSpec) -> Vec<OsS
             continue;
         }
         args.push(format!("{k}={v}").into());
+    }
+    if let Some(port) = spec.outbound_port {
+        args.push("/usr/bin/sandbox-exec".into());
+        args.push("-p".into());
+        args.push(seatbelt_outbound_profile(port).into());
+        args.push("--".into());
     }
     for part in &spec.command {
         args.push(part.into());
@@ -1553,6 +1570,7 @@ esac
             env: vec![("TMPDIR".into(), "/tmp/run-tmp".into())],
             secret_env: vec![("API_KEY".into(), "super-secret-value-42".into())],
             command: vec!["/usr/local/bin/lina-engine".into(), "lina".into()],
+            outbound_port: Some(43210),
         };
         let sudo_args: Vec<String> = sudo_exec_args(&acct, &home, &spec)
             .into_iter()
@@ -1568,6 +1586,14 @@ esac
         );
         assert!(sudo_args.contains(&format!("HOME={}", home.display())));
         assert!(sudo_args.contains(&"TMPDIR=/tmp/run-tmp".to_owned()));
+        assert!(sudo_args.contains(&"/usr/bin/sandbox-exec".to_owned()));
+        assert!(
+            sudo_args.iter().any(|a| {
+                a.contains("(deny network-outbound)")
+                    && a.contains("(allow network-outbound (remote ip \"localhost:43210\"))")
+            }),
+            "expected Seatbelt outbound profile in sudo argv: {sudo_args:?}"
+        );
     }
 
     #[test]
@@ -1670,6 +1696,7 @@ os.waitpid(pid, 0)
             env: Vec::new(),
             secret_env: Vec::new(),
             command: vec![launcher.to_string_lossy().into_owned()],
+            outbound_port: None,
         };
         let (prog, args) = slot.engine_launch(&spec);
         let status = Command::new(prog)
@@ -2094,6 +2121,7 @@ esac
             env: Vec::new(),
             secret_env: Vec::new(),
             command: vec!["/usr/bin/git".into(), "status".into()],
+            outbound_port: None,
         };
         let home = dir.path().join("home");
         let acct = "lina_01234567_89abcdef0123";
@@ -2214,6 +2242,7 @@ git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
             env,
             secret_env: Vec::new(),
             command: vec![script_path.to_string_lossy().into_owned()],
+            outbound_port: None,
         };
         let (prog, args) = slot.engine_launch(&spec);
         let output = Command::new(prog)

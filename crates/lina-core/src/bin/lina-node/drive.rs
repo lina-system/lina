@@ -95,10 +95,16 @@ pub fn held_command(
     mode: Mode,
     folders: &[&Path],
     allowed: Option<&Path>,
+    outbound_port: Option<u16>,
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
-        _ => return Ok(Command::new(binary)),
+        _ => {
+            return match outbound_port {
+                Some(port) => outbound_command(binary, port),
+                None => Ok(Command::new(binary)),
+            };
+        }
     };
     let home = env::var_os("HOME")
         .map(PathBuf::from)
@@ -115,7 +121,7 @@ pub fn held_command(
         })
         .collect::<io::Result<Vec<_>>>()?;
     writable.extend(allowed.map(allowed_target).transpose()?);
-    confinement_command(binary, &writable)
+    confinement_command(binary, &writable, outbound_port)
 }
 
 /// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
@@ -141,8 +147,28 @@ fn allowed_target(path: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
+fn outbound_command(binary: &Path, outbound_port: u16) -> io::Result<Command> {
+    let ruleset = lina_core::wire::landlock::outbound_only(outbound_port)?;
+    let mut cmd = Command::new(binary);
+    // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
+    unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
+    Ok(cmd)
+}
+
+#[cfg(target_os = "linux")]
+fn confinement_command(
+    binary: &Path,
+    writable: &[PathBuf],
+    outbound_port: Option<u16>,
+) -> io::Result<Command> {
     let folders: Vec<&Path> = writable.iter().map(PathBuf::as_path).collect();
+    if let Some(port) = outbound_port {
+        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(&folders, port)?;
+        let mut cmd = Command::new(binary);
+        // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
+        unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
+        return Ok(cmd);
+    }
     let ruleset = lina_core::wire::landlock::ruleset(&folders)?.ok_or_else(|| {
         io::Error::other("this machine has no Landlock to hold a run without its sandbox")
     })?;
@@ -153,7 +179,35 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
 }
 
 #[cfg(target_os = "macos")]
-fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
+fn outbound_command(binary: &Path, outbound_port: u16) -> io::Result<Command> {
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "whole-device outbound gate requires /usr/bin/sandbox-exec",
+        ));
+    }
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("-p")
+        .arg(crate::mac_slot::seatbelt_outbound_profile(outbound_port))
+        .arg("--")
+        .arg(binary);
+    Ok(cmd)
+}
+
+#[cfg(target_os = "macos")]
+fn confinement_command(
+    binary: &Path,
+    writable: &[PathBuf],
+    outbound_port: Option<u16>,
+) -> io::Result<Command> {
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "whole-device outbound gate requires /usr/bin/sandbox-exec",
+        ));
+    }
     let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
     let mut kept: Vec<String> = writable
         .iter()
@@ -163,12 +217,17 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
         kept.push(format!("(require-not (literal {}))", quoted(dev)));
     }
     kept.push(r##"(require-not (regex #"^/dev/ttys[0-9]+$"))"##.to_owned());
-    let profile = format!(
+    let mut profile = format!(
         "(version 1)\n(allow default)\n(deny file-write* (require-all {}))\n",
         kept.join(" ")
     );
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.arg("-p").arg(profile).arg(binary);
+    if let Some(port) = outbound_port {
+        profile.push_str(&format!(
+            "(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+        ));
+    }
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("-p").arg(profile).arg("--").arg(binary);
     Ok(cmd)
 }
 
@@ -944,22 +1003,47 @@ async fn start(
                 .iter()
                 .map(|s| (*s).to_owned()),
         );
+        let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "macOS account slot outbound gate has no loopback port",
+            )
+        })?;
+        if matches!(
+            mac_slot.backend(),
+            crate::mac_slot::AccountBackend::NativeMacos
+        ) && !Path::new("/usr/bin/sandbox-exec").is_file()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "macOS account slot outbound gate requires /usr/bin/sandbox-exec",
+            )
+            .into());
+        }
         let spec = AccountSpec {
             workdir: task_work,
             env: account_env,
             secret_env,
             command: argv,
+            outbound_port: Some(outbound_port),
         };
         let mut command = mac_slot.start_command(&spec);
         command.process_group(0).stdin(stdin);
         (command, None, Some(mac_slot))
     } else {
+        let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "whole-device outbound gate has no loopback port",
+            )
+        })?;
         let mut command = held_command(
             &binary,
             tool,
             mode,
             &[&folder.work, &tasks, &files, &run_temp.tmp],
             allowed,
+            Some(outbound_port),
         )?;
         if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
             let mut paths = vec![run_temp.bin.clone()];

@@ -317,6 +317,22 @@ impl Session {
             for (k, v) in dirs.outbound.host_env() {
                 account_env.push((k.to_owned(), v));
             }
+            let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "macOS account slot outbound gate has no loopback port",
+                )
+            })?;
+            if matches!(
+                mac_slot.backend(),
+                crate::mac_slot::AccountBackend::NativeMacos
+            ) && !Path::new("/usr/bin/sandbox-exec").is_file()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "macOS account slot outbound gate requires /usr/bin/sandbox-exec",
+                ));
+            }
             let spec = AccountSpec {
                 workdir: task_work,
                 env: account_env,
@@ -327,12 +343,19 @@ impl Session {
                         .into_owned(),
                     "lina".to_owned(),
                 ],
+                outbound_port: Some(outbound_port),
             };
             let (launch_bin, launch_args) = mac_slot.engine_launch(&spec);
             let worker =
                 Worker::start_contained(&launch_bin, launch_args, &folder.root, open, start)?;
             (worker, None, Some(mac_slot))
         } else {
+            let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "whole-device outbound gate has no loopback port",
+                )
+            })?;
             let mut variables = preview::variables(port, given.run);
             if dirs
                 .temp
@@ -354,13 +377,14 @@ impl Session {
                 variables.extend(gpu.env_vars());
             }
             variables.extend(dirs.outbound.host_env());
-            let worker = Worker::start_with_env(
+            let worker = Worker::start_with_outbound(
                 program,
                 &folder.root,
                 open,
                 start,
                 variables,
                 Some(&dirs.temp.tmp),
+                Some(outbound_port),
             )?;
             (worker, None, None)
         };
