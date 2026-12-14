@@ -180,7 +180,9 @@ import {
 	obfuscateProviderContext,
 	obfuscateToolResult,
 	obfuscateToolArguments,
+	replaceToolCallStrings,
 	type SecretObfuscator,
+	toolCallStrings,
 } from "./secrets";
 import {
 	AgentSession,
@@ -4462,6 +4464,13 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			// Recovery only fires on turns without tool calls and appends a new one,
 			// so streamed calls (and their speculation sessions) are never rewritten.
 			transformAssistantMessagePreservesToolCalls: true,
+			redactToolCalls: async message => {
+				const strings = toolCallStrings(message);
+				if (strings.length === 0) return;
+				const replaced = await session?.extensionRunner?.emitToolCallStrings(strings);
+				if (replaced)
+					replaceToolCallStrings(message, new Map(strings.map((text, index) => [text, replaced[index]!])));
+			},
 			resolveFallbackTool: resolveToolCommandTool,
 			suggestFallbackToolNames: suggestToolCommandNames,
 			intentTracing: intentTracingActive(settings),

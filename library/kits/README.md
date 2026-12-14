@@ -71,7 +71,7 @@ Rules the parser holds:
 
 A manifest declares. It approves nothing and runs nothing.
 
-- **Spending.** `spend_limit` is a reference to the person's budgets and sets no amount. A valid manifest makes no paid tool callable: the parser hands on no entry of `paid_tools`, and whether a call runs is the spend gate's decision.
+- **Spending.** `spend_limit` is a reference to the person's budgets and sets no amount. The parser reads `paid_tools` by the spend gate's rules into the gate's own form, so an entry the gate would refuse fails the kit. A declared tool is only priced: whether a call runs is the spend gate's decision.
 - **Sending.** `outbound` names candidates. Whether a send goes out is the node gate's decision.
 - **Outward steps.** `ask_first` names the steps. Whether a run may take one is for its task to say.
 

@@ -24,7 +24,7 @@ The goal card shows the budget, actual cost, amount left after reservations, and
 
 ## Kit contract
 
-The kit loader supplies `permissions::spend::Manifest` with the `paid_tools` part of a pinned manifest. Each tool has one declaration.
+`kits::parse` reads the `paid_tools` part of a kit's manifest into `permissions::spend::Manifest`, as `kits::Manifest::paid_tools`. Each tool has one declaration, and an entry the gate would refuse fails the kit.
 
 ```yaml
 paid_tools:
@@ -38,6 +38,12 @@ paid_tools:
 
 When a paid goal opens, the core can call `goals::spend::propose` in the opening transaction. `goals::spend::execute` reads the manifest from the core's `PaidTool` adapter. The caller supplies a positive timeout. The core reserves the estimate before the adapter starts. A retry keeps the same call ID and the digest of the pinned kit and inputs, even on another run. Changing the request under that ID is refused.
 
-The adapter uses the same ID at the service and returns the cost or both balances. A timeout calls `stop` with that ID. The stop request has the same time limit. If the service stays silent, the core pauses the goal and warns that billing may continue. Paid work can resume only after the owner approves the review and the service confirms the stop. The original estimate stays reserved until the service confirms the cost. A late charge that crosses the margin pauses the goal again. If a review is still open, the core updates that card. A cost over the margin also pauses the goal. The service adapter calls `recover` for expired reservations after a restart. Its stop operation must be safe to repeat.
+The adapter uses the same ID at the service and returns the cost, both balances, or `Charge::Unknown` when the service reported no cost, which keeps the reservation and pauses the goal. A timeout calls `stop` with that ID. The stop request has the same time limit. If the service stays silent, the core pauses the goal and warns that billing may continue. Paid work can resume only after the owner approves the review and the service confirms the stop. The original estimate stays reserved until the service confirms the cost. A late charge that crosses the margin pauses the goal again. If a review is still open, the core updates that card. A cost over the margin also pauses the goal. The service adapter calls `recover` for expired reservations after a restart. Its stop operation must be safe to repeat.
 
 `cargo test --locked -p lina-core --test goals_suite spend::` exercises this contract with an invented tool, a local server, and a temporary store. It does not contact a billing service.
+
+## The image kit
+
+`goals::kit::image::Adapter` runs the image kit's two paid tools from the owner's config, so no vendor or account is named in the core. `gpu.rent` asks the config's `rental.rent` command for a GPU, runs the `generate` command under the lease for at most the reserved minutes, and releases the lease through `stop`. `image.judge` runs the `judge` command once and settles the cost it prints. The rental commands keep the contract of `library/skills/image-rent-gpu/scripts/lease.mjs`: `rent` gets the GPU and the call ID and prints the lease ID, and `release` and `status` take the lease ID.
+
+The adapter keeps one record per call ID in the kit's folder, so `stop` releases a rental after a restart and answers a repeated stop from the record without calling the service again. A rental the service never named cannot be confirmed released, so that stop never answers and the gate marks it unconfirmed. `cargo test --locked -p lina-core --test goals_suite image_kit::` runs the adapter against a local stand-in rental service.

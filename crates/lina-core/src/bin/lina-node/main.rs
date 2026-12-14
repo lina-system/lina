@@ -1,6 +1,7 @@
 //! `lina-node`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
 
 mod activity;
+mod answers;
 mod check;
 mod disk;
 mod drive;
@@ -388,48 +389,7 @@ impl Runner {
         };
         self.facts.unconfined = names_if(|k| k.passed() == Some(Mode::Unconfined));
         self.facts.user_setup = names_if(|k| k.passed().is_some() && k.tool.reads_user);
-        let mut avail = room(&self.facts, self.held.values().map(|h| h.gpu));
-        // Poll with room=0 when full so held leases still renew.
-        if avail > 0 && !self.fits().await {
-            avail = 0;
-        }
-        let (gpus, (names, failing)) = (self.free_gpus(), self.standing());
-        let claims: Vec<Held> = self
-            .held
-            .iter()
-            .map(|(&run, h)| Held {
-                run,
-                claim: h.claim,
-            })
-            .collect();
-        let answer = match self
-            .core
-            .poll(&self.facts, avail, &gpus, &names, &failing, &claims)
-            .await
-        {
-            Ok(answer) => answer,
-            Err(error) => {
-                eprintln!("lina-node: {error}");
-                return PAUSE;
-            }
-        };
-        for run in answer.stop {
-            if let Some(h) = self.held.remove(&run) {
-                let _ = h.stop.send(());
-            }
-        }
-        for noted in answer.notes {
-            if let Some(h) = self.held.get(&noted.run) {
-                let _ = h.notes.send(noted);
-            }
-        }
-        if let Some(given) = answer.run {
-            self.start(given).await;
-        }
-        if let Some(given) = answer.probe {
-            self.run_probe(given);
-        }
-        Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE)
+        drain_poll(self).await
     }
 
     /// Runs a probe beside the runs: it takes no slot and touches no `held`, so it never delays a run.
@@ -604,6 +564,95 @@ impl Runner {
                     }
                 }
             }
+        }
+    }
+}
+
+enum PollStep {
+    Claimed(Duration),
+    Idle(Duration),
+    Error,
+}
+
+trait PollDriver {
+    async fn available_room(&mut self) -> u32;
+    async fn poll_once(&mut self, avail: u32) -> PollStep;
+}
+
+/// Claims queued runs back-to-back within one poll cycle until local slots fill, the queue
+/// empties, or an error occurs.
+async fn drain_poll(driver: &mut impl PollDriver) -> Duration {
+    let mut avail = driver.available_room().await;
+    loop {
+        match driver.poll_once(avail).await {
+            PollStep::Claimed(wait) => {
+                avail = driver.available_room().await;
+                if avail == 0 {
+                    return wait;
+                }
+            }
+            PollStep::Idle(wait) => return wait,
+            PollStep::Error => return PAUSE,
+        }
+    }
+}
+
+impl PollDriver for Runner {
+    async fn available_room(&mut self) -> u32 {
+        let avail = room(&self.facts, self.held.values().map(|h| h.gpu));
+        // Poll with room=0 when full so held leases still renew.
+        if avail > 0 && !self.fits().await {
+            0
+        } else {
+            avail
+        }
+    }
+
+    async fn poll_once(&mut self, avail: u32) -> PollStep {
+        let (gpus, (names, failing)) = (self.free_gpus(), self.standing());
+        let claims: Vec<Held> = self
+            .held
+            .iter()
+            .map(|(&run, h)| Held {
+                run,
+                claim: h.claim,
+            })
+            .collect();
+        let answer = match self
+            .core
+            .poll(&self.facts, avail, &gpus, &names, &failing, &claims)
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) => {
+                eprintln!("lina-node: {error}");
+                return PollStep::Error;
+            }
+        };
+        for run in answer.stop {
+            if let Some(h) = self.held.remove(&run) {
+                let _ = h.stop.send(());
+            }
+        }
+        for noted in answer.notes {
+            if let Some(h) = self.held.get(&noted.run) {
+                let _ = h.notes.send(noted);
+            }
+        }
+        let claimed = if let Some(given) = answer.run {
+            self.start(given).await;
+            true
+        } else {
+            false
+        };
+        if let Some(given) = answer.probe {
+            self.run_probe(given);
+        }
+        let wait = Duration::try_from_secs_f64(answer.lease / 3.0).unwrap_or(PAUSE);
+        if claimed {
+            PollStep::Claimed(wait)
+        } else {
+            PollStep::Idle(wait)
         }
     }
 }
@@ -1124,5 +1173,86 @@ mod tests {
         assert_eq!(amd0.env_vars(), vec![("ROCR_VISIBLE_DEVICES", "0".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]);
         let amd1 = resolve_assigned_gpu(&probed, 2);
         assert_eq!(amd1.env_vars(), vec![("ROCR_VISIBLE_DEVICES", "1".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]);
+    }
+
+    #[derive(Clone, Copy)]
+    enum FakeReply {
+        Run(Option<u32>),
+        Empty,
+        Error,
+    }
+
+    struct FakePollDriver {
+        facts: Facts,
+        held: Vec<Option<u32>>,
+        responses: std::collections::VecDeque<FakeReply>,
+        lease_secs: f64,
+        seen_avail: Vec<u32>,
+    }
+
+    impl FakePollDriver {
+        fn new(slots: u32, responses: impl IntoIterator<Item = FakeReply>) -> Self {
+            Self {
+                facts: read_facts(slots, 1, true, true, false),
+                held: Vec::new(),
+                responses: responses.into_iter().collect(),
+                lease_secs: 30.0,
+                seen_avail: Vec::new(),
+            }
+        }
+    }
+
+    impl PollDriver for FakePollDriver {
+        async fn available_room(&mut self) -> u32 {
+            room(&self.facts, self.held.iter().copied())
+        }
+
+        async fn poll_once(&mut self, avail: u32) -> PollStep {
+            self.seen_avail.push(avail);
+            let wait = Duration::try_from_secs_f64(self.lease_secs / 3.0).unwrap_or(PAUSE);
+            match self.responses.pop_front() {
+                Some(FakeReply::Run(gpu)) => {
+                    self.held.push(gpu);
+                    PollStep::Claimed(wait)
+                }
+                Some(FakeReply::Empty) => PollStep::Idle(wait),
+                Some(FakeReply::Error) => PollStep::Error,
+                None => panic!("unexpected extra poll with avail={avail}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn poll_drains_all_six_slots_in_one_cycle_before_sleeping() {
+        let mut driver = FakePollDriver::new(6, iter::repeat_n(FakeReply::Run(None), 6));
+        let wait = drain_poll(&mut driver).await;
+        assert_eq!(driver.held.len(), 6);
+        assert_eq!(driver.seen_avail, vec![6, 5, 4, 3, 2, 1]);
+        assert_eq!(wait, Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn poll_stops_draining_and_sleeps_when_queue_empties() {
+        let mut driver = FakePollDriver::new(
+            6,
+            [FakeReply::Run(None), FakeReply::Run(None), FakeReply::Empty],
+        );
+        let wait = drain_poll(&mut driver).await;
+        assert_eq!(driver.held.len(), 2);
+        assert_eq!(driver.seen_avail, vec![6, 5, 4]);
+        assert_eq!(wait, Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn poll_stops_draining_on_error_and_backs_off() {
+        let mut driver = FakePollDriver::new(
+            6,
+            [FakeReply::Run(None), FakeReply::Error, FakeReply::Run(None)],
+        );
+        let wait = drain_poll(&mut driver).await;
+        assert_eq!(driver.held.len(), 1);
+        assert_eq!(driver.seen_avail, vec![6, 5]);
+        assert_eq!(driver.responses.len(), 1);
+        assert_eq!(wait, PAUSE);
     }
 }

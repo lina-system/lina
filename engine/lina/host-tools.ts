@@ -250,6 +250,7 @@ const MASK_WAIT_MS = 20_000,
 const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
 const NOT_SAVED = "This output is not kept: the core did not redact it.\n";
 const NOT_WRITTEN = "This file is not written: the core did not redact its text.";
+const NOT_KEPT = "This value is not kept: the core did not redact it.";
 
 export async function maskText(
 	masks: Replies<MaskedFrame>,
@@ -460,6 +461,19 @@ export function createMaskExtension(
 			if (event.toolName === "write") writers.masked(ctx.agent.id, event.toolCallId, artifacts);
 			let next = 0;
 			return { input: withStrings(event.input, () => kept[next++]!) as typeof event.input };
+		});
+		// What a call holds stays in the session's lines and in later requests; its tool runs with it as written.
+		pi.on("tool_call_strings", async event => {
+			try {
+				const answer = await masks.request(
+					id => ({ type: "mask", id, texts: event.strings }),
+					AbortSignal.timeout(MASK_WAIT_MS),
+				);
+				if (answer.texts.length !== event.strings.length) throw new Error("masked does not answer every text");
+				return { strings: answer.texts };
+			} catch {
+				return { strings: event.strings.map(() => NOT_KEPT) };
+			}
 		});
 		// A call a later gate stops after it began has no result, and a loop that ends leaves none running.
 		pi.on("tool_execution_end", (event, ctx) => writers.end(ctx.agent.id, event.toolCallId));

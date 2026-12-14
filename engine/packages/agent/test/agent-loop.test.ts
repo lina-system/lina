@@ -2823,6 +2823,88 @@ describe("agentLoopContinue with AgentMessage", () => {
 	});
 });
 
+describe("agentLoop redactToolCalls", () => {
+	const written = {
+		command: "print RAW-1 and the rest",
+		count: 3,
+		flag: true,
+		none: null,
+		list: ["RAW-2", 4],
+		nested: { note: "plain text" },
+	};
+	const redacted = {
+		command: "print MASKED-1 and the rest",
+		count: 3,
+		flag: true,
+		none: null,
+		list: ["MASKED-2", 4],
+		nested: { note: "plain text" },
+	};
+	const mask = (value: unknown): unknown =>
+		typeof value === "string"
+			? value.replaceAll("RAW", "MASKED")
+			: Array.isArray(value)
+				? value.map(mask)
+				: value !== null && typeof value === "object"
+					? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, mask(item)]))
+					: value;
+	const redactToolCalls = async (message: AssistantMessage) => {
+		message.content = message.content.map(block =>
+			block.type === "toolCall" ? { ...block, arguments: mask(block.arguments) as Record<string, unknown> } : block,
+		);
+	};
+	const toolCallsOf = (messages: readonly AgentMessage[]) =>
+		messages.flatMap(message =>
+			message.role === "assistant" ? message.content.filter(block => block.type === "toolCall") : [],
+		);
+
+	it("keeps redacted calls in history and the next request, and runs the tool with what the model wrote", async () => {
+		const ran: unknown[] = [];
+		const probe = tool({
+			name: "probe",
+			parameters: type({
+				command: "string",
+				count: "number",
+				flag: "boolean",
+				none: "null",
+				list: "(string | number)[]",
+				nested: { note: "string" },
+			}),
+			execute: async (_toolCallId, params) => {
+				ran.push(structuredClone(params));
+				return { content: [{ type: "text", text: "ok" }] };
+			},
+		});
+		const { events, messages, mock } = await runLoop({
+			tools: [probe],
+			responses: [{ content: [call("probe", written, "tool-1")] }, DONE],
+			redactToolCalls,
+		});
+
+		expect(ran).toEqual([written]);
+		expect(eventsOf(events, "tool_execution_start")[0].args).toEqual(written);
+		const ended = eventsOf(events, "message_end").map(event => event.message);
+		expect(toolCallsOf(ended).map(block => block.arguments)).toEqual([redacted]);
+		expect(toolCallsOf(messages).map(block => block.arguments)).toEqual([redacted]);
+		const nextRequest = mock.calls[1]!.context.messages;
+		expect(toolCallsOf(nextRequest).map(block => block.arguments)).toEqual([redacted]);
+		expect(JSON.stringify(nextRequest)).not.toContain("RAW");
+	});
+
+	it("redacts the calls of a turn that cannot dispatch them", async () => {
+		const executed: string[] = [];
+		const { events } = await runLoop({
+			tools: [echoTool(executed)],
+			responses: [{ content: [call("echo", { value: "RAW-cut" }, "tool-1")], stopReason: "length" }, DONE],
+			redactToolCalls,
+		});
+
+		expect(executed).toEqual([]);
+		const ended = eventsOf(events, "message_end").map(event => event.message);
+		expect(toolCallsOf(ended).map(block => block.arguments)).toEqual([{ value: "MASKED-cut" }]);
+	});
+});
+
 describe("agentLoop passive additionalContext", () => {
 	/** Texts of developer messages in the Nth provider request. */
 	const developerTexts = (mock: MockModel, request = 1) =>

@@ -70,6 +70,7 @@ pub use artifact::{
 };
 pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwrap();
 pub(crate) use answers::unread as run_unread;
+pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;

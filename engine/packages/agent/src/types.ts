@@ -730,6 +730,16 @@ export interface AgentLoopConfig extends SimpleStreamOptions, AgentToolCallingOp
 	transformAssistantMessagePreservesToolCalls?: boolean;
 
 	/**
+	 * Called on every assistant message the model wrote before it is appended to
+	 * the context or emitted as `message_end`, after its dispatchable tool calls
+	 * were prepared. It may rewrite the tool calls in place: the context, every
+	 * `message_end` consumer such as persistence, and later provider requests keep
+	 * the rewrite, while a prepared call still executes with the arguments it was
+	 * prepared with. Runs even when the turn was aborted, and receives no signal.
+	 */
+	redactToolCalls?: (message: AssistantMessage) => Promise<void>;
+
+	/**
 	 * Called after a tool finishes executing, before `tool_execution_end` and the
 	 * tool-result message are emitted.
 	 *

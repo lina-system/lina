@@ -13,7 +13,7 @@ use super::{
     emit, event, exec, exec_hit, lock, query_map, query_opt_col,
 };
 use crate::goals::recovery::Cause;
-use crate::goals::{self, EndedBy, NewTodo, OpenedBy, TodoId, node_tools};
+use crate::goals::{self, EndedBy, NewTodo, OpenedBy, RunAnswer, TodoId, node_tools};
 use crate::nodes::{self, MachineId};
 use crate::permissions::{secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
@@ -27,12 +27,17 @@ const LIMIT_WAIT_FLOOR: Duration = Duration::from_secs(60);
 // Allow four five-hour reset windows, but stop before a multi-day wait.
 const LIMIT_WAIT_TOTAL: Duration = Duration::from_secs(24 * 60 * 60);
 
-const CONDITIONS: &str = "SELECT g.goal_id, g.agent, t.n,
+/// The conditions of a new attempt. The person's answers are not in its brief (lina#573), so they are a condition of
+/// their own.
+static CONDITIONS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT g.goal_id, g.agent, t.n,
         jsonb_build_object('kit', coalesce(t.needs->>'work_kit', g.work_kit, t.kind), 'skills', t.skills, 'version', t.needs->>'skills',
             'brief_sha256', encode(sha256(convert_to($2, 'UTF8')), 'hex'),
+            'answers_sha256', {},
             'repo', t.repo, 'base', t.base, 'branch_n', t.branch_n,
             'access_sha256', encode(sha256(convert_to(jsonb_build_array(
-                ARRAY(SELECT DISTINCT p FROM jsonb_array_elements_text(t.needs #> '{joined,permissions}') p ORDER BY p),
+                ARRAY(SELECT DISTINCT p FROM jsonb_array_elements_text(t.needs #> '{{joined,permissions}}') p ORDER BY p),
                 ARRAY(SELECT DISTINCT s FROM jsonb_array_elements(t.secrets) s ORDER BY s)
             )::text, 'UTF8')), 'hex')) AS fingerprint,
         failed.fingerprint, failed.failure_kind
@@ -41,7 +46,10 @@ const CONDITIONS: &str = "SELECT g.goal_id, g.agent, t.n,
         AND state = 'rejected' AND failure_kind IS DISTINCT FROM 'lost' ORDER BY attempt DESC LIMIT 1) failed ON true
     WHERE t.task_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND (t.branch_holder = 'run' OR ($3 = 'person' AND t.handed_head IS NOT NULL))
-      AND NOT EXISTS (SELECT FROM goals.runs WHERE task_id = t.task_id AND state IN ('queued','running','checking','unverified'))";
+      AND NOT EXISTS (SELECT FROM goals.runs WHERE task_id = t.task_id AND state IN ('queued','running','checking','unverified'))",
+        super::answers::GIVEN_SHA256
+    )
+});
 const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n, pin)
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5, $6,
         t.branch_n, g.pinned_node_id
@@ -81,7 +89,7 @@ fn claim_sql() -> &'static str {
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
-        r.pin IS NOT NULL AND r.limit_waited > interval '0' AND r.tool IS DISTINCT FROM 'lina-engine'"
+        r.pin IS NULL OR r.limit_waited <= interval '0' OR r.tool IS DISTINCT FROM 'lina-engine'"
         )
     });
     SQL.as_str()
@@ -343,6 +351,8 @@ pub struct Claimed {
     pub task: TaskId,
     pub goal: GoalId,
     pub brief: String,
+    /// The person's answers on the task, apart from the brief (lina#573).
+    pub answers: Vec<RunAnswer>,
     pub tool: Option<String>,
     pub repo: Option<String>,
     pub base: Option<String>,
@@ -412,13 +422,14 @@ pub enum Noted {
     NoNotes(String),
 }
 
-/// A note a poll hands to a running run: the goal session's words, or one answer of the person the run's brief did not
-/// hold, with the receipt of that version of the answer in `answer` (lina#1058).
+/// A note a poll hands to a running run: the goal session's words, or one answer of the person no claim of the run
+/// gave, with the receipt of that version of the answer in `answer` (lina#1058).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunNote {
     pub run: Uuid,
     pub words: String,
-    pub answer: Option<Uuid>,
+    /// The receipt of the answer the note hands, and the answer, which the node writes to the run's answers file.
+    pub answer: Option<(Uuid, RunAnswer)>,
 }
 
 struct Move<'a> {
@@ -658,7 +669,7 @@ pub(crate) async fn queue_attempt(
     }
     let Some(row) = tx
         .query_opt(
-            CONDITIONS,
+            CONDITIONS.as_str(),
             &[&task.0, &instruction, &new.started_by.as_str()],
         )
         .await?
@@ -697,7 +708,6 @@ pub(crate) async fn queue_attempt(
     else {
         return Ok(Admission::Unavailable);
     };
-    super::answers::queued(tx, run, task).await?;
     if previous.is_some() && let Some(todo) = query_opt_col(tx,
         "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open' AND task_id = $2", &[&key, &task.0]).await? {
         goals::todo_close(tx, TodoId(todo), None, EndedBy::Core, None).await?;
@@ -837,19 +847,15 @@ async fn granted(
     let Some(row) = row else { return Ok(None) };
     let (run, task, goal) = (RunId(row.get(0)), TaskId(row.get(2)), GoalId(row.get(5)));
     let write = write_grant::take(tx, task.0, run.0, machine.0).await?;
-    // A run that waited for its usage limit is given its brief again, on whichever node (lina#1058).
-    let brief = if row.get::<_, bool>(13) {
-        super::answers::resumed(tx, run, task, row.get(3)).await?
-    } else {
-        row.get(3)
-    };
-    super::answers::claimed(tx, run).await?;
+    // Every claim gives the task's answers as they are now, a resumed run's on whichever node too (lina#1058).
+    let answers = super::answers::claimed(tx, run, task, row.get(13)).await?;
     let mut claimed = Claimed {
         run,
         claim: Claim(row.get(1)),
         task,
         goal,
-        brief,
+        brief: row.get(3),
+        answers,
         tool: row.get(4),
         repo: row.get(6),
         base: row.get(7),
@@ -892,15 +898,14 @@ fn lapsed(row: &Row) -> Lapsed {
     }
 }
 
-/// The run that replaces a lost one starts from its brief, with every answer the person gave since that brief was
-/// written: the lost run may have read some, but the new run never saw them (lina#1058).
+/// The run that replaces a lost one starts from its brief, and its claim gives it every answer of the task: the lost
+/// run may have read some, but the new run never saw them (lina#1058).
 async fn queue_again(tx: &Transaction<'_>, lost: &Lapsed) -> Result<Option<RunId>, StoreError> {
-    let brief = super::drive::rebrief(tx, lost.run, lost.task, &lost.brief).await?;
     run_queue(
         tx,
         lost.task,
         NewRun {
-            brief: &brief,
+            brief: &lost.brief,
             started_by: StartedBy::Rule,
             tool: lost.tool.as_deref(),
         },
@@ -1265,8 +1270,8 @@ pub async fn run_notes_hand(
             .into_iter()
             .map(|a| RunNote {
                 run: a.run.0,
-                words: a.words,
-                answer: Some(a.receipt),
+                words: super::answers::NOTE_WORDS.to_owned(),
+                answer: Some((a.receipt, a.answer)),
             }),
     );
     Ok(notes)

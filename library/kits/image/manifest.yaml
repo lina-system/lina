@@ -1,6 +1,6 @@
 kind: image
 skills:
-  entry: [image-rent-gpu, image-judge]
+  entry: [image-generate, image-rent-gpu, image-judge]
   listed: []
   on_request: []
   never: []

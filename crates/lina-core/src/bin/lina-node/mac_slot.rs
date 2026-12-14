@@ -36,6 +36,9 @@ use crate::slot::absolute_mount_path;
 pub const DEFAULT_MAC_HOME_ROOT: &str = "/Users";
 pub const MAC_ACCOUNT_FILE: &str = "mac_account.json";
 pub const MAC_RWX_ACL_PERMS: &str = "list,add_file,search,add_subdirectory,delete_child,read,write,append,execute,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit";
+/// Read and traverse only: no entry that adds, writes, deletes or changes the security of what it covers.
+pub const MAC_READ_ACL_PERMS: &str =
+    "list,search,read,readattr,readextattr,readsecurity,file_inherit,directory_inherit";
 
 const ACCOUNT_PREFIX: &str = "lina_";
 const GIT_CONFIG_COUNT_ENV: &str = "GIT_CONFIG_COUNT";
@@ -318,6 +321,15 @@ pub fn chmod_grant_acl_args(account: &str, dir: &Path) -> Vec<OsString> {
     ]
 }
 
+pub fn chmod_read_acl_args(account: &str, dir: &Path) -> Vec<OsString> {
+    vec![
+        "-R".into(),
+        "+a".into(),
+        format!("{account} allow {MAC_READ_ACL_PERMS}").into(),
+        dir.as_os_str().to_owned(),
+    ]
+}
+
 pub fn chmod_revoke_acl_args(account: &str, dir: &Path) -> Vec<OsString> {
     vec![
         "-R".into(),
@@ -569,6 +581,33 @@ impl MacAccountSlot {
             grant_dir_access(&self.backend, &self.account, dir)?;
         }
         Ok(())
+    }
+
+    /// Lets the run account, and no other, read `dir`: a folder of the node's user with mode 0700 that the account
+    /// cannot write, such as the run's answers (lina#573). The run's folder goes with the sweep, so nothing revokes it.
+    pub fn grant_read(&self, dir: &Path) -> Result<(), MacSlotError> {
+        let dir = absolute_mount_path(dir);
+        if !is_valid_account_name(&self.account) {
+            return Err(MacSlotError::Config(format!(
+                "refusing invalid account name: {}",
+                self.account
+            )));
+        }
+        let granted = match &self.backend {
+            // The node's user owns the folder, so it sets the entry without privilege.
+            AccountBackend::NativeMacos => run_checked(
+                Command::new("chmod").args(chmod_read_acl_args(&self.account, &dir)),
+                "chmod_read_acl",
+            ),
+            AccountBackend::Helper(helper) => run_checked(
+                Command::new(helper)
+                    .arg("grant-read")
+                    .arg(&self.account)
+                    .arg(&dir),
+                "helper_grant_read",
+            ),
+        };
+        granted.map(drop)
     }
 
     pub fn account(&self) -> &str {
@@ -1817,6 +1856,24 @@ esac
         assert_eq!(revoke[0], "-R");
         assert_eq!(revoke[1], "-a");
         assert_eq!(revoke[2], grant[2]);
+
+        let read: Vec<String> = chmod_read_acl_args(acct, dir)
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!((read[0].as_str(), read[1].as_str()), ("-R", "+a"));
+        let perms = read[2].strip_prefix(&format!("{acct} allow ")).unwrap();
+        for writes in [
+            "add_file",
+            "add_subdirectory",
+            "delete",
+            "write",
+            "append",
+            "chown",
+        ] {
+            assert!(!perms.split(',').any(|p| p.starts_with(writes)), "{perms}");
+        }
+        assert!(perms.split(',').any(|p| p == "read"), "{perms}");
         assert_eq!(revoke[3], "/tmp/lina-task/work");
     }
 

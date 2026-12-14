@@ -1,0 +1,86 @@
+import { expect, test, type Page } from "@playwright/test";
+import { gotoSynthetic, onPhone, settledAnimations } from "./helpers";
+
+// lina#68: one detail frame, one-line history rows, neutral work wording, one in-progress line per goal.
+
+const RUN_FILE = "#/runs/00000000-0000-4000-8000-000000000009/백업 기록 요약";
+const DETAILS: readonly { kind: string; query?: string; hash: string; content: string; open?: (page: Page) => Promise<void> }[] = [
+  { kind: "goal", hash: "#/goals/G1", content: "screen-goal" },
+  { kind: "task", hash: "#/items/k-101", content: "screen-item" },
+  { kind: "work card", hash: "#/cards/k-105", content: "screen-item" },
+  { kind: "work card in a chat", query: "&cards=demo", hash: "#/talk/ag-1", content: "screen-goal", open: (page) => page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리", exact: true }).click() },
+  { kind: "run", hash: RUN_FILE, content: "screen-file" },
+  { kind: "report", query: "&reports=demo", hash: "#/reports/rep_3a7c0e5f9b21", content: "report" },
+  { kind: "device", hash: "#/settings/device/모래톱", content: "setting-page" },
+  { kind: "to-do", hash: "#/items/T2", content: "screen-item" },
+  { kind: "to-do in the list", hash: "#/todos?detail=T3", content: "screen-item" },
+];
+const CLOCK_ROW = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · [^\n]+$/;
+const AGENT_VOICE = /(?:[어아해예에이게래네군지]요|죠|세요|까요|니다|니까|십시오)(?=[\s.!?,·"]|$)|(?:^|\s)(?:제가|저는|저희|드릴)/;
+
+for (const { kind, query = "", hash, content, open } of DETAILS) {
+  test(`a ${kind} opens in the one detail frame`, async ({ page }, info) => {
+    const form = onPhone(info) ? "sheet" : "panel";
+    await gotoSynthetic(page, hash, query);
+    if (open) await open(page);
+    const frame = page.locator("[data-frame]");
+    await expect(frame.getByTestId(content).first()).toBeVisible();
+    await expect(frame).toHaveCount(1);
+    await expect(frame).toHaveAttribute("data-frame", form);
+    await settledAnimations(frame);
+    const box = (await frame.boundingBox())!, { width, height } = page.viewportSize()!;
+    if (form === "panel") {
+      expect(Math.abs(box.x + box.width - width), `${kind} ends at ${box.x + box.width} of ${width}`).toBeLessThanOrEqual(1);
+      expect(box.x, `${kind} starts at ${box.x}`).toBeGreaterThan(width * 0.3);
+    } else {
+      expect(Math.abs(box.y + box.height - height), `${kind} ends at ${box.y + box.height} of ${height}`).toBeLessThanOrEqual(1);
+      expect(box.y, `${kind} starts at ${box.y}`).toBeGreaterThan(0);
+      await expect(frame).toHaveAttribute("role", "dialog");
+    }
+  });
+}
+
+const minutes = (row: string) => {
+  const [, day, hour, minute] = row.match(/^(어제 |\d+월 \d+일 )?(\d\d):(\d\d)/)!;
+  return (day ? -1440 : 0) + Number(hour) * 60 + Number(minute);
+};
+
+test("a goal with a question, a merge and its close reads one timed line each, oldest first", async ({ page }) => {
+  await gotoSynthetic(page, "#/goals/G9", "&cards=demo");
+  const rows = page.getByTestId("item-history").getByTestId("history-row");
+  await expect(rows).toHaveCount(3);
+  const lines = (await rows.allInnerTexts()).map((line) => line.trim());
+  for (const line of lines) expect(line).toMatch(CLOCK_ROW);
+  expect(lines.map((line) => line.replace(/^.*?\d\d:\d\d · /, ""))).toEqual(["이사 날짜 결정 필요 · 다음 달 첫 주", "병합 승인 · 검사 통과 후 병합", "완료 · 새 집 체크리스트를 공유 폴더에 올림"]);
+  const at = lines.map(minutes);
+  expect(at).toEqual([...at].sort((a, b) => a - b));
+  const wrapped = await rows.evaluateAll((all) => all.filter((row) => row.getBoundingClientRect().height > parseFloat(getComputedStyle(row).lineHeight) * 1.5).map((row) => row.textContent));
+  expect(wrapped).toEqual([]);
+});
+
+test("an agent's real message keeps its first line as written; the words around it stay neutral", async ({ page }) => {
+  const message = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
+  await gotoSynthetic(page, "#/talk");
+  await expect(page.getByTestId("nav-talk-0").getByTestId("talk-preview")).toHaveText(message);
+  await gotoSynthetic(page, "#/talk/ag-1");
+  await expect(page.getByTestId("agent-talk").getByTestId("talk-reply").filter({ hasText: message })).toHaveCount(1);
+  const line = page.getByTestId("doing-line");
+  await expect(line).toHaveText("릴리스 노트 정리");
+  await line.click();
+  const side = page.getByTestId("side-panel");
+  await expect(side.getByTestId("side-activity")).toBeVisible();
+  const shown = [await side.getByTestId("side-title").innerText(), ...(await side.getByTestId("side-goal").allInnerTexts())].flatMap((text) => text.split("\n")).map((text) => text.trim()).filter(Boolean);
+  expect(shown.filter((text) => AGENT_VOICE.test(text))).toEqual([]);
+});
+
+test("the in-progress line stands for the agent's goal; its worker runs sit under that goal", async ({ page }) => {
+  await gotoSynthetic(page, "#/talk/ag-1");
+  await expect(page.getByTestId("doing-line")).toHaveCount(1);
+  await page.getByTestId("doing-line").click();
+  const side = page.getByTestId("side-panel");
+  await expect(side.getByTestId("side-goal")).toHaveCount(1);
+  await expect(side.getByTestId("side-goal")).toHaveAttribute("data-id", "G1");
+  await expect(side.getByTestId("side-activity")).not.toContainText("릴리스 변경 목록 정리");
+  await side.getByTestId("side-goal").getByRole("button").click();
+  await expect(side.getByTestId("goal-plan")).toContainText("릴리스 변경 목록 정리");
+});

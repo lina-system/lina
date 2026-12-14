@@ -306,8 +306,13 @@ describe("a turn crosses the wire", () => {
 		const engine = await h.open(layout);
 		h.recorder.script(readCall("notes.md"), call("bash", { command: "printf RA; echo W-COMMAND-OUTPUT; exit 3" }), call("bash", { command: "echo later", async: true }), readCall("notes.md"), { text: "Done." });
 		const masked: string[] = [];
-		let results = 0;
-		engine.masks = texts => { masked.push(...texts); return ++results === 4 ? [] : texts.map(t => t.replace(/RAW/g, "MASKED")); };
+		let reads = 0;
+		engine.masks = texts => {
+			masked.push(...texts);
+			// The core answers no text for the second read of the file.
+			if (texts.some(t => t.includes("RAW-FILE-TEXT")) && ++reads === 2) return [];
+			return texts.map(t => t.replace(/RAW/g, "MASKED"));
+		};
 		engine.send(say("read the notes"));
 		await engine.driveTurn();
 		expect(masked.join("\n")).toContain("RAW-FILE-TEXT");
