@@ -108,6 +108,11 @@ pub enum Purpose<'a> {
         turn: Uuid,
         digest: Option<&'a Value>,
     },
+    /// A request of a subagent the engine started for the turn: spent on that turn, but with a prefix of its own.
+    Subagent {
+        agent: &'a AgentId,
+        turn: Uuid,
+    },
     Summary {
         agent: &'a AgentId,
         goal_turn: Option<Uuid>,
@@ -204,6 +209,7 @@ impl<'a> Purpose<'a> {
         match self {
             Self::Turn { .. } => "turn",
             Self::GoalTurn { .. } => "goal_turn",
+            Self::Subagent { .. } => "subagent",
             Self::Summary { .. } => "summary",
             Self::Extraction { .. } => "extraction",
             Self::Promotion { .. } => "promotion",
@@ -228,6 +234,7 @@ impl<'a> Purpose<'a> {
         match *self {
             Self::Turn { agent, .. }
             | Self::GoalTurn { agent, .. }
+            | Self::Subagent { agent, .. }
             | Self::Summary { agent, .. }
             | Self::Extraction { agent }
             | Self::Promotion { agent }
@@ -247,6 +254,7 @@ impl<'a> Purpose<'a> {
         match self {
             Self::Turn { turn, .. }
             | Self::GoalTurn { turn, .. }
+            | Self::Subagent { turn, .. }
             | Self::Search {
                 source: SearchSource::Turn(turn),
                 ..

@@ -89,7 +89,6 @@ fn core_frame(kind: &str) -> ToEngine {
                     "invented-token".into(),
                 )])),
                 write: None,
-                ended_lines: 12,
                 round_limit: None,
                 subagents: Subagents {
                     models: BTreeMap::new(),

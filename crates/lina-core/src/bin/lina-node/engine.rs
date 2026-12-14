@@ -146,7 +146,6 @@ impl Session {
             result_max: lina_core::RESULT_MAX,
             env,
             write: given.write.clone(),
-            ended_lines: 0,
         };
         let (worker, slot, mac_slot) = if let Some(container_cfg) = dirs.container {
             let task_root = slot::absolute_mount_path(&folder.root);

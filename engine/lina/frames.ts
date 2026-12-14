@@ -87,7 +87,6 @@ export interface OpenFrame {
 	tool_limit: number;
 	result_max: number;
 	env: Record<string, string>;
-	ended_lines: number;
 	subagents: SubagentLimits;
 	agents: AgentSpec[];
 	round_limit?: number;
@@ -452,7 +451,6 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		tool_limit: wholeOrZero(frame, "tool_limit", "a whole number of seconds"),
 		result_max: resultMax(frame),
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") },
-		ended_lines: wholeOrZero(frame, "ended_lines", "a whole number"),
 		subagents: parseSubagents(frame, models),
 		agents: parseAgents(frame, new Set(models.map(m => m.id))),
 		worker_activity: opt(frame, "worker_activity", isBool, "a boolean") ?? false,

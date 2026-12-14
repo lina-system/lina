@@ -21,8 +21,6 @@ const SUMMARY_ID: &str = "00000000";
 const API: &str = "openai-completions";
 const PROVIDER: &str = "lina-0";
 const TERMS: usize = 12;
-/// Characters kept from an ended turn's tool result (above `tools::budget` 1,500 preview + path, below long pages/files).
-const ENDED_RESULT: usize = 3_000;
 
 pub struct Image {
     pub lines: Vec<String>,
@@ -191,7 +189,7 @@ pub async fn found(tx: &Transaction<'_>, uid: &str, text: &str) -> Result<bool, 
 /// User rows and complete/interrupted turns (or running turn `$2`) up to `$2`'s seq, after cut `$4` (or `$2` alone if `$3`).
 pub(crate) const TRANSCRIPT: &str = "SELECT messages.uid, messages.role, messages.content,
         extract(epoch FROM messages.ts)::float8 AS ts, messages.tool_calls, messages.tool_call_id,
-        messages.native->'parts' AS parts, turns.turn_id IS DISTINCT FROM $2 AS ended,
+        messages.native->'parts' AS parts,
         messages.message_id, messages.tool_name, turns.model, turns.seq
     FROM talk.messages JOIN talk.turns USING (turn_id)
     WHERE turns.conversation_id = $1
@@ -213,11 +211,7 @@ pub(crate) fn message(row: &Row) -> Message {
         },
         "tool" => Message::Tool {
             call: row.get("tool_call_id"),
-            content: if row.get("ended") {
-                cut(content)
-            } else {
-                content
-            },
+            content,
             parts: parts(),
         },
         _ => Message::Assistant {
@@ -227,18 +221,6 @@ pub(crate) fn message(row: &Row) -> Message {
                 .map_or_else(Vec::new, |Json(c)| c),
         },
     }
-}
-
-/// Deterministic cut of an ended turn's tool result so the cached conversation prefix remains stable across requests.
-fn cut(content: String) -> String {
-    let Some((end, _)) = content.char_indices().nth(ENDED_RESULT) else {
-        return content;
-    };
-    let left = content[end..].chars().count();
-    format!(
-        "{}\n[{left} more characters of this result were left out once its turn ended; run the tool again to read them]",
-        &content[..end]
-    )
 }
 
 /// Retain only tool calls answered by immediately following tool messages; drop assistant messages left empty.

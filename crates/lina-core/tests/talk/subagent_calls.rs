@@ -1,5 +1,6 @@
 //! A subagent's model requests on the real engine are recorded in `public.model_calls` on the turn that started
 //! them, and only there: they are not the turn's own usage and do not count toward the conversation's length (lina#458).
+//! Their rows say `subagent`, so the session's own requests are the `turn` rows (lina#632).
 
 use super::*;
 
@@ -62,8 +63,8 @@ fn gateway(
     })
 }
 
-/// Checks the rows of the last turn against the requests the gateway got after the `before` of earlier turns, and
-/// returns the sum of their `total_tokens`.
+/// Checks the rows of the last turn against the requests the gateway got after the `before` of earlier turns: the
+/// lead's two requests as `turn` rows, every other as a `subagent` row. Returns the sum of their `total_tokens`.
 async fn recorded(db: &Database, m: &Magpie, before: usize, model: &str) -> i64 {
     let turn = db_row(
         db,
@@ -84,12 +85,18 @@ async fn recorded(db: &Database, m: &Magpie, before: usize, model: &str) -> i64 
     );
     for r in &rows {
         assert!(
-            r.get::<_, String>(0) == "turn"
-                && r.get::<_, Option<uuid::Uuid>>(1) == Some(turn_id)
+            r.get::<_, Option<uuid::Uuid>>(1) == Some(turn_id)
                 && r.get::<_, String>(2) == model
                 && !r.get::<_, bool>(4)
         );
     }
+    let purposes: Vec<String> = rows.iter().map(|r| r.get(0)).collect();
+    let lead = purposes.iter().filter(|p| *p == "turn").count();
+    let subagents = purposes.iter().filter(|p| *p == "subagent").count();
+    assert!(
+        lead == 2 && subagents == requests - 2,
+        "{purposes:?} for {requests} requests"
+    );
     // What the next turn's compaction trigger reads is the lead's own last call.
     assert!(turn_usage == counted(LEAD_LAST.0, LEAD_LAST.1));
     rows.iter()

@@ -34,7 +34,6 @@ import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
-import { createEndedResultsExtension, endedResults } from "./ended";
 import {
 	type CoreFrame,
 	type Effort,
@@ -325,7 +324,6 @@ export class Engine {
 					createScratchNoteExtension(open.write),
 					createToolLimitExtension(open.tool_limit),
 					createMaskExtension(hostToolNames, masks, searched, kept),
-					createEndedResultsExtension(endedResults(stored.slice(0, open.ended_lines))),
 				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,

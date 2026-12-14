@@ -102,7 +102,6 @@ impl Worker {
             Start::First(_) => Vec::new(),
             Start::Resume => journal.replay()?,
         };
-        open.ended_lines = 0;
         let limit = crate::goals::ROUND_LIMIT;
         open.round_limit = Some(open.round_limit.map_or(limit, |n| n.min(limit)));
         let (handle, reports) = pump::start(open, lines, launch)?;
