@@ -20,6 +20,8 @@
   <a href="MANIFESTO.ko.md">선언문 (한국어)</a> ·
   <a href="ARCHITECTURE.md">Architecture</a> ·
   <a href="ARCHITECTURE.ko.md">아키텍처 (한국어)</a> ·
+  <a href="WORKFLOWS.md">Workflows</a> ·
+  <a href="WORKFLOWS.ko.md">워크플로 (한국어)</a> ·
   <a href="docs/install.md">Install</a> ·
   <a href="https://github.com/lina-system/lina/issues/1">Roadmap</a>
 </p>

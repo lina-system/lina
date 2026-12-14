@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lina_core::goals::kit::research::{self, Config, RERUN_LIMIT, Verdict};
+use lina_core::goals::kit::Verdict;
+use lina_core::goals::kit::research::{self, Config, RERUN_LIMIT};
 use lina_core::goals::run_skills::{Folder, GatherError};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -166,13 +167,7 @@ async fn rerun(uploaded: BTreeMap<String, Vec<u8>>) -> Verdict {
 
 #[tokio::test]
 async fn a_report_whose_claims_hold_in_its_kept_sources_passes() {
-    assert_eq!(
-        rerun(bundle()).await,
-        Verdict::Passed {
-            sources: 2,
-            claims: 3
-        }
-    );
+    assert_eq!(rerun(bundle()).await, Verdict::Passed);
 }
 
 #[tokio::test]
@@ -369,10 +364,7 @@ async fn an_unsafe_upload_is_refused_before_the_check_runs() {
     assert!(!marker.exists(), "the check ran on a refused upload");
     assert_eq!(
         research::rerun(&folder, bundle(), RERUN_LIMIT).await,
-        Verdict::Passed {
-            sources: 0,
-            claims: 0
-        }
+        Verdict::Passed
     );
     assert!(marker.exists(), "the stand-in check marks each run");
     fs::remove_file(&marker).unwrap();

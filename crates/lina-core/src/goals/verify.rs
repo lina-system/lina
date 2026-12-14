@@ -12,7 +12,7 @@ use crate::forge::Git;
 use crate::goals::check::record::{self, Evidence};
 use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
-use crate::goals::kit::research::{self, Verdict};
+use crate::goals::kit::{Verdict, research};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::run_skills::Folder;
 use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
@@ -181,12 +181,14 @@ impl Research {
             };
         }
         let names = uploaded.keys().cloned().collect::<Vec<_>>().join(", ");
+        let (sources, claims) =
+            research::listed(uploaded.get("sources.json").map_or(&[], Vec::as_slice));
         let verdict = match Folder::read(&home.join("skills")) {
             Ok(skills) => research::rerun(&skills, uploaded, research::RERUN_LIMIT).await,
             Err(error) => Verdict::Broken(format!("the core's skills are not read: {error}")),
         };
         Ok(match verdict {
-            Verdict::Passed { sources, claims } => Found::ProvenOn(format!(
+            Verdict::Passed => Found::ProvenOn(format!(
                 "{ended}: {checker} passed: {} verified against {} in {names}",
                 counted(claims, "claim"),
                 counted(sources, "source")

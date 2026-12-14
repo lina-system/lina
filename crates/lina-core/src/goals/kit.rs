@@ -2,6 +2,8 @@
 //! task's kind of work and never by the goal agent's role, so `disable-model-invocation` does not keep a skill out.
 
 pub mod image;
+pub mod operations;
+mod rerun;
 pub mod research;
 
 use std::sync::LazyLock;
@@ -12,6 +14,8 @@ use super::run_skills::{Folder, GatherError, Skills};
 use crate::kits;
 use crate::skills::frontmatter_yaml;
 use crate::wire::frame::Agent;
+
+pub use rerun::Verdict;
 
 const ADAPTER: &str = include_str!("../../../../library/kits/code/adapter.md");
 const AGENT: &str = include_str!("../../../../library/kits/code/agent.md");
@@ -203,6 +207,7 @@ mod tests {
             "image-rent-gpu",
             "image-judge",
             "research-report",
+            "operations-change",
         ] {
             assert!(
                 !got.contains(&name),
