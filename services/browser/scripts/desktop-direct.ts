@@ -16,7 +16,7 @@ let failed = 0;
 
 for (const task of tasks.filter((t) => only.length === 0 || only.includes(t.id))) {
   const runDir = await fs.mkdtemp(path.join(os.tmpdir(), "desktop-direct-run-"));
-  const seed = 1;
+  const seed = Number(process.env.SEED ?? 1);
   await task.prepare(runDir, seed);
   const desktop = await launch({ runDir, apps: task.apps });
   const folderBefore = (desktop as unknown as { folder: string }).folder;

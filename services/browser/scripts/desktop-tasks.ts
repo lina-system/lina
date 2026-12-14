@@ -139,7 +139,7 @@ const typeKorean: Task = {
         ["the editor received ctrl+s as a key", editor.inputs.some((i) => i.kind === "key" && i.detail === "ctrl+s")],
         ["the editor received a pointer click", editor.inputs.some((i) => i.kind === "pointer")],
       ],
-      [`editor.json inputs ${JSON.stringify(editor.inputs.map((i) => `${i.kind}:${i.detail}`).slice(-8))}`],
+      [`editor.json inputs ${JSON.stringify(editor.inputs.map((i) => `${i.kind}:${i.detail}`).slice(saved === wanted ? -8 : 0))}`, `editor body ${JSON.stringify(editor.state.body)}`],
     );
   },
 };

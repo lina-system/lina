@@ -7,12 +7,13 @@
 #     --user pwuser --cap-drop=ALL --cap-add=SYS_CHROOT \
 #     --security-opt seccomp=seccomp_profile.json \
 #     --read-only --tmpfs /tmp:rw,size=512m \
-#     --memory 2g --pids-limit 512 \
+#     --memory 2g --pids-limit 512 --init \
 #     lina-browser-host
 #
 # A run that names desktop apps also gets its own Xvfb, window manager and D-Bus session bus with AT-SPI2, started
 # by the daemon inside the same container and stopped when the run is released. They need no other flag: no host
-# X11 socket, no /dev/uinput, no extra capability. Nothing of the desktop starts with the container.
+# X11 socket, no /dev/uinput, no extra capability. Nothing of the desktop starts with the container. `--init` reaps
+# the processes that the desktop's apps leave behind when they exit.
 #
 # `seccomp_profile.json` is Playwright's profile (https://github.com/microsoft/playwright/blob/main/utils/docker/seccomp_profile.json).
 # Runs write under the `runDir` the caller names, so mount that folder writable if it is not under /tmp.

@@ -135,7 +135,7 @@ const KEYS: Record<string, string> = {
 export function xdotoolCombo(combo: string): string {
   const parts = combo.split("+");
   const key = parts.pop() ?? "";
-  if (!key || parts.some((m) => !MODIFIERS.has(m))) throw new Error(`not a key combination: ${JSON.stringify(combo)}; use lowercase ctrl, alt, shift, super and one key joined with +`);
+  if (!/^(\w+|[^\s\w+-])$/u.test(key) || parts.some((m) => !MODIFIERS.has(m))) throw new Error(`not a key combination: ${JSON.stringify(combo)}; use lowercase ctrl, alt, shift, super and one key joined with +`);
   const keysym = KEYS[key] ?? (/^f\d{1,2}$/.test(key) ? key.toUpperCase() : key);
   return [...parts, keysym].join("+");
 }
@@ -391,8 +391,13 @@ class LinuxDesktop implements DesktopBackend {
   }
 
   async type(text: string): Promise<void> {
-    if (text === "") return;
-    await this.x(["type", "--delay", "25", "--", text]);
+    // A character the keyboard has no key for is typed through a key that xdotool binds to it for an instant. An
+    // application that reads the keyboard map after the key is gone drops or garbles the character, so each of
+    // those characters goes on its own with a short gap, and plain ASCII goes in one piece.
+    for (const part of text.match(/[\x00-\x7f]+|[^\x00-\x7f]/gu) ?? []) {
+      await this.x(["type", "--delay", "25", "--", part]);
+      if (/[^\x00-\x7f]/u.test(part)) await sleep(40);
+    }
   }
 
   async click(x: number, y: number): Promise<void> {

@@ -24,7 +24,7 @@ docker run -d --init --name "$NAME" --user 1000:1000 -e HOME=/tmp --cap-drop=ALL
 echo "seccomp profile: $SEC sha256 $(sha256sum "$SEC" | cut -c1-16)"
 docker inspect -f 'user={{.Config.User}} capadd={{.HostConfig.CapAdd}} capdrop={{.HostConfig.CapDrop}} readonly={{.HostConfig.ReadonlyRootfs}} seccomp-opts={{len .HostConfig.SecurityOpt}} mem={{.HostConfig.Memory}} pids={{.HostConfig.PidsLimit}} tmpfs={{.HostConfig.Tmpfs}} privileged={{.HostConfig.Privileged}} devices={{.HostConfig.Devices}} binds={{.HostConfig.Binds}}' "$NAME"
 echo "processes at container start:"; docker exec "$NAME" ps -eo pid,args | cut -c1-100
-docker exec -w /app "$NAME" node "$@"
+docker exec -w /app -e SEED="${SEED:-1}" -e REPEAT="${REPEAT:-1}" "$NAME" node "$@"
 rc=$?
 echo "processes at container end:"; docker exec "$NAME" ps -eo pid,args | cut -c1-100
 exit $rc
