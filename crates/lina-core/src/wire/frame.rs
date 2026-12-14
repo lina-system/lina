@@ -191,6 +191,10 @@ pub struct Open {
     pub subagents: Subagents,
     /// The agents `task` offers beside the engine's own.
     pub agents: Vec<Agent>,
+    /// The engine compacts the session itself, as a worker run's one long turn needs; a conversation's compaction is
+    /// the core's, so its `open` leaves the key out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compaction: bool,
 }
 
 /// The engine holds each as a hard stop.
@@ -409,6 +413,9 @@ pub struct Usage {
     pub selection: Option<String>,
     #[serde(default)]
     pub subagent: bool,
+    /// A summary request of the engine's own compaction: spent on the turn, but no answer of it.
+    #[serde(default)]
+    pub compaction: bool,
 }
 
 /// The first `count` texts of a mask are outside text from `source`: the core quotes them (lina#575).
