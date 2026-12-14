@@ -372,7 +372,11 @@ fn facts_with(
     steady: bool,
     fast_link: bool,
 ) -> nodes::Facts {
-    let gpus = mapv(gpus, |&(index, memory)| nodes::Gpu { index, memory });
+    let gpus = mapv(gpus, |&(index, memory)| nodes::Gpu {
+        index,
+        memory,
+        vendor: None,
+    });
     seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
 }
 #[allow(dead_code)]

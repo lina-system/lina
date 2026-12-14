@@ -1,6 +1,7 @@
 //! Coding-tool upkeep (version, vendor updates, confined/unconfined/GPU proofs) and node probes
 //! (GPUs, permissions).
 
+use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -10,7 +11,7 @@ use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use lina_core::goals::node_tools::{Brief, Kind, Mode, Proof as Check, Tool, UPDATE, VERSION};
-use lina_core::nodes::{Failure, FailureKind, Gpu, Permissions};
+use lina_core::nodes::{Failure, FailureKind, Gpu, GpuVendor, Permissions};
 use lina_core::wire::frame::VERSION as PROTOCOL;
 use lina_core::wire::pump::{HELLO_LIMIT, isolate};
 use rustix::process::Signal;
@@ -57,34 +58,129 @@ async fn run_timed(
     }
 }
 
-pub async fn read_gpus(offered: Option<&[u32]>, memory: u64) -> Vec<Gpu> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProbedGpu {
+    pub gpu: Gpu,
+    pub device_index: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssignedGpu {
+    pub index: u32,
+    pub device_index: u32,
+    pub vendor: Option<GpuVendor>,
+}
+
+impl AssignedGpu {
+    pub fn env_vars(self) -> Vec<(&'static str, String)> {
+        let device = self.device_index.to_string();
+        match self.vendor {
+            Some(GpuVendor::Amd) => vec![
+                ("ROCR_VISIBLE_DEVICES", device),
+                // ROCR filters first and renumbers the single exposed GPU to index 0 for HIP.
+                ("HIP_VISIBLE_DEVICES", "0".to_owned()),
+            ],
+            Some(GpuVendor::Apple) => Vec::new(),
+            Some(GpuVendor::Nvidia) | None => vec![
+                ("CUDA_DEVICE_ORDER", "PCI_BUS_ID".to_owned()),
+                ("CUDA_VISIBLE_DEVICES", device),
+            ],
+        }
+    }
+
+    pub fn container_nvidia_device(self) -> Option<u32> {
+        match self.vendor {
+            Some(GpuVendor::Nvidia) | None => Some(self.device_index),
+            Some(GpuVendor::Amd | GpuVendor::Apple) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RawGpu {
+    device_index: u32,
+    memory: Option<u64>,
+    vendor: GpuVendor,
+}
+
+pub async fn read_gpus(offered: Option<&[u32]>, memory: u64) -> Vec<ProbedGpu> {
     let found = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        vec![(0, Some(memory))]
+        vec![RawGpu {
+            device_index: 0,
+            memory: Some(memory),
+            vendor: GpuVendor::Apple,
+        }]
     } else if cfg!(target_os = "linux") {
-        ask_gpus(Command::new("nvidia-smi"), PROBE_LIMIT).await
+        probe_linux_gpus(
+            Command::new("nvidia-smi"),
+            Command::new("amd-smi"),
+            Command::new("rocm-smi"),
+            Path::new("/sys/class/drm"),
+            PROBE_LIMIT,
+        )
+        .await
     } else {
         Vec::new()
     };
     keep_gpus(found, offered)
 }
 
-fn keep_gpus(found: Vec<(u32, Option<u64>)>, offered: Option<&[u32]>) -> Vec<Gpu> {
+async fn probe_linux_gpus(
+    nvidia_cmd: Command,
+    amd_smi_cmd: Command,
+    rocm_smi_cmd: Command,
+    drm_root: &Path,
+    limit: Duration,
+) -> Vec<RawGpu> {
+    let mut found = ask_nvidia_gpus(nvidia_cmd, limit).await;
+    let amd = match ask_amd_smi_gpus(amd_smi_cmd, limit).await {
+        Some(gpus) => gpus,
+        None => match ask_rocm_smi_gpus(rocm_smi_cmd, limit).await {
+            Some(gpus) => gpus,
+            None => read_drm_amd_gpus(drm_root),
+        },
+    };
+    found.extend(amd);
+    found
+}
+
+fn keep_gpus(found: Vec<RawGpu>, offered: Option<&[u32]>) -> Vec<ProbedGpu> {
+    let mut used = HashSet::new();
+    let mut next_free = 0u32;
+    let mut first_vendor: Option<GpuVendor> = None;
     found
         .into_iter()
-        .filter(|(idx, _)| offered.is_none_or(|o| o.contains(idx)))
-        .filter_map(|(index, mem)| {
-            if mem.is_none() {
-                eprintln!("lina-node: GPU {index} is left out: its memory could not be read");
+        .filter_map(|raw| {
+            let primary = *first_vendor.get_or_insert(raw.vendor);
+            let index = if raw.vendor == primary && used.insert(raw.device_index) {
+                raw.device_index
+            } else {
+                while !used.insert(next_free) {
+                    next_free += 1;
+                }
+                next_free
+            };
+            next_free = next_free.max(index.saturating_add(1));
+            if offered.is_some_and(|o| !o.contains(&index)) {
+                return None;
             }
-            Some(Gpu {
-                index,
-                memory: mem?,
+            let Some(memory) = raw.memory else {
+                eprintln!("lina-node: GPU {index} is left out: its memory could not be read");
+                return None;
+            };
+            Some(ProbedGpu {
+                gpu: Gpu {
+                    index,
+                    memory,
+                    vendor: Some(raw.vendor),
+                },
+                device_index: raw.device_index,
             })
         })
         .collect()
 }
 
-async fn ask_gpus(mut cmd: Command, limit: Duration) -> Vec<(u32, Option<u64>)> {
+async fn ask_nvidia_gpus(mut cmd: Command, limit: Duration) -> Vec<RawGpu> {
     cmd.args([
         "--query-gpu=index,memory.total",
         "--format=csv,noheader,nounits",
@@ -94,19 +190,175 @@ async fn ask_gpus(mut cmd: Command, limit: Duration) -> Vec<(u32, Option<u64>)> 
             .lines()
             .filter_map(|l| {
                 let (i, m) = l.split_once(',')?;
-                Some((i.trim().parse().ok()?, m.trim().parse().ok()))
+                Some(RawGpu {
+                    device_index: i.trim().parse().ok()?,
+                    memory: m.trim().parse().ok(),
+                    vendor: GpuVendor::Nvidia,
+                })
             })
             .collect(),
         Err(TimedErr::Io(e)) if e.kind() == ErrorKind::NotFound => Vec::new(),
         Err(TimedErr::Io(e)) => {
-            eprintln!("lina-node: no GPU is read: nvidia-smi failed: {e}");
+            eprintln!("lina-node: no NVIDIA GPU is read: nvidia-smi failed: {e}");
             Vec::new()
         }
         Err(TimedErr::Timeout) => {
-            eprintln!("lina-node: no GPU is read: nvidia-smi did not answer in {limit:?}");
+            eprintln!("lina-node: no NVIDIA GPU is read: nvidia-smi did not answer in {limit:?}");
             Vec::new()
         }
     }
+}
+
+async fn ask_amd_smi_gpus(mut cmd: Command, limit: Duration) -> Option<Vec<RawGpu>> {
+    cmd.args(["static", "--vram", "--json"]);
+    match run_timed(cmd, limit, false).await {
+        Ok(out) => parse_amd_smi_json(&out.stdout),
+        Err(TimedErr::Io(e)) if e.kind() == ErrorKind::NotFound => None,
+        Err(TimedErr::Io(e)) => {
+            eprintln!("lina-node: no AMD GPU is read: amd-smi failed: {e}");
+            None
+        }
+        Err(TimedErr::Timeout) => {
+            eprintln!("lina-node: no AMD GPU is read: amd-smi did not answer in {limit:?}");
+            None
+        }
+    }
+}
+
+async fn ask_rocm_smi_gpus(mut cmd: Command, limit: Duration) -> Option<Vec<RawGpu>> {
+    cmd.args(["--showmeminfo", "vram", "--json"]);
+    match run_timed(cmd, limit, false).await {
+        Ok(out) => parse_rocm_smi_json(&out.stdout),
+        Err(TimedErr::Io(e)) if e.kind() == ErrorKind::NotFound => None,
+        Err(TimedErr::Io(e)) => {
+            eprintln!("lina-node: no AMD GPU is read: rocm-smi failed: {e}");
+            None
+        }
+        Err(TimedErr::Timeout) => {
+            eprintln!("lina-node: no AMD GPU is read: rocm-smi did not answer in {limit:?}");
+            None
+        }
+    }
+}
+
+fn parse_u64(v: &Value) -> Option<u64> {
+    v.as_u64()
+        .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+}
+
+fn parse_u32(v: &Value) -> Option<u32> {
+    parse_u64(v).and_then(|n| u32::try_from(n).ok())
+}
+
+fn memory_mib_from_size(size: &Value) -> Option<u64> {
+    if let Some(obj) = size.as_object() {
+        let val = parse_u64(obj.get("value")?)?;
+        let unit = obj
+            .get("unit")
+            .and_then(Value::as_str)
+            .unwrap_or("MB")
+            .trim()
+            .to_ascii_uppercase();
+        return match unit.as_str() {
+            "B" => Some(val / (1024 * 1024)),
+            "KB" | "KIB" => Some(val / 1024),
+            "MB" | "MIB" => Some(val),
+            "GB" | "GIB" => Some(val.saturating_mul(1024)),
+            _ => None,
+        };
+    }
+    parse_u64(size)
+}
+
+fn parse_amd_smi_json(stdout: &[u8]) -> Option<Vec<RawGpu>> {
+    let val = serde_json::from_slice::<Value>(stdout).ok()?;
+    let entries = val
+        .as_array()
+        .or_else(|| val.get("gpu_data").and_then(Value::as_array))?;
+    let mut gpus: Vec<RawGpu> = entries
+        .iter()
+        .filter_map(|entry| {
+            let device_index = entry.get("gpu").and_then(parse_u32)?;
+            let memory = entry
+                .get("vram")
+                .and_then(|v| v.get("size"))
+                .and_then(memory_mib_from_size);
+            Some(RawGpu {
+                device_index,
+                memory,
+                vendor: GpuVendor::Amd,
+            })
+        })
+        .collect();
+    gpus.sort_by_key(|g| g.device_index);
+    Some(gpus)
+}
+
+fn parse_rocm_smi_json(stdout: &[u8]) -> Option<Vec<RawGpu>> {
+    let start = stdout.iter().position(|&b| b == b'{')?;
+    let Value::Object(map) = serde_json::from_slice::<Value>(&stdout[start..]).ok()? else {
+        return None;
+    };
+    let mut gpus: Vec<RawGpu> = map
+        .iter()
+        .filter_map(|(key, val)| {
+            let device_index = key.strip_prefix("card")?.parse::<u32>().ok()?;
+            let memory = val
+                .get("VRAM Total Memory (B)")
+                .and_then(parse_u64)
+                .map(|b| b / (1024 * 1024))
+                .or_else(|| {
+                    val.get("VRAM Total Memory (MiB)")
+                        .or_else(|| val.get("VRAM Total Memory (MB)"))
+                        .and_then(parse_u64)
+                });
+            Some(RawGpu {
+                device_index,
+                memory,
+                vendor: GpuVendor::Amd,
+            })
+        })
+        .collect();
+    gpus.sort_by_key(|g| g.device_index);
+    Some(gpus)
+}
+
+fn read_drm_amd_gpus(drm_root: &Path) -> Vec<RawGpu> {
+    let Ok(entries) = fs::read_dir(drm_root) else {
+        return Vec::new();
+    };
+    let mut cards: Vec<(u32, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let text = name.to_str()?;
+            let rest = text.strip_prefix("card")?;
+            if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some((rest.parse::<u32>().ok()?, entry.path()))
+        })
+        .collect();
+    cards.sort_by_key(|(n, _)| *n);
+    cards
+        .into_iter()
+        .filter(|(_, path)| {
+            fs::read_to_string(path.join("device/vendor"))
+                .is_ok_and(|v| v.trim().eq_ignore_ascii_case("0x1002"))
+        })
+        .enumerate()
+        .map(|(idx, (_, path))| {
+            let memory = fs::read_to_string(path.join("device/mem_info_vram_total"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|bytes| bytes / (1024 * 1024));
+            RawGpu {
+                device_index: u32::try_from(idx).unwrap_or(u32::MAX),
+                memory,
+                vendor: GpuVendor::Amd,
+            }
+        })
+        .collect()
 }
 
 pub async fn read_permissions() -> Permissions {
@@ -165,7 +417,7 @@ pub enum Note {
 pub struct Kept {
     pub tool: &'static Tool,
     pub binary: PathBuf,
-    pub gpu: Option<u32>,
+    pub gpu: Option<AssignedGpu>,
     proof: Option<Proof>,
     /// Node start counts as updated so the first vendor update runs one period later.
     updated: Instant,
@@ -231,7 +483,7 @@ impl Kept {
 }
 
 pub struct Gpus<'a> {
-    pub offered: &'a [Gpu],
+    pub offered: &'a [ProbedGpu],
     pub free: Vec<u32>,
 }
 
@@ -245,8 +497,14 @@ pub fn round(
     notes: &UnboundedSender<(usize, Note)>,
 ) {
     for (index, kept) in tools.iter_mut().enumerate() {
-        let need = kept.tool.needs.gpu_memory;
-        kept.unfit = need.is_some_and(|m| gpus.offered.iter().all(|g| g.memory < m));
+        let need_mem = kept.tool.needs.gpu_memory;
+        let need_vendor = kept.tool.needs.gpu_vendor;
+        let needs_gpu = need_mem.is_some() || need_vendor.is_some();
+        let fits = |g: &Gpu| {
+            need_mem.is_none_or(|m| g.memory >= m)
+                && need_vendor.is_none_or(|v| g.vendor == Some(v))
+        };
+        kept.unfit = needs_gpu && gpus.offered.iter().all(|p| !fits(&p.gpu));
         if kept.unfit || kept.checking {
             continue;
         }
@@ -256,18 +514,21 @@ pub fn round(
             kept.proving = true;
         }
         // Updaters need no GPU; only a waiting proof claims one.
-        kept.gpu = need
-            .filter(|_| kept.waiting.is_some() && !update)
-            .and_then(|m| {
-                let idx = gpus
+        kept.gpu = (needs_gpu && kept.waiting.is_some() && !update)
+            .then(|| {
+                let picked = gpus
                     .offered
                     .iter()
-                    .filter(|g| g.memory >= m && gpus.free.contains(&g.index))
-                    .min_by_key(|g| g.memory)?
-                    .index;
-                gpus.free.retain(|&f| f != idx);
-                Some(idx)
-            });
+                    .filter(|p| fits(&p.gpu) && gpus.free.contains(&p.gpu.index))
+                    .min_by_key(|p| (p.gpu.memory, p.gpu.index))?;
+                gpus.free.retain(|&f| f != picked.gpu.index);
+                Some(AssignedGpu {
+                    index: picked.gpu.index,
+                    device_index: picked.device_index,
+                    vendor: picked.gpu.vendor,
+                })
+            })
+            .flatten();
         kept.checking = true;
         let job = Job {
             tool: kept.tool,
@@ -290,7 +551,7 @@ struct Job {
     update: bool,
     every: Every,
     unconfined: bool,
-    gpu: Option<u32>,
+    gpu: Option<AssignedGpu>,
     folder: PathBuf,
 }
 
@@ -340,7 +601,10 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             })
         }
         Ok(ver) if !due(&ver) => None,
-        Ok(ver) if job.tool.needs.gpu_memory.is_some() && job.gpu.is_none() => {
+        Ok(ver)
+            if (job.tool.needs.gpu_memory.is_some() || job.tool.needs.gpu_vendor.is_some())
+                && job.gpu.is_none() =>
+        {
             let _ = notes.send((index, Note::Waiting(ver)));
             return;
         }
@@ -628,8 +892,7 @@ async fn proof_run(job: &Job, mode: Mode, brief: &str) -> io::Result<Option<Exit
         .stdout(output.try_clone()?)
         .stderr(output);
     if let Some(gpu) = job.gpu {
-        cmd.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-            .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+        cmd.envs(gpu.env_vars());
     }
     let mut child = cmd.spawn()?;
     let group = child_group(&child);
@@ -652,18 +915,24 @@ mod tests {
     use super::*;
     use crate::test_support::{TempDir, stand_in_cmd};
 
-    const FIRST: Gpu = Gpu { index: 0, memory: 24564 };
-    const THIRD: Gpu = Gpu { index: 2, memory: 49140 };
+    const FIRST: ProbedGpu = ProbedGpu {
+        gpu: Gpu { index: 0, memory: 24564, vendor: Some(GpuVendor::Nvidia) },
+        device_index: 0,
+    };
+    const THIRD: ProbedGpu = ProbedGpu {
+        gpu: Gpu { index: 2, memory: 49140, vendor: Some(GpuVendor::Nvidia) },
+        device_index: 2,
+    };
 
     #[tokio::test]
     async fn gpus_and_permissions_probes_handle_valid_invalid_missing_and_timeouts() {
         let temp = TempDir::new("probes");
-        let found = ask_gpus(stand_in_cmd(temp.path(), "smi", "printf '0, 24564\\n1, [N/A]\\n2, 49140\\n'\n"), Duration::from_secs(2)).await;
+        let found = ask_nvidia_gpus(stand_in_cmd(temp.path(), "smi", "printf '0, 24564\\n1, [N/A]\\n2, 49140\\n'\n"), Duration::from_secs(2)).await;
         assert_eq!(keep_gpus(found.clone(), None), [FIRST, THIRD]);
         assert_eq!(keep_gpus(found.clone(), Some(&[1, 2, 5])), [THIRD]);
         assert_eq!(keep_gpus(found, Some(&[])), []);
-        assert_eq!(ask_gpus(stand_in_cmd(temp.path(), "smi-sleep", "exec sleep 30\n"), Duration::from_millis(200)).await, []);
-        assert_eq!(ask_gpus(Command::new(temp.path().join("missing")), Duration::from_secs(2)).await, []);
+        assert_eq!(ask_nvidia_gpus(stand_in_cmd(temp.path(), "smi-sleep", "exec sleep 30\n"), Duration::from_millis(200)).await, []);
+        assert_eq!(ask_nvidia_gpus(Command::new(temp.path().join("missing")), Duration::from_secs(2)).await, []);
 
         let one = "printf '%s' '{\"accessibility\": true, \"screen_recording\": false, \"screen_recording_capturable\": true}'\n";
         let both = "printf '%s' '{\"accessibility\": true, \"screen_recording\": true}'\nexit 1\n";
@@ -683,5 +952,114 @@ mod tests {
         if !cfg!(target_os = "macos") {
             assert_eq!(read_permissions().await, Permissions::default());
         }
+    }
+
+    #[tokio::test]
+    async fn linux_gpu_probe_supports_nvidia_only_amd_only_fallbacks_and_mixed_vendor() {
+        let temp = TempDir::new("gpu-vendors");
+        let missing = |name: &str| Command::new(temp.path().join(name));
+        let empty_drm = temp.path().join("no-drm");
+        let limit = Duration::from_secs(2);
+
+        // AMD-only via amd-smi (gpu_data object with MB and GB units)
+        let amd_smi_body = "printf '%s' '{\"gpu_data\":[{\"gpu\":0,\"vram\":{\"size\":{\"value\":16384,\"unit\":\"MB\"}}},{\"gpu\":1,\"vram\":{\"size\":{\"value\":24,\"unit\":\"GB\"}}},{\"gpu\":2,\"vram\":{\"size\":{\"value\":\"N/A\",\"unit\":\"MB\"}}}]}'\n";
+        let amd_only = probe_linux_gpus(
+            missing("no-nvidia"),
+            stand_in_cmd(temp.path(), "amd-smi-1", amd_smi_body),
+            missing("no-rocm"),
+            &empty_drm,
+            limit,
+        ).await;
+        assert_eq!(
+            keep_gpus(amd_only, None),
+            [
+                ProbedGpu { gpu: Gpu { index: 0, memory: 16384, vendor: Some(GpuVendor::Amd) }, device_index: 0 },
+                ProbedGpu { gpu: Gpu { index: 1, memory: 24576, vendor: Some(GpuVendor::Amd) }, device_index: 1 },
+            ]
+        );
+
+        // AMD-only fallback to rocm-smi when amd-smi is absent
+        let rocm_body = "printf '%s' '{\"card0\":{\"VRAM Total Memory (B)\":\"17179869184\"},\"card1\":{\"VRAM Total Memory (B)\":\"34359738368\"}}'\n";
+        let rocm_only = probe_linux_gpus(
+            missing("no-nvidia"),
+            missing("no-amd-smi"),
+            stand_in_cmd(temp.path(), "rocm-smi-1", rocm_body),
+            &empty_drm,
+            limit,
+        ).await;
+        assert_eq!(
+            keep_gpus(rocm_only, None),
+            [
+                ProbedGpu { gpu: Gpu { index: 0, memory: 16384, vendor: Some(GpuVendor::Amd) }, device_index: 0 },
+                ProbedGpu { gpu: Gpu { index: 1, memory: 32768, vendor: Some(GpuVendor::Amd) }, device_index: 1 },
+            ]
+        );
+
+        // AMD-only fallback to /sys/class/drm when neither amd-smi nor rocm-smi is present
+        let drm = temp.path().join("drm");
+        fs::create_dir_all(drm.join("card0/device")).unwrap();
+        fs::write(drm.join("card0/device/vendor"), "0x8086\n").unwrap();
+        fs::create_dir_all(drm.join("card1/device")).unwrap();
+        fs::write(drm.join("card1/device/vendor"), "0x1002\n").unwrap();
+        fs::write(drm.join("card1/device/mem_info_vram_total"), "17179869184\n").unwrap();
+        fs::create_dir_all(drm.join("card2/device")).unwrap();
+        fs::write(drm.join("card2/device/vendor"), "0x1002\n").unwrap();
+        fs::write(drm.join("card2/device/mem_info_vram_total"), "25769803776\n").unwrap();
+        let drm_only = probe_linux_gpus(
+            missing("no-nvidia"),
+            missing("no-amd-smi"),
+            missing("no-rocm-smi"),
+            &drm,
+            limit,
+        ).await;
+        assert_eq!(
+            keep_gpus(drm_only, None),
+            [
+                ProbedGpu { gpu: Gpu { index: 0, memory: 16384, vendor: Some(GpuVendor::Amd) }, device_index: 0 },
+                ProbedGpu { gpu: Gpu { index: 1, memory: 24576, vendor: Some(GpuVendor::Amd) }, device_index: 1 },
+            ]
+        );
+
+        // Mixed-vendor host: NVIDIA index 0 + AMD index 0 and 1 get unique node indices while preserving vendor-local device_index
+        let nv_cmd = stand_in_cmd(temp.path(), "nv-mixed", "printf '0, 24564\\n'\n");
+        let amd_cmd = stand_in_cmd(temp.path(), "amd-mixed", "printf '%s' '[{\"gpu\":0,\"vram\":{\"size\":{\"value\":16384,\"unit\":\"MB\"}}},{\"gpu\":1,\"vram\":{\"size\":{\"value\":32768,\"unit\":\"MB\"}}}]'\n");
+        let mixed = probe_linux_gpus(nv_cmd, amd_cmd, missing("no-rocm"), &empty_drm, limit).await;
+        let kept = keep_gpus(mixed, None);
+        assert_eq!(
+            kept,
+            [
+                ProbedGpu { gpu: Gpu { index: 0, memory: 24564, vendor: Some(GpuVendor::Nvidia) }, device_index: 0 },
+                ProbedGpu { gpu: Gpu { index: 1, memory: 16384, vendor: Some(GpuVendor::Amd) }, device_index: 0 },
+                ProbedGpu { gpu: Gpu { index: 2, memory: 32768, vendor: Some(GpuVendor::Amd) }, device_index: 1 },
+            ]
+        );
+        assert_eq!(
+            AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Nvidia) }.env_vars(),
+            vec![("CUDA_DEVICE_ORDER", "PCI_BUS_ID".to_owned()), ("CUDA_VISIBLE_DEVICES", "0".to_owned())]
+        );
+        assert_eq!(
+            AssignedGpu { index: 1, device_index: 0, vendor: Some(GpuVendor::Amd) }.env_vars(),
+            vec![("ROCR_VISIBLE_DEVICES", "0".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]
+        );
+        assert_eq!(
+            AssignedGpu { index: 2, device_index: 1, vendor: Some(GpuVendor::Amd) }.env_vars(),
+            vec![("ROCR_VISIBLE_DEVICES", "1".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]
+        );
+        assert_eq!(
+            AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.env_vars(),
+            Vec::<(&'static str, String)>::new()
+        );
+        assert_eq!(
+            AssignedGpu { index: 0, device_index: 1, vendor: Some(GpuVendor::Nvidia) }.container_nvidia_device(),
+            Some(1)
+        );
+        assert_eq!(
+            AssignedGpu { index: 2, device_index: 1, vendor: Some(GpuVendor::Amd) }.container_nvidia_device(),
+            None
+        );
+        assert_eq!(
+            AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.container_nvidia_device(),
+            None
+        );
     }
 }

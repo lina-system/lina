@@ -6,6 +6,8 @@ mod lina_node;
 pub mod owner;
 #[path = "../src/bin/lina-node/protocol.rs"]
 pub mod protocol;
+#[path = "../src/bin/lina-node/slot.rs"]
+pub mod slot;
 use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod server;
@@ -17,6 +19,8 @@ mod activity;
 mod built_in_store;
 #[path = "node_suite/button.rs"]
 mod button;
+#[path = "node_suite/container_slot.rs"]
+mod container_slot;
 #[cfg(target_os = "linux")]
 #[path = "node_suite/gpu_proof.rs"]
 mod gpu_proof;

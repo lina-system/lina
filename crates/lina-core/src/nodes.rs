@@ -112,10 +112,30 @@ fn one_slot() -> u32 {
     1
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Apple,
+}
+
+impl GpuVendor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GpuVendor::Nvidia => "nvidia",
+            GpuVendor::Amd => "amd",
+            GpuVendor::Apple => "apple",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Gpu {
     pub index: u32,
     pub memory: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<GpuVendor>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -525,7 +545,7 @@ pub async fn machine_ask_end(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_code;
+    use super::*;
 
     #[test]
     fn code_validators_reject_malformed_codes() {
@@ -540,6 +560,55 @@ mod tests {
             ("bad\ncode", false),
         ] {
             assert_eq!(valid_code(code), ok, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn gpu_without_vendor_deserializes_for_older_nodes() {
+        let legacy: Gpu = serde_json::from_value(json!({"index": 0, "memory": 24564})).unwrap();
+        assert_eq!(
+            legacy,
+            Gpu {
+                index: 0,
+                memory: 24564,
+                vendor: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            json!({"index": 0, "memory": 24564})
+        );
+
+        let facts: Facts = serde_json::from_value(json!({
+            "os": "linux",
+            "arch": "x86_64",
+            "cpus": 16,
+            "memory": 65536,
+            "gpus": [{"index": 0, "memory": 24564}],
+            "slots": 2,
+            "steady": true,
+            "fast_link": true
+        }))
+        .unwrap();
+        assert_eq!(facts.gpus, vec![legacy]);
+    }
+
+    #[test]
+    fn gpu_vendor_round_trips_for_nvidia_amd_and_apple() {
+        for (vendor, text) in [
+            (GpuVendor::Nvidia, "nvidia"),
+            (GpuVendor::Amd, "amd"),
+            (GpuVendor::Apple, "apple"),
+        ] {
+            let gpu = Gpu {
+                index: 1,
+                memory: 16384,
+                vendor: Some(vendor),
+            };
+            let raw = serde_json::to_value(gpu).unwrap();
+            assert_eq!(raw, json!({"index": 1, "memory": 16384, "vendor": text}));
+            assert_eq!(serde_json::from_value::<Gpu>(raw).unwrap(), gpu);
+            assert_eq!(vendor.as_str(), text);
         }
     }
 }
@@ -616,10 +685,10 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
             CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
         ARRAY(SELECT jsonb_array_elements_text(
             CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END)),
-        (SELECT coalesce(json_agg(json_build_object(
-                'index', g->'index', 'memory', g->'memory',
+        (SELECT coalesce(json_agg(jsonb_strip_nulls(jsonb_build_object(
+                'index', g->'index', 'memory', g->'memory', 'vendor', g->'vendor',
                 'busy', EXISTS (SELECT 1 FROM unnest($1::uuid[], $2::bigint[]) AS r(node, gpu)
-                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint))
+                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint)))
                 ORDER BY (g->>'index')::bigint), '[]')
             FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g),

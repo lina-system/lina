@@ -770,6 +770,8 @@ export interface components {
                 busy: boolean;
                 index: number;
                 memory: number;
+                /** @enum {string} */
+                vendor?: "nvidia" | "amd" | "apple";
             }[];
             joined: boolean;
             keeper: string;

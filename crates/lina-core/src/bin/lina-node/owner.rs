@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::env;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -20,11 +20,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 pub const RUN_LABEL: &str = "lina.run";
 pub const GOAL_LABEL: &str = "lina.goal";
 pub const EXPIRES_LABEL: &str = "lina.expires";
+pub const NODE_LABEL: &str = "lina.node";
 
 pub const LEDGER_FILE: &str = "ledger.jsonl";
 pub const RUNS_DIR: &str = "runs";
@@ -32,7 +34,7 @@ pub const OWNER_FILE: &str = "owner.json";
 pub const TEMP_SUBDIR: &str = "tmp";
 pub const BIN_SUBDIR: &str = "bin";
 
-const RESERVED_LABELS: [&str; 3] = [RUN_LABEL, GOAL_LABEL, EXPIRES_LABEL];
+const RESERVED_LABELS: [&str; 4] = [RUN_LABEL, GOAL_LABEL, EXPIRES_LABEL, NODE_LABEL];
 const OCI_BINARIES: [&str; 4] = ["docker", "podman", "docker-compose", "podman-compose"];
 
 #[derive(Debug, thiserror::Error)]
@@ -56,7 +58,7 @@ pub enum OwnerError {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Container,
@@ -91,12 +93,27 @@ impl fmt::Display for ObjectKind {
     }
 }
 
+/// Returns a stable, filesystem-derived node identifier for `lina.node` ownership labels.
+pub fn node_id_for_folder(node_folder: &Path) -> String {
+    let canonical = fs::canonicalize(node_folder).unwrap_or_else(|_| node_folder.to_path_buf());
+    let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+    let mut out = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owner {
     pub run: Uuid,
     pub goal: Uuid,
     /// Unix timestamp in seconds (UTC) after which the object is reclaimable.
     pub expires: i64,
+    /// Stable node identifier restricting runtime discovery to this node's owned resources.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 impl Owner {
@@ -116,7 +133,12 @@ impl Owner {
                 reason: "expiry timestamp must be positive".to_owned(),
             });
         }
-        Ok(Self { run, goal, expires })
+        Ok(Self {
+            run,
+            goal,
+            expires,
+            node: None,
+        })
     }
 
     pub fn for_run(run: Uuid, goal: Option<Uuid>, ttl: Duration) -> Result<Self, OwnerError> {
@@ -130,17 +152,29 @@ impl Owner {
         Self::new(run, goal, expires)
     }
 
-    pub fn labels(&self) -> [(&'static str, String); 3] {
-        [
-            (RUN_LABEL, self.run.to_string()),
-            (GOAL_LABEL, self.goal.to_string()),
-            (EXPIRES_LABEL, self.expires.to_string()),
-        ]
+    pub fn with_node(mut self, node: impl Into<String>) -> Self {
+        let node = node.into();
+        self.node = (!node.is_empty()).then_some(node);
+        self
+    }
+
+    pub fn labels(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::with_capacity(4);
+        out.push((RUN_LABEL, self.run.to_string()));
+        out.push((GOAL_LABEL, self.goal.to_string()));
+        out.push((EXPIRES_LABEL, self.expires.to_string()));
+        if let Some(node) = &self.node
+            && !node.is_empty()
+        {
+            out.push((NODE_LABEL, node.clone()));
+        }
+        out
     }
 
     pub fn label_args(&self) -> Vec<String> {
-        let mut args = Vec::with_capacity(6);
-        for (key, value) in self.labels() {
+        let labels = self.labels();
+        let mut args = Vec::with_capacity(labels.len() * 2);
+        for (key, value) in labels {
             args.push("--label".to_owned());
             args.push(format!("{key}={value}"));
         }
@@ -224,6 +258,36 @@ impl Ledger {
             entries.push(entry);
         }
         Ok(entries)
+    }
+
+    /// Rewrites the ledger in place under its file lock, keeping only entries for which `keep` returns true.
+    pub fn retain(&self, mut keep: impl FnMut(&LedgerEntry) -> bool) -> io::Result<()> {
+        let mut file = match OpenOptions::new().read(true).write(true).open(&self.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        file.lock()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        let mut out = Vec::new();
+        for line in text.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let entry: LedgerEntry = serde_json::from_str(line)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+            if keep(&entry) {
+                out.extend_from_slice(line.as_bytes());
+                out.push(b'\n');
+            }
+        }
+        file.seek(SeekFrom::Start(0))?;
+        file.set_len(0)?;
+        file.write_all(&out)?;
+        file.sync_all()?;
+        let _ = file.unlock();
+        Ok(())
     }
 }
 
@@ -527,7 +591,17 @@ impl Runtime {
         owner: &Owner,
         spec: &ObjectSpec,
     ) -> Result<LedgerEntry, OwnerError> {
-        self.create_object_with_hook(ledger, owner, spec, |_| Ok(()))
+        self.create_object_with_hook_and_env(ledger, owner, spec, &[], |_| Ok(()))
+    }
+
+    pub fn create_object_with_env(
+        &self,
+        ledger: &Ledger,
+        owner: &Owner,
+        spec: &ObjectSpec,
+        env: &[(String, String)],
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.create_object_with_hook_and_env(ledger, owner, spec, env, |_| Ok(()))
     }
 
     pub fn create_object_with_hook(
@@ -535,6 +609,17 @@ impl Runtime {
         ledger: &Ledger,
         owner: &Owner,
         spec: &ObjectSpec,
+        after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.create_object_with_hook_and_env(ledger, owner, spec, &[], after_ledger)
+    }
+
+    pub fn create_object_with_hook_and_env(
+        &self,
+        ledger: &Ledger,
+        owner: &Owner,
+        spec: &ObjectSpec,
+        env: &[(String, String)],
         after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
     ) -> Result<LedgerEntry, OwnerError> {
         let (kind, id, mut argv) = spec.build_args(owner)?;
@@ -560,15 +645,16 @@ impl Runtime {
         crash_seam(kind.crash_stage());
         after_ledger(&entry)?;
 
-        let output = Command::new(&self.binary)
-            .args(&argv)
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|source| OwnerError::Create {
-                kind,
-                id: id.clone(),
-                source,
-            })?;
+        let mut cmd = Command::new(&self.binary);
+        cmd.args(&argv).stdin(Stdio::null());
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let output = cmd.output().map_err(|source| OwnerError::Create {
+            kind,
+            id: id.clone(),
+            source,
+        })?;
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
             return Err(OwnerError::Runtime {
@@ -656,8 +742,15 @@ fn crash_seam(stage: &str) {
     if std::env::var("LINA_NODE_KILL_AFTER").as_deref() == Ok(stage) {
         if let Ok(raw) = i32::try_from(std::process::id())
             && let Some(pid) = rustix::process::Pid::from_raw(raw)
+            && rustix::process::kill_process(pid, rustix::process::Signal::KILL).is_ok()
         {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            // On multithreaded runtimes (notably macOS/XNU), kill(getpid(), SIGKILL) can
+            // return to the calling thread while another thread handles process teardown.
+            // Sleep until the kernel terminates the process so this thread cannot race
+            // into abort() (SIGABRT) or continue past the crash seam.
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
         }
         std::process::abort();
     }
