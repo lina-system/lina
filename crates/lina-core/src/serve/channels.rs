@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::DateTime;
@@ -47,7 +48,14 @@ fn map_keep_error(error: KeepError) -> Refusal {
         KeepError::Export { line, rule } => bad(format!("message {line}: {rule}")),
         KeepError::Pass(message) => bad(message),
         KeepError::Postgres(err) => Refusal::store(err.into()),
-        KeepError::Io(err) => Refusal::store(err.into()),
+        KeepError::Io(err) => {
+            eprintln!("lina-core: channel intake io error: {err}");
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "store_error",
+                crate::store::STORE_FAILED,
+            )
+        }
         other => bad(other.to_string()),
     }
 }
