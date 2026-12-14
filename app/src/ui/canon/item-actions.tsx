@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
+import { W } from "../../words";
 import { FileIcon } from "../icons";
 import "./canon.css";
 
@@ -50,10 +51,10 @@ export interface ItemActionsProps {
 export function ItemActions({ replies = 0, reactions = 0, shares = 0, reacted = false, shareOpen = false, moreOpen = false, onReply, onReact, onShare, onMore }: ItemActionsProps) {
   return (
     <div class="canon-actions">
-      <button type="button" aria-label="답글" onClick={onReply}><Glyph name="reply" />{replies}</button>
-      <button type="button" aria-label="반응" aria-pressed={reacted} onClick={onReact}><Glyph name="react" />{reactions}</button>
-      <button type="button" aria-label="공유" aria-haspopup="dialog" aria-expanded={shareOpen} onClick={(e) => onShare(e.currentTarget)}><Glyph name="share" />{shares || null}</button>
-      <button type="button" aria-label="더보기" aria-expanded={moreOpen} onClick={onMore}><Glyph name="more" /></button>
+      <button type="button" aria-label={W.reply} onClick={onReply}><Glyph name="reply" />{replies}</button>
+      <button type="button" aria-label={W.react} aria-pressed={reacted} onClick={onReact}><Glyph name="react" />{reactions}</button>
+      <button type="button" aria-label={W.share} aria-haspopup="dialog" aria-expanded={shareOpen} onClick={(e) => onShare(e.currentTarget)}><Glyph name="share" />{shares || null}</button>
+      <button type="button" aria-label={W.moreActions} aria-expanded={moreOpen} onClick={onMore}><Glyph name="more" /></button>
     </div>
   );
 }
@@ -131,7 +132,7 @@ export function ShareSheet({ item, anchor, agents, onSend, onCopyLink, onSave, o
     <dialog
       ref={ref}
       class="canon-share"
-      aria-label="공유"
+      aria-label={W.share}
       onClick={onClick}
       onCancel={(e) => {
         e.preventDefault();
@@ -153,11 +154,11 @@ export function ShareSheet({ item, anchor, agents, onSend, onCopyLink, onSave, o
         ))}
       </div>
       <div class="canon-share-actions">
-        <button type="button" onClick={choose(onCopyLink)}><Glyph name="copy" />링크 복사</button>
-        <button type="button" onClick={choose(onSave)}><Glyph name="save" />데스크에 저장</button>
-        <button type="button" onClick={choose(onTodo)}><Glyph name="todo" />할 일로</button>
+        <button type="button" onClick={choose(onCopyLink)}><Glyph name="copy" />{W.copyLink}</button>
+        <button type="button" onClick={choose(onSave)}><Glyph name="save" />{W.saveToDesk}</button>
+        <button type="button" onClick={choose(onTodo)}><Glyph name="todo" />{W.addToTodo}</button>
       </div>
-      <button type="button" class="canon-cancel" onClick={onClose}>취소</button>
+      <button type="button" class="canon-cancel" onClick={onClose}>{W.cancel}</button>
     </dialog>
   );
 }
