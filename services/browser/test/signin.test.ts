@@ -227,7 +227,7 @@ describe("sign_in and profile", () => {
     await run.call({ action: "sign_in", item: "shop" });
     await run.call({ action: "goto", url: `${base}/post-form` });
     const saved = await run.call({ action: "click", role: "button", name: "Save" });
-    assert.equal(saved.text, `clicked button "Save"\nthe page sent POST ${base}/saved: 303`);
+    assert.equal(saved.text, `clicked button "Save"\nthe page sent POST ${base}/saved: 303 to ${base}/account`);
     await run.release();
   });
 
