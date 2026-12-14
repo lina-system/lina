@@ -1,0 +1,720 @@
+//! Core-enforced forgetting: scope separation, person-vs-agent authority, anti-recreation,
+//! kept sources/spans (#1899), briefing freshness, and disposable Brain repository history purge (lina#95).
+
+use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
+use lina_core::memory::briefing;
+use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
+use lina_core::memory::pages;
+use lina_core::store::AgentId;
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use crate::{db_init, git_cfg, open_conv, owner, store, tmp_dir};
+
+fn repository(root: &std::path::Path) -> Git {
+    git_cfg(
+        root,
+        &[],
+        &["init", "--bare", "--initial-branch=main", "brain.git"],
+    );
+    Git::new(&format!("file://{}/{{repo}}.git", root.display()), root)
+}
+
+async fn insert_turn_msg(
+    c: &Client,
+    conv: Uuid,
+    agent: &str,
+    seq: i32,
+    state: &str,
+    uid: &str,
+    speaker: &str,
+    speaker_ref: Option<&str>,
+    content: &str,
+) -> (Uuid, i64) {
+    let turn_id = Uuid::new_v4();
+    ex!(
+        c,
+        "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, seq, state) VALUES ($1, $2, $3, $4, $5)",
+        turn_id,
+        conv,
+        agent,
+        seq,
+        state
+    );
+    let msg_id: i64 = q1!(
+        c,
+        "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
+         VALUES ($1, 'agent', $2, $3, CASE WHEN $4 = 'agent' THEN 'assistant' ELSE 'user' END, $4, $5, 'agent', $6, md5($6), now())
+         RETURNING message_id",
+        uid,
+        agent,
+        turn_id,
+        speaker,
+        speaker_ref,
+        content
+    );
+    (turn_id, msg_id)
+}
+
+#[tokio::test]
+async fn forget_line_and_message_scope_authority_and_anti_recreation() {
+    let db = db_init("forget_core_scope", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+
+    let conv_a = open_conv(&c, "a", "app").await;
+    let conv_b = open_conv(&c, "b", "app").await;
+
+    let page_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+         VALUES ('person:owner', '*', 'person', 'owner', 'Alice keeps honeybees on the roof.', 'owner')
+         RETURNING page_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.refinement_heads (page_id, generation) VALUES ($1, 1)
+         ON CONFLICT (page_id) DO UPDATE SET generation = 1",
+        page_id
+    );
+
+    let (src_turn_id, src_msg_id) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        1,
+        "done",
+        "a:m1",
+        "owner",
+        Some("person:alice"),
+        "I keep honeybees on the roof and I like green tea.",
+    )
+    .await;
+
+    let bees_line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Alice keeps honeybees on the roof.')
+         RETURNING line_id"
+    );
+    let tea_line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Alice likes green tea.')
+         RETURNING line_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'a'), ($3, $2, 'a')",
+        bees_line,
+        src_msg_id,
+        tea_line
+    );
+    ex!(
+        c,
+        "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+         VALUES ('a', $1, 0, 1, 1, 'Alice mentioned honeybees and tea.')",
+        conv_a
+    );
+
+    // 1. Different person sharing the same agent cannot forget Alice's shared line even when readable.
+    let (bob_turn, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        2,
+        "running",
+        "a:m2",
+        "owner",
+        Some("person:bob"),
+        &format!("Forget line:{bees_line}"),
+    )
+    .await;
+    let err = forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        bob_turn,
+        &[TargetRef::Line(bees_line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap_err();
+    ok!(
+        matches!(err, ForgetError::Refused { .. }),
+        "bob must be refused: {err:?}"
+    );
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'done' WHERE turn_id = $1",
+        bob_turn
+    );
+
+    // 2. Read request and negated request are refused; stale turn is refused.
+    let (read_turn, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        3,
+        "running",
+        "a:m3",
+        "owner",
+        Some("person:alice"),
+        &format!("Show me line:{bees_line}"),
+    )
+    .await;
+    ok!(matches!(
+        forget::run(
+            &s,
+            None,
+            &AgentId::new("a"),
+            read_turn,
+            &[TargetRef::Line(bees_line)],
+            Scope::Item,
+        )
+        .await,
+        Err(ForgetError::Refused { .. })
+    ));
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'done' WHERE turn_id = $1",
+        read_turn
+    );
+
+    // 3. Same person across another agent (b) can forget her shared line; private source message and other line remain intact.
+    let (alice_b_turn, _) = insert_turn_msg(
+        &c,
+        conv_b,
+        "b",
+        1,
+        "running",
+        "b:m1",
+        "owner",
+        Some("person:alice"),
+        &format!("Please forget line:{bees_line}."),
+    )
+    .await;
+    // Scope expansion beyond explicit selection is refused.
+    ok!(matches!(
+        forget::run(
+            &s,
+            None,
+            &AgentId::new("b"),
+            alice_b_turn,
+            &[TargetRef::Line(bees_line), TargetRef::Line(tea_line)],
+            Scope::Item,
+        )
+        .await,
+        Err(ForgetError::Refused { .. })
+    ));
+
+    let out = forget::run(
+        &s,
+        None,
+        &AgentId::new("b"),
+        alice_b_turn,
+        &[TargetRef::Line(bees_line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(out.forgotten, vec![format!("line:{bees_line}")]);
+    eq!(out.reason, "forgotten");
+
+    // Repeat is idempotent.
+    let repeat = forget::run(
+        &s,
+        None,
+        &AgentId::new("b"),
+        alice_b_turn,
+        &[TargetRef::Line(bees_line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    ok!(repeat.forgotten.is_empty());
+    eq!(repeat.already_forgotten, vec![format!("line:{bees_line}")]);
+
+    let bees_state: (String, Option<String>) = c
+        .query_one(
+            "SELECT state, end_reason FROM memory.lines WHERE line_id = $1",
+            &[&bees_line],
+        )
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    eq!(bees_state, ("ended".into(), Some("forgotten".into())));
+    let tea_state: String = q1!(
+        c,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        tea_line
+    );
+    eq!(tea_state, "current");
+    let src_still_live: bool = q1!(
+        c,
+        "SELECT forgotten_at IS NULL AND content <> '' FROM talk.messages WHERE message_id = $1",
+        src_msg_id
+    );
+    ok!(
+        src_still_live,
+        "forgetting a shared line must leave private source message intact"
+    );
+
+    // 4. Explicit msg: deletion removes source message, drops covering summaries, clears compiled text,
+    //    bumps refinement_heads.generation (#762), records opaque ledger without copying deleted text,
+    //    and preserves the requesting order message.
+    let (alice_msg_turn, order_msg_id) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        4,
+        "running",
+        "a:m4",
+        "owner",
+        Some("person:alice"),
+        "Delete msg:a:m1 from memory.",
+    )
+    .await;
+    // Cannot delete the requesting message itself.
+    ok!(matches!(
+        forget::run(
+            &s,
+            None,
+            &AgentId::new("a"),
+            alice_msg_turn,
+            &[TargetRef::Message("a:m4".into())],
+            Scope::Item,
+        )
+        .await,
+        Err(ForgetError::Refused { .. })
+    ));
+
+    let msg_out = forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        alice_msg_turn,
+        &[TargetRef::Message("a:m1".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(msg_out.forgotten, vec!["msg:a:m1".to_owned()]);
+
+    let msg_forgotten: bool = q1!(
+        c,
+        "SELECT forgotten_at IS NOT NULL AND content = '' FROM talk.messages WHERE message_id = $1",
+        src_msg_id
+    );
+    ok!(msg_forgotten);
+    let order_preserved: bool = q1!(
+        c,
+        "SELECT forgotten_at IS NULL AND content <> '' FROM talk.messages WHERE message_id = $1",
+        order_msg_id
+    );
+    ok!(order_preserved);
+    eq!(
+        cnt!(c, "talk.summaries WHERE conversation_id = $1", conv_a),
+        0
+    );
+    let conv_stale: bool = q1!(
+        c,
+        "SELECT stale FROM talk.conversations WHERE conversation_id = $1",
+        conv_a
+    );
+    ok!(conv_stale);
+    let generation: i64 = q1!(
+        c,
+        "SELECT generation FROM memory.refinement_heads WHERE page_id = $1",
+        page_id
+    );
+    ok!(
+        generation > 1,
+        "refinement_heads.generation must bump on forget"
+    );
+
+    // Ledger holds reason 'forgotten' and never copies deleted text.
+    let ledger_leaks: i64 = q1!(
+        c,
+        "SELECT count(*) FROM memory.forgotten WHERE target_key ILIKE '%honeybees%' OR reason <> 'forgotten'"
+    );
+    eq!(ledger_leaks, 0);
+
+    // 5. Anti-recreation: re-inserting forgotten message uid or linking forgotten message fails,
+    //    while a separate later statement from Alice is allowed.
+    let reinsert_msg = c
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts)
+             VALUES ('a:m1', 'agent', 'a', 'user', 'owner', 'agent', 'replayed', 'r', now())",
+            &[],
+        )
+        .await;
+    ok!(
+        reinsert_msg.is_err(),
+        "re-inserting a forgotten message uid must fail"
+    );
+
+    let (_, later_msg_id) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        5,
+        "done",
+        "a:m5",
+        "owner",
+        Some("person:alice"),
+        "I keep honeybees again this summer.",
+    )
+    .await;
+    let later_line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Alice keeps honeybees again this summer.')
+         RETURNING line_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'a')",
+        later_line,
+        later_msg_id
+    );
+
+    // 6. Kept source and span deletion (#1899).
+    let (kept_turn, kept_msg_id) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        6,
+        "done",
+        "a:m5b",
+        "owner",
+        Some("person:alice"),
+        "Attached tax file.",
+    )
+    .await;
+    let sha64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let kept_source: i64 = q1!(
+        c,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('a', $1, $2, 'file', 'vault/tax-2025.pdf', $3, 19, 'Tax return line 12.') RETURNING source_id",
+        kept_turn,
+        kept_msg_id,
+        sha64
+    );
+    let kept_span: i64 = q1!(
+        c,
+        "INSERT INTO memory.spans (source_id, agent_id, start_char, end_char, sha256)
+         VALUES ($1, 'a', 0, 19, $2) RETURNING span_id",
+        kept_source,
+        sha64
+    );
+    let (src_turn, _) = insert_turn_msg(
+        &c,
+        conv_a,
+        "a",
+        7,
+        "running",
+        "a:m6",
+        "owner",
+        Some("person:alice"),
+        &format!("Forget source:{kept_source}."),
+    )
+    .await;
+    let _ = src_turn_id;
+    let src_out = forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        src_turn,
+        &[TargetRef::Source(kept_source)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(src_out.forgotten, vec![format!("source:{kept_source}")]);
+    eq!(
+        cnt!(c, "memory.sources WHERE source_id = $1", kept_source),
+        0
+    );
+    eq!(cnt!(c, "memory.spans WHERE span_id = $1", kept_span), 0);
+}
+
+#[tokio::test]
+async fn forget_brain_page_and_history_in_disposable_repository() {
+    let db = db_init("forget_brain_repo", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let root = tmp_dir("forget-brain");
+    let forge = repository(&root);
+
+    let secret_v1 = b"---\ntitle: Secret Note\nperson: owner\n---\n\nFirst draft of secret.\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
+    let keep_v1 = b"---\ntitle: Keep Me\n---\n\nUnrelated page version one.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/secret-note.md".into(), secret_v1),
+                ("people/keep-me.md".into(), keep_v1),
+            ]),
+            &Author::core(),
+            "Initial pages",
+        )
+        .await
+        .unwrap();
+
+    let secret_v2 = b"---\ntitle: Secret Note\nperson: owner\n---\n\nSecond draft of secret.\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
+    let keep_v2 = b"---\ntitle: Keep Me\n---\n\nUnrelated page version two.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/secret-note.md".into(), secret_v2),
+                ("people/keep-me.md".into(), keep_v2),
+            ]),
+            &Author::core(),
+            "Update both pages",
+        )
+        .await
+        .unwrap();
+
+    pages::sync(&s, &forge).await.unwrap();
+    let page_id: i64 = q1!(
+        c,
+        "SELECT page_id FROM memory.pages WHERE slug = 'people/secret-note'"
+    );
+    // Also place a Refinements/<page_id>.md file (#762).
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[(
+                format!("Refinements/{page_id}.md"),
+                b"Refinement summary of secret.\n".to_vec(),
+            )]),
+            &Author::core(),
+            "Add refinement view",
+        )
+        .await
+        .unwrap();
+
+    let conv = open_conv(&c, "a", "app").await;
+
+    // 1. Narrower request (one in-file line) removes only that bullet, preserving the rest of the page and unrelated pages.
+    let line_one: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'people/secret-note' AND text = 'Secret fact one'"
+    );
+    let (line_turn, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        1,
+        "running",
+        "a:l1",
+        "owner",
+        Some("person:owner"),
+        &format!("Forget line:{line_one}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        line_turn,
+        &[TargetRef::Line(line_one)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    let after_line = String::from_utf8(
+        forge
+            .read(BRAIN, None, "people/secret-note.md")
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    ok!(!after_line.contains("Secret fact one"));
+    ok!(after_line.contains("Keepable fact two"));
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'done' WHERE turn_id = $1",
+        line_turn
+    );
+
+    // 2. Requesting page_and_history without asking for history is refused.
+    let (no_hist_turn, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        2,
+        "running",
+        "a:p1",
+        "owner",
+        Some("person:owner"),
+        "Delete page:people/secret-note.",
+    )
+    .await;
+    ok!(matches!(
+        forget::run(
+            &s,
+            Some(&forge),
+            &AgentId::new("a"),
+            no_hist_turn,
+            &[TargetRef::Page("people/secret-note".into())],
+            Scope::PageAndHistory,
+        )
+        .await,
+        Err(ForgetError::Refused { .. })
+    ));
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'done' WHERE turn_id = $1",
+        no_hist_turn
+    );
+
+    // 3. Explicit page + history deletion removes the file and Refinements/<page_id>.md from HEAD
+    //    and every reachable commit, while preserving people/keep-me.md and both of its revisions.
+    let (purge_turn, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        3,
+        "running",
+        "a:p2",
+        "owner",
+        Some("person:owner"),
+        "Delete page:people/secret-note and all its history.",
+    )
+    .await;
+    let out = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        purge_turn,
+        &[TargetRef::Page("people/secret-note".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+    eq!(out.forgotten, vec!["page:people/secret-note".to_owned()]);
+
+    let log_secret = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/secret-note.md",
+            &format!("Refinements/{page_id}.md"),
+        ],
+    );
+    eq!(
+        log_secret,
+        "",
+        "purged page and its refinement file must have zero reachable commits"
+    );
+
+    let keep_commits = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "rev-list",
+            "--count",
+            "HEAD",
+            "--",
+            "people/keep-me.md",
+        ],
+    );
+    eq!(
+        keep_commits,
+        "2",
+        "unrelated page must keep both of its independent commits"
+    );
+    eq!(cnt!(c, "memory.pages WHERE slug = 'people/secret-note'"), 0);
+
+    // 4. Restoring or re-indexing a prior version of the forgotten page cannot recreate it in the store.
+    let restored = b"---\ntitle: Secret Note\nperson: owner\n---\n\nRestored draft.\n\n## Timeline\n- 2026-11-01 | Secret fact one\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/secret-note.md".into(), restored)]),
+            &Author::core(),
+            "Re-add old version",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    eq!(
+        cnt!(c, "memory.pages WHERE slug = 'people/secret-note'"),
+        0,
+        "re-indexing a restored version of a forgotten page must not recreate it"
+    );
+}
+
+#[tokio::test]
+async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
+    let db = db_init("briefing_fresh_check", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+
+    ex!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, path, type, title, compiled_truth, content_sha256, marked_person)
+         VALUES ('people/rowan', '*', 'people/rowan.md', 'person', 'Rowan', 'Rowan keeps bees.', 'sha1', 'owner')"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+         VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')"
+    );
+    let line_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Rowan reviews on Mondays.')
+         RETURNING line_id"
+    );
+
+    let agent = AgentId::new("a");
+    let stored = sc! { &s, "a", |tx| {
+        let b = briefing::render(tx, &agent).await?;
+        Ok(format!("{}\n\nYou are Alpha, a LINA agent.", b.sections().join("\n\n")))
+    } };
+
+    // 1. Unchanged -> fresh.
+    let fresh_same = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    ok!(fresh_same);
+
+    // 2. Additive new line -> still fresh (cache preserved).
+    ex!(
+        c,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ('*', 'person:owner', current_date, 'agent', 'Rowan likes tea.')"
+    );
+    let fresh_add = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    ok!(fresh_add);
+
+    // 3. Withdrawing a line rendered in stored -> stale (false).
+    ex!(
+        c,
+        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forgotten' WHERE line_id = $1",
+        line_id
+    );
+    let fresh_after_withdraw = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    ok!(!fresh_after_withdraw);
+
+    // Restore line and check compiled-text-only change -> stale (false).
+    ex!(
+        c,
+        "UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL WHERE line_id = $1",
+        line_id
+    );
+    ok!(sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await });
+    ex!(
+        c,
+        "UPDATE memory.pages SET compiled_truth = '' WHERE slug = 'people/rowan'"
+    );
+    let fresh_after_compiled = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
+    ok!(!fresh_after_compiled);
+}

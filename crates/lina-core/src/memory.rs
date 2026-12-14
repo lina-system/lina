@@ -3,6 +3,7 @@
 pub(crate) mod admission;
 pub mod briefing;
 pub(crate) mod channel_notice;
+pub mod forget;
 pub mod keep;
 pub mod learn;
 pub(crate) mod notebook;

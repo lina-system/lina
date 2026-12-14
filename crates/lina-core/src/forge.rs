@@ -479,6 +479,140 @@ impl Git {
         Ok((bytes, version))
     }
 
+    /// Rewrites all reachable history of `repo` to remove `paths` from every commit tree while
+    /// preserving unrelated files, independent versions, commit metadata, and parent topology.
+    /// Force-updates remote branches/tags and prunes unreachable objects when `repo` is local.
+    pub async fn purge_path(
+        &self,
+        repo: &str,
+        paths: &[String],
+    ) -> Result<Option<String>, ForgeError> {
+        let _writes = self.lock().await;
+        if paths.is_empty() {
+            return self.head(repo).await;
+        }
+        let scratch = ScratchDir::new(&self.scratch).await?;
+        let dir = scratch.0.join("mirror");
+        let dir_str = dir.to_string_lossy().into_owned();
+        let url = self.url(repo);
+        if let Err(error) = git(
+            &scratch.0,
+            &["clone", "--quiet", "--mirror", "--", &url, &dir_str],
+        )
+        .await
+        {
+            if repository_absent(&error) {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        let rev_out = git(&dir, &["rev-list", "--reverse", "--topo-order", "--all"]).await?;
+        let commits: Vec<String> = String::from_utf8_lossy(&rev_out)
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .map(str::to_owned)
+            .collect();
+        if commits.is_empty() {
+            return Ok(None);
+        }
+        let idx = scratch.0.join("purge-index");
+        let mut map: HashMap<String, String> = HashMap::with_capacity(commits.len());
+        let mut changed_any = false;
+        for old in &commits {
+            git_idx(&dir, &idx, &["read-tree", old]).await?;
+            let mut rm_args: Vec<&str> = vec!["rm", "-q", "--cached", "--ignore-unmatch", "--"];
+            rm_args.extend(paths.iter().map(String::as_str));
+            git_idx(&dir, &idx, &rm_args).await?;
+            let new_tree = trim_lossy(&git_idx(&dir, &idx, &["write-tree"]).await?);
+            let old_tree = line(&dir, &["rev-parse", &format!("{old}^{{tree}}")]).await?;
+            let parents_raw = line(&dir, &["show", "-s", "--format=%P", old]).await?;
+            let old_parents: Vec<&str> = parents_raw.split_whitespace().collect();
+            let new_parents: Vec<String> = old_parents
+                .iter()
+                .map(|p| map.get(*p).cloned().unwrap_or_else(|| (*p).to_owned()))
+                .collect();
+            let parents_changed = old_parents
+                .iter()
+                .zip(&new_parents)
+                .any(|(o, n)| *o != n.as_str());
+            if new_tree == old_tree && !parents_changed {
+                map.insert(old.clone(), old.clone());
+                continue;
+            }
+            changed_any = true;
+            let meta = git(
+                &dir,
+                &[
+                    "show",
+                    "-s",
+                    "--format=%an%x00%ae%x00%ad%x00%cn%x00%ce%x00%cd%x00%B",
+                    "--date=raw",
+                    old,
+                ],
+            )
+            .await?;
+            let mut parts = meta.splitn(7, |&b| b == 0);
+            let an = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let ae = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let ad = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let cn = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let ce = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let cd = String::from_utf8_lossy(parts.next().unwrap_or_default()).into_owned();
+            let body = parts.next().unwrap_or_default();
+            let mut commit_args: Vec<&str> = vec!["commit-tree", &new_tree];
+            for p in &new_parents {
+                commit_args.push("-p");
+                commit_args.push(p);
+            }
+            let env = [
+                ("GIT_AUTHOR_NAME", OsStr::new(&an)),
+                ("GIT_AUTHOR_EMAIL", OsStr::new(&ae)),
+                ("GIT_AUTHOR_DATE", OsStr::new(&ad)),
+                ("GIT_COMMITTER_NAME", OsStr::new(&cn)),
+                ("GIT_COMMITTER_EMAIL", OsStr::new(&ce)),
+                ("GIT_COMMITTER_DATE", OsStr::new(&cd)),
+            ];
+            let new_oid = trim_lossy(&git_in(&dir, &commit_args, Some(body), &env).await?);
+            map.insert(old.clone(), new_oid);
+        }
+        if !changed_any {
+            return self.head(repo).await;
+        }
+        let refs_out = git(
+            &dir,
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname)",
+                "refs/heads",
+                "refs/tags",
+            ],
+        )
+        .await?;
+        let mut push_specs: Vec<String> = Vec::new();
+        for entry in String::from_utf8_lossy(&refs_out).lines() {
+            let Some((refname, old_oid)) = entry.split_once(' ') else {
+                continue;
+            };
+            if let Some(new_oid) = map.get(old_oid)
+                && new_oid != old_oid
+            {
+                git(&dir, &["update-ref", refname, new_oid]).await?;
+                push_specs.push(format!("+{refname}:{refname}"));
+            }
+        }
+        if !push_specs.is_empty() {
+            let mut push_args: Vec<&str> = vec!["push", "--quiet", "--force", "--", &url];
+            push_args.extend(push_specs.iter().map(String::as_str));
+            git(&dir, &push_args).await?;
+        }
+        if let Some(local) = self.local_folder(repo) {
+            let local_path = Path::new(&local);
+            let _ = git(local_path, &["reflog", "expire", "--expire=now", "--all"]).await;
+            let _ = git(local_path, &["gc", "--quiet", "--prune=now"]).await;
+        }
+        self.head(repo).await
+    }
+
     pub async fn check_out_inbox(&self) -> Result<(), ForgeError> {
         let _writes = self.writes.lock().await;
         self.check_out().await

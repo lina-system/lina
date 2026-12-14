@@ -12,6 +12,7 @@ const OFFERED: &[&str] = &[
     "web_search",
     "write",
     "clarify",
+    "forget",
     "goal_open",
     "open",
     "remember",

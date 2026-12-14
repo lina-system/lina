@@ -796,6 +796,7 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
+    refresh_setup_prompt(services, turn, &mut setup).await?;
     record_prompt_reads(services, turn, &setup).await?;
     let tools = if setup.final_record {
         Tools::new(services.home.clone(), services.tool_limit)
@@ -817,6 +818,32 @@ async fn start(
     setup.servers = granted.servers;
     let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
     Ok((setup, tools, granted.access, handle, reports, base))
+}
+
+async fn refresh_setup_prompt(
+    services: &Services,
+    turn: &Turn,
+    setup: &mut Setup,
+) -> Result<bool, Failure> {
+    if setup.final_record {
+        return Ok(false);
+    }
+    let stored = setup.prompt.clone();
+    let kind = setup.kind;
+    let refreshed = turn
+        .scoped(&services.store, async |tx| match kind {
+            Kind::App => super::refresh_prompt_if_stale(tx, turn, &stored).await,
+            Kind::Goal => session::refresh_prompt_if_stale(tx, turn, &stored).await,
+        })
+        .await
+        .map_err(Failure::store)?;
+    if let Some((prompt, rules)) = refreshed {
+        setup.prompt = prompt;
+        setup.prompt_rules = rules;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 async fn record_prompt_reads(
@@ -1099,8 +1126,10 @@ impl<'a> Conversing<'a, '_> {
                 },
                 () = tokio::time::sleep_until(again.unwrap_or_else(Instant::now)), if again.is_some() => {
                     again = None;
-                    self.retry(false);
-                    pending += 1;
+                    match self.retry_or_relaunch(&host.tools, false).await {
+                        Ok(n) => pending = n,
+                        Err(failure) => return Ended::Failed(failure),
+                    }
                 }
                 covered = length.covered() => {
                     let due = match covered { Ok(due) => due, Err(e) => return Ended::Failed(Failure::store(e)) };
@@ -1217,8 +1246,10 @@ impl<'a> Conversing<'a, '_> {
                             self.services.model.refuse(&self.setup.model);
                         }
                         if course == Course::Running && pending == 0 && retries.without_images(&outcome) {
-                            self.retry(true);
-                            pending += 1;
+                            match self.retry_or_relaunch(&host.tools, true).await {
+                                Ok(n) => pending = n,
+                                Err(failure) => return Ended::Failed(failure),
+                            }
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
                         } else if course != Course::Running || pending == 0 {
@@ -1423,7 +1454,36 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
+    /// Rechecks briefing freshness before a retry; if stale, ends the running engine and relaunches with the
+    /// newly rendered prompt instead of retrying on the stale engine (lina#95).
+    async fn retry_or_relaunch(
+        &mut self,
+        tools: &Tools,
+        without_images: bool,
+    ) -> Result<u32, Failure> {
+        if refresh_setup_prompt(self.services, self.turn, &mut self.setup).await? {
+            self.handle.ender().end(End::Reopened);
+            while let Some(report) = self.reports.recv().await {
+                if let Report::End(end @ (End::Size | End::Store)) = report {
+                    return Err(ended_early(&end));
+                }
+            }
+            return self.resume_with_current_prompt(tools, without_images).await;
+        }
+        self.retry(without_images);
+        Ok(1)
+    }
+
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
+        refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?;
+        self.resume_with_current_prompt(tools, stripped).await
+    }
+
+    async fn resume_with_current_prompt(
+        &mut self,
+        tools: &Tools,
+        stripped: bool,
+    ) -> Result<u32, Failure> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?;

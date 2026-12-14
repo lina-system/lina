@@ -1,0 +1,887 @@
+-- Forgetting a source, memory line, span, rule, channel message, or Brain page (lina#95).
+-- Records an opaque forget ledger without copying deleted content, blocks recreation by retries,
+-- later intake, concurrent writes, delayed refinements, or repository restores, and cascades
+-- forgetting to summaries, session lines, compiled pages, Brain refinement heads, and decisions.
+-- Rollback: DROP TRIGGER messages_prevent_forgotten_reinsert ON talk.messages;
+--     DROP TRIGGER messages_forgotten_cascade ON talk.messages;
+--     DROP TRIGGER line_sources_prevent_forgotten ON memory.line_sources;
+--     DROP FUNCTION memory.forget_order_context(uuid), memory.forget_message_meta(text),
+--         memory.forget_line(bigint, bigint, text),
+--         memory.forget_message(text, bigint, text), memory.forget_source(bigint, bigint, text),
+--         memory.forget_span(bigint, bigint, text), memory.forget_page(text, boolean, bigint, text),
+--         memory.forget_rule(uuid, bigint, text), memory.forget_channel(bigint, bigint, text),
+--         memory.messages_forgotten_cascade(), memory.messages_prevent_forgotten_reinsert(),
+--         memory.line_sources_prevent_forgotten(), memory.clear_compiled_forgotten(text);
+--     recreate talk.messages_drop_summaries() and memory.index(text, jsonb) as in 0206_domain_schemas.sql;
+--     DROP TABLE memory.forgotten.
+
+CREATE TABLE memory.forgotten (
+    forget_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind text NOT NULL CHECK (kind IN ('msg', 'line', 'source', 'span', 'page', 'page_history', 'rule', 'chan')),
+    target_key text NOT NULL,
+    source_message_id bigint,
+    content_sha256 text,
+    agent_id text NOT NULL,
+    person_ref text NOT NULL,
+    order_message_id bigint NOT NULL REFERENCES talk.messages (message_id) ON DELETE RESTRICT,
+    reason text NOT NULL DEFAULT 'forgotten' CHECK (reason = 'forgotten'),
+    forgotten_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX forgotten_unique_entry
+    ON memory.forgotten (kind, target_key, coalesce(source_message_id, -1), coalesce(content_sha256, ''));
+CREATE INDEX forgotten_kind_key ON memory.forgotten (kind, target_key);
+CREATE INDEX forgotten_source_hash ON memory.forgotten (source_message_id, content_sha256)
+    WHERE kind = 'line' AND content_sha256 IS NOT NULL;
+
+CREATE POLICY lina_shared_rows ON memory.forgotten FOR SELECT TO lina_app USING (agent_id = '*');
+REVOKE ALL ON memory.forgotten FROM lina_app;
+GRANT SELECT ON memory.forgotten TO lina_app;
+
+-- Clearing a page's compiled truth for forgetting records the reason without copying deleted text.
+CREATE FUNCTION memory.clear_compiled_forgotten(page text) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    UPDATE memory.pages
+    SET compiled_truth = '', compiled_at = now()
+    WHERE slug = clear_compiled_forgotten.page AND path IS NULL AND compiled_truth <> '';
+    IF FOUND THEN
+        INSERT INTO memory.line_events (page_slug, kind)
+        VALUES (clear_compiled_forgotten.page, 'forgotten');
+        DELETE FROM memory.refine_marks
+        WHERE refiner = 'consolidate' AND subject = clear_compiled_forgotten.page;
+    END IF;
+END $$;
+REVOKE ALL ON FUNCTION memory.clear_compiled_forgotten(text) FROM PUBLIC;
+
+-- Any deleted message marks its conversation stale so session_lines cannot replay withdrawn text.
+CREATE OR REPLACE FUNCTION talk.messages_drop_summaries() RETURNS trigger
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM talk.summaries AS s USING talk.turns AS t
+    WHERE t.turn_id = OLD.turn_id AND s.conversation_id = t.conversation_id
+        AND t.seq BETWEEN s.from_turn AND s.to_turn;
+    UPDATE talk.conversations AS c
+    SET summary = CASE WHEN c.after_turn IS NOT NULL AND t.seq <= c.after_turn THEN NULL ELSE c.summary END,
+        stale = true
+    FROM talk.turns AS t
+    WHERE t.turn_id = OLD.turn_id AND c.conversation_id = t.conversation_id;
+    RETURN NULL;
+END $$;
+
+-- Marking a message forgotten cascades to summaries, conversation staleness, compiled pages,
+-- Brain refinement heads (lina#762), extraction jobs, and decision grounds without copying text.
+CREATE FUNCTION memory.messages_forgotten_cascade() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    affected_slug text;
+BEGIN
+    IF NEW.turn_id IS NOT NULL THEN
+        DELETE FROM talk.summaries AS s USING talk.turns AS t
+        WHERE t.turn_id = NEW.turn_id AND s.conversation_id = t.conversation_id
+            AND t.seq BETWEEN s.from_turn AND s.to_turn;
+        UPDATE talk.conversations AS c
+        SET summary = CASE WHEN c.after_turn IS NOT NULL AND t.seq <= c.after_turn THEN NULL ELSE c.summary END,
+            stale = true
+        FROM talk.turns AS t
+        WHERE t.turn_id = NEW.turn_id AND c.conversation_id = t.conversation_id;
+    END IF;
+
+    FOR affected_slug IN
+        SELECT DISTINCT l.page_slug
+        FROM memory.line_sources AS s
+        JOIN memory.lines AS l USING (line_id)
+        WHERE s.message_id = NEW.message_id AND l.page_slug IS NOT NULL
+    LOOP
+        PERFORM memory.clear_compiled_forgotten(affected_slug);
+    END LOOP;
+
+    UPDATE memory.refinement_heads AS h
+    SET generation = h.generation + 1
+    WHERE EXISTS (
+        SELECT 1 FROM memory.pages AS p
+        JOIN memory.lines AS l ON l.page_slug = p.slug
+        JOIN memory.line_sources AS s ON s.line_id = l.line_id
+        WHERE p.page_id = h.page_id AND p.agent_id = '*' AND s.message_id = NEW.message_id
+    );
+
+    UPDATE memory.extraction_jobs
+    SET outcome = 'withdrawn', claim = NULL
+    WHERE outcome IS NULL AND (
+        (kind = 'kept' AND item = NEW.message_id)
+        OR (kind = 'source' AND item IN (
+            SELECT src.source_id FROM memory.sources AS src WHERE src.message_id = NEW.message_id
+        ))
+    );
+
+    INSERT INTO permissions.decisions (agent_id, kind, what, choice, evidence)
+    SELECT d.agent_id, 'withdrawn', 'the grounds of decision ' || d.decision_id,
+        'left it out of later judgments: a source it rests on is forgotten',
+        jsonb_build_object('decision', d.decision_id,
+            'gone', jsonb_build_object('kind', 'message', 'id', NEW.message_id))
+    FROM permissions.decisions AS d
+    WHERE d.evidence ? 'sources'
+        AND d.evidence -> 'sources' @> jsonb_build_array(jsonb_build_object('kind', 'message', 'id', NEW.message_id))
+        AND NOT EXISTS (
+            SELECT 1 FROM permissions.decisions AS w
+            WHERE w.kind = 'withdrawn'
+                AND w.evidence -> 'decision' = to_jsonb(d.decision_id)
+                AND w.evidence -> 'gone' = jsonb_build_object('kind', 'message', 'id', NEW.message_id)
+        )
+    ORDER BY d.decision_id;
+
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION memory.messages_forgotten_cascade() FROM PUBLIC;
+CREATE TRIGGER messages_forgotten_cascade AFTER UPDATE OF forgotten_at ON talk.messages
+    FOR EACH ROW WHEN (OLD.forgotten_at IS NULL AND NEW.forgotten_at IS NOT NULL)
+    EXECUTE FUNCTION memory.messages_forgotten_cascade();
+
+-- Block re-inserting a message whose uid was forgotten (e.g. via retry or later intake).
+CREATE FUNCTION memory.messages_prevent_forgotten_reinsert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM memory.forgotten AS f
+        WHERE f.kind = 'msg'
+            AND (f.target_key = NEW.uid OR f.target_key = split_part(NEW.uid, '#', 1))
+    ) THEN
+        RAISE EXCEPTION 'message % was forgotten and cannot be recreated', NEW.uid
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION memory.messages_prevent_forgotten_reinsert() FROM PUBLIC;
+CREATE TRIGGER messages_prevent_forgotten_reinsert BEFORE INSERT ON talk.messages
+    FOR EACH ROW EXECUTE FUNCTION memory.messages_prevent_forgotten_reinsert();
+
+-- Block attaching a forgotten message or recreating a forgotten line from the same source.
+-- A separate later statement has a distinct message_id and is allowed.
+CREATE FUNCTION memory.line_sources_prevent_forgotten() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    msg_forgotten boolean;
+    line_row record;
+    text_hash text;
+BEGIN
+    SELECT m.forgotten_at IS NOT NULL INTO msg_forgotten
+    FROM talk.messages AS m WHERE m.message_id = NEW.message_id;
+    IF coalesce(msg_forgotten, false) THEN
+        RAISE EXCEPTION 'source message % is forgotten', NEW.message_id
+            USING ERRCODE = 'check_violation';
+    END IF;
+
+    SELECT l.page_slug, l.who, l.text INTO line_row
+    FROM memory.lines AS l WHERE l.line_id = NEW.line_id;
+    IF FOUND THEN
+        text_hash := encode(sha256(convert_to(memory.fold(line_row.text), 'UTF8')), 'hex');
+        IF EXISTS (
+            SELECT 1 FROM memory.forgotten AS f
+            WHERE f.kind = 'line'
+                AND f.source_message_id = NEW.message_id
+                AND f.content_sha256 = text_hash
+        ) THEN
+            RAISE EXCEPTION 'line was forgotten for source message %', NEW.message_id
+                USING ERRCODE = 'check_violation';
+        END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION memory.line_sources_prevent_forgotten() FROM PUBLIC;
+CREATE TRIGGER line_sources_prevent_forgotten BEFORE INSERT ON memory.line_sources
+    FOR EACH ROW EXECUTE FUNCTION memory.line_sources_prevent_forgotten();
+
+-- Indexing a Brain repository snapshot skips pages and lines recorded in memory.forgotten so
+-- restoring or indexing a prior version cannot recreate deleted items.
+CREATE OR REPLACE FUNCTION memory.index(head text, pages jsonb)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+BEGIN
+    DELETE FROM memory.pages AS p
+    WHERE p.path IS NOT NULL
+        AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(index.pages) AS f
+            WHERE normalize(f->>'slug', NFC) = p.slug
+                AND NOT EXISTS (
+                    SELECT 1 FROM memory.forgotten AS fg
+                    WHERE fg.kind IN ('page', 'page_history')
+                        AND (fg.target_key = normalize(f->>'path', NFC)
+                             OR fg.target_key = normalize(f->>'slug', NFC))
+                        AND (fg.kind = 'page_history'
+                             OR fg.content_sha256 IS NULL
+                             OR fg.content_sha256 = f->>'sha256')
+                )
+        );
+
+    WITH raw_files AS (
+        SELECT normalize(f.slug, NFC) AS slug, normalize(f.path, NFC) AS path, f.type,
+            normalize(f.title, NFC) AS title, f.compiled, f.sha256,
+            nullif(btrim(normalize(f.person, NFC)), '') AS person
+        FROM jsonb_to_recordset(index.pages)
+            AS f(slug text, path text, type text, title text, compiled text, sha256 text, person text)
+    ), files AS (
+        SELECT rf.* FROM raw_files AS rf
+        WHERE NOT EXISTS (
+            SELECT 1 FROM memory.forgotten AS fg
+            WHERE fg.kind IN ('page', 'page_history')
+                AND (fg.target_key = rf.path OR fg.target_key = rf.slug)
+                AND (fg.kind = 'page_history'
+                     OR fg.content_sha256 IS NULL
+                     OR fg.content_sha256 = rf.sha256)
+        )
+    ), changed AS (
+        UPDATE memory.pages AS p
+        SET path = files.path, title = files.title, compiled_truth = files.compiled, content_sha256 = files.sha256,
+            type = coalesce(files.type, p.type), marked_person = files.person,
+            compiled_at = CASE WHEN p.content_sha256 IS DISTINCT FROM files.sha256 THEN now() ELSE p.compiled_at END
+        FROM files
+        WHERE p.slug = files.slug
+            AND (p.content_sha256, p.path, p.title, p.marked_person)
+                IS DISTINCT FROM (files.sha256, files.path, files.title, files.person)
+    )
+    INSERT INTO memory.pages (slug, path, type, title, compiled_truth, content_sha256, marked_person)
+    SELECT files.slug, files.path, coalesce(files.type, 'concept'), files.title, files.compiled, files.sha256,
+        files.person
+    FROM files
+    WHERE NOT EXISTS (SELECT 1 FROM memory.pages AS p WHERE p.slug = files.slug);
+
+    WITH allowed_pages AS (
+        SELECT normalize(e.page->>'slug', NFC) AS slug,
+            normalize(e.page->>'path', NFC) AS path,
+            e.page->>'sha256' AS sha256,
+            e.page->'lines' AS lines, e.n
+        FROM jsonb_array_elements(index.pages) WITH ORDINALITY AS e(page, n)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM memory.forgotten AS fg
+            WHERE fg.kind IN ('page', 'page_history')
+                AND (fg.target_key = normalize(e.page->>'path', NFC)
+                     OR fg.target_key = normalize(e.page->>'slug', NFC))
+                AND (fg.kind = 'page_history'
+                     OR fg.content_sha256 IS NULL
+                     OR fg.content_sha256 = e.page->>'sha256')
+        )
+    ), wanted AS (
+        SELECT DISTINCT ON (f.slug, l.line->>'text') f.slug, l.line->>'text' AS text,
+            (l.line->>'at')::date AS at, l.line->>'grade' AS grade, f.n, l.n AS m
+        FROM allowed_pages AS f,
+            jsonb_array_elements(f.lines) WITH ORDINALITY AS l(line, n)
+        WHERE NOT EXISTS (
+            SELECT 1 FROM memory.forgotten AS fg
+            WHERE fg.kind = 'line'
+                AND fg.source_message_id IS NULL
+                AND fg.content_sha256 = encode(sha256(convert_to(memory.fold(l.line->>'text'), 'UTF8')), 'hex')
+        )
+        ORDER BY f.slug, l.line->>'text', l.n
+    ), left_file AS (
+        DELETE FROM memory.lines AS b
+        WHERE b.in_file
+            AND NOT EXISTS (SELECT 1 FROM wanted WHERE wanted.slug = b.page_slug AND wanted.text = b.text)
+    ), stayed AS (
+        UPDATE memory.lines AS b SET at = coalesce(wanted.at, b.at), grade = wanted.grade
+        FROM wanted
+        WHERE b.page_slug = wanted.slug AND b.in_file AND b.text = wanted.text
+            AND (b.at, b.grade) IS DISTINCT FROM (coalesce(wanted.at, b.at), wanted.grade)
+    )
+    INSERT INTO memory.lines (page_slug, at, grade, text, in_file)
+    SELECT wanted.slug, coalesce(wanted.at, current_date), wanted.grade, wanted.text, true
+    FROM wanted
+    WHERE NOT EXISTS (SELECT 1 FROM memory.lines AS b
+                      WHERE b.page_slug = wanted.slug AND b.in_file AND b.text = wanted.text)
+    ORDER BY wanted.n, wanted.m;
+
+    INSERT INTO memory.line_sources (line_id, message_id)
+    SELECT DISTINCT b.line_id, m.message_id
+    FROM jsonb_array_elements(index.pages) AS f
+    CROSS JOIN jsonb_array_elements(f->'lines') AS l
+    JOIN talk.messages AS m ON m.uid = substr(l->>'ref', 5) AND m.forgotten_at IS NULL
+    JOIN memory.lines AS b ON b.page_slug = normalize(f->>'slug', NFC) AND b.in_file AND b.text = l->>'text'
+    WHERE l->>'ref' LIKE 'msg:%'
+    ON CONFLICT DO NOTHING;
+
+    INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('index', '*', index.head)
+    ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark;
+END $function$;
+
+-- Core-supplied ordering message for a running turn. Callers cannot substitute another turn, agent, or speaker.
+CREATE FUNCTION memory.forget_order_context(turn uuid)
+    RETURNS TABLE (
+        message_id bigint,
+        uid text,
+        conversation_id uuid,
+        turn_seq bigint,
+        turn_state text,
+        speaker text,
+        person_ref text,
+        content text,
+        has_own_text boolean,
+        prev_msg_uid text,
+        prev_msg_count integer
+    )
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT m.message_id,
+        m.uid,
+        t.conversation_id,
+        t.seq,
+        t.state,
+        m.speaker,
+        coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker),
+        coalesce(m.content, ''),
+        (m.native -> 'input' IS NULL
+            OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != "forwarded" && @.type != "pasted")')),
+        (SELECT CASE WHEN count(*) = 1 THEN min(pm.uid) END
+         FROM talk.turns AS pt
+         JOIN talk.messages AS pm ON pm.turn_id = pt.turn_id
+         WHERE pt.conversation_id = t.conversation_id
+             AND pt.agent_id = public.lina_current_agent()
+             AND pt.seq = (
+                 SELECT max(pt2.seq) FROM talk.turns AS pt2
+                 WHERE pt2.conversation_id = t.conversation_id
+                     AND pt2.agent_id = public.lina_current_agent()
+                     AND pt2.seq < t.seq
+             )
+             AND pm.role = 'user'
+             AND pm.forgotten_at IS NULL
+             AND pm.message_id <> m.message_id),
+        (SELECT count(*)::integer
+         FROM talk.turns AS pt
+         JOIN talk.messages AS pm ON pm.turn_id = pt.turn_id
+         WHERE pt.conversation_id = t.conversation_id
+             AND pt.agent_id = public.lina_current_agent()
+             AND pt.seq = (
+                 SELECT max(pt2.seq) FROM talk.turns AS pt2
+                 WHERE pt2.conversation_id = t.conversation_id
+                     AND pt2.agent_id = public.lina_current_agent()
+                     AND pt2.seq < t.seq
+             )
+             AND pm.role = 'user'
+             AND pm.forgotten_at IS NULL
+             AND pm.message_id <> m.message_id)
+    FROM talk.turns AS t
+    JOIN talk.messages AS m ON m.turn_id = t.turn_id
+    WHERE t.turn_id = forget_order_context.turn
+        AND t.agent_id = public.lina_current_agent()
+        AND m.agent_id = public.lina_current_agent()
+        AND m.role = 'user'
+        AND m.forgotten_at IS NULL
+    ORDER BY m.message_id DESC
+    LIMIT 1;
+END;
+REVOKE ALL ON FUNCTION memory.forget_order_context(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_order_context(uuid) TO lina_app;
+
+-- Helper: validate that order_message is a live owner user message of the current agent and matches actor_person.
+CREATE FUNCTION memory.forget_check_order(order_message bigint, actor_person text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT EXISTS (
+        SELECT 1
+        FROM talk.messages AS m
+        JOIN talk.turns AS t ON t.turn_id = m.turn_id
+        WHERE m.message_id = forget_check_order.order_message
+            AND m.agent_id = public.lina_current_agent()
+            AND t.agent_id = public.lina_current_agent()
+            AND m.role = 'user'
+            AND m.speaker = 'owner'
+            AND m.forgotten_at IS NULL
+            AND coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) = forget_check_order.actor_person
+            AND (m.native -> 'input' IS NULL
+                OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != "forwarded" && @.type != "pasted")'))
+    );
+END;
+REVOKE ALL ON FUNCTION memory.forget_check_order(bigint, text) FROM PUBLIC;
+
+-- Forget a single memory line. Leaves its source messages, private conversations, and other lines intact.
+CREATE FUNCTION memory.forget_line(target_line bigint, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, page_slug text, page_path text, in_file boolean, page_id bigint, line_text text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    row_line record;
+    row_page record;
+    text_hash text;
+    src_id bigint;
+    had_source boolean := false;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+
+    SELECT l.* INTO row_line
+    FROM memory.lines AS l
+    WHERE l.line_id = target_line AND l.agent_id IN ('*', public.lina_current_agent())
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'line' AND target_key = 'line:' || target_line) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        END IF;
+        RETURN;
+    END IF;
+
+    -- Recheck person authority: reading a line on a shared agent does not grant delete permission over another person's line.
+    IF EXISTS (
+        SELECT 1 FROM memory.line_sources AS s
+        JOIN talk.messages AS m USING (message_id)
+        WHERE s.line_id = row_line.line_id
+            AND m.speaker = 'owner'
+            AND coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) <> actor_person
+    ) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+    IF row_line.in_file AND actor_person <> 'owner' THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+
+    text_hash := encode(sha256(convert_to(memory.fold(row_line.text), 'UTF8')), 'hex');
+
+    FOR src_id IN SELECT DISTINCT s.message_id FROM memory.line_sources AS s WHERE s.line_id = row_line.line_id LOOP
+        had_source := true;
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES ('line', 'line:' || row_line.line_id, src_id, text_hash, row_line.agent_id, actor_person, order_message)
+        ON CONFLICT DO NOTHING;
+    END LOOP;
+    IF NOT had_source THEN
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES ('line', 'line:' || row_line.line_id, NULL, text_hash, row_line.agent_id, actor_person, order_message)
+        ON CONFLICT DO NOTHING;
+    END IF;
+
+    IF row_line.page_slug IS NOT NULL THEN
+        SELECT p.page_id, p.path INTO row_page FROM memory.pages AS p WHERE p.slug = row_line.page_slug;
+    END IF;
+
+    DELETE FROM memory.lines WHERE line_id = row_line.line_id;
+
+    IF row_line.page_slug IS NOT NULL THEN
+        PERFORM memory.clear_compiled_forgotten(row_line.page_slug);
+        IF row_page.page_id IS NOT NULL THEN
+            UPDATE memory.refinement_heads SET generation = generation + 1 WHERE memory.refinement_heads.page_id = row_page.page_id;
+        END IF;
+    END IF;
+
+    RETURN QUERY SELECT 'forgotten'::text, row_line.page_slug, row_page.path, row_line.in_file, row_page.page_id,
+        CASE WHEN row_line.in_file THEN row_line.text ELSE NULL END;
+END $$;
+REVOKE ALL ON FUNCTION memory.forget_line(bigint, bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_line(bigint, bigint, text) TO lina_app;
+
+-- Forget an explicitly designated message source. Scrubs stored content, cascades dependent lines/sources/spans/reads,
+-- marks summaries and session_lines stale, and preserves the requesting order message.
+CREATE FUNCTION memory.forget_message(target_uid text, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, conversation_id uuid, affected_pages bigint[])
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    row_msg record;
+    msg_person text;
+    msg_conv uuid;
+    pages bigint[];
+    hex_id text;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::uuid, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT m.* INTO row_msg
+    FROM talk.messages AS m
+    WHERE m.uid = target_uid
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'msg' AND target_key = target_uid) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, NULL::uuid, '{}'::bigint[];
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, NULL::uuid, '{}'::bigint[];
+        END IF;
+        RETURN;
+    END IF;
+
+    -- Never forget the message that requested deletion.
+    IF row_msg.message_id = order_message THEN
+        RETURN QUERY SELECT 'is_order'::text, NULL::uuid, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    -- Reading a cross-agent message (scope = 'agents') does not grant permission to delete another agent's message.
+    IF row_msg.agent_id IS DISTINCT FROM public.lina_current_agent() THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::uuid, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    msg_person := coalesce(nullif(btrim(row_msg.speaker_ref), ''), row_msg.speaker);
+    IF row_msg.speaker = 'owner' THEN
+        IF msg_person <> actor_person THEN
+            RETURN QUERY SELECT 'unauthorized'::text, NULL::uuid, '{}'::bigint[];
+            RETURN;
+        END IF;
+    ELSIF actor_person <> 'owner' THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::uuid, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    IF row_msg.forgotten_at IS NOT NULL THEN
+        RETURN QUERY SELECT 'already_forgotten'::text, NULL::uuid, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT t.conversation_id INTO msg_conv FROM talk.turns AS t WHERE t.turn_id = row_msg.turn_id;
+
+    SELECT coalesce(array_agg(DISTINCT p.page_id), '{}') INTO pages
+    FROM memory.line_sources AS s
+    JOIN memory.lines AS l USING (line_id)
+    JOIN memory.pages AS p ON p.slug = l.page_slug
+    WHERE s.message_id = row_msg.message_id;
+
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('msg', row_msg.uid, NULL, row_msg.content_sha256, row_msg.agent_id, actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
+    UPDATE talk.messages
+    SET forgotten_at = now(),
+        content = '',
+        tool_calls = NULL,
+        native = '{}'::jsonb,
+        content_sha256 = 'forgotten'
+    WHERE message_id = row_msg.message_id;
+
+    DELETE FROM talk.message_parts WHERE message_id = row_msg.message_id;
+    DELETE FROM memory.sources WHERE message_id = row_msg.message_id;
+    DELETE FROM memory.line_sources WHERE message_id = row_msg.message_id;
+
+    -- Scrub session_lines copies of the forgotten message and any compaction line in its conversation.
+    IF msg_conv IS NOT NULL THEN
+        hex_id := lpad(to_hex(row_msg.message_id), 8, '0');
+        IF EXISTS (SELECT 1 FROM talk.turns AS t WHERE t.conversation_id = msg_conv AND t.state = 'running') THEN
+            DELETE FROM talk.session_lines AS sl
+            WHERE sl.conversation_id = msg_conv
+                AND (sl.line LIKE '%"type":"compaction"%'
+                     OR sl.line LIKE '%"id":"' || hex_id || '"%'
+                     OR sl.line LIKE '%"id":"' || row_msg.uid || '"%');
+        ELSE
+            DELETE FROM talk.session_lines AS sl WHERE sl.conversation_id = msg_conv;
+        END IF;
+    END IF;
+
+    RETURN QUERY SELECT 'forgotten'::text, msg_conv, pages;
+END $$;
+REVOKE ALL ON FUNCTION memory.forget_message(text, bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_message(text, bigint, text) TO lina_app;
+
+-- Forget a kept source (memory.sources) and cascade to its spans, citing lines, reads, and decisions.
+CREATE FUNCTION memory.forget_source(target_source bigint, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, affected_pages bigint[])
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    row_src record;
+    owner_person text;
+    pages bigint[];
+    affected_slug text;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT s.* INTO row_src
+    FROM memory.sources AS s
+    WHERE s.source_id = target_source AND s.agent_id = public.lina_current_agent()
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'source' AND target_key = 'source:' || target_source) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, '{}'::bigint[];
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, '{}'::bigint[];
+        END IF;
+        RETURN;
+    END IF;
+
+    SELECT coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) INTO owner_person
+    FROM talk.messages AS m WHERE m.message_id = row_src.message_id AND m.speaker = 'owner';
+    IF (owner_person IS NOT NULL AND owner_person <> actor_person)
+       OR (owner_person IS NULL AND actor_person <> 'owner') THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT coalesce(array_agg(DISTINCT p.page_id), '{}') INTO pages
+    FROM memory.spans AS sp
+    JOIN memory.line_sources AS ls ON ls.span_id = sp.span_id
+    JOIN memory.lines AS l ON l.line_id = ls.line_id
+    JOIN memory.pages AS p ON p.slug = l.page_slug
+    WHERE sp.source_id = row_src.source_id;
+
+    FOR affected_slug IN
+        SELECT DISTINCT l.page_slug
+        FROM memory.spans AS sp
+        JOIN memory.line_sources AS ls ON ls.span_id = sp.span_id
+        JOIN memory.lines AS l ON l.line_id = ls.line_id
+        WHERE sp.source_id = row_src.source_id AND l.page_slug IS NOT NULL
+    LOOP
+        PERFORM memory.clear_compiled_forgotten(affected_slug);
+    END LOOP;
+
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('source', 'source:' || row_src.source_id, row_src.message_id, row_src.sha256, row_src.agent_id, actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
+    UPDATE memory.extraction_jobs
+    SET outcome = 'withdrawn', claim = NULL
+    WHERE kind = 'source' AND item = row_src.source_id AND outcome IS NULL;
+
+    DELETE FROM memory.sources WHERE source_id = row_src.source_id;
+
+    UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
+
+    RETURN QUERY SELECT 'forgotten'::text, pages;
+END $$;
+REVOKE ALL ON FUNCTION memory.forget_source(bigint, bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_source(bigint, bigint, text) TO lina_app;
+
+-- Forget a kept span (memory.spans) and cascade to lines citing that span without deleting the whole source.
+CREATE FUNCTION memory.forget_span(target_span bigint, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, affected_pages bigint[])
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    row_span record;
+    owner_person text;
+    pages bigint[];
+    affected_slug text;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT sp.*, s.message_id INTO row_span
+    FROM memory.spans AS sp
+    JOIN memory.sources AS s USING (source_id)
+    WHERE sp.span_id = target_span AND sp.agent_id = public.lina_current_agent()
+    FOR UPDATE OF sp;
+    IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'span' AND target_key = 'span:' || target_span) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, '{}'::bigint[];
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, '{}'::bigint[];
+        END IF;
+        RETURN;
+    END IF;
+
+    SELECT coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) INTO owner_person
+    FROM talk.messages AS m WHERE m.message_id = row_span.message_id AND m.speaker = 'owner';
+    IF (owner_person IS NOT NULL AND owner_person <> actor_person)
+       OR (owner_person IS NULL AND actor_person <> 'owner') THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    SELECT coalesce(array_agg(DISTINCT p.page_id), '{}') INTO pages
+    FROM memory.line_sources AS ls
+    JOIN memory.lines AS l ON l.line_id = ls.line_id
+    JOIN memory.pages AS p ON p.slug = l.page_slug
+    WHERE ls.span_id = row_span.span_id;
+
+    FOR affected_slug IN
+        SELECT DISTINCT l.page_slug
+        FROM memory.line_sources AS ls
+        JOIN memory.lines AS l ON l.line_id = ls.line_id
+        WHERE ls.span_id = row_span.span_id AND l.page_slug IS NOT NULL
+    LOOP
+        PERFORM memory.clear_compiled_forgotten(affected_slug);
+    END LOOP;
+
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('span', 'span:' || row_span.span_id, row_span.message_id, row_span.sha256, row_span.agent_id, actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
+    DELETE FROM memory.spans WHERE span_id = row_span.span_id;
+
+    UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
+
+    RETURN QUERY SELECT 'forgotten'::text, pages;
+END $$;
+REVOKE ALL ON FUNCTION memory.forget_span(bigint, bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_span(bigint, bigint, text) TO lina_app;
+
+-- Forget a Brain page (and optionally its repository history).
+CREATE FUNCTION memory.forget_page(target_slug text, include_history boolean, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, page_id bigint, page_path text)
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    row_page record;
+    ledger_kind text;
+    key_name text;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+
+    SELECT p.* INTO row_page
+    FROM memory.pages AS p
+    WHERE p.slug = target_slug AND p.agent_id IN ('*', public.lina_current_agent())
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind IN ('page', 'page_history') AND target_key = target_slug) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, NULL::bigint, NULL::text;
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, NULL::bigint, NULL::text;
+        END IF;
+        RETURN;
+    END IF;
+
+    IF (row_page.agent_id = '*' OR row_page.path IS NOT NULL) AND actor_person <> 'owner' THEN
+        RETURN QUERY SELECT 'unauthorized'::text, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+
+    ledger_kind := CASE WHEN include_history THEN 'page_history' ELSE 'page' END;
+    key_name := coalesce(row_page.path, row_page.slug);
+
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES (ledger_kind, key_name, NULL,
+        CASE WHEN include_history THEN NULL ELSE row_page.content_sha256 END,
+        row_page.agent_id, actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
+    IF row_page.path IS NOT NULL AND row_page.path <> row_page.slug THEN
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES (ledger_kind, row_page.slug, NULL,
+            CASE WHEN include_history THEN NULL ELSE row_page.content_sha256 END,
+            row_page.agent_id, actor_person, order_message)
+        ON CONFLICT DO NOTHING;
+    END IF;
+
+    DELETE FROM memory.refinement_versions WHERE memory.refinement_versions.page_id = row_page.page_id;
+    DELETE FROM memory.refine_marks WHERE refiner = 'consolidate' AND subject = row_page.slug;
+    DELETE FROM memory.pages WHERE memory.pages.page_id = row_page.page_id;
+
+    RETURN QUERY SELECT 'forgotten'::text, row_page.page_id, row_page.path;
+END $$;
+REVOKE ALL ON FUNCTION memory.forget_page(text, boolean, bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_page(text, boolean, bigint, text) TO lina_app;
+
+-- Forget a standing rule (erases all versions and keeps tombstone via existing trigger).
+CREATE FUNCTION memory.forget_rule(target_rule uuid, order_message bigint, actor_person text)
+    RETURNS text
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    latest record;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN 'unauthorized';
+    END IF;
+    IF actor_person <> 'owner' THEN
+        RETURN 'unauthorized';
+    END IF;
+
+    SELECT r.* INTO latest
+    FROM memory.standing_rules AS r
+    WHERE r.rule_id = target_rule
+        AND (r.agent_id = '*' OR r.agent_id = 'agent:' || public.lina_current_agent())
+    ORDER BY r.version DESC
+    LIMIT 1
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN 'missing';
+    END IF;
+    IF latest.forgotten_at IS NOT NULL THEN
+        RETURN 'already_forgotten';
+    END IF;
+
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('rule', target_rule::text, NULL, NULL, latest.agent_id, actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
+    UPDATE memory.standing_rules
+    SET forgotten_at = now()
+    WHERE rule_id = latest.rule_id AND version = latest.version;
+
+    RETURN 'forgotten';
+END $$;
+REVOKE ALL ON FUNCTION memory.forget_rule(uuid, bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_rule(uuid, bigint, text) TO lina_app;
+
+-- Forget an external channel message and cascade to dependent lines and decisions.
+CREATE FUNCTION memory.forget_channel(target_chan bigint, order_message bigint, actor_person text)
+    RETURNS TABLE (outcome text, affected_pages bigint[])
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    pages bigint[];
+    affected_slug text;
+BEGIN
+    IF NOT memory.forget_check_order(order_message, actor_person) THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+    IF actor_person <> 'owner' THEN
+        RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
+        RETURN;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM memory.channel_messages WHERE message_id = target_chan) THEN
+        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'chan' AND target_key = 'chan:' || target_chan) THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, '{}'::bigint[];
+        ELSE
+            RETURN QUERY SELECT 'missing'::text, '{}'::bigint[];
+        END IF;
+        RETURN;
+    END IF;
+
+    SELECT coalesce(array_agg(DISTINCT p.page_id), '{}') INTO pages
+    FROM memory.line_channel_sources AS s
+    JOIN memory.lines AS l USING (line_id)
+    JOIN memory.pages AS p ON p.slug = l.page_slug
+    WHERE s.message_id = target_chan;
+
+    FOR affected_slug IN
+        SELECT DISTINCT l.page_slug
+        FROM memory.line_channel_sources AS s
+        JOIN memory.lines AS l USING (line_id)
+        WHERE s.message_id = target_chan AND l.page_slug IS NOT NULL
+    LOOP
+        PERFORM memory.clear_compiled_forgotten(affected_slug);
+    END LOOP;
+
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('chan', 'chan:' || target_chan, NULL, NULL, '*', actor_person, order_message)
+    ON CONFLICT DO NOTHING;
+
+    UPDATE memory.extraction_jobs
+    SET outcome = 'withdrawn', claim = NULL
+    WHERE kind = 'channel' AND item = target_chan AND outcome IS NULL;
+
+    DELETE FROM memory.channel_messages WHERE message_id = target_chan;
+
+    UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
+
+    RETURN QUERY SELECT 'forgotten'::text, pages;
+END $$;
+REVOKE ALL ON FUNCTION memory.forget_channel(bigint, bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_channel(bigint, bigint, text) TO lina_app;
+
+-- Metadata for a message ref so memory::forget can check scope/ambiguity without crossing domain SQL boundaries.
+CREATE FUNCTION memory.forget_message_meta(target_uid text)
+    RETURNS TABLE (
+        message_id bigint,
+        conversation_id uuid,
+        turn_seq bigint,
+        content text,
+        forgotten boolean
+    )
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT m.message_id, t.conversation_id, t.seq, coalesce(m.content, ''), m.forgotten_at IS NOT NULL
+    FROM talk.messages AS m
+    LEFT JOIN talk.turns AS t ON t.turn_id = m.turn_id
+    WHERE m.uid = target_uid
+        AND (m.agent_id = public.lina_current_agent() OR m.scope = 'agents')
+    LIMIT 1;
+END;
+REVOKE ALL ON FUNCTION memory.forget_message_meta(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.forget_message_meta(text) TO lina_app;

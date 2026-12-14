@@ -285,7 +285,7 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
                 && m.requests().iter().any(|r| sys(r).contains(EXTRACTS))
         );
     }
-    // 2. Half-hour keeps cache; >1d pause updates briefing without compression; unchanged briefing writes nothing.
+    // 2. Half-hour keeps cache on additive facts; >1d pause updates briefing without compression; unchanged briefing writes nothing.
     {
         let (db, m, core) = start_alpha(
             "talk_briefing_half_hour",
@@ -300,14 +300,17 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
             "Rowan Vale keeps bees on the roof.",
         )
         .await;
+        page(&own, "person:owner", "*", None, "").await;
         say(&core, "hi").await;
         let first = newest(&m);
-        own.execute(
-            "UPDATE memory.pages SET compiled_truth = 'Rowan Vale keeps hens now.' WHERE slug = $1",
-            &[&FILE],
+        line(
+            &own,
+            "person:owner",
+            "2026-11-21",
+            "agent",
+            "Rowan Vale keeps hens now.",
         )
-        .await
-        .unwrap();
+        .await;
         own.execute("UPDATE talk.turns SET ended_at = ended_at - interval '30 minutes' WHERE agent_id = 'alpha'", &[]).await.unwrap();
         say(&core, "back again").await;
         assert!(newest(&m) == first);
@@ -329,6 +332,7 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
             "Rowan Vale keeps bees on the roof.",
         )
         .await;
+        page(&own, "person:owner", "*", None, "").await;
         say(&core, "hi").await;
         has! { &newest(&m); "keeps bees" };
         own.execute(
@@ -337,12 +341,7 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
         )
         .await
         .unwrap();
-        own.execute(
-            "UPDATE memory.pages SET compiled_truth = $2 WHERE slug = $1",
-            &[&FILE, &HENS],
-        )
-        .await
-        .unwrap();
+        line(&own, "person:owner", "2026-11-21", "agent", HENS).await;
         say(&core, "still there?").await;
         lacks! { &newest(&m); HENS };
         let age =
@@ -360,12 +359,7 @@ async fn briefing_freezes_within_cache_life_and_updates_on_compression_or_pause(
                 == Some(BLK)
         );
         own.execute(age, &[]).await.unwrap();
-        own.execute(
-            "UPDATE memory.pages SET compiled_truth = $2 WHERE slug = $1",
-            &[&FILE, &GOATS],
-        )
-        .await
-        .unwrap();
+        line(&own, "person:owner", "2026-11-22", "agent", GOATS).await;
         say(&core, "and now?").await;
         has! { &newest(&m); GOATS };
         assert!(m.requests().iter().all(|r| !sys(r).contains(SUMMARISES)));

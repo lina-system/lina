@@ -60,6 +60,8 @@ mod engine_sources;
 mod external;
 #[path = "talk/failure.rs"]
 mod failure;
+#[path = "talk/forget.rs"]
+mod forget;
 #[path = "talk/images.rs"]
 mod images;
 #[path = "talk/input.rs"]

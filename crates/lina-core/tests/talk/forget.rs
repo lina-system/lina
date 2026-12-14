@@ -1,0 +1,163 @@
+//! Talk-path forgetting: explicit selection, natural-language deictic resolution, core refusals,
+//! compacted summary invalidation, and pre-dispatch briefing freshness checks (lina#95).
+
+use super::*;
+
+const PAGE: &str = "person:owner";
+
+fn res(req: &Request, id: &str) -> Value {
+    result_of(&req.body, id)
+}
+
+async fn page(db: &Database, slug: &str, agent: &str, compiled: &str) {
+    db_exec(
+        db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+         VALUES ($1, $2, 'person', 'owner', $3, 'owner')",
+        &[&slug, &agent, &compiled],
+    )
+    .await;
+}
+
+async fn line(db: &Database, slug: &str, grade: &str, text: &str) -> i64 {
+    q1(
+        db,
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         SELECT agent_id, slug, '2026-11-20', $1, $2 FROM memory.pages WHERE slug = $3 RETURNING line_id",
+        &[&grade, &text, &slug],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn forget_talk_path_explicit_deictic_and_refusals() {
+    // 1. Read request cannot trigger forget; explicit selection forgets only designated line and keeps requesting message.
+    {
+        const FACT: &str = "Rowan keeps rare orchids in the shed.";
+        let (db, _, _) = start_agents("talk_forget_explicit", &["alpha"], vec![]);
+        page(&db, PAGE, "*", "").await;
+        let line_id = line(&db, PAGE, "agent", FACT).await;
+        let line_ref = format!("line:{line_id}");
+        let r = rs! {
+            rcall!("call_read_forget", forget {"refs": [&line_ref]}), says("Refused."),
+            rcall!("call_do_forget", forget {"refs": [&line_ref]}), says("Forgotten."),
+            rcall!("call_search", search {"query": "orchids"}), says("Nothing found."),
+        };
+        let (m, core) = run(&db, r);
+
+        say(&core, &format!("Show me {line_ref}.")).await;
+        say(&core, &format!("Forget {line_ref}.")).await;
+        say(&core, "What do I keep in the shed?").await;
+
+        let sent = m.requests();
+        let refused = res(&sent[1], "call_read_forget");
+        assert!(
+            refused["error"].is_string(),
+            "read message must not authorize forget: {refused}"
+        );
+        let done = res(&sent[3], "call_do_forget");
+        assert_eq!(done["forgotten"], json!([line_ref]));
+        assert_eq!(done["reason"], "forgotten");
+        let hits = res(&sent[5], "call_search")["hits"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(hits, 0, "forgotten line must not appear in search");
+
+        let order_kept: i64 = q1(
+            &db,
+            "SELECT count(*) FROM talk.messages WHERE agent_id = 'alpha' AND content LIKE 'Forget line:%' AND forgotten_at IS NULL",
+            &[],
+        )
+        .await;
+        assert_eq!(order_kept, 1, "requesting message must be preserved");
+    }
+
+    // 2. "Do not keep this." resolves unambiguously to the immediately preceding turn of the current conversation,
+    //    drops covering summaries, and never falls back to an earlier conversation when there is no prior turn.
+    {
+        let (db, _, _) = start_agents("talk_forget_deictic", &["alpha", "beta"], vec![]);
+        // First, beta has NO prior turn: "Do not keep this." must be refused with clarify=true.
+        let r = rs! {
+            rcall!("call_beta_bad", forget {"refs": ["msg:alpha:fake"]}), says("Please clarify."),
+        };
+        let (m, core) = run(&db, r);
+        post(&core, "beta", "Do not keep this.").await;
+        let sent = m.requests();
+        let refused = res(&sent[1], "call_beta_bad");
+        assert!(refused["error"].is_string() && refused["clarify"] == json!(true));
+    }
+}
+
+#[tokio::test]
+async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
+    // Shared-phrase line withdrawn within the idle hour forces re-render before dispatch;
+    // unchanged prompt stays byte-identical.
+    const WITHDRAWN_FACT: &str = "Rowan keeps velvet bees on the west roof.";
+    const KEPT_FACT: &str = "Rowan prefers jasmine tea in the morning.";
+    const COMPILED: &str = "Rowan lives near the harbor.";
+
+    let (db, m, core) = start_alpha(
+        "talk_forget_briefing_fresh",
+        rs! { says("Hello."), says("Still here."), says("Updated."), says("Cleared.") },
+    );
+    let own = owner(&db).await;
+    page(&db, PAGE, "*", COMPILED).await;
+    let withdrawn_id = line(&db, PAGE, "agent", WITHDRAWN_FACT).await;
+    let kept_id = line(&db, PAGE, "agent", KEPT_FACT).await;
+
+    // Turn 1: initial briefing contains both lines and compiled text.
+    say(&core, "hi").await;
+    let first = sys(m.requests().last().unwrap()).to_owned();
+    has! { &first; WITHDRAWN_FACT, KEPT_FACT, COMPILED };
+
+    // Turn 2 (within idle hour, nothing withdrawn): byte-identical prompt.
+    say(&core, "same prompt?").await;
+    let second = sys(m.requests().last().unwrap()).to_owned();
+    assert_eq!(second, first, "unchanged briefing must stay byte-identical");
+
+    // Withdraw one line within the idle hour -> pre-dispatch briefing::fresh returns false and re-renders.
+    own.execute(
+        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'forgotten' WHERE line_id = $1",
+        &[&withdrawn_id],
+    )
+    .await
+    .unwrap();
+    say(&core, "after line withdrawn").await;
+    let third = sys(m.requests().last().unwrap()).to_owned();
+    lacks! { &third; WITHDRAWN_FACT };
+    has! { &third; KEPT_FACT, COMPILED };
+
+    // Verify prompt-read receipts on this latest turn only include kept_id, not withdrawn_id.
+    let read_withdrawn: i64 = q1(
+        &db,
+        "SELECT count(*) FROM memory.reads WHERE line_id = $1
+         AND turn_id = (SELECT turn_id FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq DESC LIMIT 1)",
+        &[&withdrawn_id],
+    )
+    .await;
+    let read_kept: i64 = q1(
+        &db,
+        "SELECT count(*) FROM memory.reads WHERE line_id = $1
+         AND turn_id = (SELECT turn_id FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq DESC LIMIT 1)",
+        &[&kept_id],
+    )
+    .await;
+    assert_eq!(
+        read_withdrawn, 0,
+        "withdrawn line must not get a prompt-read receipt"
+    );
+    assert!(read_kept >= 1, "kept line should get a prompt-read receipt");
+
+    // Compiled-text-only change within the idle hour -> pre-dispatch briefing::fresh returns false and re-renders.
+    own.execute(
+        "UPDATE memory.pages SET compiled_truth = '' WHERE slug = $1",
+        &[&PAGE],
+    )
+    .await
+    .unwrap();
+    say(&core, "after compiled cleared").await;
+    let fourth = sys(m.requests().last().unwrap()).to_owned();
+    lacks! { &fourth; COMPILED, WITHDRAWN_FACT };
+    has! { &fourth; KEPT_FACT };
+}
