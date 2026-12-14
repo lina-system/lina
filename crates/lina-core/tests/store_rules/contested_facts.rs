@@ -690,6 +690,152 @@ async fn deleting_member_of_three_way_contested_group_reconnects_remaining_pair(
 }
 
 #[tokio::test]
+async fn ending_member_of_three_way_contested_group_reconnects_remaining_pair() {
+    let (_db, o) = open_owner("contested_end_reconnect").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let m1 = outside(&o, "me:1", "conve:1").await;
+    let m2 = outside(&o, "me:2", "conve:2").await;
+    let m3 = outside(&o, "me:3", "conve:3").await;
+    let m4 = outside(&o, "me:4", "conve:4").await;
+
+    let l1: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m1],
+    )
+    .await;
+    let l2: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m2],
+    )
+    .await;
+    let l3: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 40M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m3],
+    )
+    .await;
+
+    // End A (l1): B (l2) and C (l3) remain contested pointing to each other; neither points to A.
+    let ended_a: bool = one(
+        &a,
+        "SELECT memory.end_line($1, 'gave_up', ARRAY[$2::bigint])",
+        &[&l1, &m4],
+    )
+    .await;
+    assert!(ended_a);
+    let (s1, w1): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&l1],
+    )
+    .await;
+    let (s2, w2): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&l2],
+    )
+    .await;
+    let (s3, w3): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&l3],
+    )
+    .await;
+    check! {
+        (s1, w1) => ("ended".into(), None);
+        (s2, w2) => ("contested".into(), Some(l3));
+        (s3, w3) => ("contested".into(), Some(l2));
+    }
+
+    // End B (l2): C (l3) has no remaining rival and returns to current.
+    let ended_b: bool = one(
+        &a,
+        "SELECT memory.end_line($1, 'gave_up', ARRAY[$2::bigint])",
+        &[&l2, &m4],
+    )
+    .await;
+    assert!(ended_b);
+    let (s3_after, w3_after): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&l3],
+    )
+    .await;
+    check! {
+        (s3_after, w3_after) => ("current".into(), None);
+    }
+}
+
+#[tokio::test]
+async fn duplicate_text_under_different_subject_key_reconciles_within_its_own_subject() {
+    let (_db, o) = open_owner("contested_diff_subject_same_text").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let m1 = outside(&o, "ms:1", "convs:1").await;
+    let m2 = outside(&o, "ms:2", "convs:2").await;
+    let m3 = outside(&o, "ms:3", "convs:3").await;
+
+    let standup: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-01'::date, 'Monday', ARRAY[$2::bigint], '{}', 'used', 'standup_day')",
+        &[&page, &m1],
+    )
+    .await;
+    let old_release: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-01'::date, 'Tuesday', ARRAY[$2::bigint], '{}', 'used', 'release_day')",
+        &[&page, &m2],
+    )
+    .await;
+    let new_release: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-02'::date, 'Monday', ARRAY[$2::bigint], '{}', 'used', 'release_day')",
+        &[&page, &m3],
+    )
+    .await;
+
+    assert_ne!(new_release, standup);
+    let (st_state, st_at, st_key): (String, String, Option<String>) = r3(
+        &o,
+        "SELECT state, at::text, subject_key FROM memory.lines WHERE line_id = $1",
+        &[&standup],
+    )
+    .await;
+    let (or_state, or_reason, or_key): (String, Option<String>, Option<String>) = r3(
+        &o,
+        "SELECT state, end_reason, subject_key FROM memory.lines WHERE line_id = $1",
+        &[&old_release],
+    )
+    .await;
+    let (nr_state, nr_at, nr_key): (String, String, Option<String>) = r3(
+        &o,
+        "SELECT state, at::text, subject_key FROM memory.lines WHERE line_id = $1",
+        &[&new_release],
+    )
+    .await;
+    check! {
+        (st_state, st_at, st_key) => ("current".into(), "2026-04-01".into(), Some("standup_day".into()));
+        (or_state, or_reason, or_key) => ("ended".into(), Some("superseded".into()), Some("release_day".into()));
+        (nr_state, nr_at, nr_key) => ("current".into(), "2026-04-02".into(), Some("release_day".into()));
+    }
+}
+
+#[tokio::test]
 async fn subject_key_rejects_blank_and_write_line_remains_internal() {
     let (_db, o) = open_owner("contested_checks").await;
     let a = agent(&_db, "alpha").await;

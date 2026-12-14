@@ -5,7 +5,8 @@
 -- memory.line_trust_evidence exposes the grade, source standing, publication date, and
 -- independent source count needed to rank a contested pair without widening table grants.
 -- Rollback: DROP FUNCTION memory.line_trust_evidence(bigint[]);
---   restore memory.partner_gone from 0197_line_states.sql and memory.capture_refinement_baseline,
+--   restore memory.partner_gone from 0197_line_states.sql, memory.end_line from
+--   0206_domain_schemas.sql, and memory.capture_refinement_baseline,
 --   memory.prepare_refinement, and memory.accept_refinement from 0274_brain_history.sql;
 --   recreate memory.add_line, memory.add_channel_line, memory.remember_line, and
 --   memory.write_line without subject_key as in 0206_domain_schemas.sql;
@@ -117,7 +118,10 @@ BEGIN
         AND l.agent_id IN ('*', public.lina_current_agent())
         AND l.state IN ('current', 'contested')
         AND memory.fold(l.text) = memory.fold(write_line.text)
-    ORDER BY l.line_id
+        AND (norm_subject IS NULL
+             OR l.subject_key IS NULL
+             OR memory.fold(l.subject_key) = memory.fold(norm_subject))
+    ORDER BY CASE WHEN norm_subject IS NOT NULL AND l.subject_key IS NOT NULL THEN 0 ELSE 1 END, l.line_id
     LIMIT 1
     FOR UPDATE;
     IF FOUND THEN
@@ -549,6 +553,7 @@ BEGIN ATOMIC
         ) AS independent_sources
     FROM memory.lines AS l
     WHERE l.line_id = ANY(ids)
+        AND l.state IN ('current', 'contested')
         AND l.agent_id IN ('*', public.lina_current_agent());
 END;
 
@@ -581,6 +586,70 @@ BEGIN
         NEW.state := 'current';
     END IF;
     RETURN NEW;
+END $function$;
+
+-- Reconnect remaining contested peers (or reset a lone survivor to current) when a contested line is ended.
+CREATE OR REPLACE FUNCTION memory.end_line(line bigint, reason text, sources bigint[])
+ RETURNS boolean
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+DECLARE
+    prior memory.lines;
+BEGIN
+    PERFORM memory.check_sources(end_line.sources);
+    SELECT l.* INTO prior
+    FROM memory.lines AS l
+    WHERE l.line_id = end_line.line AND l.agent_id IN ('*', public.lina_current_agent())
+        AND l.state IN ('current', 'contested')
+    FOR UPDATE;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'line % is not a shown line the caller reads', end_line.line
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF (prior.grade = 'owner' OR prior.in_file) AND NOT memory.person_said(end_line.sources) THEN
+        INSERT INTO memory.line_events (line_id, kind, reason, sources, before)
+        VALUES (prior.line_id, 'refused', 'owner_line', end_line.sources, left(prior.text, 300));
+        RETURN false;
+    END IF;
+    UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = end_line.reason, contested_with = NULL
+    WHERE line_id = prior.line_id;
+    UPDATE memory.lines AS l
+    SET state = CASE
+            WHEN EXISTS (
+                SELECT 1 FROM memory.lines AS o
+                WHERE o.line_id <> l.line_id AND o.line_id <> prior.line_id
+                    AND o.state = 'contested'
+                    AND (o.contested_with = l.line_id
+                         OR o.contested_with = prior.line_id
+                         OR o.line_id = prior.contested_with
+                         OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
+                             AND o.page_slug = l.page_slug
+                             AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
+                             AND o.at = l.at))
+            ) THEN 'contested'
+            ELSE 'current'
+        END,
+        contested_with = (
+            SELECT o.line_id FROM memory.lines AS o
+            WHERE o.line_id <> l.line_id AND o.line_id <> prior.line_id
+                AND o.state = 'contested'
+                AND (o.contested_with = l.line_id
+                     OR o.contested_with = prior.line_id
+                     OR o.line_id = prior.contested_with
+                     OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
+                         AND o.page_slug = l.page_slug
+                         AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
+                         AND o.at = l.at))
+            ORDER BY o.line_id LIMIT 1
+        )
+    WHERE l.state = 'contested'
+        AND (l.line_id = prior.contested_with OR l.contested_with = prior.line_id);
+    INSERT INTO memory.line_events (line_id, kind, reason, sources, before)
+    VALUES (prior.line_id, 'ended', end_line.reason, end_line.sources, left(prior.text, 300));
+    PERFORM memory.stale_compiled(prior.page_slug);
+    RETURN true;
 END $function$;
 
 -- Include every member of a 3+ contested group (both reciprocal pairs and non-reciprocal links)
