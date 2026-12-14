@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::Uri;
+use axum::http::{StatusCode, Uri};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
 use super::{App, AppState, JsonRes, Refusal, query};
-use crate::intake::{self, IntakeDecision, IntakeError, IntakeRequest};
+use crate::intake::{self, IntakeConfig, IntakeDecision, IntakeError, IntakeRequest};
 use crate::store::AgentId;
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -30,6 +30,48 @@ pub(super) fn refusal(err: IntakeError) -> Refusal {
     }
 }
 
+/// Runs intake and schedules any queued turn inside a detached task so a client disconnect
+/// after commit cannot drop the queued turn before `push_quiet` registers it on `app.waiting`.
+async fn receive_and_schedule(
+    app: &Arc<App>,
+    request: IntakeRequest,
+    config: IntakeConfig,
+    for_owner_chat: bool,
+) -> Result<IntakeDecision, Refusal> {
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let model = config.model_enabled.then_some(&app.services.model);
+        let received = if for_owner_chat {
+            intake::receive_for_owner_chat(&app.services.store, &request, &config, model).await
+        } else {
+            intake::receive_for_http(&app.services.store, &request, &config, model).await
+        }
+        .map_err(refusal)?;
+        if let Some(turn) = received.queued_turn {
+            let mut waiting = app.waiting.lock().await;
+            super::talk::push_quiet(&app, &mut waiting, turn);
+        }
+        Ok(received.decision)
+    })
+    .await
+    .map_err(|error| {
+        eprintln!("lina-core: intake admission failed: {error}");
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "intake_admission_failed",
+            "intake admission failed",
+        )
+    })?
+}
+
+pub(super) async fn receive_for_owner_chat(
+    app: &Arc<App>,
+    request: IntakeRequest,
+    config: IntakeConfig,
+) -> Result<IntakeDecision, Refusal> {
+    receive_and_schedule(app, request, config, true).await
+}
+
 async fn submit(
     State(app): AppState,
     body: Result<Json<IntakeRequest>, JsonRejection>,
@@ -38,15 +80,8 @@ async fn submit(
         Refusal::bad_request("invalid_intake_body", "intake request body is invalid")
     })?;
     let config = app.shared(async |tx| intake::load_config(tx).await).await?;
-    let model = config.model_enabled.then_some(&app.services.model);
-    let received = intake::receive_for_http(&app.services.store, &request, &config, model)
-        .await
-        .map_err(refusal)?;
-    if let Some(turn) = received.queued_turn {
-        let mut waiting = app.waiting.lock().await;
-        super::talk::push_quiet(&app, &mut waiting, turn);
-    }
-    Ok(Json(received.decision))
+    let decision = receive_and_schedule(&app, request, config, false).await?;
+    Ok(Json(decision))
 }
 
 async fn list(State(app): AppState, uri: Uri) -> JsonRes<Value> {

@@ -9,6 +9,7 @@ const ROUTABLE_ID: &str = "4b7c3d1e-2f40-4a91-8b2d-1c3e5f7a9b01";
 const PASS_ID: &str = "8d2e1f3a-5c6b-4d7e-9f0a-2b4c6d8e0f12";
 const ATTACHMENT_ID: &str = "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const PASS_RECOVERY_ID: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const ATTACH_ID: &str = "3f2e1d0c-4b5a-4987-8654-3210fedcba98";
 
 fn with_id(mut body: Value, id: &str) -> Value {
     body["id"] = json!(id);
@@ -180,6 +181,54 @@ async fn ordinary_owner_chat_pass_retry_recovers_after_pre_enqueue_interruption(
     ev_is(&retry, "talk.started done");
     assert_eq!(retry[0].data["delivery"], "duplicate");
     assert_eq!(retry[0].data["message_id"], recovered[0].data["message_id"]);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_attach_goal_schedules_queued_turn_when_client_drops() {
+    let (db, m, core) = start_alpha(
+        "talk_intake_attach_drop",
+        rs! { says("Attached goal reply.") },
+    );
+    let open = with_id(
+        typed("Remind me to renew the office parking pass"),
+        ROUTABLE_ID,
+    );
+    let first = sent(&core, &open).await;
+    ev_is(&first, "talk.started done");
+
+    let listed = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    let goal_id = listed["decisions"][0]["linked_goal_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Send an attach_goal update and drop the client response immediately; the detached
+    // intake task must still schedule and run the queued turn on the goal conversation.
+    let attach = with_id(
+        typed(&format!("Please update goal:{goal_id} with the new draft")),
+        ATTACH_ID,
+    );
+    drop(talk(&core, "alpha", attach.clone()).await);
+
+    ended_turns(&db, 1).await;
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+
+    let decisions = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    assert_eq!(decisions["decisions"].as_array().unwrap().len(), 2);
+    assert_eq!(decisions["decisions"][0]["route"], "attach_goal");
+    assert_eq!(
+        decisions["decisions"][0]["decided_by"],
+        "rule:explicit_goal_id"
+    );
+    assert_eq!(decisions["decisions"][0]["target_id"], goal_id);
+
+    // Retrying the same request id must return duplicate without running a second turn.
+    let retry = sent(&core, &attach).await;
+    ev_is(&retry, "talk.started done");
+    assert_eq!(retry[0].data["delivery"], "duplicate");
     assert_eq!(db_cnt(&db, "talk.turns").await, 1);
     assert_eq!(m.requests().len(), 1);
 }

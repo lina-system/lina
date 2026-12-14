@@ -386,22 +386,11 @@ async fn said(
                         size: None,
                     };
                     let config = app.shared(async |tx| intake::load_config(tx).await).await?;
-                    let model = config.model_enabled.then_some(&app.services.model);
-                    let received = intake::receive_for_owner_chat(
-                        &app.services.store,
-                        &intake_req,
-                        &config,
-                        model,
-                    )
-                    .await
-                    .map_err(super::intake::refusal)?;
-                    if let Some(turn) = received.queued_turn {
-                        let mut waiting = app.waiting.lock().await;
-                        push_quiet(app, &mut waiting, turn);
-                    }
-                    if received.decision.route == Route::Pass {
+                    let decision =
+                        super::intake::receive_for_owner_chat(app, intake_req, config).await?;
+                    if decision.route == Route::Pass {
                         None
-                    } else if received.decision.deduplicated {
+                    } else if decision.deduplicated {
                         let conversation = conversation(app, &agent, &target).await?;
                         Some(duplicate(&agent, conversation, intake_id))
                     } else {
