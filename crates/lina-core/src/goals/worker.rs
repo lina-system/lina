@@ -44,6 +44,9 @@ pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<K
     if kit::research::asked(requested) {
         return kit::research::research(folder, requested, kit::research::Config::sample());
     }
+    if kit::operations::asked(requested) {
+        return kit::operations::operations(folder, requested, kit::operations::Config::sample());
+    }
     let mut selected: Vec<_> = folder
         .names()
         .filter(|name| matches!(*name, "technical-writing" | "principle-prove-it-works"))
@@ -233,6 +236,52 @@ mod tests {
         ));
         let other = kit(&folder, Task::Other, &["tdd".into()]).unwrap();
         assert!(other.prompt.is_empty() && other.skills.skills.iter().any(|s| s.name == "tdd"));
+    }
+
+    #[test]
+    fn a_task_naming_the_operations_entry_skill_gets_the_operations_kit_and_never_two_kits() {
+        let folder =
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills"))
+                .unwrap();
+        let operations = kit(&folder, Task::Other, &["operations-change".into()]).unwrap();
+        let mut names: Vec<&str> = operations
+            .skills
+            .skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "blast-radius",
+                "operations-change",
+                "operations-health",
+                "principle-make-operations-idempotent",
+                "principle-prove-it-works"
+            ]
+        );
+        assert!(
+            operations
+                .prompt
+                .starts_with("Change a running service and prove it came back")
+        );
+        assert!(
+            operations
+                .prompt
+                .contains("The owner's recover_within_seconds: 300")
+        );
+        // The research kit refuses another kit's entry skill, so a task naming both is refused in either order.
+        for both in [
+            ["research-report", "operations-change"],
+            ["operations-change", "research-report"],
+        ] {
+            let both: Vec<String> = both.map(str::to_owned).to_vec();
+            assert!(matches!(
+                kit(&folder, Task::Other, &both),
+                Err(GatherError::Role(name)) if name == "operations-change"
+            ));
+        }
     }
 
     #[test]

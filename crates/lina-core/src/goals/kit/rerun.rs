@@ -44,6 +44,19 @@ pub(super) struct Check {
 }
 
 impl Check {
+    /// The kit's rerun proof, a script's path in the folder of one of its skills, such as `sourcechk/scripts/check.mjs`.
+    pub fn script(&self) -> &'static str {
+        self.kit
+            .checks
+            .proof
+            .iter()
+            .find_map(|proof| match proof {
+                Proof::Rerun(script) => Some(script.as_str()),
+                _ => None,
+            })
+            .expect("a kit that reruns its check names it, as the kit tests check")
+    }
+
     /// Reruns the kit's `rerun` proof on a run's uploads, by name, in a private folder removed afterwards. The script
     /// and its skill come from `skills`, the core's own folder, so no uploaded file is ever run.
     pub async fn rerun(
@@ -56,18 +69,8 @@ impl Check {
         if !problems.is_empty() {
             return Verdict::Refused(problems);
         }
-        let script = self
-            .kit
-            .checks
-            .proof
-            .iter()
-            .find_map(|proof| match proof {
-                Proof::Rerun(script) => Some(script),
-                _ => None,
-            })
-            .expect("a kit that reruns its check names it, as the kit tests check");
-        let (skill, path) = script
-            .as_str()
+        let (skill, path) = self
+            .script()
             .split_once('/')
             .expect("a rerun script is a path in a skill's folder");
         let files = match skills.gather(&[skill.to_owned()], |_, _| true) {
@@ -219,7 +222,8 @@ pub(super) fn stage(
 }
 
 /// The most reasons a failed or refusing check reports, and the longest each is. The reasons quote the run's own
-/// text, so what the core keeps of them is bounded here.
+/// text, so what the core keeps of them is bounded here, without the NUL a JSON escape decodes to and no text column
+/// holds.
 pub(super) const REASONS: usize = 50;
 pub(super) const REASON_CHARS: usize = 300;
 
@@ -227,6 +231,7 @@ pub(super) fn bounded(mut reasons: Vec<String>) -> Vec<String> {
     let more = reasons.len().saturating_sub(REASONS);
     reasons.truncate(REASONS);
     for reason in &mut reasons {
+        reason.retain(|c| c != '\0');
         if let Some((cut, _)) = reason.char_indices().nth(REASON_CHARS) {
             reason.truncate(cut);
             reason.push_str("...");

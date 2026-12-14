@@ -12,7 +12,7 @@ use crate::forge::Git;
 use crate::goals::check::record::{self, Evidence};
 use crate::goals::check::{self, Condition, Observation};
 use crate::goals::drive::{or_report, shared_or};
-use crate::goals::kit::{Verdict, research};
+use crate::goals::kit::{Verdict, operations, research};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::run_skills::Folder;
 use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
@@ -146,16 +146,76 @@ pub(super) fn with_branch_check(found: Found, spec: &str, evidence: &Evidence) -
     found
 }
 
-/// A research run (#539) that every other check proves, which the research kit's source check decides: its uploads as
-/// listed under the lock, and how the run ended.
-struct Research {
+/// A kit whose proof the core reruns on the uploads of a run every other check proves.
+#[derive(Clone, Copy)]
+enum Rerun {
+    /// #539: the research kit's source check.
+    Research,
+    /// #1236: the operations kit's health check.
+    Operations,
+}
+
+impl Rerun {
+    /// The kit whose check decides a `lina-engine` run of a task other than code that names `skills`: the kit the
+    /// worker's assembly gives that run (`goals::worker::kit`), which refuses a task naming two kits' entry skills.
+    fn of(skills: &[String]) -> Option<Self> {
+        if research::asked(skills) {
+            Some(Self::Research)
+        } else if operations::asked(skills) {
+            Some(Self::Operations)
+        } else {
+            None
+        }
+    }
+
+    fn checker(self) -> &'static str {
+        match self {
+            Self::Research => research::checker(),
+            Self::Operations => operations::checker(),
+        }
+    }
+
+    async fn rerun(self, skills: &Folder, uploaded: BTreeMap<String, Vec<u8>>) -> Verdict {
+        match self {
+            Self::Research => research::rerun(skills, uploaded, research::RERUN_LIMIT).await,
+            Self::Operations => operations::rerun(skills, uploaded, operations::RERUN_LIMIT).await,
+        }
+    }
+
+    /// What a passing check verified, read from the uploads it passed.
+    fn verified(self, uploaded: &BTreeMap<String, Vec<u8>>) -> String {
+        let file = |name: &str| uploaded.get(name).map_or(&[][..], Vec::as_slice);
+        match self {
+            Self::Research => {
+                let (sources, claims) = research::listed(file("sources.json"));
+                format!(
+                    "{} verified against {}",
+                    counted(claims, "claim"),
+                    counted(sources, "source")
+                )
+            }
+            Self::Operations => {
+                let (services, checks) = operations::listed(file("health-after.json"));
+                format!(
+                    "{} of {} healthy after the change",
+                    counted(checks, "health check"),
+                    counted(services, "service")
+                )
+            }
+        }
+    }
+}
+
+/// A run whose kit's check decides it: its uploads as listed under the lock, and how the run ended.
+struct Rerunning {
+    kit: Rerun,
     ended: String,
     uploads: Vec<(String, Artifact)>,
 }
 
-impl Research {
-    /// Reads the uploads and reruns the kit's check on them, outside every transaction: a rerun takes up to
-    /// [`research::RERUN_LIMIT`].
+impl Rerunning {
+    /// Reads the uploads and reruns the kit's check on them, outside every transaction: a rerun takes up to the kit's
+    /// `RERUN_LIMIT`.
     async fn check(
         self,
         store: &Store,
@@ -163,7 +223,8 @@ impl Research {
         run: RunId,
         forge: Option<&Git>,
     ) -> Result<Found, StoreError> {
-        let (ended, checker) = (self.ended, research::checker());
+        let (kit, ended) = (self.kit, self.ended);
+        let checker = kit.checker();
         let mut uploaded = BTreeMap::new();
         for (name, artifact) in self.uploads {
             if artifact.large {
@@ -181,18 +242,15 @@ impl Research {
             };
         }
         let names = uploaded.keys().cloned().collect::<Vec<_>>().join(", ");
-        let (sources, claims) =
-            research::listed(uploaded.get("sources.json").map_or(&[], Vec::as_slice));
+        let verified = kit.verified(&uploaded);
         let verdict = match Folder::read(&home.join("skills")) {
-            Ok(skills) => research::rerun(&skills, uploaded, research::RERUN_LIMIT).await,
+            Ok(skills) => kit.rerun(&skills, uploaded).await,
             Err(error) => Verdict::Broken(format!("the core's skills are not read: {error}")),
         };
         Ok(match verdict {
-            Verdict::Passed => Found::ProvenOn(format!(
-                "{ended}: {checker} passed: {} verified against {} in {names}",
-                counted(claims, "claim"),
-                counted(sources, "source")
-            )),
+            Verdict::Passed => {
+                Found::ProvenOn(format!("{ended}: {checker} passed: {verified} in {names}"))
+            }
             Verdict::Failed(reasons) => {
                 Found::Rejected(format!("{ended}: {checker} failed: {}", reasons.join("; ")))
             }
@@ -217,7 +275,7 @@ pub async fn one(
     run: RunId,
     forge: Option<&Git>,
 ) -> Result<(), StoreError> {
-    let research = store
+    let rerunning = store
         .shared(async |tx| {
             goals::lock(tx).await?;
             let Some(r) = tx.query_opt(RUN, &[&run.0, &code::FULL_HEAD]).await? else {
@@ -268,11 +326,10 @@ pub async fn one(
             } else {
                 found
             };
-            // The same runs the worker's assembly gives the research kit (`goals::worker::kit`).
             if found == Found::Proven
                 && r.get::<_, &str>("kind") != "code"
                 && r.get::<_, Option<&str>>("tool") == Some(node_tools::ENGINE)
-                && research::asked(&r.get::<_, Vec<String>>("skills"))
+                && let Some(kit) = Rerun::of(&r.get::<_, Vec<String>>("skills"))
             {
                 let Json(uploaded) = r.get::<_, Json<HashMap<String, i64>>>("uploaded");
                 let mut uploads = Vec::with_capacity(uploaded.len());
@@ -281,7 +338,8 @@ pub async fn one(
                         uploads.push((name, artifact));
                     }
                 }
-                return Ok(Some(Research {
+                return Ok(Some(Rerunning {
+                    kit,
                     ended: end.cause.to_owned(),
                     uploads,
                 }));
@@ -290,8 +348,8 @@ pub async fn one(
             Ok(None)
         })
         .await?;
-    if let Some(research) = research {
-        let found = research.check(store, home, run, forge).await?;
+    if let Some(rerunning) = rerunning {
+        let found = rerunning.check(store, home, run, forge).await?;
         // `run_check` stores the verdict only while the run is still `checking`.
         store
             .shared(async |tx| goals::run_check(tx, run, found.as_check()).await)
