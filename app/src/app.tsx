@@ -314,6 +314,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
     const swipe = bindSwipeBack({ standalone: () => isStandalone(), atRoot: () => current.current.isRoot, busy: () => stackBusy(), onBack: () => current.current.goBack() }, screenRef.current!);
     onStackMotion((direction, apply) => {
       const next = parse(window.location.hash), same = next.name === "talk" && next.id === current.current.talk;
+      if (same) swipe.reset();
       if (current.current.sheet || isFrame(next) || same) return void apply();
       if (direction === "push") swipe.capture();
       else swipe.reset();
