@@ -125,10 +125,13 @@ async fn wait<T>(msg: &str, mut probe: impl AsyncFnMut() -> Option<T>) -> T {
 }
 
 async fn start(name: &str, steps: Vec<Step>) -> (Harness, Scratch) {
+    start_on(name, model(steps)).await
+}
+
+async fn start_on(name: &str, magpie: Magpie) -> (Harness, Scratch) {
     let db = support::database(name);
     db.lina_core(&["agent", "set", "alpha", "--model", MODEL]);
     let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
-    let magpie = model(steps);
     magpie.models([MODEL, "model-b"]);
     let gate = Scratch::new(&format!("{name}-gate"));
     let lease = if name.starts_with("live_resume") {
@@ -853,3 +856,6 @@ async fn a_resumed_worker_keeps_the_result_it_wrote_before_the_limit() {
         "Lemons: 3\n"
     );
 }
+
+#[path = "code_kit.rs"]
+mod code_kit;
