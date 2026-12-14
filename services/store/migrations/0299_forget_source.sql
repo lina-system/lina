@@ -398,6 +398,7 @@ REVOKE ALL ON FUNCTION memory.forget_check_order(bigint, text) FROM PUBLIC;
 CREATE FUNCTION memory.forget_line(target_line bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, page_slug text, page_path text, in_file boolean, page_id bigint, line_text text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
 DECLARE
     row_line record;
     row_page record;
@@ -477,6 +478,7 @@ GRANT EXECUTE ON FUNCTION memory.forget_line(bigint, bigint, text) TO lina_app;
 CREATE FUNCTION memory.forget_message(target_uid text, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, conversation_id uuid, affected_pages bigint[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
 DECLARE
     row_msg record;
     msg_person text;
@@ -577,6 +579,7 @@ GRANT EXECUTE ON FUNCTION memory.forget_message(text, bigint, text) TO lina_app;
 CREATE FUNCTION memory.forget_source(target_source bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, affected_pages bigint[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
 DECLARE
     row_src record;
     owner_person text;
@@ -630,9 +633,9 @@ BEGIN
     VALUES ('source', 'source:' || row_src.source_id, row_src.message_id, row_src.sha256, row_src.agent_id, actor_person, order_message)
     ON CONFLICT DO NOTHING;
 
-    UPDATE memory.extraction_jobs
+    UPDATE memory.extraction_jobs AS ej
     SET outcome = 'withdrawn', claim = NULL
-    WHERE kind = 'source' AND item = row_src.source_id AND outcome IS NULL;
+    WHERE ej.kind = 'source' AND ej.item = row_src.source_id AND ej.outcome IS NULL;
 
     DELETE FROM memory.sources WHERE source_id = row_src.source_id;
 
@@ -647,6 +650,7 @@ GRANT EXECUTE ON FUNCTION memory.forget_source(bigint, bigint, text) TO lina_app
 CREATE FUNCTION memory.forget_span(target_span bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, affected_pages bigint[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
 DECLARE
     row_span record;
     owner_person text;
@@ -712,6 +716,7 @@ GRANT EXECUTE ON FUNCTION memory.forget_span(bigint, bigint, text) TO lina_app;
 CREATE FUNCTION memory.forget_page(target_slug text, include_history boolean, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, page_id bigint, page_path text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
 DECLARE
     row_page record;
     ledger_kind text;
@@ -811,6 +816,7 @@ GRANT EXECUTE ON FUNCTION memory.forget_rule(uuid, bigint, text) TO lina_app;
 CREATE FUNCTION memory.forget_channel(target_chan bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, affected_pages bigint[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+#variable_conflict use_column
 DECLARE
     pages bigint[];
     affected_slug text;
@@ -852,9 +858,9 @@ BEGIN
     VALUES ('chan', 'chan:' || target_chan, NULL, NULL, '*', actor_person, order_message)
     ON CONFLICT DO NOTHING;
 
-    UPDATE memory.extraction_jobs
+    UPDATE memory.extraction_jobs AS ej
     SET outcome = 'withdrawn', claim = NULL
-    WHERE kind = 'channel' AND item = target_chan AND outcome IS NULL;
+    WHERE ej.kind = 'channel' AND ej.item = target_chan AND ej.outcome IS NULL;
 
     DELETE FROM memory.channel_messages WHERE message_id = target_chan;
 
