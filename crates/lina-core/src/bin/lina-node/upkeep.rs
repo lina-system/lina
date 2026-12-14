@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::drive::{child_group, held_command, kill_group};
 use crate::protocol::Failing;
+use crate::slot::SlotGpu;
 
 const UPDATE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const VERSION_LIMIT: Duration = Duration::from_secs(30);
@@ -88,11 +89,8 @@ impl AssignedGpu {
         }
     }
 
-    pub fn container_nvidia_device(self) -> Option<u32> {
-        match self.vendor {
-            Some(GpuVendor::Nvidia) | None => Some(self.device_index),
-            Some(GpuVendor::Amd | GpuVendor::Apple) => None,
-        }
+    pub fn container_slot_gpu(self) -> Option<SlotGpu> {
+        SlotGpu::from_vendor(self.vendor, self.device_index)
     }
 }
 
@@ -1050,15 +1048,32 @@ mod tests {
             Vec::<(&'static str, String)>::new()
         );
         assert_eq!(
-            AssignedGpu { index: 0, device_index: 1, vendor: Some(GpuVendor::Nvidia) }.container_nvidia_device(),
-            Some(1)
+            AssignedGpu { index: 0, device_index: 1, vendor: Some(GpuVendor::Nvidia) }.container_slot_gpu(),
+            Some(SlotGpu::nvidia(1))
         );
+        let amd_slot = AssignedGpu {
+            index: 2,
+            device_index: 1,
+            vendor: Some(GpuVendor::Amd),
+        }
+        .container_slot_gpu();
+        match amd_slot {
+            Some(SlotGpu::Amd {
+                device_index,
+                devices,
+                ..
+            }) => {
+                assert_eq!(device_index, 1);
+                assert_eq!(devices.first().map(String::as_str), Some("/dev/kfd"));
+                assert!(
+                    devices.iter().any(|d| d == "/dev/dri" || d.starts_with("/dev/dri/")),
+                    "{devices:?}"
+                );
+            }
+            other => panic!("expected AMD SlotGpu, got {other:?}"),
+        }
         assert_eq!(
-            AssignedGpu { index: 2, device_index: 1, vendor: Some(GpuVendor::Amd) }.container_nvidia_device(),
-            None
-        );
-        assert_eq!(
-            AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.container_nvidia_device(),
+            AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.container_slot_gpu(),
             None
         );
     }

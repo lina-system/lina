@@ -71,7 +71,7 @@ case "$cmd" in
               ;;
           esac
           shift 2 ;;
-        --memory|--cpus|--user|--gpus|--mount|--pull) shift 2 ;;
+        --memory|--cpus|--user|--group-add|--gpus|--device|--mount|--pull) shift 2 ;;
         --pull=*|--init|--interactive|-i) shift ;;
         --) shift; break ;;
         -*) shift ;;
@@ -367,6 +367,163 @@ async fn container_slot_reclaims_after_node_sigkill_in_one_sweep() {
     assert!(!state_dir.join(format!("{cname}.meta")).exists());
     assert!(!node_dir.join("runs").join(run.0.to_string()).exists());
     assert!(ledger.read_all().unwrap().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn container_slot_passes_amd_rocm_devices_and_env_while_preserving_nvidia() {
+    use lina_core::goals::Needs;
+    use lina_core::nodes::GpuVendor;
+    use serde_json::Value;
+
+    let h = Harness::with_args("slot_gpu_vendors", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("slot_gpu_vendors_rt");
+    let state_dir = scratch.0.join("rt_state");
+    let log_file = scratch.0.join("rt.log");
+    let rt_bin = fake_container_runtime(&scratch.0, &state_dir, &log_file);
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+
+    let (id, token) = h.join("slot-gpu-box").await;
+    h.install("nvidia-smi", "#!/bin/sh\necho '0, 24000'\n");
+    h.install(
+        "amd-smi",
+        "#!/bin/sh\nprintf '%s' '{\"gpu_data\":[{\"gpu\":0,\"vram\":{\"size\":{\"value\":16000,\"unit\":\"MB\"}}},{\"gpu\":1,\"vram\":{\"size\":{\"value\":32000,\"unit\":\"MB\"}}}]}'\n",
+    );
+    let _runner = h.runner(
+        "slot-gpu-node",
+        &token,
+        3,
+        &[
+            "--container-image",
+            "lina-slot:test",
+            "--container-runtime",
+            &rt_str,
+            "--slot-memory",
+            "4096",
+            "--slot-cpus",
+            "2",
+        ],
+    );
+
+    eventually(
+        "mixed-vendor GPUs not reported in container mode",
+        async || {
+            h.shared(async |tx| {
+                let r = tx
+                    .query_one(
+                        "SELECT (facts->'gpus')::text FROM public.nodes WHERE node_id = $1",
+                        &[&id.0],
+                    )
+                    .await?;
+                Ok(r.get::<_, Option<String>>(0)
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok()))
+            })
+            .await
+            .filter(|v| v.as_array().is_some_and(|a| a.len() == 3))
+        },
+    )
+    .await;
+
+    let amd_out = h.bin.join("slot-amd1-env");
+    let nv_out = h.bin.join("slot-nv0-env");
+    let (_, _, amd_run) = h
+        .queue_one(
+            "slot-amd-job",
+            TaskOpts {
+                title: "slot-amd-job",
+                purpose: "slot-amd-job",
+                done_when: "done",
+                brief: &format!(
+                    "printf 'cuda=%s rocr=%s hip=%s\\n' \"$CUDA_VISIBLE_DEVICES\" \"$ROCR_VISIBLE_DEVICES\" \"$HIP_VISIBLE_DEVICES\" > {}",
+                    amd_out.display()
+                ),
+                tool: Some("claude"),
+                needs: Needs {
+                    gpu_memory: Some(20000),
+                    gpu_vendor: Some(GpuVendor::Amd),
+                    ..Needs::NONE
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, _, nv_run) = h
+        .queue_one(
+            "slot-nv-job",
+            TaskOpts {
+                title: "slot-nv-job",
+                purpose: "slot-nv-job",
+                done_when: "done",
+                brief: &format!(
+                    "printf 'order=%s cuda=%s rocr=%s hip=%s\\n' \"$CUDA_DEVICE_ORDER\" \"$CUDA_VISIBLE_DEVICES\" \"$ROCR_VISIBLE_DEVICES\" \"$HIP_VISIBLE_DEVICES\" > {}",
+                    nv_out.display()
+                ),
+                tool: Some("claude"),
+                needs: Needs {
+                    gpu_memory: Some(8000),
+                    gpu_vendor: Some(GpuVendor::Nvidia),
+                    ..Needs::NONE
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+
+    let amd_env = eventually("AMD container run did not write env", async || {
+        fs::read_to_string(&amd_out)
+            .ok()
+            .filter(|s| s.ends_with('\n'))
+    })
+    .await;
+    let nv_env = eventually("NVIDIA container run did not write env", async || {
+        fs::read_to_string(&nv_out)
+            .ok()
+            .filter(|s| s.ends_with('\n'))
+    })
+    .await;
+    let log = fs::read_to_string(&log_file).unwrap();
+    let amd_cname = container_name(amd_run.0);
+    let amd_create = log
+        .lines()
+        .find(|l| l.starts_with("create ") && l.contains(&amd_cname))
+        .expect("AMD container create recorded");
+    assert!(amd_create.contains("--device /dev/kfd"), "{amd_create}");
+    assert!(amd_create.contains("--device /dev/dri"), "{amd_create}");
+    assert!(!amd_create.contains("--gpus"), "{amd_create}");
+    let expected_rocr = if amd_create.contains("--device /dev/dri/renderD") {
+        "0"
+    } else {
+        "1"
+    };
+    assert_eq!(amd_env, format!("cuda= rocr={expected_rocr} hip=0\n"));
+    assert_eq!(nv_env, "order=PCI_BUS_ID cuda=0 rocr= hip=\n");
+    assert!(
+        amd_create.contains(&format!("-e ROCR_VISIBLE_DEVICES={expected_rocr}")),
+        "{amd_create}"
+    );
+    assert!(
+        amd_create.contains("-e HIP_VISIBLE_DEVICES=0"),
+        "{amd_create}"
+    );
+    assert!(!amd_create.contains("CUDA_VISIBLE_DEVICES"), "{amd_create}");
+
+    let nv_cname = container_name(nv_run.0);
+    let nv_create = log
+        .lines()
+        .find(|l| l.starts_with("create ") && l.contains(&nv_cname))
+        .expect("NVIDIA container create recorded");
+    assert!(nv_create.contains("--gpus device=0"), "{nv_create}");
+    assert!(!nv_create.contains("--device /dev/kfd"), "{nv_create}");
+    assert!(
+        nv_create.contains("-e CUDA_DEVICE_ORDER=PCI_BUS_ID"),
+        "{nv_create}"
+    );
+    assert!(
+        nv_create.contains("-e CUDA_VISIBLE_DEVICES=0"),
+        "{nv_create}"
+    );
+    assert!(!nv_create.contains("ROCR_VISIBLE_DEVICES"), "{nv_create}");
+    assert!(!nv_create.contains("HIP_VISIBLE_DEVICES"), "{nv_create}");
 }
 
 #[cfg(target_os = "linux")]
