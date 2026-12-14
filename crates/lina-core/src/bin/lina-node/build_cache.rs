@@ -8,9 +8,10 @@
 //! Each shell run gets a fresh writable upper tree inside its per-run temporary folder
 //! (`runs/<run>/tmp/build-cache/`) with:
 //! - `CARGO_HOME`: writable per-run directory seeded with read-only symlinks to shared
-//!   `cargo/registry/{cache,src,index}`, `cargo/git/{db,checkouts}`, `cargo/bin`, and
-//!   `cargo/config.toml` (excluding lockfiles and credentials) so concurrent runs never contend
-//!   on `.package-cache` or mutate shared entries.
+//!   `cargo/registry/{cache,src,index}`, `cargo/git/checkouts/<repo>/<rev>`, `cargo/bin`, and
+//!   `cargo/config.toml`, plus a writable per-run copy of `cargo/git/db` (excluding lockfiles
+//!   and credentials) so concurrent runs can fetch new Git revisions without contending on
+//!   `.package-cache` or mutating shared entries.
 //! - `CARGO_TARGET_DIR`: writable per-run target directory.
 //! - `BUN_INSTALL_CACHE_DIR`: writable per-run directory seeded with read-only symlinks to
 //!   shared bun cache entries (preserving writable `@scope` parent directories).
@@ -24,7 +25,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -338,11 +339,17 @@ fn seed_cargo_home(shared_root: &Path, shared_cargo: &Path, dst: &Path) -> io::R
     if git_src.is_dir() {
         let git_dst = dst.join("git");
         fs::create_dir_all(&git_dst)?;
-        for bucket in ["db", "checkouts"] {
-            let bucket_src = git_src.join(bucket);
-            if bucket_src.is_dir() {
-                link_children(shared_root, &bucket_src, &git_dst.join(bucket))?;
-            }
+        let db_src = git_src.join("db");
+        if let Some(real_db) = safe_shared_target(shared_root, &db_src)
+            && real_db.is_dir()
+        {
+            copy_dir_tree(shared_root, &real_db, &git_dst.join("db"))?;
+        }
+        let checkouts_src = git_src.join("checkouts");
+        if let Some(real_checkouts) = safe_shared_target(shared_root, &checkouts_src)
+            && real_checkouts.is_dir()
+        {
+            seed_two_level_bucket(shared_root, &real_checkouts, &git_dst.join("checkouts"))?;
         }
     }
 
@@ -397,6 +404,55 @@ fn mirror_dirs_link_files(shared_root: &Path, src: &Path, dst: &Path) -> io::Res
         } else {
             symlink(real_target, dst_entry)?;
         }
+    }
+    Ok(())
+}
+
+/// Copies a directory tree from `shared_root` into a writable per-run destination, skipping
+/// lockfiles, credentials, escaping symlinks, and symlink cycles.
+fn copy_dir_tree(shared_root: &Path, src: &Path, dst: &Path) -> io::Result<()> {
+    let mut visited = HashSet::new();
+    visited.insert(src.to_path_buf());
+    copy_dir_tree_inner(shared_root, src, dst, &mut visited)
+}
+
+fn copy_dir_tree_inner(
+    shared_root: &Path,
+    src: &Path,
+    dst: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if is_skipped_cargo_name(&name) {
+            continue;
+        }
+        let Some(real_target) = safe_shared_target(shared_root, &entry.path()) else {
+            continue;
+        };
+        let dst_entry = dst.join(name);
+        if real_target.is_dir() {
+            if !visited.insert(real_target.clone()) {
+                continue;
+            }
+            let res = copy_dir_tree_inner(shared_root, &real_target, &dst_entry, visited);
+            visited.remove(&real_target);
+            res?;
+        } else if real_target.is_file() {
+            copy_writable_file(&real_target, &dst_entry)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_writable_file(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::copy(src, dst)?;
+    let perms = fs::metadata(dst)?.permissions();
+    let mode = perms.mode();
+    if mode & 0o200 == 0 {
+        fs::set_permissions(dst, fs::Permissions::from_mode(mode | 0o200))?;
     }
     Ok(())
 }
@@ -459,7 +515,18 @@ mod tests {
         write(&shared.join("cargo/registry/cache/index.crates.io-1/demo-0.1.0.crate"), b"crate-bytes");
         write(&shared.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs"), b"pub fn ok() {}");
         write(&shared.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo"), b"{\"name\":\"demo\"}");
+        let outside = temp.path().join("outside-secret");
+        write(&outside, b"outside");
         write(&shared.join("cargo/git/db/repo-1/HEAD"), b"ref: refs/heads/main");
+        write(&shared.join("cargo/git/db/repo-1/objects/pack/pack-1.idx"), b"pack-idx");
+        fs::set_permissions(
+            shared.join("cargo/git/db/repo-1/objects/pack/pack-1.idx"),
+            fs::Permissions::from_mode(0o444),
+        ).unwrap();
+        write(&shared.join("cargo/git/db/repo-1/.cargo-lock"), b"lock");
+        write(&shared.join("cargo/git/db/repo-1/credentials"), b"secret");
+        symlink(&outside, shared.join("cargo/git/db/repo-1/escape")).unwrap();
+        write(&shared.join("cargo/git/checkouts/repo-1/rev-old/Cargo.toml"), b"[package]\n");
         write(&shared.join("cargo/bin/cargo-fake"), b"#!/bin/sh\n");
         write(&shared.join("cargo/config.toml"), b"[net]\noffline = true\n");
         write(&shared.join("cargo/.package-cache"), b"shared-lock");
@@ -500,6 +567,30 @@ mod tests {
         );
         assert!(cargo_a.join("bin/cargo-fake").exists());
         assert!(cargo_a.join("config.toml").exists());
+
+        let git_db_a = cargo_a.join("git/db/repo-1");
+        assert!(!fs::symlink_metadata(&git_db_a).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(git_db_a.join("HEAD")).unwrap(), b"ref: refs/heads/main");
+        assert_eq!(fs::read(git_db_a.join("objects/pack/pack-1.idx")).unwrap(), b"pack-idx");
+        assert!(!git_db_a.join(".cargo-lock").exists());
+        assert!(!git_db_a.join("credentials").exists());
+        assert!(!git_db_a.join("escape").exists());
+        fs::create_dir_all(git_db_a.join("refs/heads")).unwrap();
+        fs::write(git_db_a.join("refs/heads/fetched"), b"0123456789abcdef\n").unwrap();
+        fs::write(git_db_a.join("HEAD"), b"ref: refs/heads/fetched").unwrap();
+        fs::write(git_db_a.join("objects/pack/pack-1.idx"), b"rewritten").unwrap();
+        assert_eq!(fs::read(shared.join("cargo/git/db/repo-1/HEAD")).unwrap(), b"ref: refs/heads/main");
+        assert_eq!(fs::read(shared.join("cargo/git/db/repo-1/objects/pack/pack-1.idx")).unwrap(), b"pack-idx");
+        assert!(!shared.join("cargo/git/db/repo-1/refs/heads/fetched").exists());
+        assert!(!PathBuf::from(&env_b["CARGO_HOME"]).join("git/db/repo-1/refs/heads/fetched").exists());
+
+        let checkouts_a = cargo_a.join("git/checkouts/repo-1");
+        assert!(!fs::symlink_metadata(&checkouts_a).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(checkouts_a.join("rev-old/Cargo.toml")).unwrap(), b"[package]\n");
+        fs::create_dir_all(checkouts_a.join("rev-new")).unwrap();
+        fs::write(checkouts_a.join("rev-new/Cargo.toml"), b"[package]\nname = \"new\"\n").unwrap();
+        assert!(!shared.join("cargo/git/checkouts/repo-1/rev-new").exists());
+        assert!(!PathBuf::from(&env_b["CARGO_HOME"]).join("git/checkouts/repo-1/rev-new").exists());
 
         let bun_a = PathBuf::from(&env_a["BUN_INSTALL_CACHE_DIR"]);
         assert_eq!(fs::read(bun_a.join("pkg@1.0.0@@@1/package.json")).unwrap(), b"{}");

@@ -1909,6 +1909,9 @@ mod tests {
         let shared = base.join("shared-cache");
         crate::test_support::write(&shared.join("cargo/registry/cache/index.crates.io-1/demo-0.1.0.crate"), b"crate-data");
         crate::test_support::write(&shared.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs"), b"pub fn demo() {}");
+        crate::test_support::write(&shared.join("cargo/git/db/repo-1/HEAD"), b"ref: refs/heads/main");
+        crate::test_support::write(&shared.join("cargo/git/db/repo-1/objects/info/packs"), b"");
+        crate::test_support::write(&shared.join("cargo/git/checkouts/repo-1/rev-1/Cargo.toml"), b"[package]\n");
         crate::test_support::write(&shared.join("bun/install/cache/pkg@1.0.0@@@1/package.json"), b"{\"name\":\"pkg\"}");
         crate::test_support::write(&shared.join("rustup/settings.toml"), b"version = \"12\"\n");
         let fake_cargo = shared.join("cargo/bin/fake-cargo");
@@ -1945,7 +1948,15 @@ mod tests {
              printf 'lock' > \"$CARGO_HOME/.package-cache\"\n\
              printf 'obj' > \"$CARGO_TARGET_DIR/out.o\"\n\
              printf 'new' > \"$BUN_INSTALL_CACHE_DIR/new-pkg\"\n\
+             grep -q 'refs/heads/main' \"$CARGO_HOME/git/db/repo-1/HEAD\"\n\
+             mkdir -p \"$CARGO_HOME/git/db/repo-1/objects/pack\" \"$CARGO_HOME/git/db/repo-1/refs/heads\"\n\
+             printf 'pack-bytes' > \"$CARGO_HOME/git/db/repo-1/objects/pack/pack-new.pack\"\n\
+             printf '0123456789abcdef\\n' > \"$CARGO_HOME/git/db/repo-1/refs/heads/fetched\"\n\
+             printf 'ref: refs/heads/fetched' > \"$CARGO_HOME/git/db/repo-1/HEAD\"\n\
+             mkdir -p \"$CARGO_HOME/git/checkouts/repo-1/rev-2\"\n\
+             printf '[package]\\n' > \"$CARGO_HOME/git/checkouts/repo-1/rev-2/Cargo.toml\"\n\
              if printf 'bad' > '{shared}/cargo/poison' 2>/dev/null; then exit 21; fi\n\
+             if printf 'bad' > '{shared}/cargo/git/db/repo-1/poison' 2>/dev/null; then exit 23; fi\n\
              if printf 'bad' >> \"$CARGO_HOME/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs\" 2>/dev/null; then exit 22; fi\n\
              printf 'ok\\n' > RESULT.md\n",
             shared = shared_canonical.display(),
@@ -2004,6 +2015,13 @@ mod tests {
             fs::read_to_string(shared_canonical.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs")).unwrap(),
             "pub fn demo() {}"
         );
+        assert_eq!(
+            fs::read_to_string(shared_canonical.join("cargo/git/db/repo-1/HEAD")).unwrap(),
+            "ref: refs/heads/main"
+        );
+        assert!(!shared_canonical.join("cargo/git/db/repo-1/refs/heads/fetched").exists());
+        assert!(!shared_canonical.join("cargo/git/db/repo-1/poison").exists());
+        assert!(!shared_canonical.join("cargo/git/checkouts/repo-1/rev-2").exists());
 
         let sweep = slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
         assert!(sweep.errors.is_empty(), "{:?}", sweep.errors);
