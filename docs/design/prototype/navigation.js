@@ -6,23 +6,26 @@ let current,
   drag = null,
   under = null
 function parse(route) {
-  let [p, n, sub] = route.split('/')
+  let [p, n, sub, pick] = route.split('/')
   const fallback = mobile.matches ? 'menu' : 'desk'
   if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p)) p = fallback
   if (p === 'scenario' && n === 'studio') return { route: 'scenario/studio', page: p, id: n }
   const values = p === 'talk' ? agents : p === 'original' ? articles : collections[p]
   const id = values && /^\d+$/.test(n) && values[+n] ? +n : p === 'talk' ? 0 : undefined
   if (p === 'original' && id == null) return parse('feed')
+  const isRun = p === 'talk' && id != null && /^\d+$/.test(sub) && runs[sub]?.a === id
   if (
     id == null ||
     !(
       (collections[p] && sub === 'comments') ||
-      (p === 'talk' && (['assign', 'attach'].includes(sub) || (/^\d+$/.test(sub) && runs[sub]?.a === id)))
+      (p === 'talk' && (['assign', 'attach'].includes(sub) || isRun))
     )
   )
     sub = undefined
+  if (!(isRun && ['assign', 'attach'].includes(pick))) pick = undefined
   const key = id == null ? p : p + '/' + id
-  return { page: p, id, key, sub, route: sub ? key + '/' + sub : key }
+  const base = sub ? key + '/' + sub : key
+  return { page: p, id, key, sub, pick, route: pick ? base + '/' + pick : base }
 }
 function capture() {
   const scroll = {}

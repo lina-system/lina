@@ -48,8 +48,8 @@ const views = {
 const common = {
   attach: (i) => chooseNote(files[i].name),
   assign: (i) => chooseNote('목표 · ' + (i === 'topic' ? agents[agent][1] : tasks[i].title)),
-  cite: () => attachments[agent].push('“' + agents[agent][2] + '”'),
-  detach: (i) => attachments[agent].splice(i, 1),
+  cite: () => composerAttachments().push('“' + agents[agent][2] + '”'),
+  detach: (i) => composerAttachments().splice(i, 1),
   wait: () => (pinned = !pinned),
   jump: (i) => talk(tasks[i].a, +i),
   check: (i) => (tasks[i].done = tasks[i].done ? '' : '완료'),
@@ -83,7 +83,8 @@ function talk(a, i = null) {
   pinned = false
   go('talk/' + a)
 }
-function content({ page: p, id, sub, key }) {
+function content(route) {
+  const { page: p, id, sub, key } = route
   if (sub === 'comments') return comments(key)
   switch (p) {
     case 'menu':
@@ -98,12 +99,14 @@ function content({ page: p, id, sub, key }) {
       return reader(articles[id], true)
     case 'scenario':
       return id === 'studio' ? studio() : scenarios(id)
-    case 'talk':
-      return ['assign', 'attach'].includes(sub)
-        ? `<div class="page">${references(sub)}</div>`
+    case 'talk': {
+      const pick = route.pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
+      return pick
+        ? `<div class="page">${references(pick)}</div>`
         : sub
           ? runChat(runs[sub])
           : conversation()
+    }
     case 'todo':
       return todo()
     default:
@@ -111,7 +114,8 @@ function content({ page: p, id, sub, key }) {
   }
 }
 function screen(route) {
-  const { page: p, id, sub, key } = route
+  const { page: p, id, sub, pick, key } = route
+  const talkPick = pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
   page = p
   if (p === 'talk') agent = id
   const large = id == null,
@@ -119,7 +123,7 @@ function screen(route) {
       sub === 'comments'
         ? '답글'
         : p === 'talk'
-          ? { assign: '목표 지정', attach: '파일 추가' }[sub] || names[id]
+          ? { assign: '목표 지정', attach: '파일 추가' }[talkPick] || names[id]
           : id === 'studio'
             ? '스튜디오'
             : large
@@ -128,11 +132,11 @@ function screen(route) {
   const dock =
     sub === 'comments'
       ? replyForm(key)
-      : p === 'talk' && !['assign', 'attach'].includes(sub)
-        ? composer()
+      : p === 'talk' && !talkPick
+        ? composer(route)
         : ''
   const root = p === 'menu',
-    showBack = mobile.matches || (!large && p !== 'talk') || sub
+    showBack = mobile.matches || (!large && p !== 'talk') || sub || pick
   return (
     (!mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
     `<section class="workspace">${root ? '' : `<header class="${large ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}<main>${!root && large && mobile.matches ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
@@ -168,8 +172,8 @@ const actions = {
   folder: (i) => (folder = folders[i]),
   useCSV: () => go('desk/3', { calculator: true }),
   article: (i) => go('feed/' + i),
-  attachList: () => go(current.key + '/attach'),
-  assignList: () => go(current.key + '/assign'),
+  attachList: () => go(current.route + '/attach'),
+  assignList: () => go(current.route + '/assign'),
   comment: (key) => go(key + '/comments'),
   like: (key) => (thread(key).like = !thread(key).like),
   more: (key) => (more = key === more ? '' : key),
@@ -306,7 +310,7 @@ document.addEventListener('input', ({ target: t }) => {
     const log = $('.studioLog')
     if (log) log.innerHTML = studioLog(draft)
   }
-  if (t.name === 'msg') drafts[agent] = t.value
+  if (t.name === 'msg') drafts[composerKey()] = t.value
   if (t.name === 'text') {
     thread(current.key).draft = t.value
     $('.hints').innerHTML = hints(t.value)
@@ -320,8 +324,9 @@ function send(text) {
   const run = runs[current.sub],
     log = run?.log || messages[agent]
   remember(agent)
-  log.push({ text: [...attachments[agent].splice(0), text].join('\n') })
-  drafts[agent] = ''
+  const key = composerKey()
+  log.push({ text: [...composerAttachments().splice(0), text].join('\n') })
+  drafts[key] = ''
   if (run) {
     const matches = articles.filter((a) => text.includes(a.topic) || text.includes(a.topic.split(' ')[0]))
     log.push({
