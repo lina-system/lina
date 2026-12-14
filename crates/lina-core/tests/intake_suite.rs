@@ -1815,7 +1815,7 @@ async fn goal_resume_refuses_outside_goal_when_stored_rule_is_disabled_or_remove
 
 #[tokio::test]
 async fn owner_intake_settles_open_clarification_cards_and_notes_went_ahead() {
-    let db = support::Database::new("intake_clarify_cards");
+    let db = support::database(&support::store_name());
     let store = setup_agents(&db, &["alpha", "beta"]).await;
     let config = IntakeConfig::default();
 
