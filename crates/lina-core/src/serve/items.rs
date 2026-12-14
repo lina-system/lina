@@ -144,6 +144,7 @@ fn refused(answered: Answered) -> Refusal {
             Refusal::bad_request("judgement", "a judgement takes the person's own answer")
         }
         Answered::NotEndable => Refusal::bad_request("not_endable", "this to-do needs an answer"),
+        Answered::Refused(reason) => Refusal::conflict("answer_refused", reason),
         Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
 }

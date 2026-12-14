@@ -556,7 +556,17 @@ pub fn parse_routine_proposal(text: &str) -> RoutineProposalSpec {
         } else if let Some(hours) = parse_every_number(&lower, &["hours", "hour", "hrs", "hr"]) {
             match hours {
                 1 => ("every hour".to_owned(), "0 * * * *".to_owned()),
-                2..=12 => (format!("every {hours} hours"), format!("0 */{hours} * * *")),
+                2 | 3 | 4 | 6 | 8 | 12 => {
+                    (format!("every {hours} hours"), format!("0 */{hours} * * *"))
+                }
+                5 | 7 | 9..=11 => {
+                    let times = (0..24)
+                        .step_by(hours as usize)
+                        .map(|h| format!("{h:02}:00"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    (format!("at {times} daily"), format!("0 */{hours} * * *"))
+                }
                 24 => ("every day".to_owned(), "0 9 * * *".to_owned()),
                 _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
             }
@@ -1100,6 +1110,21 @@ mod tests {
         let two_hours = parse_routine_proposal("monitor every 2 hours for queue lag");
         assert_eq!(two_hours.cadence, "every 2 hours");
         assert_eq!(two_hours.cron, "0 */2 * * *");
+
+        let six_hours = parse_routine_proposal("check every 6 hours for stuck builds");
+        assert_eq!(six_hours.cadence, "every 6 hours");
+        assert_eq!(six_hours.cron, "0 */6 * * *");
+
+        let seven_hours = parse_routine_proposal("check every 7 hours for queue lag");
+        assert_eq!(seven_hours.cadence, "at 00:00, 07:00, 14:00, 21:00 daily");
+        assert_eq!(seven_hours.cron, "0 */7 * * *");
+
+        let five_hours = parse_routine_proposal("monitor every 5 hours for backlog");
+        assert_eq!(
+            five_hours.cadence,
+            "at 00:00, 05:00, 10:00, 15:00, 20:00 daily"
+        );
+        assert_eq!(five_hours.cron, "0 */5 * * *");
 
         let morning = parse_routine_proposal("check deploy status every morning");
         assert_eq!(morning.cadence, "every morning");

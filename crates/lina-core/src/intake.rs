@@ -1181,31 +1181,32 @@ fn validate_request(request: &IntakeRequest) -> Result<(), IntakeError> {
 
 /// Settle an intake routine proposal when the owner answers its approval card.
 /// Approving schedules the proposed routine once in the keeper's app conversation;
-/// declining dismisses the proposal without scheduling anything.
+/// declining dismisses the proposal without scheduling anything. Returns `Ok(Err(reason))`
+/// when scheduling is refused so the caller can roll back closing the card.
 pub(crate) async fn routine_proposal_answered(
     tx: &Transaction<'_>,
     todo: TodoId,
     once_key: &str,
     answer: &str,
-) -> Result<(), StoreError> {
+) -> Result<Result<(), String>, StoreError> {
     let Some(idea_id) = once_key
         .strip_prefix(ROUTINE_PROPOSAL_ONCE_PREFIX)
         .and_then(|s| Uuid::parse_str(s).ok())
     else {
-        return Ok(());
+        return Ok(Ok(()));
     };
     match answer {
         REJECT => {
             let _ = store::set_routine_proposal_state(tx, idea_id, "dismissed").await?;
-            Ok(())
+            Ok(Ok(()))
         }
         APPROVE => {
             let Some(stored) = store::load_routine_proposal_for_answer(tx, idea_id, todo.0).await?
             else {
-                return Ok(());
+                return Ok(Ok(()));
             };
             if stored.state != "open" {
-                return Ok(());
+                return Ok(Ok(()));
             }
             let fallback = rules::parse_routine_proposal(&stored.body);
             let data = stored
@@ -1233,9 +1234,9 @@ pub(crate) async fn routine_proposal_answered(
                 .map(str::to_owned)
                 .unwrap_or(stored.body);
 
-            let scheduled = crate::store::within(tx, &stored.agent, async || {
+            let outcome = crate::store::within(tx, &stored.agent, async || {
                 let Some(row) = talk::agent(tx, &stored.agent).await? else {
-                    return Ok(false);
+                    return Ok(Err(format!("no agent {}", stored.agent.as_str())));
                 };
                 tx.batch_execute("SAVEPOINT routine_proposal_set").await?;
                 let conv = talk::app_conversation(tx, &stored.agent, &row).await?;
@@ -1258,24 +1259,28 @@ pub(crate) async fn routine_proposal_answered(
                     Ok(_) => {
                         tx.batch_execute("RELEASE SAVEPOINT routine_proposal_set")
                             .await?;
-                        Ok(true)
+                        Ok(Ok(()))
                     }
                     Err(err) => {
                         tx.batch_execute("ROLLBACK TO SAVEPOINT routine_proposal_set")
                             .await?;
-                        eprintln!("lina-core: routine proposal {idea_id} not scheduled: {err}");
-                        Ok(false)
+                        tx.batch_execute("RELEASE SAVEPOINT routine_proposal_set")
+                            .await?;
+                        Ok(Err(err.to_string()))
                     }
                 }
             })
             .await?;
 
-            if scheduled {
-                let _ = store::set_routine_proposal_state(tx, idea_id, "accepted").await?;
+            match outcome {
+                Ok(()) => {
+                    let _ = store::set_routine_proposal_state(tx, idea_id, "accepted").await?;
+                    Ok(Ok(()))
+                }
+                Err(reason) => Ok(Err(reason)),
             }
-            Ok(())
         }
-        _ => Ok(()),
+        _ => Ok(Ok(())),
     }
 }
 

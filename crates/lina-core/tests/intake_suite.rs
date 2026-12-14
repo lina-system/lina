@@ -3495,3 +3495,133 @@ async fn routine_proposal_decline_schedules_nothing_and_replay_creates_no_second
     assert_eq!(todo_count_after, 1);
     assert_eq!(routine_count_after, 0);
 }
+
+#[tokio::test]
+async fn routine_proposal_accept_at_routine_limit_refuses_and_keeps_card_open() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let config = IntakeConfig::default();
+    let alpha = AgentId::new("alpha");
+    let now: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
+
+    // Fill all 20 routine slots for alpha.
+    let mut existing_ids = Vec::new();
+    for i in 0..20 {
+        let id = lina_core::scheduler::cron::set(
+            &store,
+            &alpha,
+            &format!("existing-{i}"),
+            lina_core::scheduler::RoutineChange {
+                cron: Some("0 * * * *"),
+                zone: Some("UTC"),
+                prompt: Some("existing check"),
+                on: Some(true),
+            },
+            now,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        existing_ids.push(id);
+    }
+
+    let req = owner_req(
+        "routine-limit-1",
+        "alpha",
+        "Please keep checking the deploy queue every hour",
+    );
+    let dec = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(dec.route, Route::RoutineProposal);
+    let todo_id = goals::TodoId(dec.target_id.expect("proposal card todo id"));
+
+    // Accepting while at the 20-routine limit is refused and leaves the card open for retry.
+    let refused = store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, todo_id, goals::Answer::Option("approve")).await
+        })
+        .await
+        .unwrap();
+    match refused {
+        goals::Answered::Refused(msg) => {
+            assert!(msg.contains("at most 20 routines"), "msg={msg}");
+        }
+        other => panic!("expected Answered::Refused, got {other:?}"),
+    }
+
+    let (todo_state, todo_answer, idea_state, autos): (
+        String,
+        Option<String>,
+        String,
+        Vec<lina_core::scheduler::Automation>,
+    ) = store
+        .scoped(&alpha, async |tx| {
+            let todo_row = tx
+                .query_one(
+                    "SELECT state, answer FROM goals.todos WHERE todo_id = $1",
+                    &[&todo_id.0],
+                )
+                .await?;
+            let idea_state: String = tx
+                .query_one(
+                    "SELECT state FROM public.intake_ideas WHERE request_key = $1",
+                    &[&"routine-limit-1"],
+                )
+                .await?
+                .get(0);
+            let autos = lina_core::scheduler::automations(tx, &alpha).await?;
+            Ok((todo_row.get(0), todo_row.get(1), idea_state, autos))
+        })
+        .await
+        .unwrap();
+    assert_eq!(todo_state, "open");
+    assert!(todo_answer.is_none());
+    assert_eq!(idea_state, "open");
+    assert_eq!(autos.len(), 20);
+
+    // Free one slot and retry approving the same still-open card.
+    store
+        .scoped(&alpha, async |tx| {
+            lina_core::scheduler::routine_move(
+                tx,
+                &alpha,
+                existing_ids[0],
+                lina_core::scheduler::Move::Remove,
+                now,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+
+    let accepted = store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, todo_id, goals::Answer::Option("approve")).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(accepted, goals::Answered::Ended(vec![todo_id]));
+
+    let (idea_state_after, deploy_routines): (String, i64) = store
+        .scoped(&alpha, async |tx| {
+            let state: String = tx
+                .query_one(
+                    "SELECT state FROM public.intake_ideas WHERE request_key = $1",
+                    &[&"routine-limit-1"],
+                )
+                .await?
+                .get(0);
+            let count: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM public.routines
+                     WHERE keeper = 'alpha' AND state = 'on' AND prompt LIKE '%deploy queue%'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            Ok((state, count))
+        })
+        .await
+        .unwrap();
+    assert_eq!(idea_state_after, "accepted");
+    assert_eq!(deploy_routines, 1);
+}
