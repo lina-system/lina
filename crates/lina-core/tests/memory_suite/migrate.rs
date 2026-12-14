@@ -997,6 +997,47 @@ async fn the_cache_evidence_migration_keeps_every_call_and_only_conversation_row
 }
 
 #[tokio::test]
+async fn a_conversation_keeps_each_placement_of_its_prefix_from_the_cache_evidence_migration_on() {
+    let (store, c) = store_below(&number_of("_model_call_cache_evidence.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, summary, after_turn)
+        VALUES ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'app', 'You help.', 'Earlier.', 4)" };
+    let row = "SELECT jsonb_build_object('prompt', system_prompt, 'summary', summary, 'after', after_turn,
+        'stale', stale) FROM talk.conversations";
+    let before: Value = q1! { c, row };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, row };
+    eq! { after, before };
+    let placed = "SELECT cardinality(compacted_at) FROM talk.conversations";
+    let mut want = 0;
+    for (update, places) in [
+        (
+            "SET system_prompt = 'You help more.', prompt_rules = '[]'",
+            false,
+        ),
+        ("SET summary = 'Earlier, shorter.', after_turn = 6", true),
+        ("SET summary = NULL, stale = true", false),
+        ("SET system_prompt = 'You help.'", false),
+        ("SET stale = false", true),
+        ("SET after_turn = 9, stale = false", true),
+        (
+            "SET summary = summary, after_turn = after_turn, stale = false",
+            false,
+        ),
+    ] {
+        batch! { c, &format!("UPDATE talk.conversations {update}") };
+        want += i32::from(places);
+        let kept: i32 = q1! { c, placed };
+        eq! { kept, want, "{update}" };
+    }
+    let ordered: bool = q1! { c, "SELECT compacted_at[1] < compacted_at[2] AND compacted_at[2] < compacted_at[3]
+    FROM talk.conversations" };
+    ok! { ordered };
+}
+
+#[tokio::test]
 async fn the_run_answers_migration_counts_each_answer_of_a_live_runs_task_as_in_its_brief() {
     let (store, c) = store_below("0272").await;
     batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;

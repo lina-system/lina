@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::{Call, Event, EventKind, Ledger, Report, day_bounds, ledger};
 use crate::store::{StoreError, Transaction};
+use crate::talk;
 use crate::wire::frame::CacheReport;
 
 /// Every request of each main-stream turn with a request in `[$1, $2)`, whenever it was sent, so a turn across midnight
@@ -54,16 +55,8 @@ fn millis(value: &Value) -> Option<i64> {
         .map(|at| at.timestamp_millis())
 }
 
-/// A core event of a conversation stream, kept on the next request of that stream.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Seen {
-    /// The core placed a summary in the conversation's prefix, or the engine compacted the session.
-    CompactionCommitted,
-}
-
-/// The `cache_evidence` of one conversation request: what the gateway reported, this process, and the core events
-/// seen since the stream's previous request.
-pub fn evidence(report: Option<&CacheReport>, seen: &[(Seen, SystemTime)]) -> Value {
+/// The `cache_evidence` of one conversation request: what the gateway reported, and this process.
+pub fn evidence(report: Option<&CacheReport>) -> Value {
     let mut object = Map::new();
     if let Some(r) = report {
         if let Some(provider) = &r.provider {
@@ -87,18 +80,6 @@ pub fn evidence(report: Option<&CacheReport>, seen: &[(Seen, SystemTime)]) -> Va
         }
     }
     object.insert("instance".into(), json!(*INSTANCE));
-    if !seen.is_empty() {
-        let events: Vec<Value> = seen
-            .iter()
-            .map(|(kind, at)| {
-                let kind = match kind {
-                    Seen::CompactionCommitted => "compaction_committed",
-                };
-                json!({"kind": kind, "at": stamp((*at).into())})
-            })
-            .collect();
-        object.insert("events".into(), Value::Array(events));
-    }
     Value::Object(object)
 }
 
@@ -132,10 +113,13 @@ pub async fn day_of(tx: &Transaction<'_>, zone: Tz, day: NaiveDate) -> Result<Le
         SystemTime::from(DateTime::<Utc>::from_timestamp_millis(ms).expect("a day is in range"))
     };
     let rows = tx.query(DAY, &[&at(start), &at(end)]).await?;
-    let (mut calls, mut events) = (Vec::with_capacity(rows.len()), Vec::new());
+    let (mut calls, mut events, mut conversations) =
+        (Vec::with_capacity(rows.len()), Vec::new(), Vec::new());
     for row in &rows {
         let agent: String = row.get::<_, Option<String>>(1).unwrap_or_default();
-        let conversation = row.get::<_, Uuid>(2).to_string();
+        let id: Uuid = row.get(2);
+        conversations.push(id);
+        let conversation = id.to_string();
         let usage: Value = row.get::<_, Option<Value>>(8).unwrap_or(Value::Null);
         let kept: Value = row.get::<_, Option<Value>>(9).unwrap_or(Value::Null);
         let details = &usage["prompt_tokens_details"];
@@ -169,6 +153,25 @@ pub async fn day_of(tx: &Transaction<'_>, zone: Tz, day: NaiveDate) -> Result<Le
             agent,
             conversation,
         });
+    }
+    // A compaction is kept on its conversation, not on a request, so a turn that failed after it or a restart loses
+    // none: only the placements after the first request read and up to the last count.
+    if let (Some(first), Some(last)) = (calls.first(), calls.last()) {
+        conversations.sort_unstable();
+        conversations.dedup();
+        let placed = talk::compacted(
+            tx,
+            &conversations,
+            at(first.started_at),
+            at(last.started_at),
+        )
+        .await?;
+        events.extend(placed.into_iter().map(|(agent, conversation, at)| Event {
+            agent,
+            conversation: conversation.to_string(),
+            at,
+            kind: EventKind::CompactionCommitted,
+        }));
     }
     Ok(ledger(&calls, &events, zone, &[day]))
 }

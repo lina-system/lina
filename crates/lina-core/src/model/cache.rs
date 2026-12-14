@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashSet};
 use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
 use chrono_tz::Tz;
 
-pub use read::{Seen, day_of, evidence};
+pub use read::{day_of, evidence};
 
 /// The smallest rewrite that counts: a prefix shorter than this is not a large prefix.
 pub const MIN_REWRITE_TOKENS: u64 = 4096;

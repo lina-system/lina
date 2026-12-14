@@ -274,8 +274,6 @@ struct Setup {
     notes: String,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
-    /// What the core changed in the conversation's prefix since its last request, kept on the next one (lina#20).
-    seen: Vec<(cache::Seen, SystemTime)>,
 }
 
 struct Stream<'a> {
@@ -785,9 +783,6 @@ async fn start(
         {
             setup.prompt = prompt;
             setup.prompt_rules = rules;
-            setup
-                .seen
-                .push((cache::Seen::CompactionCommitted, SystemTime::now()));
         }
         cold::trim(services, turn, &setup.model)
             .await
@@ -1021,7 +1016,6 @@ async fn setup(
         notes: notes.join("\n\n"),
         mcp: row.get(10),
         servers: Vec::new(),
-        seen: Vec::new(),
     })
 }
 
@@ -1410,9 +1404,6 @@ impl<'a> Conversing<'a, '_> {
         };
         self.setup.prompt = placed.prompt;
         self.setup.prompt_rules = placed.rules;
-        self.setup
-            .seen
-            .push((cache::Seen::CompactionCommitted, SystemTime::now()));
         self.base = placed.base;
         Ok(true)
     }
@@ -1506,14 +1497,7 @@ impl<'a> Conversing<'a, '_> {
         let object = (prompt_tokens(usage) + usage.output > 0)
             .then(|| model::usage_object(usage))
             .flatten();
-        // A subagent's request carries a prefix of its own, and a failed one takes no part in a stream: the
-        // conversation's events wait for its next request that does.
-        let seen = if usage.subagent || usage.failed {
-            Vec::new()
-        } else {
-            mem::take(&mut self.setup.seen)
-        };
-        let evidence = cache::evidence(usage.cache.as_deref(), &seen);
+        let evidence = cache::evidence(usage.cache.as_deref());
         let course = model::Course {
             started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
             duration: Duration::from_millis(usage.duration_ms),

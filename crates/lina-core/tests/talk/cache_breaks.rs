@@ -144,20 +144,6 @@ async fn each_rewrite_of_a_conversations_cached_prefix_is_found_with_its_cause()
         "{instances:?}"
     );
     assert_ne!(instances[5], &instance);
-    let events: Vec<Vec<&str>> = evidence
-        .iter()
-        .map(|e| {
-            e["events"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|event| vs(event, "kind"))
-                .collect()
-        })
-        .collect();
-    let mut expected = vec![Vec::<&str>::new(); 8];
-    expected[6] = vec!["compaction_committed"];
-    assert_eq!(events, expected);
 
     let report = get_json(&core, &path).await;
     let breaks: Vec<Value> = arr(&report["breaks"])
