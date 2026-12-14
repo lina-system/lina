@@ -149,10 +149,11 @@ pub enum SlotGpu {
     /// container.
     Nvidia { device_index: u32 },
     /// AMD ROCm GPU passed via `--device /dev/kfd` and its mapped DRM device nodes (or `/dev/dri`
-    /// fallback), with `ROCR_VISIBLE_DEVICES=<device_index>` and `HIP_VISIBLE_DEVICES=0`.
+    /// fallback), with non-root device-access groups via `--group-add <gid>`.
     Amd {
         device_index: u32,
         devices: Vec<String>,
+        group_ids: Vec<u32>,
     },
 }
 
@@ -162,24 +163,38 @@ impl SlotGpu {
     }
 
     pub fn amd(device_index: u32) -> Self {
-        Self::amd_from_sysfs(
+        Self::amd_from_host(
             device_index,
             Path::new(DRM_SYSFS_DIR),
             Path::new(AMD_DRI_DIR),
+            Path::new(AMD_KFD_DEVICE),
         )
     }
 
     pub fn amd_from_sysfs(device_index: u32, drm_sysfs: &Path, dev_dri: &Path) -> Self {
-        Self::Amd {
-            device_index,
-            devices: resolve_amd_container_devices(drm_sysfs, dev_dri, device_index),
-        }
+        Self::amd_from_host(device_index, drm_sysfs, dev_dri, Path::new(AMD_KFD_DEVICE))
     }
 
-    pub fn amd_with_devices(device_index: u32, devices: Vec<String>) -> Self {
+    pub fn amd_from_host(
+        device_index: u32,
+        drm_sysfs: &Path,
+        dev_dri: &Path,
+        kfd_path: &Path,
+    ) -> Self {
+        let devices = resolve_amd_container_devices(drm_sysfs, dev_dri, device_index);
+        let group_ids = resolve_amd_device_groups(kfd_path, dev_dri, &devices);
         Self::Amd {
             device_index,
             devices,
+            group_ids,
+        }
+    }
+
+    pub fn amd_with_devices(device_index: u32, devices: Vec<String>, group_ids: Vec<u32>) -> Self {
+        Self::Amd {
+            device_index,
+            devices,
+            group_ids,
         }
     }
 
@@ -209,6 +224,71 @@ pub fn resolve_amd_container_devices(
         devices.push(AMD_DRI_DIR.to_owned());
     }
     devices
+}
+
+/// Resolves sorted, deduplicated non-root GIDs owning `/dev/kfd` and the exposed `/dev/dri`
+/// device nodes so non-root (`--user uid:gid`) container slots retain device access.
+pub fn resolve_amd_device_groups(kfd_path: &Path, dev_dri: &Path, devices: &[String]) -> Vec<u32> {
+    let mut paths = Vec::new();
+    for device in devices {
+        if device == AMD_KFD_DEVICE {
+            paths.push(kfd_path.to_path_buf());
+        } else if device == AMD_DRI_DIR {
+            if let Ok(entries) = fs::read_dir(dev_dri) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    if let Some(text) = name.to_str()
+                        && (is_numbered_node(text, "renderD") || is_numbered_node(text, "card"))
+                    {
+                        paths.push(entry.path());
+                    }
+                }
+            }
+        } else if let Some(node) = device.strip_prefix("/dev/dri/") {
+            paths.push(dev_dri.join(node));
+        } else {
+            paths.push(PathBuf::from(device));
+        }
+    }
+    collect_non_root_gids(&paths)
+}
+
+fn is_numbered_node(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix)
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn amd_uses_single_render_node(devices: &[String]) -> bool {
+    let mut render_nodes = 0usize;
+    for device in devices {
+        if device == AMD_DRI_DIR {
+            return false;
+        }
+        if let Some(node) = device.strip_prefix("/dev/dri/")
+            && is_numbered_node(node, "renderD")
+        {
+            render_nodes += 1;
+        }
+    }
+    render_nodes == 1
+}
+
+#[cfg(unix)]
+fn collect_non_root_gids(paths: &[PathBuf]) -> Vec<u32> {
+    use std::os::unix::fs::MetadataExt;
+
+    let gids: std::collections::BTreeSet<u32> = paths
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok())
+        .map(|meta| meta.gid())
+        .filter(|&gid| gid != 0)
+        .collect();
+    gids.into_iter().collect()
+}
+
+#[cfg(not(unix))]
+fn collect_non_root_gids(_paths: &[PathBuf]) -> Vec<u32> {
+    Vec::new()
 }
 
 fn map_amd_drm_devices(drm_sysfs: &Path, dev_dri: &Path, device_index: u32) -> Option<Vec<String>> {
@@ -288,18 +368,31 @@ pub struct SlotSpec {
 ///
 /// For NVIDIA, `--gpus device=<host_gpu>` exposes only that single physical GPU into the
 /// container, so it is re-indexed to ordinal `0` inside the container namespace. For AMD ROCm,
-/// `/dev/kfd` is shared across host AMD GPUs, so `ROCR_VISIBLE_DEVICES` selects the vendor-local
-/// device index and `HIP_VISIBLE_DEVICES=0` addresses the single ROCR-filtered device.
+/// when a single `/dev/dri/renderD*` node is mapped into the container, ROCr filters inaccessible
+/// render nodes first so the mapped GPU is container-local ordinal `0`; when falling back to the
+/// full `/dev/dri` directory, `ROCR_VISIBLE_DEVICES` selects the vendor-local host index while
+/// `HIP_VISIBLE_DEVICES=0` addresses the single ROCR-filtered device.
 pub fn container_gpu_env(gpu: Option<&SlotGpu>) -> Vec<(String, String)> {
     match gpu {
         Some(SlotGpu::Nvidia { .. }) => vec![
             ("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()),
             ("CUDA_VISIBLE_DEVICES".to_owned(), "0".to_owned()),
         ],
-        Some(SlotGpu::Amd { device_index, .. }) => vec![
-            ("ROCR_VISIBLE_DEVICES".to_owned(), device_index.to_string()),
-            ("HIP_VISIBLE_DEVICES".to_owned(), "0".to_owned()),
-        ],
+        Some(SlotGpu::Amd {
+            device_index,
+            devices,
+            ..
+        }) => {
+            let rocr_index = if amd_uses_single_render_node(devices) {
+                "0".to_owned()
+            } else {
+                device_index.to_string()
+            };
+            vec![
+                ("ROCR_VISIBLE_DEVICES".to_owned(), rocr_index),
+                ("HIP_VISIBLE_DEVICES".to_owned(), "0".to_owned()),
+            ]
+        }
         None => Vec::new(),
     }
 }
@@ -355,7 +448,9 @@ impl SlotSpec {
                 args.push("--gpus".to_owned());
                 args.push(format!("device={device_index}"));
             }
-            Some(SlotGpu::Amd { devices, .. }) => {
+            Some(SlotGpu::Amd {
+                devices, group_ids, ..
+            }) => {
                 if devices.is_empty() {
                     args.push("--device".to_owned());
                     args.push(AMD_KFD_DEVICE.to_owned());
@@ -366,6 +461,14 @@ impl SlotSpec {
                         args.push("--device".to_owned());
                         args.push(device.clone());
                     }
+                }
+                let mut gids = group_ids.clone();
+                gids.retain(|&gid| gid != 0);
+                gids.sort_unstable();
+                gids.dedup();
+                for gid in gids {
+                    args.push("--group-add".to_owned());
+                    args.push(gid.to_string());
                 }
             }
             None => {}
@@ -1222,7 +1325,9 @@ esac
         let run = Uuid::new_v4();
         let goal = Uuid::new_v4();
         let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
-        let gpu = SlotGpu::amd_from_sysfs(1, &sysfs, &dev_dri);
+        let kfd_file = temp.path().join("kfd");
+        fs::write(&kfd_file, "").unwrap();
+        let gpu = SlotGpu::amd_from_host(1, &sysfs, &dev_dri, &kfd_file);
         let spec = SlotSpec {
             name: container_name(run),
             image: "lina-slot:test".to_owned(),
@@ -1233,7 +1338,7 @@ esac
             env: container_gpu_env(Some(&gpu)),
             secret_env: Vec::new(),
             gpu: Some(gpu),
-            user: None,
+            user: Some("1000:1000".to_owned()),
             command: vec!["true".to_owned()],
         };
         let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
@@ -1244,16 +1349,23 @@ esac
         assert!(!joined.contains("/dev/dri/card1"), "{joined}");
         assert!(!joined.contains("/dev/dri/renderD128"), "{joined}");
         assert!(!joined.contains("--gpus"), "{joined}");
-        assert!(joined.contains("-e ROCR_VISIBLE_DEVICES=1"), "{joined}");
+        // Single mapped renderD node re-indexes to container-local ROCr ordinal 0.
+        assert!(joined.contains("-e ROCR_VISIBLE_DEVICES=0"), "{joined}");
+        assert!(!joined.contains("ROCR_VISIBLE_DEVICES=1"), "{joined}");
         assert!(joined.contains("-e HIP_VISIBLE_DEVICES=0"), "{joined}");
         assert!(!joined.contains("CUDA_VISIBLE_DEVICES"), "{joined}");
 
-        // Fallback spec with empty devices still exposes /dev/kfd and /dev/dri.
-        let fallback_gpu = SlotGpu::amd_with_devices(0, Vec::new());
+        // Full /dev/dri fallback keeps host vendor-local device_index for ROCR_VISIBLE_DEVICES,
+        // and --group-add flags are deduplicated, sorted, and omit root GID 0.
+        let fallback_gpu = SlotGpu::amd_with_devices(
+            1,
+            vec!["/dev/kfd".to_owned(), "/dev/dri".to_owned()],
+            vec![109, 44, 0, 109],
+        );
         let fallback_spec = SlotSpec {
             env: container_gpu_env(Some(&fallback_gpu)),
             gpu: Some(fallback_gpu),
-            ..spec
+            ..spec.clone()
         };
         let (_, _, fallback_argv) = fallback_spec.to_object_spec().build_args(&owner).unwrap();
         let fallback_joined = fallback_argv.join(" ");
@@ -1262,7 +1374,15 @@ esac
             "{fallback_joined}"
         );
         assert!(
-            fallback_joined.contains("-e ROCR_VISIBLE_DEVICES=0"),
+            fallback_joined.contains("--group-add 44 --group-add 109"),
+            "{fallback_joined}"
+        );
+        assert!(
+            !fallback_joined.contains("--group-add 0"),
+            "{fallback_joined}"
+        );
+        assert!(
+            fallback_joined.contains("-e ROCR_VISIBLE_DEVICES=1"),
             "{fallback_joined}"
         );
         assert!(
@@ -1270,6 +1390,46 @@ esac
             "{fallback_joined}"
         );
         assert!(!fallback_joined.contains("--gpus"), "{fallback_joined}");
+
+        // Empty devices fallback also emits /dev/kfd + /dev/dri and host device_index.
+        let empty_gpu = SlotGpu::amd_with_devices(2, Vec::new(), Vec::new());
+        let empty_spec = SlotSpec {
+            env: container_gpu_env(Some(&empty_gpu)),
+            gpu: Some(empty_gpu),
+            ..spec
+        };
+        let (_, _, empty_argv) = empty_spec.to_object_spec().build_args(&owner).unwrap();
+        let empty_joined = empty_argv.join(" ");
+        assert!(
+            empty_joined.contains("--device /dev/kfd --device /dev/dri"),
+            "{empty_joined}"
+        );
+        assert!(
+            empty_joined.contains("-e ROCR_VISIBLE_DEVICES=2"),
+            "{empty_joined}"
+        );
+        assert!(
+            empty_joined.contains("-e HIP_VISIBLE_DEVICES=0"),
+            "{empty_joined}"
+        );
+        assert!(!empty_joined.contains("--group-add"), "{empty_joined}");
+
+        // Verify resolve_amd_device_groups reads non-root GIDs from existing host nodes.
+        let resolved_gids = resolve_amd_device_groups(
+            &kfd_file,
+            &dev_dri,
+            &["/dev/kfd".to_owned(), "/dev/dri".to_owned()],
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let expected_gid = fs::metadata(&kfd_file).unwrap().gid();
+            if expected_gid != 0 {
+                assert_eq!(resolved_gids, vec![expected_gid]);
+            } else {
+                assert!(resolved_gids.is_empty());
+            }
+        }
 
         assert_eq!(
             SlotGpu::from_vendor(Some(GpuVendor::Nvidia), 2),

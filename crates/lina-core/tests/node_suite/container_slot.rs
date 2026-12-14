@@ -71,7 +71,7 @@ case "$cmd" in
               ;;
           esac
           shift 2 ;;
-        --memory|--cpus|--user|--gpus|--device|--mount|--pull) shift 2 ;;
+        --memory|--cpus|--user|--group-add|--gpus|--device|--mount|--pull) shift 2 ;;
         --pull=*|--init|--interactive|-i) shift ;;
         --) shift; break ;;
         -*) shift ;;
@@ -481,9 +481,6 @@ async fn container_slot_passes_amd_rocm_devices_and_env_while_preserving_nvidia(
             .filter(|s| s.ends_with('\n'))
     })
     .await;
-    assert_eq!(amd_env, "cuda= rocr=1 hip=0\n");
-    assert_eq!(nv_env, "order=PCI_BUS_ID cuda=0 rocr= hip=\n");
-
     let log = fs::read_to_string(&log_file).unwrap();
     let amd_cname = container_name(amd_run.0);
     let amd_create = log
@@ -493,8 +490,15 @@ async fn container_slot_passes_amd_rocm_devices_and_env_while_preserving_nvidia(
     assert!(amd_create.contains("--device /dev/kfd"), "{amd_create}");
     assert!(amd_create.contains("--device /dev/dri"), "{amd_create}");
     assert!(!amd_create.contains("--gpus"), "{amd_create}");
+    let expected_rocr = if amd_create.contains("--device /dev/dri/renderD") {
+        "0"
+    } else {
+        "1"
+    };
+    assert_eq!(amd_env, format!("cuda= rocr={expected_rocr} hip=0\n"));
+    assert_eq!(nv_env, "order=PCI_BUS_ID cuda=0 rocr= hip=\n");
     assert!(
-        amd_create.contains("-e ROCR_VISIBLE_DEVICES=1"),
+        amd_create.contains(&format!("-e ROCR_VISIBLE_DEVICES={expected_rocr}")),
         "{amd_create}"
     );
     assert!(

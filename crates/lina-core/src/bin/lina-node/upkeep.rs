@@ -1061,6 +1061,7 @@ mod tests {
             Some(SlotGpu::Amd {
                 device_index,
                 devices,
+                ..
             }) => {
                 assert_eq!(device_index, 1);
                 assert_eq!(devices.first().map(String::as_str), Some("/dev/kfd"));
