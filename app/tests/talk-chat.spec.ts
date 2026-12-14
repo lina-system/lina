@@ -282,7 +282,7 @@ test.describe("turn controls, approvals and secret writes", () => {
     });
 
     test("a goal's decision rows read its secret writes by the app's labels", async ({ page }, info) => {
-      await serveCore(page, { routes: [...LIST_ROUTES, ["item", "G1"]], mutate: (_s, bodies) => { (bodies.get(routePath("item", "G1")) as Item & { goal: { decisions: unknown[] } }).goal.decisions = [{ sentence: null, data: { action: "add", title: "Staging DB", fields: ["username", "password"], vault: "Team Ops" }, origin: "agent", tier: 2 }, { sentence: null, data: { action: "archive", title: "Old DB", vault: "Team Ops", restorable: true }, origin: "agent", tier: 2 }]; } });
+      await serveCore(page, { routes: [...LIST_ROUTES, ["item", "G1"]], mutate: (_s, bodies) => { (bodies.get(routePath("item", "G1")) as Item & { goal: { decisions: unknown[] } }).goal.decisions = [{ sentence: null, data: { kind: "vault_write", action: "add", title: "Staging DB", fields: ["username", "password"], vault: "Team Ops" }, origin: "agent", tier: 2 }, { sentence: null, data: { kind: "vault_write", action: "archive", title: "Old DB", vault: "Team Ops", restorable: true }, origin: "agent", tier: 2 }]; } });
       await page.goto("/app/#/items/G1");
       await expect(page.getByTestId("item-decided").getByTestId("decision-row").locator(".decision-text")).toHaveText(["비밀 정보 추가 · Staging DB · username, password · Team Ops", "비밀 정보 보관 · Old DB · Team Ops · 복원 가능"]);
       await page.screenshot({ path: `captures/secret-write-${info.project.name}.png`, animations: "disabled" });
