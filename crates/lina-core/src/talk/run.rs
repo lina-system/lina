@@ -787,21 +787,7 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
-    if !setup.final_record {
-        let line_ids = crate::memory::briefing::prompt_line_ids(&setup.prompt);
-        let rules = &setup.prompt_rules;
-        turn.scoped(&services.store, async |tx| {
-            crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
-            crate::memory::reads::record_rules(
-                tx,
-                crate::memory::reads::Target::Turn(turn.id),
-                rules,
-            )
-            .await
-        })
-        .await
-        .map_err(Failure::store)?;
-    }
+    record_prompt_reads(services, turn, &setup).await?;
     let tools = if setup.final_record {
         Tools::new(services.home.clone(), services.tool_limit)
     } else {
@@ -822,6 +808,25 @@ async fn start(
     setup.servers = granted.servers;
     let (handle, reports) = launch(services, engine, turn, &setup, &tools, base).await?;
     Ok((setup, tools, granted.access, handle, reports, base))
+}
+
+async fn record_prompt_reads(
+    services: &Services,
+    turn: &Turn,
+    setup: &Setup,
+) -> Result<(), Failure> {
+    if setup.final_record {
+        return Ok(());
+    }
+    let line_ids = crate::memory::briefing::prompt_line_ids(&setup.prompt);
+    let rules = &setup.prompt_rules;
+    turn.scoped(&services.store, async |tx| {
+        crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
+        crate::memory::reads::record_rules(tx, crate::memory::reads::Target::Turn(turn.id), rules)
+            .await
+    })
+    .await
+    .map_err(Failure::store)
 }
 
 async fn launch(
@@ -1389,6 +1394,7 @@ impl<'a> Conversing<'a, '_> {
             return Ok(false);
         };
         self.setup.prompt = placed.prompt;
+        self.setup.prompt_rules = placed.rules;
         self.base = placed.base;
         Ok(true)
     }
@@ -1409,6 +1415,7 @@ impl<'a> Conversing<'a, '_> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?;
+        record_prompt_reads(self.services, self.turn, &self.setup).await?;
         (self.handle, self.reports) = launch(
             self.services,
             self.engine,

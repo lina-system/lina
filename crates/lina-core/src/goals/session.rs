@@ -22,8 +22,11 @@ use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";
-const STORED: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1";
+const STORED: &str =
+    "SELECT system_prompt, prompt_rules FROM talk.conversations WHERE conversation_id = $1";
 const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
+const SET_PROMPT_RULES: &str =
+    "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
@@ -229,14 +232,20 @@ pub(crate) fn render_prompt(
 
 /// Re-renders stored system prompt only when fixed rules changed; card-only changes render nothing.
 pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
-    let stored: String = tx.query_one(STORED, &[&turn.conversation]).await?.get(0);
-    let rules = briefing::rules(tx, &turn.agent).await?;
-    if !briefing::holds_rules(&stored, &rules)
-        && let Some(row) = talk::agent(tx, &turn.agent).await?
-    {
-        let (sys, receipts) = system(tx, &turn.agent, &row).await?;
+    let row = tx.query_one(STORED, &[&turn.conversation]).await?;
+    let stored: String = row.get(0);
+    let stored_rules: Value = row.get(1);
+    let (rules, receipts) = briefing::rules_with_receipts(tx, &turn.agent).await?;
+    if !briefing::holds_rules(&stored, &rules) {
+        if let Some(agent_row) = talk::agent(tx, &turn.agent).await? {
+            let (sys, receipts) = system(tx, &turn.agent, &agent_row).await?;
+            let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
+            tx.execute(RENDERED, &[&turn.conversation, &sys, &rules_json])
+                .await?;
+        }
+    } else if stored_rules.as_array().is_some_and(Vec::is_empty) && !receipts.is_empty() {
         let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
-        tx.execute(RENDERED, &[&turn.conversation, &sys, &rules_json])
+        tx.execute(SET_PROMPT_RULES, &[&turn.conversation, &rules_json])
             .await?;
     }
     Ok(())
