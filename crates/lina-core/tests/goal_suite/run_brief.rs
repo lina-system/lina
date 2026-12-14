@@ -658,3 +658,281 @@ async fn a_message_to_the_goal_changes_the_brief_its_next_run_is_given() {
         (&json!("user"), &to_goal)
     );
 }
+
+fn run_sh(brief: &str, name: &str) -> String {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let dir = temp_dir(name);
+    let mut child = Command::new("/bin/sh")
+        .current_dir(&dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(brief.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "sh failed ({}): {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::read_to_string(dir.join("RESULT.md")).unwrap()
+}
+
+#[tokio::test]
+async fn shell_follow_up_keeps_script_separate_from_answer_and_rejection_prose() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+    const QUESTION: &str = "Which mode should the script use?";
+    const ANSWER: &str = "Use fast mode.";
+
+    let m = Magpie::start(Vec::new());
+    let (db, s) = store("brief_shell_answer_follow_up").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        ..new_task("Run shell script", other())
+    };
+    let (goal, _, tasks) = open_goal(&s, "alpha", "Run shell task", "do it well", &[spec]).await;
+    let core = driver(&db, &m);
+    let runner = Runner::shell(&core, &tok);
+
+    let first = runner.take().await;
+    assert_eq!(first.brief, SCRIPT);
+
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            task: Some(tasks[0]),
+            ..new_todo(Some(goal), QUESTION)
+        },
+    )
+    .await;
+    answer_item(&core, todo.0, ANSWER).await;
+    runner.upload(&first, "notes.md", b"notes\n").await;
+    runner
+        .exit(
+            &first,
+            "result: done\nstands: Ready.\nnext: Read it.\nartifacts: notes.md",
+        )
+        .await;
+    let cause = reaches(&s, tasks[0], first.run, "rejected").await;
+    assert!(cause.contains("did not read the answer"), "{cause}");
+
+    let second = runner.take().await;
+    assert_ne!(second.run, first.run);
+    assert_eq!(second.brief, SCRIPT);
+    assert_eq!(second.answered(), vec![format!("{QUESTION} -> {ANSWER}")]);
+    let stored: String = q1(
+        &s,
+        "SELECT brief FROM goals.runs WHERE run_id = $1",
+        &[&second.run.0],
+    )
+    .await;
+    assert_eq!(stored, SCRIPT);
+    let rendered = run_sh(&second.brief, "brief_shell_answer_follow_up_sh");
+    assert!(rendered.contains("stands: Ready."), "{rendered}");
+}
+
+#[tokio::test]
+async fn shell_nested_retry_keeps_script_separate_from_rejection_prose() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: First.\\nnext: Read it.\\n' > RESULT.md";
+    const REVISED: &str =
+        "printf 'result: done\\nstands: Revised.\\nnext: Read it.\\n' > RESULT.md";
+
+    let retry_args = json!({
+        "task": 1,
+        "verdict": "retry",
+        "note": "Retry with the revised shell script",
+        "brief": REVISED
+    });
+    let m = keyed(vec![
+        ("goal", call("verify", retry_args)),
+        ("goal", text("Retried with the revised shell script.")),
+    ]);
+    let (db, s) = store("brief_shell_nested_retry").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        ..new_task("Run shell script", other())
+    };
+    let (_, conv, tasks) = open_goal(&s, "alpha", "Run shell task", "do it well", &[spec]).await;
+    let core = driver(&db, &m);
+    let runner = Runner::shell(&core, &tok);
+
+    let first = runner.take().await;
+    assert_eq!(first.brief, SCRIPT);
+    runner
+        .exit(
+            &first,
+            "result: done\nstands: First.\nnext: Read it.\nartifacts: notes.md",
+        )
+        .await;
+    let cause = reaches(&s, tasks[0], first.run, "rejected").await;
+    assert!(cause.contains("notes.md was not uploaded"), "{cause}");
+
+    let second = runner.take().await;
+    assert_ne!(second.run, first.run);
+    assert_eq!(second.brief, SCRIPT);
+    runner
+        .exit(&second, "result: blocked\nstands: Blocked.\nnext: Retry.")
+        .await;
+    reaches(&s, tasks[0], second.run, "unverified").await;
+    answered(&m, &s, conv, 2).await;
+
+    let third = runner.take().await;
+    assert_ne!(third.run, second.run);
+    assert_eq!(third.brief, REVISED);
+    let stored: String = q1(
+        &s,
+        "SELECT brief FROM goals.runs WHERE run_id = $1",
+        &[&third.run.0],
+    )
+    .await;
+    assert_eq!(stored, REVISED);
+    let rendered = run_sh(&third.brief, "brief_shell_nested_retry_sh");
+    assert!(rendered.contains("stands: Revised."), "{rendered}");
+}
+
+#[tokio::test]
+async fn shell_dispatch_strips_legacy_appended_prose_and_runs_in_sh() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Clean.\\nnext: Read it.\\n' > RESULT.md";
+
+    let m = Magpie::start(Vec::new());
+    let (db, s) = store("brief_shell_legacy_prose").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let (_, _, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Legacy shell task",
+        "do it well",
+        &[NewTask {
+            done_when: NOTES_CONDITION.into(),
+            brief: SCRIPT.into(),
+            tool: Some("shell".into()),
+            ..new_task("Legacy shell script", other())
+        }],
+    )
+    .await;
+    let legacy_brief = format!(
+        "{SCRIPT}\n\nThe person's answers:\n- Which mode? -> fast\n\nThe last run was rejected: exit: missing file"
+    );
+    let legacy_run = shared(&s, async |tx| {
+        let nr = NewRun {
+            brief: &legacy_brief,
+            started_by: StartedBy::Rule,
+            tool: Some("shell"),
+        };
+        Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
+    })
+    .await;
+    let core = Core::start(&db, &m);
+    let runner = Runner::shell(&core, &tok);
+    let given = runner.take().await;
+    assert_eq!(given.run, legacy_run);
+    assert_eq!(given.brief, SCRIPT);
+    let rendered = run_sh(&given.brief, "brief_shell_legacy_prose_sh");
+    assert!(rendered.contains("stands: Clean."), "{rendered}");
+}
+
+#[tokio::test]
+async fn shell_preserves_heredoc_headings_across_retry_and_legacy_suffix() {
+    const HEREDOC_SCRIPT: &str = concat!(
+        "cat <<'EOF' > RESULT.md\n",
+        "result: done\n",
+        "stands: Report ready.\n",
+        "next: Read it.\n\n",
+        "Report\n\n",
+        "Skills: research\n\n",
+        "The person's answers:\n",
+        "- Mode? -> fast\n\n",
+        "The last run was rejected: none\n",
+        "EOF\n",
+        "printf 'tail-command-ran\\n' >> RESULT.md\n"
+    );
+    const REVISED_HEREDOC: &str = concat!(
+        "cat <<'EOF' > RESULT.md\n",
+        "result: done\n",
+        "stands: Revised report ready.\n",
+        "next: Read it.\n\n",
+        "Report\n\n",
+        "Skills: research\n\n",
+        "The person's answers:\n",
+        "- Mode? -> strict\n\n",
+        "The last run was rejected: none\n",
+        "EOF\n",
+        "printf 'revised-tail-ran\\n' >> RESULT.md\n"
+    );
+
+    let retry_args = json!({
+        "task": 1,
+        "verdict": "retry",
+        "note": "Retry with the revised heredoc shell script",
+        "brief": REVISED_HEREDOC
+    });
+    let m = keyed(vec![
+        ("goal", call("verify", retry_args)),
+        ("goal", text("Retried with the revised heredoc script.")),
+    ]);
+    let (db, s) = store("brief_shell_heredoc").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: HEREDOC_SCRIPT.into(),
+        tool: Some("shell".into()),
+        ..new_task("Run heredoc shell script", other())
+    };
+    let (_, conv, tasks) =
+        open_goal(&s, "alpha", "Run heredoc shell task", "do it well", &[spec]).await;
+    let core = driver(&db, &m);
+    let runner = Runner::shell(&core, &tok);
+
+    let first = runner.take().await;
+    assert_eq!(first.brief, HEREDOC_SCRIPT);
+    runner
+        .exit(
+            &first,
+            "result: done\nstands: Report ready.\nnext: Read it.\nartifacts: notes.md",
+        )
+        .await;
+    let cause = reaches(&s, tasks[0], first.run, "rejected").await;
+    assert!(cause.contains("notes.md was not uploaded"), "{cause}");
+
+    let second = runner.take().await;
+    assert_ne!(second.run, first.run);
+    assert_eq!(second.brief, HEREDOC_SCRIPT);
+    let second_out = run_sh(&second.brief, "brief_shell_heredoc_follow_up_sh");
+    assert!(second_out.contains("Skills: research"), "{second_out}");
+    assert!(second_out.contains("The person's answers:"), "{second_out}");
+    assert!(
+        second_out.contains("The last run was rejected: none"),
+        "{second_out}"
+    );
+    assert!(second_out.contains("tail-command-ran"), "{second_out}");
+
+    runner
+        .exit(&second, "result: blocked\nstands: Blocked.\nnext: Retry.")
+        .await;
+    reaches(&s, tasks[0], second.run, "unverified").await;
+    answered(&m, &s, conv, 2).await;
+
+    let third = runner.take().await;
+    assert_ne!(third.run, second.run);
+    assert_eq!(third.brief, REVISED_HEREDOC);
+    let third_out = run_sh(&third.brief, "brief_shell_heredoc_revised_sh");
+    assert!(third_out.contains("Skills: research"), "{third_out}");
+    assert!(third_out.contains("- Mode? -> strict"), "{third_out}");
+    assert!(third_out.contains("revised-tail-ran"), "{third_out}");
+}

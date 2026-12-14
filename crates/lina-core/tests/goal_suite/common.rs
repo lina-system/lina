@@ -734,6 +734,10 @@ impl Runner {
     pub fn engine(core: &Core, token: &str) -> Self {
         Self::offering(core, token, &["lina-engine"])
     }
+    /// A node that offers the shell tool only: it takes shell runs.
+    pub fn shell(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["shell"])
+    }
     fn offering(core: &Core, token: &str, tools: &'static [&'static str]) -> Self {
         Self {
             client: http(),

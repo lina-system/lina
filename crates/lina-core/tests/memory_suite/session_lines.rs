@@ -90,6 +90,7 @@ impl Fx {
             subagents: lina_core::talk::subagent::LIMITS,
             agents: vec![],
             compaction: false,
+            worker_activity: false,
         };
         let (h, r) = kept::start(&self.store, self.sess.clone(), None, open, launch)
             .await

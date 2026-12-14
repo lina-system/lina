@@ -5,6 +5,7 @@ import {
 	InternalUrlRouter,
 	type LocalProtocolOptions,
 	type ProtocolHandler,
+	type ResolveContext,
 	resolveLocalRoot,
 } from "@lina-engine/coding-agent/internal-urls";
 import { InternalUrlFilesystem } from "@lina-engine/coding-agent/internal-urls/url-filesystem";
@@ -294,6 +295,39 @@ describe("InternalUrlFilesystem policy", () => {
 		const response = await shellFs("write").handle({ op: ShellFsOp.Metadata, path: "testexec://host/etc/hosts" });
 
 		expect(response.error?.code).toBe("EACCES");
+	});
+
+	it("lists an empty local:// root and reports ENOENT without mkdir in a fresh locked masked session", async () => {
+		if (process.platform === "win32") return;
+		const lockedSessionDir = path.join(tempDir, "locked-fresh-session");
+		await fs.mkdir(lockedSessionDir, { recursive: true });
+		await fs.chmod(lockedSessionDir, 0o500);
+		try {
+			const filesystem = new InternalUrlFilesystem({
+				context: {
+					localProtocolOptions: {
+						getArtifactsDir: () => lockedSessionDir,
+						getSessionId: () => "locked-fresh-session",
+					},
+					session: {
+						getArtifactManager: () => ({ streams: false }),
+					} as unknown as ResolveContext["session"],
+				},
+				tier: "exec",
+			});
+
+			const listing = await filesystem.handle({ op: ShellFsOp.ReadDir, path: "local://" });
+			const rootMeta = await filesystem.handle({ op: ShellFsOp.Metadata, path: "local://" });
+			const missing = await filesystem.handle({ op: ShellFsOp.Open, path: "local://missing.txt", open: READ });
+			const writeAttempt = await filesystem.handle({ op: ShellFsOp.Open, path: "local://out.txt", open: CREATE });
+
+			expect(listing).toEqual({ entries: [] });
+			expect(rootMeta.metadata?.fileType).toBe(ShellFsFileType.Dir);
+			expect(missing.error?.code).toBe("ENOENT");
+			expect(writeAttempt.error?.code).toBe("EROFS");
+		} finally {
+			await fs.chmod(lockedSessionDir, 0o700);
+		}
 	});
 });
 

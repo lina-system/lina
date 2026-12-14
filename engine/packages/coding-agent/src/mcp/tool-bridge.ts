@@ -268,7 +268,7 @@ async function saveMediaBlob(
 		kept = masked;
 	}
 	try {
-		await Bun.write(file, kept);
+		await artifacts.withWrite(() => Bun.write(file, kept));
 	} catch (error) {
 		// The tool call succeeded; a full or read-only artifacts dir only costs the file.
 		logger.warn("Failed to save MCP media to the session artifacts", { file, error: String(error) });

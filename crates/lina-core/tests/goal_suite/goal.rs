@@ -1452,6 +1452,7 @@ async fn prepare_driver(
         owner_store,
         secrets: None,
         spool: None,
+        stall: lina_core::goals::STALL,
         store: cs,
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
