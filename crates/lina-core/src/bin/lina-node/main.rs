@@ -802,16 +802,19 @@ mod tests {
         let probed = [
             ProbedGpu { gpu: Gpu { index: 0, memory: 24564, vendor: Some(GpuVendor::Nvidia) }, device_index: 0 },
             ProbedGpu { gpu: Gpu { index: 1, memory: 16384, vendor: Some(GpuVendor::Amd) }, device_index: 0 },
+            ProbedGpu { gpu: Gpu { index: 2, memory: 32768, vendor: Some(GpuVendor::Amd) }, device_index: 1 },
         ];
         let offered: Vec<Gpu> = probed.iter().map(|p| p.gpu).collect();
         let mut batches = Vec::new();
-        assert_eq!(free_gpus(&offered, iter::once(0), &mut batches), [1]);
-        assert_eq!(free_gpus(&offered, iter::once(1), &mut batches), [0]);
-        assert_eq!(free_gpus(&offered, [0, 1].into_iter(), &mut batches), Vec::<u32>::new());
+        assert_eq!(free_gpus(&offered, iter::once(0), &mut batches), [1, 2]);
+        assert_eq!(free_gpus(&offered, iter::once(1), &mut batches), [0, 2]);
+        assert_eq!(free_gpus(&offered, [0, 1, 2].into_iter(), &mut batches), Vec::<u32>::new());
 
         let nv = resolve_assigned_gpu(&probed, 0);
         assert_eq!(nv.env_vars(), vec![("CUDA_DEVICE_ORDER", "PCI_BUS_ID".to_owned()), ("CUDA_VISIBLE_DEVICES", "0".to_owned())]);
-        let amd = resolve_assigned_gpu(&probed, 1);
-        assert_eq!(amd.env_vars(), vec![("ROCR_VISIBLE_DEVICES", "0".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]);
+        let amd0 = resolve_assigned_gpu(&probed, 1);
+        assert_eq!(amd0.env_vars(), vec![("ROCR_VISIBLE_DEVICES", "0".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]);
+        let amd1 = resolve_assigned_gpu(&probed, 2);
+        assert_eq!(amd1.env_vars(), vec![("ROCR_VISIBLE_DEVICES", "1".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]);
     }
 }

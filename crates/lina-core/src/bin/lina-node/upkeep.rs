@@ -76,8 +76,9 @@ impl AssignedGpu {
         let device = self.device_index.to_string();
         match self.vendor {
             Some(GpuVendor::Amd) => vec![
-                ("ROCR_VISIBLE_DEVICES", device.clone()),
-                ("HIP_VISIBLE_DEVICES", device),
+                ("ROCR_VISIBLE_DEVICES", device),
+                // ROCR filters first and renumbers the single exposed GPU to index 0 for HIP.
+                ("HIP_VISIBLE_DEVICES", "0".to_owned()),
             ],
             Some(GpuVendor::Apple) => Vec::new(),
             Some(GpuVendor::Nvidia) | None => vec![
@@ -1035,7 +1036,7 @@ mod tests {
         );
         assert_eq!(
             AssignedGpu { index: 2, device_index: 1, vendor: Some(GpuVendor::Amd) }.env_vars(),
-            vec![("ROCR_VISIBLE_DEVICES", "1".to_owned()), ("HIP_VISIBLE_DEVICES", "1".to_owned())]
+            vec![("ROCR_VISIBLE_DEVICES", "1".to_owned()), ("HIP_VISIBLE_DEVICES", "0".to_owned())]
         );
         assert_eq!(
             AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.env_vars(),
