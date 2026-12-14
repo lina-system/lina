@@ -13,7 +13,7 @@ Change a running service and prove it came back, with the health before and afte
 4. Write each step so a second run reaches the same end state ([principle-make-operations-idempotent](../principle-make-operations-idempotent/SKILL.md)), and write the step that undoes it before you run it: keep a copy of each file you replace and the version you move away from.
 5. Make the change.
 6. Watch each service come back, for at most the owner's `recover_within_seconds`. When a check is still unhealthy at the end, roll the change back with the steps from 4.
-7. Run the same health checks again and write `health-after.json`, with `rolled_back` true when you rolled back.
+7. Run the same health checks again. When one is unhealthy and you have not rolled back yet, roll back with the steps from 4 and run them once more. Write `health-after.json` from the last run, with `rolled_back` true when you rolled back.
 8. From the result folder, run `node <skills>/operations-health/scripts/check.mjs` ([principle-prove-it-works](../principle-prove-it-works/SKILL.md)). Exit `2` means a file is not as the format says: fix it and rerun. Exit `1` is the honest result of a change that did not hold: report it, never edit the health files to pass.
 9. Write `change.md` and name `change.md`, `health-before.json` and `health-after.json` under `artifacts`: the core reruns the check on them to judge the change.
 

@@ -26,11 +26,11 @@ function tempDir() {
   return dir;
 }
 
-// A string is written as it is; anything else as JSON; undefined leaves the file out.
+// A string or bytes are written as they are; anything else as JSON; undefined leaves the file out.
 function folder(beforeFile, afterFile) {
   const dir = tempDir();
   for (const [name, data] of [['health-before.json', beforeFile], ['health-after.json', afterFile]]) {
-    if (data !== undefined) writeFileSync(join(dir, name), typeof data === 'string' ? data : JSON.stringify(data));
+    if (data !== undefined) writeFileSync(join(dir, name), typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data));
   }
   return dir;
 }
@@ -95,8 +95,8 @@ test('a rollback and an unhealthy check are both reasons', async () => {
   const { code, out } = await run(before(), later([http(false)], { rolled_back: true }));
   assert.equal(code, 1);
   assert.deepEqual(out.reasons, [
-    'web/http: not healthy after the change',
     'the change was rolled back, so it is not proven',
+    'web/http: not healthy after the change',
   ]);
 });
 
@@ -163,6 +163,14 @@ test('missing files and files that are not JSON are listed together', async () =
   assert.equal(problems.length, 2);
 });
 
+test('a detail that is not text and a file that is not UTF-8 are refused', async () => {
+  assert.deepEqual(await problemsOf(before(), later([http(true, { detail: '\ud800' })])), [
+    'health-after.json: checks[0]: detail is not a string of text',
+  ]);
+  const raw = Buffer.concat([Buffer.from('{"taken_at": "2026-12-15T10:00:00+09:00", "checks": [{"service": "web", "check": "http", "healthy": true, "detail": "'), Buffer.from([0xff]), Buffer.from('"}]}')]);
+  assert.deepEqual(await problemsOf(raw, later()), ['health-before.json: is not UTF-8 text']);
+});
+
 test('a file that does not have the described shape is refused', async () => {
   const refused = async (beforeFile, afterFile, expected) =>
     assert.deepEqual(await problemsOf(beforeFile, afterFile), expected);
@@ -203,7 +211,7 @@ test('an entry that does not have the described shape is refused', async () => {
     'health-before.json: checks[2]: check is not a name',
     'health-before.json: checks[3]: service is not a name',
     'health-before.json: checks[4]: healthy is not true or false',
-    'health-before.json: checks[4]: detail is not a string',
+    'health-before.json: checks[4]: detail is not a string of text',
     'health-before.json: checks[5]: needs "service"',
     'health-before.json: checks[5]: needs "check"',
     'health-before.json: checks[5]: needs "healthy"',

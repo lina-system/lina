@@ -69,7 +69,10 @@ function parse(file, data, problems) {
         return valid;
       });
       if (Object.hasOwn(entry, 'healthy') && typeof entry.healthy !== 'boolean') addEntry('healthy is not true or false');
-      if (Object.hasOwn(entry, 'detail') && typeof entry.detail !== 'string') addEntry('detail is not a string');
+      // A lone surrogate is valid JSON here and invalid text to a strict reader of the output.
+      if (Object.hasOwn(entry, 'detail') && !(typeof entry.detail === 'string' && entry.detail.isWellFormed())) {
+        addEntry('detail is not a string of text');
+      }
       if (!named.every(Boolean)) continue;
       // A name cannot hold "/", so the pair is unambiguous.
       const pair = `${entry.service}/${entry.check}`;
@@ -88,10 +91,15 @@ function load(file, root, problems) {
   try {
     const real = realpathSync(join(root, file));
     if (!real.startsWith(join(root, sep)) || !statSync(real).isFile()) return add(outside);
-    text = readFileSync(real, 'utf8');
+    text = readFileSync(real);
   } catch (err) {
     // The error message holds the absolute path, which differs from run to run.
     return add(err.code === 'ENOENT' ? 'was not uploaded' : outside);
+  }
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(text);
+  } catch {
+    return add('is not UTF-8 text');
   }
   let data;
   try {
@@ -131,8 +139,9 @@ function judge(before, after) {
       const detail = entry.detail ? `: ${entry.detail}` : '';
       return `${entry.service}/${entry.check}: not healthy after the change${detail}`;
     });
-  // Healthy again after a rollback still means the change did not hold.
-  if (after.rolledBack) reasons.push('the change was rolled back, so it is not proven');
+  // Healthy again after a rollback still means the change did not hold. It comes first, so a reader that keeps only
+  // the first reasons keeps it.
+  if (after.rolledBack) reasons.unshift('the change was rolled back, so it is not proven');
   return {
     result: reasons.length ? 'failed' : 'passed',
     rolled_back: after.rolledBack,

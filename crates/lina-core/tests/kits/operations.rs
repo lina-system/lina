@@ -366,6 +366,10 @@ async fn the_reasons_of_a_failed_check_are_bounded() {
         panic!("unhealthy checks fail");
     };
     assert_eq!(reasons.len(), 51);
+    assert_eq!(
+        reasons[0], "the change was rolled back, so it is not proven",
+        "the rollback survives the bound"
+    );
     assert_eq!(reasons[50], "and 151 more");
     assert!(reasons.iter().all(|r| r.chars().count() <= 303));
 }

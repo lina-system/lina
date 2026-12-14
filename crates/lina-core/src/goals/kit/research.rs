@@ -189,7 +189,7 @@ mod tests {
 
     use uuid::Uuid;
 
-    use super::super::rerun::{Staged, stage};
+    use super::super::rerun::{REASON_CHARS, REASONS, Staged, bounded, stage};
     use super::*;
 
     fn library() -> Folder {
@@ -248,6 +248,24 @@ mod tests {
             Verdict::Failed(vec![
                 "c1 on s1: did not open: the copy is not a file inside the result folder".into()
             ])
+        );
+    }
+
+    #[test]
+    fn the_reasons_of_a_failed_check_are_bounded() {
+        let id = "c".repeat(10_000);
+        let claims: Vec<Value> = (0..200)
+            .map(|_| serde_json::json!({"id": id, "verdict": "unverified"}))
+            .collect();
+        let reasons = bounded(unverified(
+            &serde_json::json!({"result": "failed", "claims": claims}),
+        ));
+        assert_eq!(reasons.len(), REASONS + 1);
+        assert_eq!(reasons[REASONS], "and 150 more");
+        assert!(
+            reasons
+                .iter()
+                .all(|r| r.chars().count() <= REASON_CHARS + 3)
         );
     }
 }

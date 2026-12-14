@@ -220,10 +220,10 @@ pub(super) fn stage(
 
 /// The most reasons a failed check reports, and the longest each is. The reasons quote the run's own text, so what
 /// the core keeps of them is bounded here.
-const REASONS: usize = 50;
-const REASON_CHARS: usize = 300;
+pub(super) const REASONS: usize = 50;
+pub(super) const REASON_CHARS: usize = 300;
 
-fn bounded(mut reasons: Vec<String>) -> Vec<String> {
+pub(super) fn bounded(mut reasons: Vec<String>) -> Vec<String> {
     let more = reasons.len().saturating_sub(REASONS);
     reasons.truncate(REASONS);
     for reason in &mut reasons {
@@ -241,18 +241,6 @@ fn bounded(mut reasons: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_reasons_of_a_failed_check_are_bounded() {
-        let reasons = bounded(vec!["c".repeat(10_000); 200]);
-        assert_eq!(reasons.len(), REASONS + 1);
-        assert_eq!(reasons[REASONS], "and 150 more");
-        assert!(
-            reasons
-                .iter()
-                .all(|r| r.chars().count() <= REASON_CHARS + 3)
-        );
-    }
 
     #[test]
     fn a_name_used_as_a_file_and_a_folder_is_refused() {
