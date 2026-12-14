@@ -42,7 +42,7 @@ import { unwrapHashlineHeaderPath } from "../tools/hashline-header-path";
 import { isRemoteTextWritable, remoteMirrorPath, remoteMirrorUrl, writeRemoteMirror } from "./remote-mirror";
 import type { ToolSession } from "../tools";
 import { type EditMode } from "../tools/details/edit";
-import { earlierCalls, type FileTouchingTool, fileWriteOrder } from "../tools/earlier-calls";
+import { earlierCalls, type FileTouchingTool, fileWriteOrder, touchesArtifactsDir } from "../tools/earlier-calls";
 import { approvalTargetKey } from "../tools/approval-targets";
 import { strictestApproval, truncateForPrompt } from "../tools/approval";
 import {
@@ -706,18 +706,25 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		// After the batch's earlier commands and its earlier calls on these files (or on files they cannot name);
 		// edits to other files run alongside. The batch's last edit/write waits for all the others first: its LSP
 		// flush covers their files.
-		const earlier = earlierCalls(context, signal, fileWriteOrder(this.touchedFiles(params), context?.toolCall));
+		const touched = this.touchedFiles(params);
+		const earlier = earlierCalls(context, signal, fileWriteOrder(touched, context?.toolCall));
 		if (earlier) await earlier;
-		if (this.#magic && "input" in params) {
-			return runMagicEdit({
-				session: this.session,
-				input: params.input,
-				signal,
-				apply: (path, edits, rawSnapshot) =>
-					this.#execute(toolCallId, { path, edits }, signal, context, rawSnapshot),
-			});
-		}
-		return this.#execute(toolCallId, params, signal, context);
+		const artifactsDir = this.session.getArtifactsDir?.() ?? null;
+		const artifacts = this.session.getArtifactManager?.() ?? null;
+		const touchesSession = artifacts !== null && touchesArtifactsDir(touched, artifactsDir);
+		const run = () => {
+			if (this.#magic && "input" in params) {
+				return runMagicEdit({
+					session: this.session,
+					input: params.input,
+					signal,
+					apply: (path, edits, rawSnapshot) =>
+						this.#execute(toolCallId, { path, edits }, signal, context, rawSnapshot),
+				});
+			}
+			return this.#execute(toolCallId, params, signal, context);
+		};
+		return touchesSession ? artifacts.withWrite(run) : run();
 	}
 
 	async #execute(

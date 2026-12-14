@@ -11,6 +11,7 @@ import {
 	executeBash,
 	isPersistentShellCdCommand,
 	releaseShellSessions,
+	setCommandRunGuard,
 } from "@lina-engine/coding-agent/exec/bash-executor";
 import * as direnvModule from "@lina-engine/coding-agent/exec/direnv";
 import { cfgBashDirenvLoadTimeoutMs, cfgShellPath } from "@lina-engine/coding-agent/exec/settings";
@@ -827,4 +828,33 @@ describe("executeBash", () => {
 			killPid(pid);
 		}
 	});
+
+	it("preserves cancelled and timedOut status when commandRunGuard acquisition aborts or times out", async () => {
+		setCommandRunGuard(
+			signal =>
+				new Promise((_, reject) => {
+					if (signal?.aborted) {
+						reject(new Error(String(signal.reason ?? "aborted")));
+						return;
+					}
+					signal?.addEventListener("abort", () => reject(new Error(String(signal.reason ?? "aborted"))), {
+						once: true,
+					});
+				}),
+		);
+		try {
+			const controller = new AbortController();
+			const abortPending = executeBash("echo never", { cwd: tempDir, signal: controller.signal });
+			controller.abort();
+			const aborted = await abortPending;
+			expect(aborted.cancelled).toBe(true);
+			expect(aborted.timedOut).toBeUndefined();
+
+			const timedOut = await executeBash("echo never", { cwd: tempDir, timeout: 1_000 });
+			expect(timedOut.cancelled).toBe(true);
+			expect(timedOut.timedOut).toBe(true);
+		} finally {
+			setCommandRunGuard(undefined);
+		}
+	}, 15_000);
 });

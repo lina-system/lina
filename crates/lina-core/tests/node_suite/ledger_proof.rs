@@ -171,6 +171,7 @@ read -r closing || exit 0
         subagents: lina_core::talk::subagent::LIMITS,
         agents: vec![],
         compaction: false,
+        worker_activity: false,
     };
     let mut worker =
         Worker::start(&root.join(file), &root, spec.clone(), Start::First("Check")).unwrap();

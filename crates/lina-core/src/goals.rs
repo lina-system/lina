@@ -44,6 +44,7 @@ pub mod run_result;
 pub mod run_skills;
 pub(crate) mod session;
 pub mod spend;
+mod stall;
 mod todo;
 pub mod verify;
 pub mod worker;
@@ -73,6 +74,7 @@ pub const ROUND_LIMIT: std::num::NonZeroU32 = std::num::NonZeroU32::new(30).unwr
 pub(crate) use answers::unread as run_unread;
 pub use answers::{AnsweredBy, RunAnswer, answers_file, task_answers};
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
+pub(crate) use drive::shell_script;
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
@@ -103,6 +105,7 @@ pub use run::{
     runs_running, runs_with_skills, task_needs_set,
 };
 pub(crate) use run::{run_round_limit, runs_recover_revoked};
+pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
     Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,

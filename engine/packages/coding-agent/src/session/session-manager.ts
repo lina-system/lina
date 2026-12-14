@@ -39,7 +39,7 @@ export interface SessionTreePosition {
 	ahead: number;
 }
 import { resolveLocalRoot } from "../internal-urls/local-root";
-import { ArtifactManager, type ArtifactManagerApi, type KeepText } from "./artifacts";
+import { ArtifactManager, type ArtifactManagerApi, type KeepText, type WriteLock } from "./artifacts";
 import { type BlobPutOptions, type BlobPutResult, BlobStore, lazyImageDataSync } from "./blob-store";
 import type { CompactionMethod } from "./compaction-methods";
 import {
@@ -1263,6 +1263,7 @@ export class SessionManager {
 
 	#suppressBreadcrumb = false;
 	#keepText: KeepText | undefined;
+	#writeLock: WriteLock | undefined;
 	/**
 	 * Client this process serves, from `PI_SESSION_ORIGIN` (the Chrome extension's native host sets `chrome`): stamped
 	 * on every session file the manager starts, and such a process writes no terminal breadcrumb, so `--continue`
@@ -2599,6 +2600,7 @@ export class SessionManager {
 			sessionDir,
 			sessionFile && pendingCopy?.sessionFile === sessionFile ? pendingCopy.done : undefined,
 			this.#keepText,
+			this.#writeLock,
 		);
 		this.#artifactManagerLocalRoot = localRoot;
 		return this.#artifactManager;
@@ -2678,6 +2680,7 @@ export class SessionManager {
 		const clone = new SessionManager(this.#cwd, this.#sessionDir, persist, this.#storage, this.#sessionStorageDirs);
 		clone.#suppressBreadcrumb = true;
 		clone.#keepText = this.#keepText;
+		clone.#writeLock = this.#writeLock;
 		clone.restoreState(this.captureState());
 		if (!persist) {
 			clone.#sessionFile = undefined;
@@ -5008,6 +5011,8 @@ export class SessionManager {
 			throwIfMissing?: boolean;
 			/** How the session's folder keeps text; its subagents adopt it with the folder. Absent: text is written as it is. */
 			keepText?: KeepText;
+			/** Serializes engine writes into the session folder against external commands. */
+			writeLock?: WriteLock;
 		},
 	): Promise<SessionManager> {
 		const probed = await loadSessionFile(filePath, storage, { throwIfMissing: options?.throwIfMissing });
@@ -5029,6 +5034,7 @@ export class SessionManager {
 		const manager = new SessionManager(cwd, dir, true, storage, sessionDir === undefined ? [] : undefined);
 		manager.#suppressBreadcrumb = options?.suppressBreadcrumb === true;
 		manager.#keepText = options?.keepText;
+		manager.#writeLock = options?.writeLock;
 		// Freshness gate for fail-closed callers (revive): the cwd probe above
 		// yields, so re-read after it and adopt only the fresh snapshot. A
 		// transcript deleted, truncated, or replaced mid-probe then fails
