@@ -166,7 +166,13 @@ async fn rerun(uploaded: BTreeMap<String, Vec<u8>>) -> Verdict {
 
 #[tokio::test]
 async fn a_report_whose_claims_hold_in_its_kept_sources_passes() {
-    assert_eq!(rerun(bundle()).await, Verdict::Passed);
+    assert_eq!(
+        rerun(bundle()).await,
+        Verdict::Passed {
+            sources: 2,
+            claims: 3
+        }
+    );
 }
 
 #[tokio::test]
@@ -363,7 +369,10 @@ async fn an_unsafe_upload_is_refused_before_the_check_runs() {
     assert!(!marker.exists(), "the check ran on a refused upload");
     assert_eq!(
         research::rerun(&folder, bundle(), RERUN_LIMIT).await,
-        Verdict::Passed
+        Verdict::Passed {
+            sources: 0,
+            claims: 0
+        }
     );
     assert!(marker.exists(), "the stand-in check marks each run");
     fs::remove_file(&marker).unwrap();
