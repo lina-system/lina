@@ -566,10 +566,11 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         }
         slots = LIMITS.runs - runs;
     }
-    if !pending && !no_wake_shell {
+    if !pending {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
-        } else if goal.state == "open"
+        } else if !no_wake_shell
+            && goal.state == "open"
             && tx
                 .query_one(HELD, &[&goal.id.0, &last_turn])
                 .await?
@@ -584,7 +585,8 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
                 session::admit_wake(tx, goal, &row, why).await?,
             ));
         }
-        if goal.state == "open"
+        if !no_wake_shell
+            && goal.state == "open"
             && let Some(why) = goals::stall::wake(tx, goal.id, last_turn).await?
         {
             return Ok(Driven::Turn(
