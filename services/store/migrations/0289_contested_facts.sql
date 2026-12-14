@@ -125,18 +125,30 @@ BEGIN
     LIMIT 1
     FOR UPDATE;
     IF FOUND THEN
-        held := held_row.line_id;
+        effective_subject := coalesce(norm_subject, nullif(btrim(held_row.subject_key), ''));
+        IF write_line.page IS NOT NULL
+            AND effective_subject IS NOT NULL
+            AND write_line.at > held_row.at
+            AND NOT ((held_row.grade = 'owner' OR held_row.in_file) AND NOT memory.person_said(write_line.sources))
+        THEN
+            -- Preserve held_row.at for refinement-history restoration by inserting a newer row and superseding held_row.
+            held := NULL;
+        ELSE
+            held := held_row.line_id;
+        END IF;
+    ELSE
+        effective_subject := norm_subject;
     END IF;
     IF held IS NULL AND write_line.keeps IS NULL
         AND NOT (
-            norm_subject IS NOT NULL AND write_line.page IS NOT NULL AND EXISTS (
+            effective_subject IS NOT NULL AND write_line.page IS NOT NULL AND EXISTS (
                 SELECT 1 FROM memory.lines AS l
                 WHERE l.page_slug = write_line.page
                     AND l.agent_id IN ('*', public.lina_current_agent())
                     AND l.state IN ('current', 'contested')
                     AND l.subject_key IS NOT NULL
-                    AND memory.fold(l.subject_key) = memory.fold(norm_subject)
-                    AND memory.fold(l.text) <> memory.fold(write_line.text)
+                    AND memory.fold(l.subject_key) = memory.fold(effective_subject)
+                    AND (memory.fold(l.text) <> memory.fold(write_line.text) OR l.at < write_line.at)
             )
         )
     THEN
@@ -152,53 +164,12 @@ BEGIN
             UPDATE memory.lines AS l SET use_state = 'used' WHERE l.line_id = held AND l.use_state = 'read';
         END IF;
         made := held;
-        effective_subject := coalesce(norm_subject, nullif(btrim(held_row.subject_key), ''));
         IF write_line.page IS NOT NULL AND effective_subject IS NOT NULL THEN
             IF held_row.subject_key IS NULL AND norm_subject IS NOT NULL THEN
                 UPDATE memory.lines SET subject_key = norm_subject WHERE line_id = held;
                 reconcile := true;
             END IF;
-            IF write_line.at > held_row.at THEN
-                effective_at := write_line.at;
-                reconcile := true;
-                UPDATE memory.lines
-                SET at = write_line.at,
-                    state = CASE WHEN state = 'contested' THEN 'current' ELSE state END,
-                    contested_with = CASE WHEN state = 'contested' THEN NULL ELSE contested_with END
-                WHERE line_id = held;
-                IF held_row.state = 'contested' THEN
-                    UPDATE memory.lines AS l
-                    SET state = CASE
-                            WHEN EXISTS (
-                                SELECT 1 FROM memory.lines AS o
-                                WHERE o.line_id <> l.line_id AND o.line_id <> held
-                                    AND o.state = 'contested'
-                                    AND (o.contested_with = l.line_id
-                                         OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
-                                             AND o.page_slug = l.page_slug
-                                             AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
-                                             AND o.at = l.at))
-                            ) THEN 'contested'
-                            ELSE 'current'
-                        END,
-                        contested_with = (
-                            SELECT o.line_id FROM memory.lines AS o
-                            WHERE o.line_id <> l.line_id AND o.line_id <> held
-                                AND o.state = 'contested'
-                                AND (o.contested_with = l.line_id
-                                     OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
-                                         AND o.page_slug = l.page_slug
-                                         AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
-                                         AND o.at = l.at))
-                            ORDER BY o.line_id LIMIT 1
-                        )
-                    WHERE l.state = 'contested'
-                        AND (l.line_id = held_row.contested_with OR l.contested_with = held);
-                END IF;
-                PERFORM memory.stale_compiled(write_line.page);
-            ELSE
-                effective_at := held_row.at;
-            END IF;
+            effective_at := held_row.at;
         END IF;
     ELSE
         INSERT INTO memory.lines (agent_id, page_slug, who, at, grade, text, use_state, subject_key)
@@ -207,14 +178,13 @@ BEGIN
                      ELSE (SELECT memory.lowest_grade(ARRAY[memory.lowest_grade(array_agg(m.grade)), 'agent'])
                            FROM talk.messages AS m WHERE m.message_id = ANY (write_line.sources))
                 END,
-                write_line.text, write_line.use_state, norm_subject)
+                write_line.text, write_line.use_state, effective_subject)
         RETURNING line_id INTO made;
         IF write_line.channel_source IS NOT NULL THEN
             INSERT INTO memory.line_channel_sources (line_id, message_id) VALUES (made, write_line.channel_source);
         END IF;
-        effective_subject := norm_subject;
         effective_at := write_line.at;
-        reconcile := norm_subject IS NOT NULL AND write_line.page IS NOT NULL;
+        reconcile := effective_subject IS NOT NULL AND write_line.page IS NOT NULL;
     END IF;
     INSERT INTO memory.line_sources (line_id, message_id, agent_id, seen)
     SELECT DISTINCT made, s.message_id, page_owner, write_line.at
@@ -297,7 +267,6 @@ BEGIN
                     AND l.state IN ('current', 'contested')
                     AND l.subject_key IS NOT NULL
                     AND memory.fold(l.subject_key) = memory.fold(effective_subject)
-                    AND memory.fold(l.text) <> memory.fold(write_line.text)
                     AND l.at < effective_at
                 ORDER BY l.line_id
                 FOR UPDATE

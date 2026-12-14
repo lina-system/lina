@@ -532,20 +532,19 @@ async fn later_dated_repeat_of_contested_value_advances_date_and_supersedes_riva
         (sb, wb) => ("contested".into(), Some(line_a));
     }
 
-    // Later-dated write repeating A advances A's date to D2, returns A to current, and supersedes B.
-    let repeat_ret: Option<i64> = a
-        .query_one(
-            "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
-            &[&page, &m3],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(repeat_ret, None);
+    // Later-dated write repeating A inserts a newer row at D2, preserves A's original D1 date,
+    // and supersedes both A and B.
+    let line_a2: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m3],
+    )
+    .await;
+    assert_ne!(line_a2, line_a);
 
-    let (a_state, a_at, a_with): (String, String, Option<i64>) = r3(
+    let (a_state, a_at, a_reason): (String, String, Option<String>) = r3(
         &o,
-        "SELECT state, at::text, contested_with FROM memory.lines WHERE line_id = $1",
+        "SELECT state, at::text, end_reason FROM memory.lines WHERE line_id = $1",
         &[&line_a],
     )
     .await;
@@ -555,9 +554,16 @@ async fn later_dated_repeat_of_contested_value_advances_date_and_supersedes_riva
         &[&line_b],
     )
     .await;
+    let (a2_state, a2_at, a2_with): (String, String, Option<i64>) = r3(
+        &o,
+        "SELECT state, at::text, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_a2],
+    )
+    .await;
     check! {
-        (a_state, a_at, a_with) => ("current".into(), "2026-04-20".into(), None);
+        (a_state, a_at, a_reason) => ("ended".into(), "2026-04-15".into(), Some("superseded".into()));
         (b_state, b_reason, b_with) => ("ended".into(), Some("superseded".into()), None);
+        (a2_state, a2_at, a2_with) => ("current".into(), "2026-04-20".into(), None);
     }
 }
 
@@ -576,24 +582,22 @@ async fn intermediate_conflicting_value_after_newer_repeat_is_superseded() {
     let m2 = outside(&o, "mi:2", "convi:2").await;
     let m3 = outside(&o, "mi:3", "convi:3").await;
 
-    // A written on D1, repeated on D3 (> D1).
+    // A written on D1, repeated on D3 (> D1) -> newer row A2 at D3 supersedes A (D1 preserved).
     let line_a: i64 = one(
         &a,
         "SELECT memory.add_line($1, NULL, '2026-04-01'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
         &[&page, &m1],
     )
     .await;
-    let repeat_ret: Option<i64> = a
-        .query_one(
-            "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
-            &[&page, &m2],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(repeat_ret, None);
+    let line_a2: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m2],
+    )
+    .await;
+    assert_ne!(line_a2, line_a);
 
-    // Conflicting B arrives on intermediate D2 (D1 < D2 < D3): superseded by A's D3 date.
+    // Conflicting B arrives on intermediate D2 (D1 < D2 < D3): superseded by A2's D3 date.
     let line_b: i64 = one(
         &a,
         "SELECT memory.add_line($1, NULL, '2026-04-10'::date, 'Harborline Q1 revenue was 38M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
@@ -601,10 +605,16 @@ async fn intermediate_conflicting_value_after_newer_repeat_is_superseded() {
     )
     .await;
 
-    let (a_state, a_at, a_with): (String, String, Option<i64>) = r3(
+    let (a_state, a_at, a_reason): (String, String, Option<String>) = r3(
+        &o,
+        "SELECT state, at::text, end_reason FROM memory.lines WHERE line_id = $1",
+        &[&line_a],
+    )
+    .await;
+    let (a2_state, a2_at, a2_with): (String, String, Option<i64>) = r3(
         &o,
         "SELECT state, at::text, contested_with FROM memory.lines WHERE line_id = $1",
-        &[&line_a],
+        &[&line_a2],
     )
     .await;
     let (b_state, b_reason, b_with): (String, Option<String>, Option<i64>) = r3(
@@ -614,7 +624,8 @@ async fn intermediate_conflicting_value_after_newer_repeat_is_superseded() {
     )
     .await;
     check! {
-        (a_state, a_at, a_with) => ("current".into(), "2026-04-20".into(), None);
+        (a_state, a_at, a_reason) => ("ended".into(), "2026-04-01".into(), Some("superseded".into()));
+        (a2_state, a2_at, a2_with) => ("current".into(), "2026-04-20".into(), None);
         (b_state, b_reason, b_with) => ("ended".into(), Some("superseded".into()), None);
     }
 }

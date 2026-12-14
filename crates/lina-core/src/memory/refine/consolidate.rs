@@ -64,26 +64,18 @@ impl Refiner for Consolidate {
              ORDER BY p.slug"
         );
         let lines_sql = format!(
-            "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text, l.state, l.contested_with
+            "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text, l.state
              FROM (SELECT * FROM memory.lines AS l WHERE l.page_slug = $1 AND {SHOWN} ORDER BY l.at DESC, l.line_id DESC LIMIT $2) AS l
              ORDER BY l.at, l.line_id"
         );
         for page in tx.query(&pages_sql, &[]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
             let rows = tx.query(&lines_sql, &[&slug, &LINES]).await?;
-            let contested_pairs: Vec<(i64, i64)> = rows
+            let contested_ids: Vec<i64> = rows
                 .iter()
-                .filter_map(|r| {
-                    let state: &str = r.get(4);
-                    (state == "contested")
-                        .then(|| {
-                            r.get::<_, Option<i64>>(5)
-                                .map(|partner| (r.get(0), partner))
-                        })
-                        .flatten()
-                })
+                .filter_map(|r| (r.get::<_, &str>(4) == "contested").then(|| r.get(0)))
                 .collect();
-            let verdicts = trust::verdicts(tx, &contested_pairs).await?;
+            let verdicts = trust::verdicts_among(tx, &contested_ids).await?;
             let shown: Vec<_> = rows
                 .iter()
                 .map(|r| {
@@ -91,26 +83,17 @@ impl Refiner for Consolidate {
                     let date: String = r.get(1);
                     let grade: String = r.get(2);
                     let text: String = r.get(3);
-                    let state: &str = r.get(4);
-                    let partner: Option<i64> = r.get(5);
-                    let origin = if state == "contested"
-                        && let Some(other) = partner
-                    {
+                    let origin = if let Some((other, verdict)) = verdicts.get(&id) {
                         let mut meta = format!("{grade} line, contested with line:{other}");
-                        if let Some(verdict) = verdicts.get(&id) {
-                            match verdict.trusted_ref() {
-                                Some(trusted) => {
-                                    meta.push_str(&format!(
-                                        ", trusts {trusted}: {}",
-                                        verdict.reason
-                                    ));
-                                }
-                                None => {
-                                    meta.push_str(&format!(
-                                        ", neither side preferred: {}",
-                                        verdict.reason
-                                    ));
-                                }
+                        match verdict.trusted_ref() {
+                            Some(trusted) => {
+                                meta.push_str(&format!(", trusts {trusted}: {}", verdict.reason));
+                            }
+                            None => {
+                                meta.push_str(&format!(
+                                    ", neither side preferred: {}",
+                                    verdict.reason
+                                ));
                             }
                         }
                         meta

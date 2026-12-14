@@ -302,19 +302,11 @@ async fn card(
     let room = cap.saturating_sub(above.chars().count() + 2);
     let limit = i64::try_from(room / SHORTEST_LINE).unwrap_or(i64::MAX);
     let newest = tx.query(LINES, &[&pages, &said, &limit]).await?;
-    let contested_pairs: Vec<(i64, i64)> = newest
+    let contested_ids: Vec<i64> = newest
         .iter()
-        .filter_map(|r| {
-            let state: &str = r.get(4);
-            (state == "contested")
-                .then(|| {
-                    r.get::<_, Option<i64>>(5)
-                        .map(|partner| (r.get(0), partner))
-                })
-                .flatten()
-        })
+        .filter_map(|r| (r.get::<_, &str>(4) == "contested").then(|| r.get(0)))
         .collect();
-    let verdicts = trust::verdicts(tx, &contested_pairs).await?;
+    let verdicts = trust::verdicts_among(tx, &contested_ids).await?;
     let rendered: Vec<String> = newest
         .iter()
         .map(|r| {
@@ -322,25 +314,19 @@ async fn card(
             let text: &str = r.get(1);
             let at: &str = r.get(2);
             let grade: &str = r.get(3);
-            let state: &str = r.get(4);
-            let partner: Option<i64> = r.get(5);
             let ext = if grade == "external" {
                 ", from someone else"
             } else {
                 ""
             };
-            if state == "contested"
-                && let Some(other) = partner
-            {
+            if let Some((other, verdict)) = verdicts.get(&id) {
                 let mut meta = format!("{at}{ext}, line:{id}, contested with line:{other}");
-                if let Some(verdict) = verdicts.get(&id) {
-                    match verdict.trusted_ref() {
-                        Some(trusted) => {
-                            meta.push_str(&format!(", trusts {trusted}: {}", verdict.reason));
-                        }
-                        None => {
-                            meta.push_str(&format!(", neither side preferred: {}", verdict.reason));
-                        }
+                match verdict.trusted_ref() {
+                    Some(trusted) => {
+                        meta.push_str(&format!(", trusts {trusted}: {}", verdict.reason));
+                    }
+                    None => {
+                        meta.push_str(&format!(", neither side preferred: {}", verdict.reason));
                     }
                 }
                 format!("- {text} ({meta})")

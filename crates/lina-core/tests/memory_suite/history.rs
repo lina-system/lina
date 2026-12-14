@@ -2364,3 +2364,84 @@ async fn reverting_superseding_of_three_way_contested_group_restores_all_three_l
         assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
     }
 }
+
+#[tokio::test]
+async fn reverting_later_dated_repeat_restores_contested_pair_with_original_dates() {
+    let db = db_init("brain_contested_repeat_dates", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("brain-contested-repeat-dates");
+    let forge = repository(&root);
+    let git = |args: &[&str]| git_cfg(&root, &[], args);
+    batch!(c, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+        ('a:m1', 'agent', 'a', 'user', 'owner', 'agent', 'First figure', 's1', now()),
+        ('a:m2', 'agent', 'a', 'user', 'owner', 'agent', 'Second figure', 's2', now()),
+        ('a:m3', 'agent', 'a', 'user', 'owner', 'agent', 'Repeated figure later', 's3', now())");
+
+    let (line_a, line_b): (i64, i64) = sc! { &s, "a", |tx| {
+        let page: String = tx.query_one("SELECT memory.person_page('owner', false)", &[]).await?.get(0);
+        let a: i64 = tx.query_one(
+            "SELECT line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.',
+                (SELECT message_id FROM talk.messages WHERE uid = 'a:m1'), NULL, NULL, 'q1_revenue')",
+            &[&page],
+        ).await?.get(0);
+        let b: i64 = tx.query_one(
+            "SELECT line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.',
+                (SELECT message_id FROM talk.messages WHERE uid = 'a:m2'), NULL, NULL, 'q1_revenue')",
+            &[&page],
+        ).await?.get(0);
+        Ok((a, b))
+    } };
+    pages::sync(&s, &forge).await.unwrap();
+
+    // Later-dated write repeating A supersedes both A and B without mutating A's original date.
+    let line_a2: i64 = sc! { &s, "a", |tx| {
+        let a2: i64 = tx.query_one(
+            "SELECT line_id FROM memory.remember_line('person:owner', '2026-04-20'::date, 'Harborline Q1 revenue was 42M USD.',
+                (SELECT message_id FROM talk.messages WHERE uid = 'a:m3'), NULL, NULL, 'q1_revenue')",
+            &[],
+        ).await?.get(0);
+        Ok(a2)
+    } };
+    assert_ne!(line_a2, line_a);
+    pages::sync(&s, &forge).await.unwrap();
+
+    git(&["clone", "brain.git", "work"]);
+    git(&["-C", "work", "revert", "--no-edit", "HEAD"]);
+    git(&["-C", "work", "push", "origin", "main"]);
+    let undo = git(&["-C", "work", "rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        pages::sync(&s, &forge).await.unwrap();
+        let restored: Vec<(i64, String, Option<i64>)> = rows!(
+            c,
+            "SELECT line_id, at::text, contested_with FROM memory.lines WHERE page_slug = 'person:owner'
+                AND state = 'contested' ORDER BY line_id"
+            => |r| (r.get(0), r.get(1), r.get(2))
+        );
+        assert_eq!(
+            restored,
+            [
+                (line_a, "2026-04-15".into(), Some(line_b)),
+                (line_b, "2026-04-15".into(), Some(line_a)),
+            ],
+            "reverting must restore both contested lines with their original same-date at intact"
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id = $1 AND state = 'ended' AND end_reason = 'forge_revert' AND contested_with IS NULL",
+                line_a2
+            ),
+            1
+        );
+        assert_eq!(forge.head(BRAIN).await.unwrap().as_ref(), Some(&undo));
+    }
+
+    // Trust verdict for the restored pair remains a tie (neither side preferred by recency).
+    let verdict = sc! { &s, "a", |tx| {
+        Ok(lina_core::memory::trust::verdicts(tx, &[(line_a, line_b)]).await?.remove(&line_a))
+    } }
+    .expect("verdict for restored pair");
+    assert_eq!(verdict.trusted, None);
+    assert!(verdict.reason.contains("tied"), "got: {}", verdict.reason);
+}
