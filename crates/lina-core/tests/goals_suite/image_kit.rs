@@ -25,7 +25,8 @@ const JUDGE_COST: i64 = 10_000;
 
 /// Answers to the command names of the sample config: `rent`, `release`, `status` for the rental service, `run`
 /// for the generation command and `score` for the judge. Each lease is a file holding its state, and every call is
-/// a line of `calls.log`. A file named `stall`, `fail` or `garbled` in its folder changes how it answers.
+/// a line of `calls.log`. A file named `stall`, `fail` or `garbled` in its folder changes how it answers. A stalled
+/// generation starts a child of its own, and each release logs in `watched.log` whether that child still runs.
 const SERVICE: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
 echo "$*" >> "$dir/calls.log"
@@ -36,6 +37,16 @@ rent)
   echo active > "$dir/$lease"
   if [ -f "$dir/garbled" ]; then echo ok; else printf '{"lease":"%s"}\n' "$lease"; fi ;;
 release)
+  watched=none
+  if [ -f "$dir/child.pid" ]; then
+    pid=$(cat "$dir/child.pid")
+    if kill -0 "$pid" 2>/dev/null; then
+      # A zombie no longer runs, and where nothing reaps orphans it stays.
+      if [ -r "/proc/$pid/stat" ]; then state=$(cut -d' ' -f3 "/proc/$pid/stat"); else state=$(ps -o stat= -p "$pid"); fi
+      case "$state" in Z*) watched=gone ;; *) watched=alive ;; esac
+    else watched=gone; fi
+  fi
+  echo "$2 $watched" >> "$dir/watched.log"
   if [ -f "$dir/$2" ]; then echo released > "$dir/$2"; fi ;;
 status)
   state=$(cat "$dir/$2" 2>/dev/null || echo unknown)
@@ -43,7 +54,7 @@ status)
   else printf '{"state":"%s"}\n' "$state"; fi ;;
 run)
   echo "$LEASE_ID" > generated.png
-  if [ -f "$dir/stall" ]; then exec sleep 30; fi
+  if [ -f "$dir/stall" ]; then sleep 30 & echo $! > "$dir/child.pid"; wait; fi
   if [ -f "$dir/fail" ]; then exit 3; fi ;;
 score)
   cat > /dev/null
@@ -115,6 +126,15 @@ impl Service {
                 let state = fs::read_to_string(self.dir.join(&name)).unwrap();
                 (name, state.trim().to_owned())
             })
+            .collect()
+    }
+
+    /// What each release saw of the stalled generation's child, by lease.
+    fn watched(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.join("watched.log"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
             .collect()
     }
 
@@ -254,6 +274,7 @@ async fn a_failed_stalled_or_lost_rental_is_released_once_through_stop() {
         .unwrap();
     assert!(matches!(outcome, Outcome::Paused(_)), "{outcome:?}");
     assert_eq!(service.lease("lease-2"), "released");
+    assert_eq!(service.watched().last().unwrap(), "lease-2 gone");
 
     // The caller is lost mid-generation and the core restarts: recovery releases the rental, and stopping again
     // calls the service no more.
@@ -274,7 +295,8 @@ async fn a_failed_stalled_or_lost_rental_is_released_once_through_stop() {
     assert_eq!(service.lease("lease-3"), "active");
     shared(&s, async |tx| {
         tx.execute(
-            "UPDATE goals.paid_calls SET deadline = clock_timestamp() WHERE call_id=$1",
+            "UPDATE goals.paid_calls SET started_at = clock_timestamp() - interval '5 seconds',
+                deadline = clock_timestamp() WHERE call_id=$1",
             &[&c.id],
         )
         .await?;
@@ -289,6 +311,7 @@ async fn a_failed_stalled_or_lost_rental_is_released_once_through_stop() {
         [Outcome::Paused(_)]
     ));
     assert_eq!(service.lease("lease-3"), "released");
+    assert_eq!(service.watched().last().unwrap(), "lease-3 gone");
     assert!(
         spend::recover(&s, "rental", &restarted)
             .await
@@ -318,7 +341,7 @@ async fn a_failed_stalled_or_lost_rental_is_released_once_through_stop() {
     let outcome = spend::execute(
         &s,
         &call(unnamed, GPU_RENT, 1),
-        Duration::from_millis(300),
+        Duration::from_secs(1),
         &kit,
     )
     .await

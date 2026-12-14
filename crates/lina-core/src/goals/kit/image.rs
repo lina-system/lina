@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
+use rustix::process::Pid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::process::Command;
@@ -75,6 +76,16 @@ enum Record {
     },
 }
 
+/// Ends a command and every process it started when dropped, so nothing it started outlives the rental, also when
+/// the spend gate drops the call at its deadline.
+struct Tree(Pid);
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        crate::process::kill_trees(&[self.0]);
+    }
+}
+
 pub struct Adapter {
     manifest: Manifest,
     config: Config,
@@ -82,8 +93,9 @@ pub struct Adapter {
 }
 
 impl Adapter {
-    /// `folder` is the kit's working folder on this core, the same across restarts: the generation command runs in
-    /// it, and `paid/<call id>.json` holds where each paid call stands.
+    /// `folder` is the kit's one working folder on this core, the same across restarts: the generation command runs
+    /// in it, and `paid/<call id>.json` holds where each paid call stands. A call with no record there never asked a
+    /// service for anything, so recovery must use the folder the call started in.
     pub fn new(config: Config, folder: PathBuf) -> Self {
         let manifest = kits::bundled()
             .iter()
@@ -152,7 +164,7 @@ impl Adapter {
     async fn generate(&self, call: &Call<'_>, lease: &str) {
         let argv = fill(&self.config.generate, call.id, Some(lease));
         let minutes = Duration::from_secs(60u64.saturating_mul(call.units.unsigned_abs()));
-        let status = Command::new(&argv[0])
+        let Ok(mut child) = Command::new(&argv[0])
             .args(&argv[1..])
             .current_dir(&self.folder)
             .env("LEASE_ID", lease)
@@ -160,9 +172,17 @@ impl Adapter {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
+            .process_group(0)
             .kill_on_drop(true)
-            .status();
-        let _ = tokio::time::timeout(minutes, status).await;
+            .spawn()
+        else {
+            return;
+        };
+        let _tree = child
+            .id()
+            .and_then(|id| Pid::from_raw(i32::try_from(id).ok()?))
+            .map(Tree);
+        let _ = tokio::time::timeout(minutes, child.wait()).await;
     }
 
     async fn judge(&self, call: &Call<'_>) -> std::io::Result<()> {
