@@ -272,7 +272,13 @@ async fn concurrent_attach_goal_and_goal_talk_run_in_persisted_seq_order() {
 
     let attach_fut = sent(&core, &attach_body);
     let direct_fut = async {
-        let resp = go(client().post(&goal_url).json(&direct_body)).await;
+        let resp = client()
+            .post(&goal_url)
+            .header("x-lina-token", TOKEN)
+            .json(&direct_body)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(resp.status(), 200);
         frames(&whole(resp).await)
     };
