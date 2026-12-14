@@ -963,6 +963,8 @@ async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_mod
     let given = runner.take().await;
     assert_eq!(given.brief, SCRIPT);
     runner.upload(&given, "notes.md", b"shell artifact\n").await;
+    let before_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
+    let before_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
     runner.exit(&given, REPORT).await;
 
     reaches(&s, tasks[0], given.run, "proven").await;
@@ -998,9 +1000,19 @@ async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_mod
 
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     assert_eq!(m.requests().len(), 0);
-    let model_calls: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
-    assert_eq!(model_calls, 0);
-    let turns: i64 = q1(&s, "SELECT count(*) FROM talk.turns", &[]).await;
+    let after_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
+    assert_eq!(after_all - before_all, 0);
+    let after_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+    assert_eq!(after_alpha - before_alpha, 0);
+    let agent_calls: i64 = sq1(
+        &s,
+        "alpha",
+        "SELECT count(*) FROM public.model_calls WHERE purpose IN ('turn', 'goal_turn', 'sentence', 'worker')",
+        &[],
+    )
+    .await;
+    assert_eq!(agent_calls, 0);
+    let turns: i64 = sq1(&s, "alpha", "SELECT count(*) FROM talk.turns", &[]).await;
     assert_eq!(turns, 0);
     let wakes: i32 = q1(
         &s,
@@ -1041,8 +1053,9 @@ async fn normal_shell_goal_wakes_agent_and_announces_goal_end() {
     wait_app_complete(&s).await;
     assert_eq!(goal_state(&s, goal).await, "done");
 
-    let agent_calls: i64 = q1(
+    let agent_calls: i64 = sq1(
         &s,
+        "alpha",
         "SELECT count(*) FROM public.model_calls WHERE run_id IS NULL AND purpose IN ('goal_turn', 'turn')",
         &[],
     )
@@ -1051,8 +1064,9 @@ async fn normal_shell_goal_wakes_agent_and_announces_goal_end() {
         agent_calls >= 2,
         "expected goal_turn and turn model calls, got {agent_calls}"
     );
-    let worker_calls: i64 = q1(
+    let worker_calls: i64 = sq1(
         &s,
+        "alpha",
         "SELECT count(*) FROM public.model_calls WHERE run_id = $1 AND purpose = 'worker'",
         &[&given.run.0],
     )
