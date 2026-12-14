@@ -1010,6 +1010,9 @@ mod tests {
             (r#"{"amount":1250000,"due":"2026-12-31","otp":"482913"}"#, r#"{"amount":1250000,"due":"2026-12-31","otp":"{S}"}"#),
             (r#"{"verificationCode":"482913"}"#, r#"{"verificationCode":"{S}"}"#),
             ("amount=5000&one_time_code=482913&date=2026-12-31", "amount=5000&one_time_code={S}&date=2026-12-31"),
+            // A Hangul letter touching the label or the value is not part of either word.
+            ("Your verification code is 482913야.", "Your verification code is {S}야."),
+            ("일회용otp 482913", "일회용otp {S}"),
         ];
         let kept = [
             "Booking confirmation code: ABC123, flight KE017 on 2026-12-20.",
@@ -1029,6 +1032,16 @@ mod tests {
             for text in kept { assert_eq!(file_content(text, sf), text, "sf={sf} {text}"); }
         }
         assert_eq!(file_content("OTP_CODE=482913\n", true), format!("OTP_CODE={SECRET}\n"));
+    }
+
+    /// The engine waits a bounded time for a long output's mask and keeps nothing when it does not come (lina#1164), so
+    /// one letter beyond ASCII must not move the masking of the whole text off its fast path.
+    #[test]
+    fn a_long_text_masks_as_fast_with_a_letter_beyond_ascii() {
+        let count: String = (1..=100_000).map(|i| format!("{i}\n")).collect();
+        let fastest = |text: &str| (0..3).map(|_| { let at = std::time::Instant::now(); file_content(text, false); at.elapsed() }).min().unwrap();
+        let (ascii, hangul) = (fastest(&format!("a\n{count}")), fastest(&format!("한\n{count}")));
+        assert!(hangul < ascii * 5, "ascii {ascii:?}, hangul {hangul:?}");
     }
 
     #[test]
