@@ -148,6 +148,7 @@ export const W = {
 };
 
 export const AUTOMATION = {
+  monitor: "모니터", quiet: "변경 없음", failed: "실패",
   title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
   history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };

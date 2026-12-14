@@ -21,7 +21,7 @@ function Summary({ automation, showLast = false }: { automation: Automation; sho
     <span class="lines">
       <span class="title wrap-line">{automation.name}</span>
       <span class="sub wrap-line">{[AUTOMATION[automation.kind], AUTOMATION[automation.state]].join(SEP)}</span>
-      <span class="sub wrap-line">{schedule(automation.when)}</span>
+      <span class="sub wrap-line">{automation.kind === "monitor" ? automation.when : schedule(automation.when)}</span>
       {showLast && automation.fires[0] && <span class="sub">{AUTOMATION.last}{SEP}{dateClock(automation.fires[0].at)}</span>}
     </span>
   );
@@ -103,7 +103,13 @@ export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
         <ol class="rows" aria-label={AUTOMATION.history}>
           {automation.fires.map((fire) => (
             <li class="row" key={fire.turn}>
-              <div class="row-body"><span class="lines">{dateClock(fire.at)}{fire.missed > 0 && <span class="sub">{AUTOMATION.missed(fire.missed)}</span>}</span></div>
+              <div class="row-body">
+                <span class="lines">
+                  <span class="wrap-line">{dateClock(fire.at)}{fire.outcome && `${SEP}${AUTOMATION[fire.outcome]}`}</span>
+                  {fire.outcome === "failed" && fire.reason && <span class="sub wrap-line">{fire.reason}</span>}
+                  {fire.missed > 0 && <span class="sub">{AUTOMATION.missed(fire.missed)}</span>}
+                </span>
+              </div>
             </li>
           ))}
         </ol>

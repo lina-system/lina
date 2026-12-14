@@ -25,6 +25,7 @@ fn new(cron: &'static str, zone: &'static str) -> RoutineChange<'static> {
         cron: Some(cron),
         zone: Some(zone),
         prompt: Some(PROMPT),
+        condition: None,
         on: None,
     }
 }
@@ -348,6 +349,36 @@ async fn a_fire_that_completed_is_not_replayed_by_the_next_core() {
     assert_eq!(fire_rows(&s).await.len(), 1);
     assert_eq!(turns(&s, conv).await.len(), 1);
     assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_monitor_lists_only_its_condition_and_checks_it_in_the_scheduled_turn() {
+    let (db, s) = store("tick_monitor").await;
+    let condition = "Stock below 10";
+    let args = json!({"name":"stock", "cron":"0 8 * * *", "zone":"UTC",
+        "condition":condition, "prompt":PROMPT});
+    let model = Magpie::start(vec![
+        call_id("watch", "routine_set", args),
+        text("Checking every morning."),
+    ]);
+    let core = Core::start(&db, &model);
+    talk(
+        &core,
+        "Check inventory every morning and notify me below 10.",
+    )
+    .await;
+    let listed = get_json(&core, "/agents/alpha/automations").await;
+    let monitor = &listed["automations"][0];
+    assert_eq!(monitor["kind"], "monitor");
+    assert_eq!(monitor["when"], condition);
+    assert!(!listed.to_string().contains(PROMPT));
+    drop(core);
+    let due = DateTime::from_timestamp(monitor["next_run"].as_i64().unwrap(), 0).unwrap();
+    let fired = tick(&s, due).await;
+    assert_eq!(fired.len(), 1);
+    let check = &fired[0].content;
+    assert!(check.contains(condition) && check.contains("routine_no_update"));
+    assert!(check.ends_with(PROMPT));
 }
 
 #[tokio::test]

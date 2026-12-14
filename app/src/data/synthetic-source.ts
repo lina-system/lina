@@ -50,7 +50,17 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
   let list = lists.get(agent);
   if (!list) {
     const next = nextMorning(scene.now), fired = (slot: number, n: number) => ({ at: slot, missed: 0, slot, turn: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
-    lists.set(agent, (list = agent === AUTOMATION_AGENT ? [{ id: AUTOMATION_ID, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] }] : []));
+    list = agent === AUTOMATION_AGENT ? [
+      { id: AUTOMATION_ID, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] },
+      {
+        id: "00000000-0000-4000-8000-0000000a0002", kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
+        fires: [
+          { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
+          { ...fired(next - 2 * DAY_S, 3), outcome: "quiet" },
+        ],
+      },
+    ] : [];
+    lists.set(agent, list);
   }
   return list;
 }
