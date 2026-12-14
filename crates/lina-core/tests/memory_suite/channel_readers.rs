@@ -1094,7 +1094,7 @@ fn handle_paged_slack(
         }))
         .into_response(),
         "/conversations.history" => {
-            if query.get("oldest").is_some() {
+            if query.contains_key("oldest") {
                 return axum::Json(json!({"ok": true, "messages": [], "has_more": false}))
                     .into_response();
             }
@@ -1366,7 +1366,7 @@ fn handle_multi_room_slack(
         }))
         .into_response(),
         "/conversations.history" => {
-            if query.get("oldest").is_some() {
+            if query.contains_key("oldest") {
                 return axum::Json(json!({"ok": true, "messages": []})).into_response();
             }
             match query.get("channel").map(String::as_str) {
@@ -1413,7 +1413,7 @@ fn handle_multi_room_discord(
         "/guilds/g-2/channels" => {
             axum::Json(json!([{"id": "c-3", "type": 0, "name": "three"}])).into_response()
         }
-        "/channels/c-1/messages" if query.get("after").is_none() => axum::Json(json!([{
+        "/channels/c-1/messages" if !query.contains_key("after") => axum::Json(json!([{
             "id": "7001",
             "author": {"id": "u-a", "username": "alice"},
             "content": "Alpha 1",
@@ -1421,7 +1421,7 @@ fn handle_multi_room_discord(
             "attachments": []
         }]))
         .into_response(),
-        "/channels/c-2/messages" if query.get("after").is_none() => axum::Json(json!([{
+        "/channels/c-2/messages" if !query.contains_key("after") => axum::Json(json!([{
             "id": "7002",
             "author": {"id": "u-b", "username": "bob"},
             "content": "Alpha 2",
@@ -1429,7 +1429,7 @@ fn handle_multi_room_discord(
             "attachments": []
         }]))
         .into_response(),
-        "/channels/c-3/messages" if query.get("after").is_none() => axum::Json(json!([{
+        "/channels/c-3/messages" if !query.contains_key("after") => axum::Json(json!([{
             "id": "7003",
             "author": {"id": "u-c", "username": "carol"},
             "content": "Beta 3",
