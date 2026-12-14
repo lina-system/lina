@@ -81,10 +81,9 @@ fn parse_query(uri: &Uri) -> HashMap<String, String> {
         .collect()
 }
 
-async fn start_mock<S>(
-    state: S,
-    handler: fn(State<S>, Method, Uri, HeaderMap, HashMap<String, String>) -> Response,
-) -> String
+type MockHandler<S> = fn(State<S>, Method, Uri, HeaderMap, HashMap<String, String>) -> Response;
+
+async fn start_mock<S>(state: S, handler: MockHandler<S>) -> String
 where
     S: Clone + Send + Sync + 'static,
 {
