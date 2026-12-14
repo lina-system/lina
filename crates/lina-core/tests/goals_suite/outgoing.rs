@@ -1091,7 +1091,7 @@ async fn badge_count_change_does_not_resend_shown_push_and_approval_keeps_wordin
         "summary": "Delete /tmp/demo"
     });
     sh!(&s, |tx| {
-        goals::todo_approval(tx, approval_todo, &approval_payload).await
+        lina_core::goals::todo_approval(tx, approval_todo, &approval_payload).await
     });
 
     // Release the approval via the outgoing dispatcher and mark it shown on the device.
