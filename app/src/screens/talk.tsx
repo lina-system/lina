@@ -11,11 +11,11 @@ import { answerLabel, openTodos } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { ViewCard } from "../views/view-route";
-import { href, linkClick, openedAgain, type MessageTarget } from "../router";
+import { href, linkClick, navigate, openedAgain, type MessageTarget } from "../router";
 import { clock, clockAt } from "../time";
 import { type CardQuote, ItemCard } from "../ui/card";
 import { PanelIcon } from "../ui/icons";
-import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../ui/parts";
+import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useDismiss, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { GoalSourcePicker } from "./goal-sources";
 import { setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
@@ -831,7 +831,41 @@ function GoalPointer({ id }: { id: string }) {
   return <button type="button" class="talk-to-goal one-line" data-testid="talk-to-goal" onClick={() => open({ kind: "item", id })}>{goalName(item)}</button>;
 }
 
-/** Where the next message goes when it is not the agent, and the one way to take that back. */
+function WaitingBar({ agent, lines }: { agent: string; lines: readonly ThreadLine[] }) {
+  const { model } = useApp(), open = useOpen(), side = useSideNav(), [expanded, setExpanded] = useState(false);
+  const rows = model.todoList.groups.flatMap((group) => group.rows.filter((row) => row.item.agent === agent));
+  if (!rows.length) return null;
+  return (
+    <div class="talk-waiting" data-testid="talk-waiting">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <strong>{W.waitingFor(rows.length)}</strong><span class="one-line">{rows[0].title}</span><TalkSvg d="m6 9 6 6 6-6" />
+      </button>
+      {expanded && rows.map(({ id, title }) => (
+        <button key={id} type="button" onClick={() => {
+          setExpanded(false);
+          if (!lines.some((line) => line.ref?.kind === "item" && line.ref.id === id)) return open({ kind: "item", id });
+          navigate(side.agent === agent ? { name: "talk", id: agent, card: id } : { name: "todos", panel: { kind: "chat", agent, card: id } }, { again: true, replace: true });
+        }}><span class="one-line">{title}</span></button>
+      ))}
+    </div>
+  );
+}
+
+function GoalPicker({ agent, choose }: { agent: string; choose: (id: string) => void }) {
+  const { model } = useApp(), [open, setOpen] = useState(false), root = useRef<HTMLDivElement>(null);
+  const goals = model.agentGoals.find((entry) => entry.agent.id === agent)?.goals;
+  useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
+  if (!goals?.length) return null;
+  return (
+    <div ref={root} class="talk-goals">
+      <button type="button" aria-expanded={open} data-testid="choose-goal" onClick={() => setOpen(!open)}>{W.chooseGoal}</button>
+      {open && <ul class="talk-mention" aria-label={W.chooseGoal} data-testid="goal-options">
+        {goals.map(({ id, title }) => <li key={id}><button type="button" class="one-line" onClick={() => choose(id)}>{title}</button></li>)}
+      </ul>}
+    </div>
+  );
+}
+
 function TargetLine({ agent, target }: { agent: string; target: TalkTarget }) {
   const { store } = useApp(), name = goalName(store.listed().find((row) => row.id === target.id) ?? store.get("item", target.id));
   return (
@@ -872,7 +906,6 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const target = useTalkTarget(store, agent), goalBox = outbox(store.source, agent);
   const redrawGoals = () => { redraw((c) => c + 1); outbox(store.source, agent).window?.redraw(); };
   useEffect(() => () => setTalkTarget(store, agent, null), [agent, store]);
-  // Quoting a goal's card is the one way to point the next message at it (lina#800); quoting it again takes it back.
   // A saved page is quoted only to the agent, so pointing at a goal drops it.
   const quoteGoal = (goal: string) => {
     if (box.draft.quote) edit((draft) => ({ ...draft, quote: null }));
@@ -1037,11 +1070,12 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   return (
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
       <div class="agent-talk-turns">
+        <WaitingBar key={agent} agent={agent} lines={shown} />
         {(lines === null && !shown.length) || (message && checked !== message) ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
           : historyError && (message || !shown.length) ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
           : shown.length ? <Thread lines={shown} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
-      <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card}>
+      <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
         {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}
         {/* One row above the field: while a goal is the target it takes the doing line's place, so no other goal's name sits beside it (lina#793). */}
         {target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}

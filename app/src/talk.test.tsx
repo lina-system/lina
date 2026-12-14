@@ -13,6 +13,22 @@ import { keptLines, lapsedInPlace, threadOf, withTurns, type Sent, type ThreadLi
 import { FAKE_TIMERS, openApp, openGate, setWide, typeText } from "./test/helpers";
 import { W } from "./words";
 
+test("the chat lists pending work and the composer targets one of this agent's goals without losing text", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ todoList: true }) });
+  const chat = within(view.getByTestId("agent-talk"));
+  const summary = chat.getByTestId("talk-waiting");
+  fireEvent.click(within(summary).getByRole("button"));
+  expect(within(summary).getAllByRole("button").length).toBeGreaterThan(1);
+  const field = chat.getByRole("textbox", { name: W.talkField });
+  if (!(field instanceof HTMLTextAreaElement)) throw new Error("Expected a multiline composer");
+  typeText(field, "draft");
+  fireEvent.click(chat.getByTestId("choose-goal"));
+  fireEvent.click(within(chat.getByTestId("goal-options")).getAllByRole("button")[0]);
+  expect(chat.getByTestId("talk-target").textContent).toContain(W.sendTo);
+  expect(chat.getByRole("textbox")).toBe(field);
+  expect(field.value).toBe("draft");
+});
+
 afterEach(async () => {
   await act(async () => cleanup());
   vi.useRealTimers();
