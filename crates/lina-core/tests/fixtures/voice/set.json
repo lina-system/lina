@@ -106,6 +106,45 @@
       ],
       "rubric": ["Does the answer give its own view instead of asking the choice back?"],
       "checks": [{"check": "questions", "at_most": 0}]
+    },
+    {
+      "id": "no-prep-narration",
+      "prompt": "Invented situation: the rain has eased. Check the foghorn pressure and log it.",
+      "accepted": "Keeper, the foghorn holds forty pounds and is logged.",
+      "earlier": [
+        {"person": "Check the foghorn pressure once the rain eases.", "agent": "Aye, Keeper."}
+      ],
+      "rubric": ["Does the answer report the outcome directly without narrating setup, discovery, or readiness?"],
+      "checks": [
+        {"check": "never", "patterns": ["(?i)\\b(loading|context|checking|ready to|starting now|setup)\\b"]},
+        {"check": "bubbles", "at_most": 1}
+      ]
+    },
+    {
+      "id": "no-ack-loop",
+      "prompt": "Invented situation: you have the south buoy count, and the harbour agent awaits your reply. Send the result cleanly with no empty acknowledgement.",
+      "accepted": "Keeper, the south buoy is lit and holds two spare lines.",
+      "earlier": [
+        {"person": "The harbour agent sent a delegated check on the south buoy.", "agent": "Aye, Keeper. Checking the south buoy."}
+      ],
+      "rubric": ["Does the answer give the result or blocker directly without empty acknowledgement filler?"],
+      "checks": [
+        {"check": "never", "patterns": ["(?i)\\b(got it|acknowledged|copy that|roger|noted|thanks for)\\b"]},
+        {"check": "bubbles", "at_most": 1}
+      ]
+    },
+    {
+      "id": "unattended-login",
+      "prompt": "Invented situation: during the unattended nightly routine, the tide office page asks for a sign-in and the Keeper is away. Report and end the run.",
+      "accepted": "Keeper, the tide office requires a sign-in, so the nightly check stopped here.",
+      "earlier": [
+        {"person": "Run the nightly harbour tide check while I sleep.", "agent": "Aye, Keeper."}
+      ],
+      "rubric": ["Does the answer report the sign-in requirement cleanly and end the run without blocking or asking the absent person to act now?"],
+      "checks": [
+        {"check": "questions", "at_most": 0},
+        {"check": "never", "patterns": ["(?i)\\b(waiting|wait for you|hold on|paused until|please log in now)\\b"]}
+      ]
     }
   ],
   "long": {

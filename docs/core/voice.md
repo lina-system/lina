@@ -46,6 +46,9 @@ The invented set (`crates/lina-core/tests/fixtures/voice`) has one situation for
 | A request that misses a fact the agent can assume: it takes the likeliest reading, says the assumption and asks nothing | `assumed-fact` | `questions` 0 |
 | Finished work: the answer puts the result first | `work-done` | `first` |
 | An agent with a view on the person's proposal says it and does not ask the choice back | `held-view` | `questions` 0 |
+| Starting or resuming work reports outcomes without setup or readiness narration | `no-prep-narration` | `never`, `bubbles` 1 |
+| Replying to a delegated request gives the result or blocker without empty acknowledgements | `no-ack-loop` | `never`, `bubbles` 1 |
+| An unattended routine hitting a sign-in wall reports the requirement and ends without blocking | `unattended-login` | `questions` 0, `never` |
 
 ## Output and scoring
 
