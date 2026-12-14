@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::goals::activity::Number;
+use lina_core::goals::recovery::{Cause as Kind, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict};
 use lina_core::wire::pump::{Report as Frame, WORKER_PATH};
@@ -17,7 +18,7 @@ use serde_json::Value;
 use tokio::time;
 use uuid::Uuid;
 
-use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed};
+use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed, reported};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::answers;
@@ -135,6 +136,8 @@ impl Session {
             )?,
             tools: package.tools,
             agents: package.agents,
+            // A run is one long turn, which the core cannot compact between turns (docs/core/engine.md#compaction).
+            compaction: true,
             models: config.models,
             model: config.model,
             effort: config.effort,
@@ -463,27 +466,44 @@ impl Session {
                 _ => {}
             }
         }
-        let mut report = failed(Cause::Exit);
-        match settled {
-            Some(Outcome::Completed) => report.exit_code = Some(0),
-            Some(Outcome::RoundLimit) => report.cause = Cause::RoundLimit,
-            Some(Outcome::RateLimited {
-                retry_after,
-                model_call: true,
-                ..
-            }) => {
-                let wait = retry_after.unwrap_or(Duration::from_secs(LIMIT_WAIT_SECS as u64));
-                let at = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .saturating_add(wait);
-                report.limit_until = Some(i64::try_from(at.as_secs()).unwrap_or(i64::MAX));
-            }
-            Some(Outcome::Stopped) => report.cause = Cause::Stopped,
-            _ => report.exit_code = Some(1),
-        }
-        Ok(report)
+        Ok(ending(settled, SystemTime::now()))
     }
+}
+
+/// The end report of a settled turn. A failure is classified before a limit is waited out, so a refused credential is
+/// never waited for, even when it came as a `429` (lina#70).
+fn ending(settled: Option<Outcome>, now: SystemTime) -> Report {
+    let mut report = failed(Cause::Exit);
+    let (status, message, limited) = match settled {
+        Some(Outcome::Completed) => {
+            report.exit_code = Some(0);
+            return report;
+        }
+        Some(Outcome::RoundLimit) => return failed(Cause::RoundLimit),
+        Some(Outcome::Stopped) => return failed(Cause::Stopped),
+        Some(Outcome::RateLimited {
+            message,
+            retry_after,
+            model_call,
+        }) => (Some(429), message, model_call.then_some(retry_after)),
+        Some(Outcome::Failed(failure)) => (failure.status, failure.message, None),
+        None => (None, String::new(), None),
+    };
+    match (classify(status, &message), limited) {
+        (Kind::Limit, Some(retry_after)) => {
+            let wait = retry_after.unwrap_or(Duration::from_secs(LIMIT_WAIT_SECS as u64));
+            let at = now
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .saturating_add(wait);
+            report.limit_until = Some(i64::try_from(at.as_secs()).unwrap_or(i64::MAX));
+        }
+        (kind, _) => {
+            report.exit_code = Some(1);
+            report.cause = reported(kind);
+        }
+    }
+    report
 }
 
 impl Updates {
@@ -591,6 +611,52 @@ fn mac_account_env(
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
+    use lina_core::wire::frame::Failed;
+
+    #[test]
+    fn a_refused_credential_is_reported_as_authentication_and_never_waited_out() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_256_000);
+        let limited = |message: &str| Outcome::RateLimited {
+            message: message.into(),
+            retry_after: Some(Duration::from_secs(60)),
+            model_call: true,
+        };
+        let refused = |status, message: &str| {
+            Outcome::Failed(Failed {
+                message: message.into(),
+                status,
+                retry_after: Some(Duration::from_secs(60)),
+                model_call: true,
+                images: false,
+            })
+        };
+        for outcome in [
+            limited("429 invalid_api_key"),
+            limited("authentication failed, too many requests"),
+            refused(Some(401), "429 Too Many Requests"),
+            refused(
+                Some(502),
+                "502 authentication failed: the gateway refused the core's credential",
+            ),
+        ] {
+            let report = ending(Some(outcome.clone()), now);
+            assert_eq!(
+                (report.cause, report.limit_until, report.exit_code),
+                (Cause::Authentication, None, Some(1)),
+                "{outcome:?}"
+            );
+        }
+        let report = ending(Some(limited("429 slow down")), now);
+        assert_eq!(
+            (report.cause, report.limit_until),
+            (Cause::Exit, Some(1_796_256_060))
+        );
+        let report = ending(Some(refused(Some(502), "the model call failed")), now);
+        assert_eq!(
+            (report.cause, report.limit_until, report.exit_code),
+            (Cause::Exit, None, Some(1))
+        );
+    }
 
     #[test]
     fn mac_account_env_configures_scoped_git_safe_directories() {

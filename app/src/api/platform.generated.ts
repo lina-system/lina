@@ -1164,6 +1164,7 @@ export interface components {
             interruptionLevel?: "time-sensitive" | "active" | "passive" | "none";
             /** @enum {string} */
             kind: "ask" | "reply" | "blocked" | "question";
+            navigate: string;
             recommend?: string;
             tag: string;
             target: string;

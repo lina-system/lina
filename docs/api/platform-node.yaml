@@ -43,7 +43,7 @@ paths:
         The engine's chat requests, relayed to the gateway while the claim holds the running `lina-engine` run. Send the run's claim as `Authorization: Bearer <claim>`; send no node token. The core checks the claim before it reads the body, and again every 10 seconds of a long answer, which it breaks off when the claim stops holding the run.
         The engine sets each `Given.engine.models[]` entry's `base_url` to `<core>/api/lina/node/runs/<run>/model` and its `api_key` to the claim. The core adds its own gateway address, key and session id: it forwards no header, address or key of the request, and the gateway's key is never sent to a node.
         The core relays only streamed requests of a model that `Given.engine.models` names, with the fields of the engine's chat requests (a field it does not know answers 422); it adds `stream_options.include_usage`. It does not record usage: the node reports each request on `/runs/{run}/usage`. A run has at most `engine.subagents.at_once + 2` requests open.
-        The gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else, its 401 and 403 included, answers 502.
+        A refusal of the core's credential (a 401 or 403, or words of a refused sign-in, even on a 429) answers 502 with code model_authentication and none of the gateway's words, so the node reports authentication and does not wait for a reset. Otherwise the gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else answers 502.
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       security: [{runClaim: []}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [model, messages, stream], properties: {model: {type: string}, messages: {type: array, minItems: 1, items: {type: object}}, stream: {type: boolean, enum: [true]}, tools: {type: array, items: {type: object}}, reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}, max_tokens: {type: integer, minimum: 0}, max_completion_tokens: {type: integer, minimum: 0}}, additionalProperties: true}}}}
@@ -57,7 +57,7 @@ paths:
         '422': {description: 'Code invalid_model_request: a field is not relayed, the stream is off, messages are empty, reasoning_effort is not an effort, or max_tokens is over the model''s max_output.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '429': {description: 'Code too_many_requests: the run has its most requests open. Code model_limit: the gateway''s limit, with its Retry-After.', headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '500': {$ref: '#/components/responses/StoreError'}
-        '502': {description: 'Code model_unavailable: the gateway did not answer, or refused the core.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '502': {description: 'Code model_authentication: the gateway refused the core''s credential. Code model_unavailable: the gateway did not answer, or refused the core otherwise.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /runs/{run}/end:
     post:
       operationId: nodeEnd

@@ -234,6 +234,44 @@ async fn unanswered_cards_and_clarify_flows() {
     }
 }
 
+/// A reply typed to a card's notice is the person's own words on that card's open to-do (lina#33): one answer, seen
+/// twice, as the turn of the character's conversation and on the card's detail. A second reply finds it closed.
+#[tokio::test]
+async fn a_reply_to_a_card_s_notice_reaches_the_chat_and_shows_on_the_card() {
+    let (_db, m, core) = start_alpha("notice_reply_words", clarifies());
+    let (_, todo) = left_unanswered(&core).await;
+    let id = vs(&todo, "id");
+    assert!(card_msg(&core).await["ref"]["id"] == todo["id"]);
+    let typed = "Tuesday, neither of those.";
+    ans_ok(&core, id, json!({"text": typed})).await;
+    let sent = until_requests(&m, 3).await;
+    assert!(last_said(&sent[2]).ends_with(&answered_words("Which day?", typed)));
+    until("the answer in the history", || async {
+        let h = hist(&core).await;
+        let msgs = arr(&h["messages"]);
+        let last = msgs.last().unwrap();
+        (last["role"] == "assistant" && last["content"] == "Friday it is.").then(|| {
+            let marked: Vec<_> = msgs.iter().filter(|m| m.get("answers").is_some()).collect();
+            assert!(
+                marked.len() == 1
+                    && marked[0]["role"] == "user"
+                    && marked[0]["answers"] == todo["id"]
+                    && marked[0].to_string().contains(typed),
+                "{h}"
+            );
+        })
+    })
+    .await;
+    assert_done_item(&item_json(&core, id).await, "person", json!(typed));
+    let (st, res) = answer_card(&core, id, json!({"text": "Monday after all"})).await;
+    assert_eq!(
+        (st, res["error"]["code"].clone()),
+        (409, json!("not_open")),
+        "{res}"
+    );
+    assert_done_item(&item_json(&core, id).await, "person", json!(typed));
+}
+
 #[tokio::test]
 async fn approvals_yes_persistence_summary_and_agent_todos() {
     // 1. Approved command runs once unasked; yes kept across intermediate clarify turn; write summary matches create vs overwrite.

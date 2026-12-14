@@ -321,6 +321,23 @@ async fn a_message_is_answered_by_a_turn_on_the_engine() {
     );
 }
 
+/// A conversation's compaction is the core's (lina#110): its `open` leaves the engine's own off, as it did before.
+#[tokio::test]
+async fn a_conversation_leaves_compaction_to_the_core() {
+    let c = TurnCtx::new("compaction-off").await;
+    c.post(&format!(
+        "send:{}",
+        json!([{"type": "settled", "says": 1, "outcome": "completed"}])
+    ))
+    .await;
+    let opens = c.of("open");
+    assert!(!opens.is_empty());
+    assert!(
+        opens.iter().all(|o| o.get("compaction").is_none()),
+        "{opens:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_engine_opens_at_the_turns_effort() {
     let c = TurnCtx::with_args(
