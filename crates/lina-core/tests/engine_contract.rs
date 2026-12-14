@@ -80,6 +80,7 @@ fn open(magpie: &Magpie) -> Open {
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
         compaction: false,
+        worker_activity: false,
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {
@@ -769,6 +770,233 @@ async fn parts_use_the_bound_model_and_return_to_the_lead_without_activity_frame
     );
     drop(handle);
     assert_eq!(finish(&mut reports).await.1, "closed");
+}
+
+const HIGH: &str =
+    "done: looked\nproof: `make test` printed 12 passed\nconfidence: high, the run is shown";
+const LOW: &str = "done: looked\nproof: none\nconfidence: low, no test was run";
+
+/// A lead on `scripted` that gives parts of each kind, with `worker_activity` on: the core a node is.
+fn parts_lead(magpie: &Magpie) -> Open {
+    use lina_core::goals::assign::{self, Kind, Routes};
+    use lina_core::wire::frame::{Agent, Route};
+
+    let mut lead = open(magpie);
+    for id in [
+        "code-model",
+        "research-model",
+        "browser-model",
+        "spare-model",
+    ] {
+        lead.models.push(Model {
+            id: id.into(),
+            ..lead.models[0].clone()
+        });
+    }
+    lead.agents = assign::agents();
+    lead.agents.push(Agent {
+        name: "code".into(),
+        description: "Does code work.".into(),
+        prompt: "You do code work.".into(),
+        route: None,
+    });
+    let route = |model: &str, fallback: Option<&str>| {
+        Route::new(model, fallback.map(str::to_owned)).unwrap()
+    };
+    let routes = Routes::default()
+        .with(Kind::Code, route("code-model", Some("spare-model")))
+        .with(Kind::Research, route("research-model", None))
+        .with(Kind::Browser, route("browser-model", None));
+    assign::bind(&mut lead.agents, &routes);
+    lead.worker_activity = true;
+    lead
+}
+
+/// One turn of `lead`, allowing each `task` call; the part events the core received.
+async fn parts_turn(lead: Open, name: &str) -> Vec<Event> {
+    let (handle, mut reports) = start(lead, vec![], launch(name)).unwrap();
+    handle.say("Check the build.", When::Now, None);
+    let mut moves = Vec::new();
+    loop {
+        match event(&mut reports).await {
+            Event::Ask(ask) => {
+                assert_eq!(ask.tool, "task");
+                handle.verdict(ask.id, lina_core::wire::frame::Verdict::Allow, None);
+            }
+            e @ (Event::Subagent(_) | Event::Retry(_)) => moves.push(e),
+            Event::Settled { outcome, .. } => {
+                assert_eq!(outcome, Outcome::Completed);
+                break;
+            }
+            _ => {}
+        }
+    }
+    drop(handle);
+    assert_eq!(finish(&mut reports).await.1, "closed");
+    moves
+}
+
+/// The models the workers of the part `Look {name}.` asked, in order.
+fn asked(requests: &[Request], name: &str) -> Vec<String> {
+    let look = format!("Look {name}.");
+    requests
+        .iter()
+        .filter(|r| subagent(r) && body_text(r).contains(&look))
+        .map(|r| r.body["model"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn moves_said(moves: &[Event]) -> Vec<String> {
+    use lina_core::goals::activity::{RetryReason, SubagentState};
+    moves
+        .iter()
+        .map(|e| match e {
+            Event::Subagent(p) => {
+                let state = match p.state {
+                    SubagentState::Start => "start",
+                    SubagentState::End => "end",
+                    SubagentState::Failed => "failed",
+                };
+                format!("{} {state} {}", p.agent, p.model)
+            }
+            Event::Retry(r) => {
+                let reason = match r.reason {
+                    RetryReason::Unavailable => "unavailable",
+                    RetryReason::CheckFailed => "check_failed",
+                    RetryReason::LowConfidence => "low_confidence",
+                };
+                format!("retry {} -> {} {reason}", r.from, r.to)
+            }
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+fn look(items: &[(&str, &str)]) -> Value {
+    let tasks: Vec<Value> = items
+        .iter()
+        .map(|(agent, name)| json!({"agent": agent, "name": name, "task": format!("Look {name}."), "solutionSpace": "one look"}))
+        .collect();
+    json!({"context": "Check the build.", "tasks": tasks})
+}
+
+#[tokio::test]
+async fn each_kind_asks_its_model_and_an_unserved_model_moves_to_the_fallback_as_the_core_hears() {
+    let not_served = json!({"error": {"message": "The model does not exist or you do not have access to it.",
+        "type": "invalid_request_error", "code": "model_not_found"}});
+    let magpie = Magpie::answering(move |req| {
+        if subagent(req) {
+            return match req.body["model"].as_str() {
+                Some("code-model") => Reply::Status(404, not_served.to_string()),
+                _ => stream_ok(HIGH),
+            };
+        }
+        match tool_results(req).len() {
+            0 => call_reply(
+                "call-task",
+                "task",
+                look(&[("code", "A"), ("research", "B"), ("browser", "C")]),
+            ),
+            _ => stream_ok("Done."),
+        }
+    });
+    let moves = parts_turn(parts_lead(&magpie), "parts-kinds").await;
+    let requests = magpie.requests();
+    assert_eq!(asked(&requests, "A"), ["code-model", "spare-model"]);
+    assert_eq!(asked(&requests, "B"), ["research-model"]);
+    assert_eq!(asked(&requests, "C"), ["browser-model"]);
+    let lead: Vec<_> = requests.iter().filter(|r| !subagent(r)).collect();
+    assert!(lead.iter().all(|r| r.body["model"] == "scripted"));
+    assert_eq!(
+        tool_results(lead.last().unwrap())
+            .join("\n")
+            .split("<task-result ")
+            .filter(|part| part.contains("12 passed"))
+            .count(),
+        3
+    );
+    let said = moves_said(&moves);
+    let code: Vec<_> = said
+        .iter()
+        .filter(|l| l.starts_with("code ") || l.starts_with("retry "))
+        .collect();
+    assert_eq!(
+        code,
+        [
+            "code start code-model",
+            "retry code-model -> spare-model unavailable",
+            "code end spare-model"
+        ]
+    );
+    let mut others: Vec<_> = said.iter().filter(|l| !code.contains(l)).cloned().collect();
+    others.sort();
+    assert_eq!(
+        others,
+        [
+            "browser end browser-model",
+            "browser start browser-model",
+            "research end research-model",
+            "research start research-model"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_low_confidence_result_is_given_again_once_on_the_leads_model_as_the_core_hears() {
+    let magpie = Magpie::answering(|req| {
+        if subagent(req) {
+            return stream_ok(if req.body["model"] == "research-model" {
+                LOW
+            } else {
+                HIGH
+            });
+        }
+        let results = tool_results(req);
+        match results.len() {
+            0 => call_reply("call-task", "task", look(&[("research", "B")])),
+            1 => {
+                let first = results[0]
+                    .split("<task-result id=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap();
+                let again = json!({"context": "Check the build.", "tasks": [
+                    {"again": first, "task": "The proof names no test run.", "solutionSpace": "one look"}
+                ]});
+                call_reply("call-again", "task", again)
+            }
+            _ => stream_ok("Done."),
+        }
+    });
+    let moves = parts_turn(parts_lead(&magpie), "parts-again").await;
+    let requests = magpie.requests();
+    assert_eq!(asked(&requests, "B"), ["research-model", "scripted"]);
+    let second = requests
+        .iter()
+        .filter(|r| subagent(r))
+        .nth(1)
+        .map(body_text)
+        .unwrap();
+    for given in [
+        "confidence: low, no test was run",
+        "The proof names no test run.",
+    ] {
+        assert!(second.contains(given), "{given}");
+    }
+    assert_eq!(
+        moves_said(&moves),
+        [
+            "research start research-model",
+            "research end research-model",
+            "retry research-model -> scripted low_confidence",
+            "research start scripted",
+            "research end scripted"
+        ]
+    );
+    let lead = requests.iter().filter(|r| !subagent(r)).last().unwrap();
+    assert!(tool_results(lead).last().unwrap().contains("12 passed"));
 }
 
 #[tokio::test]
