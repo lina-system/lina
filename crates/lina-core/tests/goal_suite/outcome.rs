@@ -1,0 +1,272 @@
+//! A closed goal hands its result to the owner once, with its finish, and opens no to-do for them (#55). A correction
+//! the owner writes on that result opens one goal that follows it (#54). The source of a correction is the owner's
+//! message, so a retry of one message opens one goal and two messages on the same goal open two.
+
+use crate::common::*;
+use lina_core::goals::{Content, Decision, Origin};
+
+const LINE: &str = "The work stands.";
+const FINISH: &str = "Finish report: The work stands.";
+const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
+const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
+const GREEN: &str = "The shed should be green.";
+const WHEN: &str = "2026-12-01T09:00:00Z";
+/// A 1x1 PNG the engine decodes: a picture it cannot decode is left out of the request.
+const PICTURE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+/// A goal its agent ends after its check, holding the kind of decision that opened an owner to-do at the end before
+/// #615. Its one task's run was accepted by the agent, not proven by the core.
+async fn closed_by_check(name: &str) -> (Database, Store, Magpie, Core, GoalId) {
+    let (db, s) = store(name).await;
+    let (goal, _) = reviewed_goal(&s, "Paint the shed").await;
+    let dec = Decision {
+        content: Content::Sentence("The shed is blue."),
+        origin: Origin::Agent,
+        tier: Some(3),
+        todo: None,
+        message: None,
+        why: None,
+        turn: None,
+    };
+    shared(&s, async |tx| goals::decision_add(tx, goal, dec).await).await;
+    let m = keyed(vec![
+        ("goal", done(LINE)),
+        ("goal", text(FINISH)),
+        ("app", text("It is done.")),
+    ]);
+    let core = driver(&db, &m);
+    wait_app_complete(&s).await;
+    assert_eq!(goal_state(&s, goal).await, "done");
+    (db, s, m, core, goal)
+}
+
+/// A goal already done and its end told to the owner, so a correction answers a delivered result.
+async fn closed(name: &str) -> (Database, Store, Magpie, Core, GoalId) {
+    let (db, s) = store(name).await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    let ended = shared(&s, async |tx| {
+        goals::goal_done(tx, goal, Some(LINE), &[], &[]).await
+    })
+    .await;
+    assert!(ended);
+    let replies = (0..12).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
+    let m = keyed(replies.collect());
+    let core = driver(&db, &m);
+    until("the end was not told", async || {
+        ended_notices(&s, goal).await == 1
+    })
+    .await;
+    (db, s, m, core, goal)
+}
+
+async fn ended_notices(s: &Store, goal: GoalId) -> i64 {
+    let sql = "SELECT count(*) FROM talk.messages WHERE native #>> '{ended,goal}' = $1";
+    sq1(s, "alpha", sql, &[&goal.0.to_string()]).await
+}
+
+/// The owner writes `words` on the closed goal's item, with `id` the client made for the message.
+async fn correct(core: &Core, goal: GoalId, id: &str, words: &str) {
+    send(core, goal, id, json!([{"type": "text", "text": words}])).await;
+}
+
+async fn send(core: &Core, goal: GoalId, id: &str, parts: Value) {
+    let body = json!({"parts": parts, "id": id});
+    let r = http()
+        .post(format!("{}/goals/items/{}/talk", api(core), goal.0))
+        .header("x-lina-token", TOKEN)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    r.text().await.unwrap();
+}
+
+async fn settle(s: &Store, goal: GoalId) {
+    let sql = "SELECT conversation_id FROM goals.goals WHERE goal_id = $1";
+    wait_settled(s, q1(s, sql, &[&goal.0]).await).await;
+}
+
+/// The goals that follow `goal`, oldest first, as its item shows them.
+async fn followed_by(core: &Core, goal: GoalId) -> Vec<Value> {
+    let it = item(core, goal.0).await;
+    let Some(after) = it["goal"]["followed_by"].as_array() else {
+        panic!("the closed goal's item names no goal.followed_by: {it}");
+    };
+    after.clone()
+}
+
+async fn next_goal(core: &Core, goal: &Value) -> Value {
+    item(core, Uuid::parse_str(goal.as_str().unwrap()).unwrap()).await["goal"].clone()
+}
+
+async fn goal_count(s: &Store) -> i64 {
+    q1(s, "SELECT count(*) FROM goals.goals", &[]).await
+}
+
+#[tokio::test]
+async fn a_goal_closed_by_its_check_opens_no_to_do_for_the_owner() {
+    let (_db, s, _m, _core, goal) = closed_by_check("outcome_no_todo").await;
+    let sql = "SELECT what FROM goals.todos WHERE goal_id = $1";
+    let opened: Vec<String> = col1(&s, sql, &[&goal.0]).await;
+    assert_eq!(opened, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_closed_goal_delivers_its_result_once_with_its_finish() {
+    let (db, s, m, core, goal) = closed_by_check("outcome_once").await;
+    assert_eq!(ended_notices(&s, goal).await, 1);
+    let finish = item(&core, goal.0).await["goal"]["finish"].clone();
+    assert_eq!(finish["result"], json!(LINE), "{finish}");
+    assert_eq!(finish["proven"], json!([]), "{finish}");
+    assert_eq!(finish["not_proven"][0]["n"], json!(1), "{finish}");
+    let sql =
+        "SELECT native #> '{ended,finish}' FROM talk.messages WHERE native #>> '{ended,goal}' = $1";
+    let told: Value = sq1(&s, "alpha", sql, &[&goal.0.to_string()]).await;
+    assert_eq!(told, finish);
+    let sql = "SELECT content FROM talk.messages WHERE native #>> '{ended,goal}' = $1";
+    let notice: String = sq1(&s, "alpha", sql, &[&goal.0.to_string()]).await;
+    let accepted = "Accepted by the goal's agent, not proven by the core:\n- 1. Paint the shed";
+    assert!(notice.contains(accepted), "{notice}");
+    assert!(!notice.contains("Proven by the core's check"), "{notice}");
+
+    drop(core);
+    let _core = driver(&db, &m);
+    passes().await;
+    assert_eq!(ended_notices(&s, goal).await, 1);
+    assert_eq!(app_turns(&s).await, ["complete"]);
+}
+
+#[tokio::test]
+async fn a_question_on_a_closed_goal_opens_no_goal() {
+    let (_db, s, _m, core, goal) = closed("outcome_question").await;
+    let before = goal_count(&s).await;
+    correct(&core, goal, FIRST, "Which paint did you use?").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await, Vec::<Value>::new());
+    assert_eq!(goal_count(&s).await, before);
+    assert_eq!(goal_state(&s, goal).await, "done");
+}
+
+#[tokio::test]
+async fn one_correction_sent_twice_opens_one_linked_goal() {
+    let (_db, s, _m, core, goal) = closed("outcome_retry").await;
+    let before = goal_count(&s).await;
+    for _ in 0..2 {
+        correct(&core, goal, FIRST, GREEN).await;
+        settle(&s, goal).await;
+    }
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1, "{after:?}");
+    let next = next_goal(&core, &after[0]).await;
+    assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
+    let direction = next["direction"].as_str().unwrap();
+    assert!(direction.contains(GREEN), "{direction}");
+    assert_eq!(goal_count(&s).await, before + 1);
+    assert_eq!(goal_state(&s, goal).await, "done");
+    let shown = item_talk(&core, goal.0).await;
+    let words: Vec<&Value> = shown
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .map(|m| &m["content"])
+        .collect();
+    assert_eq!(words.len(), 1, "{shown:?}");
+}
+
+#[tokio::test]
+async fn two_corrections_of_one_goal_open_one_goal_each_in_order() {
+    let (_db, s, _m, core, goal) = closed("outcome_two").await;
+    correct(&core, goal, FIRST, GREEN).await;
+    settle(&s, goal).await;
+    let first = followed_by(&core, goal).await;
+    assert_eq!(first.len(), 1, "{first:?}");
+
+    correct(&core, goal, SECOND, "The door should face north.").await;
+    settle(&s, goal).await;
+    let both = followed_by(&core, goal).await;
+    assert_eq!(both.len(), 2, "{both:?}");
+    assert_eq!(both[0], first[0]);
+    assert_ne!(both[0], both[1]);
+    for next in &both {
+        let follows = next_goal(&core, next).await["follows"].clone();
+        assert_eq!(follows, json!(goal.0.to_string()));
+    }
+    assert_eq!(goal_state(&s, goal).await, "done");
+}
+
+#[tokio::test]
+async fn one_correction_sent_twice_at_once_opens_one_linked_goal() {
+    let (_db, s, _m, core, goal) = closed("outcome_race").await;
+    let before = goal_count(&s).await;
+    tokio::join!(
+        correct(&core, goal, FIRST, GREEN),
+        correct(&core, goal, FIRST, GREEN)
+    );
+    settle(&s, goal).await;
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(goal_count(&s).await, before + 1);
+}
+
+#[tokio::test]
+async fn a_correction_with_a_picture_hands_the_picture_to_the_goal_it_opens() {
+    let (_db, s, m, core, goal) = closed("outcome_picture").await;
+    let words = "Paint it like this picture.";
+    let parts = json!([{"type": "text", "text": words}, {"type": "image", "url": PICTURE}]);
+    send(&core, goal, FIRST, parts).await;
+    settle(&s, goal).await;
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1, "{after:?}");
+    // The engine may re-encode a picture before it sends it, so the request holds a decoded image, not these bytes.
+    let body = follow_up_woken(&m).await.body;
+    let pictures = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user");
+    let pictures = pictures.flat_map(|m| m["content"].as_array().into_iter().flatten());
+    let sent = pictures.filter(|p| p["type"] == "image_url").filter(|p| {
+        p["image_url"]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("data:image/"))
+    });
+    assert_eq!(sent.count(), 1, "{body}");
+}
+
+#[tokio::test]
+async fn a_correction_with_forwarded_text_hands_it_to_the_goal_it_opens_as_outside_data() {
+    let (_db, s, m, core, goal) = closed("outcome_forwarded").await;
+    let words = "Apply the feedback below.";
+    let feedback = "The door squeaks when it opens.";
+    let forwarded =
+        json!({"type": "forwarded", "text": feedback, "from": "Neighbour", "date": WHEN});
+    send(
+        &core,
+        goal,
+        FIRST,
+        json!([{"type": "text", "text": words}, forwarded]),
+    )
+    .await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 1);
+    let said = joined(&follow_up_woken(&m).await);
+    let quoted = format!("| from: Neighbour\n> {feedback}\n</external-data>");
+    assert!(said.contains(&quoted), "{said}");
+    // Outside data, never merged into the person's words that the new goal's direction keeps.
+    assert_eq!(said.matches(feedback).count(), 1, "{said}");
+}
+
+/// The first request of the goal a correction opened: only its own digest holds its direction, which names the goal
+/// it follows.
+async fn follow_up_woken(m: &Magpie) -> Request {
+    let woken = || {
+        asked(m, "goal")
+            .into_iter()
+            .find(|r| r.body.to_string().contains("This goal follows goal"))
+    };
+    until("the follow-up goal was not woken", async || {
+        woken().is_some()
+    })
+    .await;
+    woken().unwrap()
+}

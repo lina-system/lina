@@ -241,6 +241,56 @@ async fn a_retry_uses_the_installed_skills_before_comparing_conditions() {
     }
 }
 
+// An engine run is given a kit from the skills folder even when its task names no skill, so a repaired kit is a
+// changed condition and an unchanged one is not (lina#70).
+#[tokio::test]
+async fn an_engine_retry_that_names_no_skill_compares_the_version_of_its_kit() {
+    use lina_core::goals::run_skills::Folder;
+
+    let name = "retry_engine_kit";
+    let (db, s) = store(name).await;
+    let (_, token) = invite_join(&s, "box").await;
+    let home = temp_dir(name);
+    let root = home.join("skills");
+    let dir = root.join("technical-writing");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("SKILL.md");
+    fs::write(&file, "---\nname: technical-writing\n---\nWrite plainly.").unwrap();
+    let before = Folder::read(&root).unwrap().version;
+    let mut spec = task("Review", other(), "Review the draft.", &[]);
+    spec.tool = Some("lina-engine".into());
+    let (_, conv, tasks) = open_goal(&s, "alpha", "Review", "Check the draft", &[spec]).await;
+    let m = keyed(vec![
+        ("goal", ver(1, "retry", "Check the repaired kit.")),
+        ("goal", text("I repaired the kit.")),
+        ("goal", ver(1, "retry", "Try once more.")),
+        ("goal", text("Waiting for input.")),
+    ]);
+    let core = driver_home(&db, &m, &home);
+    let runner = Runner::engine(&core, &token);
+    let first = runner.take().await;
+    fs::write(
+        &file,
+        "---\nname: technical-writing\n---\nWrite plainly and name every check.",
+    )
+    .unwrap();
+    runner.exit(&first, "unreadable result").await;
+    answered(&m, &s, conv, 2).await;
+    let sql = "SELECT coalesce(fingerprint->>'version', '') FROM goals.runs WHERE task_id = $1 ORDER BY attempt";
+    let versions: Vec<String> = col1(&s, sql, &[&tasks[0].0]).await;
+    assert_eq!(versions, [before, Folder::read(&root).unwrap().version]);
+    runner.take_exit("unreadable result").await;
+    answered(&m, &s, conv, 4).await;
+    assert_eq!(runs(&s, tasks[0]).await.len(), 2, "the same kit ran again");
+    let cards: i64 = q1(
+        &s,
+        "SELECT count(*) FROM goals.todos WHERE task_id = $1 AND state = 'open'",
+        &[&tasks[0].0],
+    )
+    .await;
+    assert_eq!(cards, 1);
+}
+
 #[tokio::test]
 async fn a_run_gets_the_rules_of_its_tasks_kind_and_the_names_of_its_skills() {
     let (db, s) = store("brief_rules").await;
