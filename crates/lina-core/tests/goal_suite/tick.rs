@@ -362,11 +362,7 @@ async fn a_monitor_lists_only_its_condition_and_checks_it_in_the_scheduled_turn(
         text("Checking every morning."),
     ]);
     let core = Core::start(&db, &model);
-    talk(
-        &core,
-        "Check inventory every morning and notify me below 10.",
-    )
-    .await;
+    talk(&core, "Set up the 8 AM stock monitor for below 10.").await;
     let listed = get_json(&core, "/agents/alpha/automations").await;
     let monitor = &listed["automations"][0];
     assert_eq!(monitor["kind"], "monitor");
@@ -392,7 +388,7 @@ async fn a_routine_set_in_a_conversation_fires_there_at_its_due_time() {
     ];
     let m = Magpie::start(r.into());
     let core = Core::start(&db, &m);
-    let frames = talk(&core, "Write down what changed, every morning at 8.").await;
+    let frames = talk(&core, "Set up the 8 AM summary routine.").await;
     assert!(
         frames.iter().any(|(e, _)| e == "tool.completed"),
         "{frames:?}"

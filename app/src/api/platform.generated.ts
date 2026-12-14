@@ -695,7 +695,7 @@ export interface components {
              * @description Change stream event source.
              * @enum {string}
              */
-            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents" | "outgoing";
+            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents" | "outgoing" | "intake";
         };
         ChangeMessage: components["schemas"]["ChangeBatch"] | components["schemas"]["ChangeResync"];
         ChangeResync: {

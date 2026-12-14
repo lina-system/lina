@@ -1,0 +1,363 @@
+//! Ordinary owner chat (`POST /agents/{agent}/talk`) routes through unified intake (lina#1249).
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+
+use super::*;
+
+const ROUTABLE_ID: &str = "4b7c3d1e-2f40-4a91-8b2d-1c3e5f7a9b01";
+const PASS_ID: &str = "8d2e1f3a-5c6b-4d7e-9f0a-2b4c6d8e0f12";
+const ATTACHMENT_ID: &str = "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+const PASS_RECOVERY_ID: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
+const ATTACH_ID: &str = "3f2e1d0c-4b5a-4987-8654-3210fedcba98";
+const CONCURRENT_ATTACH_ID: &str = "6e5d4c3b-2a19-4876-8543-210fedcba987";
+const STANDALONE_TODO_ID: &str = "7f6e5d4c-3b2a-4987-9654-3210fedcba77";
+
+fn with_id(mut body: Value, id: &str) -> Value {
+    body["id"] = json!(id);
+    body
+}
+
+async fn sent(core: &Core, body: &Value) -> Vec<Frame> {
+    frames(&whole(talk(core, "alpha", body.clone()).await).await)
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_routes_to_intake_and_deduplicates_retry() {
+    let (db, _m, core) = start_alpha("talk_intake_routable", rs! { says("Prepared.") });
+    let body = with_id(
+        typed("Remind me to renew the office parking pass"),
+        ROUTABLE_ID,
+    );
+
+    let first = sent(&core, &body).await;
+    ev_is(&first, "talk.started done");
+    assert_eq!(first[0].data["delivery"], "routed");
+
+    let listed = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    let decisions = listed["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["route"], "owner_todo");
+    assert_eq!(decisions[0]["decided_by"], "rule:owner_todo");
+    assert_eq!(decisions[0]["target_kind"], "todo");
+    assert!(decisions[0]["target_id"].is_string());
+    assert!(decisions[0]["linked_goal_id"].is_string());
+
+    assert_eq!(db_cnt(&db, "public.intake_decisions").await, 1);
+    assert_eq!(db_cnt(&db, "goals.todos").await, 1);
+    assert_eq!(db_cnt(&db, "goals.goals").await, 1);
+
+    // Retrying the exact same request must not open a second target or decision.
+    let retry = sent(&core, &body).await;
+    ev_is(&retry, "talk.started done");
+    assert_eq!(retry[0].data["delivery"], "duplicate");
+    assert_eq!(retry[0].data["message_id"], first[0].data["message_id"]);
+
+    let app_owner_rows: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages m
+         JOIN talk.conversations c ON c.conversation_id::text = m.conversation_id
+         WHERE c.kind = 'app' AND m.role = 'user' AND m.speaker = 'owner'",
+    )
+    .await;
+    assert_eq!(app_owner_rows, 0);
+    assert_eq!(db_cnt(&db, "public.intake_decisions").await, 1);
+    assert_eq!(db_cnt(&db, "goals.todos").await, 1);
+    assert_eq!(db_cnt(&db, "goals.goals").await, 1);
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_pass_delivers_once_and_retry_does_not_repeat() {
+    let (db, m, core) = start_alpha("talk_intake_pass", rs! { says("All clear.") });
+    let body = with_id(typed("What did we ship yesterday?"), PASS_ID);
+
+    let first = sent(&core, &body).await;
+    assert_eq!(events(&first), TURN_EVENTS);
+
+    let listed = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    let decisions = listed["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0]["route"], "pass");
+    assert_eq!(decisions[0]["target_kind"], "conversation");
+
+    let owner_rows: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages WHERE role = 'user' AND speaker = 'owner'",
+    )
+    .await;
+    let assistant_rows: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content <> ''",
+    )
+    .await;
+    assert_eq!(owner_rows, 1);
+    assert_eq!(assistant_rows, 1);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+
+    // Retrying the same request must return duplicate with no second turn or recursive delivery.
+    let retry = sent(&core, &body).await;
+    ev_is(&retry, "talk.started done");
+    assert_eq!(retry[0].data["delivery"], "duplicate");
+    assert_eq!(retry[0].data["message_id"], first[0].data["message_id"]);
+
+    assert_eq!(db_cnt(&db, "public.intake_decisions").await, 1);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+    let history = hist(&core).await;
+    assert_eq!(said(&history).len(), 2);
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_with_non_text_parts_bypasses_intake_without_loss() {
+    let (db, m, core) = start_alpha("talk_intake_non_text", rs! { says("Reviewed the spec.") });
+    let body = with_id(
+        json!({
+            "parts": [
+                {"type": "text", "text": "Remind me to review the attached spec"},
+                {
+                    "type": "file",
+                    "name": "spec.txt",
+                    "media_type": "text/plain",
+                    "data": STANDARD.encode("alpha parking spec details\n"),
+                }
+            ]
+        }),
+        ATTACHMENT_ID,
+    );
+
+    let frames = sent(&core, &body).await;
+    assert_eq!(events(&frames), TURN_EVENTS);
+    assert_eq!(db_cnt(&db, "public.intake_decisions").await, 0);
+    assert_eq!(db_cnt(&db, "goals.todos").await, 0);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+
+    let requests = m.requests();
+    assert_eq!(requests.len(), 1);
+    let prompt = serde_json::to_string(&requests[0].body).unwrap();
+    assert!(prompt.contains("Remind me to review the attached spec"));
+    assert!(prompt.contains("alpha parking spec details"));
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_pass_retry_recovers_after_pre_enqueue_interruption() {
+    let (db, m, core) = start_alpha("talk_intake_pass_recover", rs! { says("Recovered.") });
+    let request_key = format!("talk:alpha:{PASS_RECOVERY_ID}");
+    db_exec(
+        &db,
+        "INSERT INTO public.intake_decisions (
+            request_key, agent, source, speaker_kind, sender, route, decided_by,
+            target_kind, accept_mode, timeline_line
+         ) VALUES (
+            $1, 'alpha', 'owner', 'owner', 'owner', 'pass', 'rule:pass',
+            'conversation', 'auto', 'pass -> conversation'
+         )",
+        &[&request_key],
+    )
+    .await;
+
+    let body = with_id(typed("What did we ship yesterday?"), PASS_RECOVERY_ID);
+
+    // Retry after an interruption between intake commit and enqueue must deliver the turn.
+    let recovered = sent(&core, &body).await;
+    assert_eq!(events(&recovered), TURN_EVENTS);
+
+    let owner_rows: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages WHERE role = 'user' AND speaker = 'owner'",
+    )
+    .await;
+    let assistant_rows: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content <> ''",
+    )
+    .await;
+    assert_eq!(owner_rows, 1);
+    assert_eq!(assistant_rows, 1);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(db_cnt(&db, "public.intake_decisions").await, 1);
+    assert_eq!(m.requests().len(), 1);
+
+    // Once admitted, a subsequent retry with the same id must deduplicate.
+    let retry = sent(&core, &body).await;
+    ev_is(&retry, "talk.started done");
+    assert_eq!(retry[0].data["delivery"], "duplicate");
+    assert_eq!(retry[0].data["message_id"], recovered[0].data["message_id"]);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_attach_goal_schedules_queued_turn_when_client_drops() {
+    let (db, m, core) = start_alpha(
+        "talk_intake_attach_drop",
+        rs! { says("Attached goal reply.") },
+    );
+    let open = with_id(
+        typed("Remind me to renew the office parking pass"),
+        ROUTABLE_ID,
+    );
+    let first = sent(&core, &open).await;
+    ev_is(&first, "talk.started done");
+
+    let listed = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    let goal_id = listed["decisions"][0]["linked_goal_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Send an attach_goal update and drop the client response immediately; the detached
+    // intake task must still schedule and run the queued turn on the goal conversation.
+    let attach = with_id(
+        typed(&format!("Please update goal:{goal_id} with the new draft")),
+        ATTACH_ID,
+    );
+    drop(talk(&core, "alpha", attach.clone()).await);
+
+    ended_turns(&db, 1).await;
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+
+    let decisions = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    assert_eq!(decisions["decisions"].as_array().unwrap().len(), 2);
+    assert_eq!(decisions["decisions"][0]["route"], "attach_goal");
+    assert_eq!(
+        decisions["decisions"][0]["decided_by"],
+        "rule:explicit_goal_id"
+    );
+    assert_eq!(decisions["decisions"][0]["target_id"], goal_id);
+
+    // Retrying the same request id must return duplicate without running a second turn.
+    let retry = sent(&core, &attach).await;
+    ev_is(&retry, "talk.started done");
+    assert_eq!(retry[0].data["delivery"], "duplicate");
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_attach_goal_and_goal_talk_run_in_persisted_seq_order() {
+    let (db, m, core) = start_alpha(
+        "talk_intake_seq_order",
+        rs! {
+            says("First goal reply."),
+            says("Second goal reply."),
+        },
+    );
+    let open = with_id(
+        typed("Remind me to renew the office parking pass"),
+        ROUTABLE_ID,
+    );
+    let first = sent(&core, &open).await;
+    ev_is(&first, "talk.started done");
+
+    let listed = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    let goal_id = listed["decisions"][0]["linked_goal_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let attach_marker = "INTAKE_ATTACH_MARKER";
+    let direct_marker = "DIRECT_GOAL_MARKER";
+    let attach_body = with_id(
+        typed(&format!(
+            "Please update goal:{goal_id} with {attach_marker}"
+        )),
+        CONCURRENT_ATTACH_ID,
+    );
+    let direct_body = json!({
+        "parts": [{"type": "text", "text": direct_marker}],
+        "after_this": true,
+    });
+    let goal_url = format!("{}/goals/items/{goal_id}/talk", api(&core));
+
+    let attach_fut = sent(&core, &attach_body);
+    let direct_fut = async {
+        let resp = client()
+            .post(&goal_url)
+            .header("x-lina-token", TOKEN)
+            .json(&direct_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        frames(&whole(resp).await)
+    };
+    let (attach_frames, _direct_frames) = tokio::join!(attach_fut, direct_fut);
+    ev_is(&attach_frames, "talk.started done");
+    assert_eq!(attach_frames[0].data["delivery"], "routed");
+
+    ended_turns(&db, 2).await;
+    let requests = m.requests();
+    assert_eq!(requests.len(), 2);
+
+    let persisted: Vec<String> = db_col(
+        &db,
+        "SELECT m.content FROM talk.messages AS m
+         JOIN talk.turns AS t USING (turn_id)
+         WHERE m.role = 'user' AND m.speaker = 'owner'
+         ORDER BY t.seq, m.message_id",
+    )
+    .await;
+    assert_eq!(persisted.len(), 2);
+    let (first_marker, second_marker) = if persisted[0].contains(attach_marker) {
+        (attach_marker, direct_marker)
+    } else {
+        (direct_marker, attach_marker)
+    };
+
+    let req0 = serde_json::to_string(&requests[0].body).unwrap();
+    let req1 = serde_json::to_string(&requests[1].body).unwrap();
+    assert!(req0.contains(first_marker));
+    assert!(!req0.contains(second_marker));
+    assert!(req1.contains(second_marker));
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_standalone_todo_returns_stored_message_id_in_history() {
+    let (db, m, core) = start_alpha(
+        "talk_intake_standalone_todo_id",
+        rs! { says("Checked the standalone todo.") },
+    );
+    let todo_id = open_todo(&db, "alpha", "Renew office badge", None, &[]).await;
+
+    let body = with_id(
+        typed(&format!("Please check todo:{todo_id} right now")),
+        STANDALONE_TODO_ID,
+    );
+    let first = sent(&core, &body).await;
+    ev_is(&first, "talk.started done");
+    assert_eq!(first[0].data["delivery"], "routed");
+    let expected_message_id = first[0].data["message_id"].as_str().unwrap().to_owned();
+
+    ended_turns(&db, 1).await;
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+
+    let history = hist(&core).await;
+    let user_messages: Vec<&Value> = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|msg| msg["role"] == "user")
+        .collect();
+    assert_eq!(user_messages.len(), 1);
+    assert_eq!(
+        user_messages[0]["id"].as_str().unwrap(),
+        expected_message_id
+    );
+    assert!(history["messages"].as_array().unwrap().iter().any(|msg| {
+        msg["role"] == "assistant"
+            && msg["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("Checked the standalone todo."))
+    }));
+
+    // Retrying with the same client id must deduplicate with the identical message_id.
+    let retry = sent(&core, &body).await;
+    ev_is(&retry, "talk.started done");
+    assert_eq!(retry[0].data["delivery"], "duplicate");
+    assert_eq!(retry[0].data["message_id"], first[0].data["message_id"]);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+}

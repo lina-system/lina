@@ -84,9 +84,9 @@ const replySettled = (bubbles: readonly TalkBubble[]) => bubblesDone(bubbles) &&
 const shownState = (open: boolean, turnState: Sent["state"]): ThreadLine["state"] =>
   turnState === "stopped" ? "stopped" : open && turnState === "streaming" ? "streaming" : turnState === "failed" ? "failed" : "done";
 
-type TalkDelivery = "steered" | "queued" | "duplicate";
+type TalkDelivery = "steered" | "queued" | "duplicate" | "routed";
 const deliveryOf = (event: AgentTalkEvent): TalkDelivery | undefined =>
-  event.event === "talk.started" && "delivery" in event.data && (event.data.delivery === "steered" || event.data.delivery === "queued" || event.data.delivery === "duplicate") ? event.data.delivery : undefined;
+  event.event === "talk.started" && "delivery" in event.data && (event.data.delivery === "steered" || event.data.delivery === "queued" || event.data.delivery === "duplicate" || event.data.delivery === "routed") ? event.data.delivery : undefined;
 export const failedLine = (frame: { readonly cause: string; readonly resets_at?: number }) =>
   frame.cause === "limit" && frame.resets_at !== undefined ? W.talkLimitUntil(clockAt(frame.resets_at, Date.now() / 1000)) : (W.talkFailedCause[frame.cause] ?? W.talkFailed);
 
@@ -514,7 +514,7 @@ export interface Sent {
   readonly key: string; readonly message: string; readonly attached?: Attached; error?: string; bubbles: readonly TalkBubble[];
   state: "sending" | "unsent" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
   readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null; readonly quote?: Quoted; readonly overPrior?: true;
-  readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean;
+  readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean; routed?: boolean;
   tools?: readonly { readonly call: string; readonly step: string }[]; restored?: boolean;
   /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
   request?: TalkRequest;
@@ -595,7 +595,7 @@ function holdOf(kept: readonly ThreadLine[], read: number, turn: Sent, used: Rea
 const unsure = (kept: readonly ThreadLine[], read: number, turn: Sent) => turn.base === null && turn.from !== null && read < turn.from && kept.some((l) => l.mine && !toGoal(l) && l.text === turn.message);
 function placeOf(kept: readonly ThreadLine[], turn: Sent, held: readonly number[] | undefined): number | null {
   if (held) return turn.id !== null ? held[0] : null;
-  if ((turn.state !== "failed" && turn.state !== "unsent") || turn.base === null) return null;
+  if ((turn.state !== "failed" && turn.state !== "unsent" && !turn.routed) || turn.base === null) return null;
   const anchor = turn.after === null ? (turn.base === 0 ? 0 : null) : kept.findIndex((l) => l.id === turn.after) + 1 || null, prior = turn.prior === null ? -1 : kept.findIndex((l) => l.id === turn.prior);
   if (prior < 0) return anchor;
   let end = prior + 1;
@@ -656,9 +656,11 @@ function applyStreamEvent(
   switch (event.event) {
     case "talk.started":
       turn.id = event.data.message_id ?? turn.id; state.delivery = deliveryOf(event);
-      if (state.delivery === "duplicate") {
-        // The first attempt had arrived and nothing was posted again: the history holds this message and its reply, found by this id.
+      if (state.delivery === "duplicate" || state.delivery === "routed") {
+        // Duplicate: the first attempt had arrived and nothing was posted again.
+        // Routed: unified intake placed the message outside this chat session; no assistant bubble is expected here.
         turn.state = "done"; turn.bubbles = []; turn.replyTaken = true;
+        if (state.delivery === "routed") turn.routed = true;
         box.window?.redraw(); box.window?.reread(); break;
       }
       if (state.delivery === "steered" && turn.id !== null) keepSteers(agent, [...keptSteers(agent), { id: turn.id, message, at: turn.at }]);

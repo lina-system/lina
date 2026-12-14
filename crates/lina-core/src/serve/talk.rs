@@ -30,6 +30,7 @@ use super::{App, AppState, Caller, JsonRes, Refusal, Res, etag_hash, items, quer
 use crate::events::{Revocation, wait_revoked};
 use crate::goals;
 use crate::goals::drive;
+use crate::intake::{self, IntakeRequest, Route, Source};
 use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
@@ -333,8 +334,24 @@ async fn said(
     // A message the core already took is answered before its parts are read: a file it names may have grown and a
     // page may be slow since, and neither changes what was taken. A new message is checked again under the lock.
     let taken = match request.id {
-        Some(id) if matches!(repeat(app, &agent, id).await?, Seen::Owner) => Some(id),
-        _ => None,
+        Some(id) => match repeat(app, &agent, id).await? {
+            Seen::Owner => Some(id),
+            Seen::Other => return Err(id_in_use()),
+            Seen::Fresh
+                if target.item.is_none()
+                    && intake::has_completed_non_pass_decision(
+                        &app.services.store,
+                        &agent,
+                        &owner_chat_intake_key(&agent, id),
+                    )
+                    .await
+                    .map_err(Refusal::store)? =>
+            {
+                Some(id)
+            }
+            Seen::Fresh => None,
+        },
+        None => None,
     };
     let (receiver, envelope) = match taken {
         Some(id) => {
@@ -367,13 +384,58 @@ async fn said(
             if let Some(selection) = request.goal_source {
                 input.source = Some(selection.pin(app, &agent).await?);
             }
-            let posting = Posting {
-                after_this: request.after_this || request.source_quote.is_some(),
-                source_quote: request.source_quote,
-                id: request.id,
-                retry_of: request.retry_of,
+            let intake_handled = if target.item.is_none()
+                && request.retry_of.is_none()
+                && request.source_quote.is_none()
+                && input.is_plain_text()
+            {
+                let typed = input.typed();
+                if typed.trim().is_empty() {
+                    None
+                } else {
+                    let intake_id = request.id.unwrap_or_else(Uuid::new_v4);
+                    let intake_req = IntakeRequest {
+                        request_key: owner_chat_intake_key(&agent, intake_id),
+                        agent: agent.as_str().to_owned(),
+                        source: Source::Owner,
+                        sender: "owner".to_owned(),
+                        text: typed,
+                        outside: None,
+                        reply_to: None,
+                        thread_key: None,
+                        is_bot: false,
+                        kind: None,
+                        size: None,
+                    };
+                    let config = app.shared(async |tx| intake::load_config(tx).await).await?;
+                    let decision =
+                        super::intake::receive_for_owner_chat(app, intake_req, config, intake_id)
+                            .await?;
+                    if decision.route == Route::Pass {
+                        None
+                    } else if decision.deduplicated {
+                        let conversation = conversation(app, &agent, &target).await?;
+                        Some(duplicate(&agent, conversation, intake_id))
+                    } else {
+                        let conversation = conversation(app, &agent, &target).await?;
+                        Some(routed(&agent, conversation, intake_id))
+                    }
+                }
+            } else {
+                None
             };
-            enqueue(app, agent, target, input, pin, posting, stops).await?
+            match intake_handled {
+                Some(handled) => handled,
+                None => {
+                    let posting = Posting {
+                        after_this: request.after_this || request.source_quote.is_some(),
+                        source_quote: request.source_quote,
+                        id: request.id,
+                        retry_of: request.retry_of,
+                    };
+                    enqueue(app, agent, target, input, pin, posting, stops).await?
+                }
+            }
         }
     };
     let revoked = app.revocation(caller);
@@ -542,6 +604,24 @@ async fn conversation(app: &App, agent: &AgentId, target: &Target) -> Result<Uui
             .map_err(Refusal::store)?
             .ok_or_else(|| Refusal::unknown_agent(agent)),
     }
+}
+
+fn owner_chat_intake_key(agent: &AgentId, id: Uuid) -> String {
+    format!("talk:{}:{id}", agent.as_str())
+}
+
+/// The answer to an ordinary owner chat message that intake routed to a target outside the main session.
+fn routed(agent: &AgentId, conversation: Uuid, id: Uuid) -> (UnboundedReceiver<Frame>, Envelope) {
+    let (frames, receiver) = mpsc::unbounded_channel();
+    let session_id = conversation.to_string();
+    let started = Frame::TalkStarted {
+        agent: agent.as_str().to_owned(),
+        session_id: session_id.clone(),
+        message_id: Some(talk::opening(agent, id)),
+        delivery: Some(Delivery::Routed),
+    };
+    talk::end_frames(&frames, started);
+    (receiver, Envelope::new(session_id, id.to_string()))
 }
 
 /// The answer to a repeat of a message the core already took: its message id, marked duplicate, and the end.
