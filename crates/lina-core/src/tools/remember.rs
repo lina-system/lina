@@ -113,13 +113,13 @@ async fn remember(
         return Ok(reason);
     }
     let words = crate::talk::words(source.get(2));
+    let (source, date): (i64, String) = (source.get(0), source.get(1));
     tx.batch_execute("SAVEPOINT candidate").await?;
     let page: String = tx.query_one(PAGE, &[&own]).await?.get(0);
-    if let Some(reason) = admission::review(tx, &page, text, words).await? {
+    if let Some(reason) = admission::review(tx, &page, &date, text, words, subject_key).await? {
         tx.batch_execute("ROLLBACK TO candidate").await?;
         return Ok(reason);
     }
-    let (source, date): (i64, String) = (source.get(0), source.get(1));
     let row = tx
         .query_one(
             REMEMBER,
@@ -139,6 +139,15 @@ async fn remember(
         "added" => {
             let mut result = json!({"kept":format!("line:{line}")});
             if let Some(old) = replaces {
+                result["replaced"] = json!(format!("line:{old}"));
+            }
+            Ok(result)
+        }
+        "repeated" if subject_key.is_some() => {
+            let mut result = json!({"kept": format!("line:{line}")});
+            if let Some(old) = replaces
+                && old != line
+            {
                 result["replaced"] = json!(format!("line:{old}"));
             }
             Ok(result)

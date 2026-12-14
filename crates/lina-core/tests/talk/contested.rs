@@ -610,3 +610,92 @@ async fn consolidate_excludes_unconfirmed_contested_partner_from_verdict() {
         "contested with"
     };
 }
+
+#[tokio::test]
+async fn remember_adopts_subject_key_on_unkeyed_line_and_reconciles() {
+    const FACT_A: &str = "Harborline Q1 revenue was 42 million USD.";
+    const FACT_B: &str = "Harborline Q1 revenue was 38 million USD.";
+    let db = alpha_db("talk_contested_remember_adopt_key");
+    let replies = rs! {
+        rcall!("call_unkeyed", remember {"text": FACT_A}), says("Kept."),
+        rcall!("call_adopt", remember {"text": FACT_A, "subject_key": "q1_revenue"}), says("Keyed."),
+        rcall!("call_dup", remember {"text": FACT_A, "subject_key": "q1_revenue"}), says("Known."),
+        rcall!("call_conflict", remember {"text": FACT_B, "subject_key": "q1_revenue"}), says("Contested."),
+        rcall!("call_other_key", remember {"text": FACT_A, "subject_key": "q1_guidance"}), says("Separate."),
+    };
+    let (m, core) = run(&db, replies);
+    done(&say(&core, "Harborline Q1 revenue was 42 million USD.").await);
+    done(&say(&core, "File that under Q1 revenue.").await);
+    done(&say(&core, "Same Q1 revenue again.").await);
+    done(
+        &say(
+            &core,
+            "Another note says Harborline Q1 revenue was 38 million USD.",
+        )
+        .await,
+    );
+    done(&say(&core, "That 42 million USD figure was also Q1 guidance.").await);
+
+    let sent = m.requests();
+    let unkeyed = result_of(&sent[1].body, "call_unkeyed");
+    let adopt = result_of(&sent[3].body, "call_adopt");
+    let dup = result_of(&sent[5].body, "call_dup");
+    let conflict = result_of(&sent[7].body, "call_conflict");
+    let other_key = result_of(&sent[9].body, "call_other_key");
+
+    let ref_a = vs(&unkeyed, "kept").to_owned();
+    let line_a: i64 = ref_a.strip_prefix("line:").unwrap().parse().unwrap();
+    let ref_b = vs(&conflict, "kept").to_owned();
+    let line_b: i64 = ref_b.strip_prefix("line:").unwrap().parse().unwrap();
+    let ref_c = vs(&other_key, "kept").to_owned();
+    let line_c: i64 = ref_c.strip_prefix("line:").unwrap().parse().unwrap();
+
+    assert_eq!(adopt, json!({"kept": ref_a}));
+    assert_eq!(
+        dup,
+        json!({"kept": ref_a, "known": true, "status": "held", "reason": "duplicate"})
+    );
+    assert_ne!(line_b, line_a);
+    assert_ne!(line_c, line_a);
+
+    let own = owner(&db).await;
+    let row_a = own
+        .query_one(
+            "SELECT state, subject_key, contested_with FROM memory.lines WHERE line_id = $1",
+            &[&line_a],
+        )
+        .await
+        .unwrap();
+    let row_b = own
+        .query_one(
+            "SELECT state, subject_key, contested_with FROM memory.lines WHERE line_id = $1",
+            &[&line_b],
+        )
+        .await
+        .unwrap();
+    let row_c = own
+        .query_one(
+            "SELECT state, subject_key, contested_with FROM memory.lines WHERE line_id = $1",
+            &[&line_c],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row_a.get::<_, String>(0), "contested");
+    assert_eq!(
+        row_a.get::<_, Option<String>>(1).as_deref(),
+        Some("q1_revenue")
+    );
+    assert_eq!(row_a.get::<_, Option<i64>>(2), Some(line_b));
+    assert_eq!(row_b.get::<_, String>(0), "contested");
+    assert_eq!(
+        row_b.get::<_, Option<String>>(1).as_deref(),
+        Some("q1_revenue")
+    );
+    assert_eq!(row_b.get::<_, Option<i64>>(2), Some(line_a));
+    assert_eq!(row_c.get::<_, String>(0), "current");
+    assert_eq!(
+        row_c.get::<_, Option<String>>(1).as_deref(),
+        Some("q1_guidance")
+    );
+    assert_eq!(row_c.get::<_, Option<i64>>(2), None);
+}
