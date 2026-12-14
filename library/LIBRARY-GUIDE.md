@@ -134,7 +134,7 @@ When a goal [hands off a task](../docs/core/goals.md#task-handoff-and-proof), sp
 
 ### Decide which kits to prepare first
 
-Code, image, research, and transcription each have a manifest today. The rows below describe the checks and boundaries to aim for. A manifest alone does not prove that every execution path works.
+Check the [kit directory](kits/) for the current manifests. The rows below describe the checks and boundaries to aim for. A manifest alone does not prove that every execution path works.
 
 | Kit and status | Result to delegate | Evidence to check | False success |
 |---|---|---|---|
@@ -142,7 +142,7 @@ Code, image, research, and transcription each have a manifest today. The rows be
 | Research, existing | A conclusion with sources and alternatives | Cited passages, dates, counterexamples, and reproducible calculations | The link opens but does not support the claim. |
 | Image, existing | Candidates and a selection that meet the brief | Files, specifications, coverage of each subject, and separate visual review | Resolution matches but composition fails. |
 | Transcription, existing | Speech linked to source times | Time ranges, gaps, speakers, and audio checks of unclear passages | An entire passage of speech is missing. |
-| Operations, next priority | A verified state change in a specified environment | Before and after state, user actions, effects on other services, and recovery | A different device changed or only the status indicator looks healthy. |
+| [Operations](kits/operations/manifest.yaml), existing | A verified state change in a specified environment | Before and after state, user actions, effects on other services, and recovery | A different device changed or only the status indicator looks healthy. |
 | Reconciliation, candidate | Per-source lists and differences | Periods, rows, units, totals, gaps, duplicates, and offsetting errors | Comparing totals alone hides two errors that cancel out. |
 | Media production, candidate | A final video with the required sound and picture preserved | Source identities, video stream, audio quality, sync, actual playback, and file list | The file plays but contains the wrong revision. |
 
