@@ -17,7 +17,12 @@ export interface Start {
   control: string;
   /** Downloads land in `<runDir>/staging/downloads`, uploads come from `<runDir>/staging/uploads`. */
   runDir: string;
+  /** Desktop apps the run's local desktop starts, by the name of the executable. Without it a run's desktop is the
+   * suite's, reached through `control`. */
+  desktop?: { apps: string[] };
 }
+
+export const APP_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 /** An element by the ref a snapshot printed (`ref`), or by role and exact accessible name (`role` and `name`). */
 export type Target = { ref: string } | { role: string; name: string };
@@ -48,7 +53,22 @@ export type Call =
   | { action: "click_at"; x: number; y: number }
   // Files and HTTP
   | { action: "downloads" }
-  | { action: "request"; url: string; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown };
+  | { action: "request"; url: string; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown }
+  // The desktop. Node and window ids are the ones `desktop_tree` printed.
+  | { action: "desktop_tree" }
+  | { action: "desktop_do"; node: string; do: string }
+  | { action: "desktop_set_text"; node: string; text: string }
+  | { action: "desktop_focus"; window: string }
+  | { action: "desktop_key"; key: string }
+  | { action: "desktop_type"; text: string }
+  | { action: "desktop_click"; x: number; y: number }
+  // Hands the desktop and the active tab to the person and waits until they give them back.
+  | { action: "hand_off"; reason: string };
+
+/** The calls that send input to the desktop: the ones a person's hand-over must keep out. */
+export const DESKTOP_INPUTS = ["desktop_do", "desktop_set_text", "desktop_focus", "desktop_key", "desktop_type", "desktop_click"] as const;
+export type DesktopInput = Extract<Call, { action: (typeof DESKTOP_INPUTS)[number] }>;
+export const isDesktopInput = (call: Call): call is DesktopInput => (DESKTOP_INPUTS as readonly string[]).includes(call.action);
 
 export type Action = Call["action"];
 
@@ -86,6 +106,7 @@ export class ToolError extends Error {}
 export const ACTIONS = [
   "open", "goto", "tabs", "use", "close", "keep", "profile", "sign_in", "snapshot", "read_text", "wait_for_text", "click", "fill",
   "select", "press", "upload", "screenshot", "click_at", "downloads", "request",
+  "desktop_tree", "desktop_do", "desktop_set_text", "desktop_focus", "desktop_key", "desktop_type", "desktop_click", "hand_off",
 ] as const satisfies readonly Action[];
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -162,6 +183,14 @@ export function parseCall(raw: unknown): Call {
       if (!(METHODS as readonly string[]).includes(method)) throw new ToolError(`"method" must be one of ${METHODS.join(", ")}`);
       return { action: "request", url: str(o, "url"), method: method as (typeof METHODS)[number], body: o.body };
     }
+    case "desktop_tree": return { action: "desktop_tree" };
+    case "desktop_do": return { action: "desktop_do", node: str(o, "node"), do: str(o, "do") };
+    case "desktop_set_text": return { action: "desktop_set_text", node: str(o, "node"), text: str(o, "text") };
+    case "desktop_focus": return { action: "desktop_focus", window: str(o, "window") };
+    case "desktop_key": return { action: "desktop_key", key: str(o, "key") };
+    case "desktop_type": return { action: "desktop_type", text: str(o, "text") };
+    case "desktop_click": return { action: "desktop_click", x: num(o, "x"), y: num(o, "y") };
+    case "hand_off": return { action: "hand_off", reason: str(o, "reason") };
     default:
       throw new ToolError(`unknown action ${JSON.stringify(o.action)}; one of ${ACTIONS.join(", ")}`);
   }
@@ -174,6 +203,10 @@ export function parseStart(raw: unknown): { id: string; start: Start } {
   const ok = typeof o?.id === "string" && o.id !== "" && typeof s?.url === "string" && typeof s.control === "string" && typeof s.runDir === "string" &&
     typeof s.origins?.a === "string" && typeof s.origins.b === "string";
   if (!ok) throw new Error('a run needs {"id", "start": {"url", "origins": {"a", "b"}, "control", "runDir"}}');
+  const apps = (s as { desktop?: { apps?: unknown } }).desktop?.apps;
+  if (s!.desktop !== undefined && (!Array.isArray(apps) || !apps.every((a) => typeof a === "string" && APP_NAME.test(a)))) {
+    throw new Error('"desktop.apps" must be a list of app names of lowercase letters, digits and hyphens');
+  }
   return { id: o.id as string, start: s as unknown as Start };
 }
 

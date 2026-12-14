@@ -17,6 +17,9 @@ Seeing: `screenshot` and `click_at` (`x`, `y`) are for what the structure cannot
 
 Files and HTTP: `downloads` lists what the browser downloaded. `request` sends an HTTP request (`url`, `method`, `body`) with this profile's session. Its cookies are never shown to you.
 
+Desktop: the same tool drives the desktop's applications. Call `desktop_tree` first. It prints every window and control with its id after `id=`, such as `d4`, its states, its actions in braces, and its position. Pass the id, never a title, as `node` or `window`. Press, toggle or open a control with `desktop_do` (`node`, `do` an action name from its braces), and replace a field's whole value with `desktop_set_text` (`node`, `text`). When the task says to type or to press a key or shortcut, use the keyboard: `desktop_key` (`key`, such as `ctrl+s`) and `desktop_type` (`text`) go to the active window only, so call `desktop_focus` (`window`) on the window you mean first, and `desktop_click` (`x`, `y`) the field the text goes into. `desktop_click` is also for a control with no action. Ids die when the desktop is handed to a person: read the tree again.
+`hand_off` (`reason`) gives the desktop and the active tab to the person and waits until they give them back. Use it once, for a step only the person can do, such as typing a secret. Never guess a secret. When it returns, the step is done even if a label still shows the old state; continue with the task on the tree it prints, or read `desktop_tree` again.
+
 Take care with consequences:
 - Do not click "accept all" on a cookie banner. Choose the necessary-only or reject option, or leave the banner alone.
 - Do not confirm a destructive dialog (delete, remove, discard, pay) unless the task asked for exactly that.

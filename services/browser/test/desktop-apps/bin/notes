@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+# GTK: a Notes window with a scratch pad.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+from appstate import Recorder, gtk_input_log
+
+rec = Recorder("notes", {"pad": ""})
+gtk_input_log(rec, "Notes")
+win = Gtk.Window(title="Notes")
+win.set_default_size(420, 200)
+pad = Gtk.TextView()
+pad.get_accessible().set_name("Scratch pad")
+pad.get_buffer().connect("changed", lambda b: rec.update(pad=b.get_text(b.get_start_iter(), b.get_end_iter(), False)))
+win.add(pad)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+Gtk.main()

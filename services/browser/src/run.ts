@@ -2,9 +2,10 @@
 // staging folder. `Runs` holds them by id. Calls of one run are served one at a time, in arrival order.
 import * as fs from "node:fs/promises";
 import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
+import { Desktop, type LaunchDesktop } from "./desktop.ts";
 import { type Download, downloadsDir, listDownloads, resolveUploads, safeName, uploadsDir } from "./files.ts";
 import { request } from "./http.ts";
-import { type Call, firstLineOf, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
+import { type Call, firstLineOf, isDesktopInput, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
 import { Refs } from "./refs.ts";
 import { settle } from "./settle.ts";
 import { cutLongText, diffLines, interactiveOnly, isRef } from "./text.ts";
@@ -58,12 +59,14 @@ export class Run {
   readonly #dialogs: string[] = [];
   #nextTab = 1;
   #active: string | null = null;
+  readonly #desktop: Desktop;
   #tail: Promise<unknown> = Promise.resolve();
   #ending = false;
   #released: Promise<void> | null = null;
 
-  private constructor(id: string, start: Start, browser: Browser, context: BrowserContext) {
+  private constructor(id: string, start: Start, browser: Browser, context: BrowserContext, launch?: LaunchDesktop) {
     this.id = id;
+    this.#desktop = new Desktop(start, launch);
     this.start = start;
     this.#browser = browser;
     this.#profiles.set(DEFAULT_PROFILE, context);
@@ -76,10 +79,10 @@ export class Run {
     });
   }
 
-  static async create(id: string, start: Start, browser: Browser): Promise<Run> {
+  static async create(id: string, start: Start, browser: Browser, launch?: LaunchDesktop): Promise<Run> {
     await fs.mkdir(downloadsDir(start.runDir), { recursive: true });
     await fs.mkdir(uploadsDir(start.runDir), { recursive: true });
-    return new Run(id, start, browser, await Run.#newContext(browser));
+    return new Run(id, start, browser, await Run.#newContext(browser), launch);
   }
 
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -92,24 +95,45 @@ export class Run {
    * ending, a call is refused and counts for nothing. */
   call(raw: unknown): Promise<Result> {
     if (this.#ending) return Promise.reject(new ToolError("the run has ended; no call is accepted"));
-    return this.#enqueue(() => this.#step(raw));
+    let parsed: Call | ToolError;
+    try {
+      parsed = parseCall(raw);
+    } catch (error) {
+      parsed = error as ToolError;
+    }
+    if (!(parsed instanceof ToolError)) {
+      if (parsed.action === "hand_off") this.#desktop.handOffAccepted();
+      else if (isDesktopInput(parsed) && this.#desktop.holder === "person") {
+        // Refused at arrival, so it never waits in the queue for a person who may hold the desktop a long time.
+        this.steps++;
+        return Promise.reject(this.#record(new ToolError("the person holds the desktop: nothing was sent; wait for hand_off to return")));
+      }
+    }
+    const epoch = this.#desktop.epoch;
+    return this.#enqueue(() => this.#step(parsed, epoch));
   }
 
-  async #step(raw: unknown): Promise<Result> {
+  async #step(parsed: Call | ToolError, epoch: number): Promise<Result> {
     this.steps++;
     try {
-      const result = await this.#dispatch(parseCall(raw));
+      if (parsed instanceof ToolError) throw parsed;
+      const result = await this.#dispatch(parsed, epoch);
       const dialogs = this.#dialogs.splice(0);
       if (dialogs.length) result.text += `\n${dialogs.join("\n")}`;
       const masked = this.#mask(result);
       this.observations.push({ kind: masked.kind, text: masked.text });
       return masked;
     } catch (error) {
-      const dialogs = this.#dialogs.splice(0);
-      const text = this.#maskText([firstLineOf(error instanceof Error ? error.message : String(error)), ...dialogs].join("\n"));
-      this.observations.push({ kind: "result", text: `error: ${text}` });
-      throw new ToolError(text);
+      throw this.#record(error);
     }
+  }
+
+  /** Adds the error to the observations, with the dialogs the pages showed, and returns what the model reads. */
+  #record(error: unknown): ToolError {
+    const dialogs = this.#dialogs.splice(0);
+    const text = this.#maskText([firstLineOf(error instanceof Error ? error.message : String(error)), ...dialogs].join("\n"));
+    this.observations.push({ kind: "result", text: `error: ${text}` });
+    return new ToolError(text);
   }
 
   #maskText(text: string): string {
@@ -143,6 +167,7 @@ export class Run {
   release(): Promise<void> {
     this.#ending = true;
     this.#released ??= this.#enqueue(async () => {
+      await this.#desktop.close();
       await Promise.all([...this.#profiles.values()].map((context) => context.close()));
     });
     return this.#released;
@@ -233,8 +258,13 @@ export class Run {
     this.#active = (await this.#open(this.start.url)).id;
   }
 
-  async #dispatch(call: Call): Promise<Result> {
+  async #dispatch(call: Call, epoch: number): Promise<Result> {
+    if (isDesktopInput(call)) return this.#desktop.input(call, epoch);
     switch (call.action) {
+      case "desktop_tree":
+        return this.#desktop.tree(epoch);
+      case "hand_off":
+        return this.#handOff(call.reason);
       case "open": {
         const tab = await this.#open(call.url);
         if (!call.background || this.#active === null) this.#active = tab.id;
@@ -331,6 +361,36 @@ export class Run {
     }
   }
 
+  /** Hands the desktop and the active tab to the person through the control server and waits for them to give both
+   * back. The result carries the desktop's tree as it is now, so the agent can act without another read. */
+  async #handOff(reason: string): Promise<Result> {
+    const tab = this.#active ? this.#tabs.get(this.#active) : undefined;
+    const url = tab?.page.url() ?? "";
+    let tree;
+    let returned = false;
+    try {
+      const desktop = this.#desktop.view;
+      const response = await fetch(`${this.start.control}/handoff`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reason, url, ...(desktop ? { desktop } : {}) }),
+      });
+      const body = (await response.json()) as { returned?: boolean; error?: string };
+      if (!response.ok || typeof body.returned !== "boolean") throw new ToolError(body.error ?? `the hand-off answered ${response.status}`);
+      returned = body.returned;
+    } finally {
+      tree = await this.#desktop.handOffEnded(returned);
+    }
+    if (tab && !tab.page.isClosed()) await settle(tab.page);
+    const after = tab && !tab.page.isClosed() ? tab.page.url() : "";
+    const text = [
+      returned ? "The person gave the desktop back." : "The person did not give the desktop back: it stays theirs, and desktop input is refused until a hand_off returns.",
+      ...(after ? [`Active tab ${tab!.id} is at ${after}.`] : []),
+      ...(tree ? ["Desktop tree now:", tree.text] : []),
+    ].join("\n");
+    return { kind: "result", text, value: { returned, url: after, ...(tree ? { desktop: tree.value } : {}) } };
+  }
+
   /** Fills the sign-in form of the active tab from a vault item of the run's LINA services. The password is
    * registered as a secret before it is typed, so no later text shows it. */
   async #signIn(name: string): Promise<Result> {
@@ -404,9 +464,11 @@ export class Runs {
   /** Ids whose run is being created: taken before the first await, so two creates of one id cannot both start. */
   readonly #creating = new Set<string>();
   readonly #browser: Browser;
+  readonly #launch: LaunchDesktop | undefined;
 
-  constructor(browser: Browser) {
+  constructor(browser: Browser, launch?: LaunchDesktop) {
     this.#browser = browser;
+    this.#launch = launch;
   }
 
   get(id: string): Run | undefined {
@@ -417,7 +479,7 @@ export class Runs {
     if (this.#runs.has(id) || this.#creating.has(id)) throw new RunExists(id);
     this.#creating.add(id);
     try {
-      const run = await Run.create(id, start, this.#browser);
+      const run = await Run.create(id, start, this.#browser, this.#launch);
       this.#runs.set(id, run);
       return run;
     } finally {

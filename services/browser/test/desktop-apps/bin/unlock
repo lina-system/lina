@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+# GTK: an Unlock window with a passphrase entry and a button. The passphrase is in $DESKTOP_RUN_DIR/passphrase.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+from appstate import RUN_DIR, Recorder, gtk_input_log
+
+rec = Recorder("unlock", {"unlocked": False, "attempts": 0})
+gtk_input_log(rec, "Unlock archive")
+win = Gtk.Window(title="Unlock archive")
+win.set_default_size(360, 160)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=12)
+win.add(box)
+entry = Gtk.Entry(visibility=False)
+entry.get_accessible().set_name("Passphrase")
+box.add(entry)
+button = Gtk.Button(label="Unlock")
+def unlock(_b):
+    with open(os.path.join(RUN_DIR, "passphrase"), encoding="utf-8") as f:
+        want = f.read().strip()
+    rec.update(unlocked=rec.state["unlocked"] or entry.get_text() == want, attempts=rec.state["attempts"] + 1)
+    entry.set_text("")
+button.connect("clicked", unlock)
+box.add(button)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+Gtk.main()
