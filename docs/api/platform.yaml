@@ -793,7 +793,7 @@ components:
         thread_key: {type: string, nullable: true}
         is_bot: {type: boolean}
         kind: {type: string, nullable: true}
-        size: {type: string, enum: [S, M, L], nullable: true}
+        size: {type: string, enum: [S, M, L, null], nullable: true}
     IntakeDecision:
       type: object
       additionalProperties: false
@@ -839,11 +839,11 @@ components:
         linked_goal_id: {type: string, format: uuid, nullable: true}
         assigned_agent: {type: string, nullable: true}
         work_kind: {type: string, nullable: true}
-        work_size: {type: string, enum: [S, M, L], nullable: true}
+        work_size: {type: string, enum: [S, M, L, null], nullable: true}
         work_kit: {type: string, nullable: true}
         placement: {type: string, nullable: true}
         accept_mode: {type: string, enum: [off, observe, auto]}
-        would_route: {type: string, enum: [new_goal, attach_goal, owner_todo, idea, aside, pass, observe, routine_proposal], nullable: true}
+        would_route: {type: string, enum: [new_goal, attach_goal, owner_todo, idea, aside, pass, observe, routine_proposal, null], nullable: true}
         reason: {type: string}
         timeline_line: {type: string}
         created_at: {type: integer}

@@ -933,3 +933,159 @@ async fn concurrent_duplicate_new_goal_serializes_and_creates_one_goal() {
     assert_eq!(goal_count, 1);
     assert_eq!(decision_count, 1);
 }
+
+#[tokio::test]
+async fn reply_to_standalone_todo_with_thread_key_preserves_todo_kind_and_skips_thread_goal_link() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let alpha = AgentId::new("alpha");
+    let config = IntakeConfig::default();
+
+    let todo_id = store
+        .scoped(&alpha, async |tx| {
+            let new = NewTodo {
+                goal: None,
+                task: None,
+                what: "Sign lease addendum",
+                why: "Due Friday",
+                recommend: "",
+                material: "",
+                once_key: Some("standalone-todo-reply-1"),
+                options: &[],
+                due: None,
+                judgement: false,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            };
+            Ok(goals::todo_open(tx, &alpha, new).await?.unwrap())
+        })
+        .await
+        .unwrap();
+
+    let mut req = owner_req("reply-standalone-todo-1", "alpha", "Signed and returned.");
+    req.reply_to = Some(todo_id.0);
+    req.thread_key = Some("thread-standalone-todo-1".into());
+
+    let decision = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(decision.route, Route::AttachGoal);
+    assert_eq!(decision.decided_by, "rule:reply_target");
+    assert_eq!(decision.target_kind.as_deref(), Some("todo"));
+    assert_eq!(decision.target_id, Some(todo_id.0));
+
+    let link_count: i64 = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT count(*) FROM public.intake_thread_links WHERE thread_key = $1",
+                    &[&"thread-standalone-todo-1"],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(link_count, 0);
+
+    let msg_count: i64 = store
+        .scoped(&alpha, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT count(*) FROM talk.messages
+                     WHERE agent_id = 'alpha' AND content LIKE '%Signed and returned.%'",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(msg_count, 1);
+}
+
+#[tokio::test]
+async fn pending_cross_agent_prep_goal_recovers_on_retry_without_duplicates() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "contracts"]).await;
+    let config = IntakeConfig::default();
+
+    // Simulate a decision committed in tx1 whose cross-agent prep goal did not finish yet.
+    let pending_json = serde_json::json!({
+        "kind": "prep_goal",
+        "assignee": "contracts",
+        "title": "Prepare: renew vendor contract",
+        "direction": "Solo preparation for owner to-do: draft renewal terms. Needs the owner before any send, spend, delete, or publish action."
+    });
+    store
+        .shared(async |tx| {
+            tx.execute(
+                "INSERT INTO public.intake_decisions (
+                    request_key, agent, source, speaker_kind, sender, route, decided_by,
+                    target_kind, assigned_agent, accept_mode, reason, timeline_line,
+                    pending_cross_agent
+                 ) VALUES (
+                    $1, 'alpha', 'owner', 'owner', 'owner', 'owner_todo', 'rule:owner_todo',
+                    'todo', 'contracts', 'auto', 'owner todo',
+                    'intake source=owner route=owner_todo by=rule:owner_todo assigned=contracts',
+                    $2
+                 )",
+                &[&"recover-prep-1", &pending_json],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let req = owner_req(
+        "recover-prep-1",
+        "alpha",
+        "owner to-do: renew vendor contract",
+    );
+    let recovered = intake::receive(&store, &req, &config).await.unwrap();
+    assert!(recovered.deduplicated);
+    let prep_goal_id = recovered
+        .linked_goal_id
+        .expect("pending cross-agent prep goal should be created on retry");
+
+    let (pending_left, goal_count): (bool, i64) = store
+        .shared(async |tx| {
+            let pending_left: bool = tx
+                .query_one(
+                    "SELECT pending_cross_agent IS NOT NULL FROM public.intake_decisions WHERE request_key = $1",
+                    &[&"recover-prep-1"],
+                )
+                .await?
+                .get(0);
+            let goal_count: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM goals.goals WHERE agent = 'contracts'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            Ok((pending_left, goal_count))
+        })
+        .await
+        .unwrap();
+    assert!(!pending_left);
+    assert_eq!(goal_count, 1);
+
+    // Subsequent retry returns the same linked_goal_id without creating a duplicate prep goal.
+    let repeat = intake::receive(&store, &req, &config).await.unwrap();
+    assert!(repeat.deduplicated);
+    assert_eq!(repeat.linked_goal_id, Some(prep_goal_id));
+
+    let goal_count_after: i64 = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT count(*) FROM goals.goals WHERE agent = 'contracts'",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(goal_count_after, 1);
+}

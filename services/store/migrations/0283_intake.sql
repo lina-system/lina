@@ -34,6 +34,7 @@ CREATE TABLE public.intake_decisions (
     )),
     reason text NOT NULL DEFAULT '',
     timeline_line text NOT NULL CHECK (btrim(timeline_line) <> ''),
+    pending_cross_agent jsonb,
     created_at timestamptz NOT NULL DEFAULT now()
 );
 

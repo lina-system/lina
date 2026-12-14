@@ -1,6 +1,8 @@
 //! PostgreSQL persistence for intake decisions, outside goal grounds, thread links, ideas, and slot placement (lina#58).
 
+use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::rules::{
@@ -14,7 +16,29 @@ const DECISION_COLS: &str =
     "decision_id, request_key, agent, source, speaker_kind, sender, source_id,
     thread_key, route, decided_by, target_kind, target_id, linked_goal_id, assigned_agent,
     work_kind, work_size, work_kit, placement, accept_mode, would_route, reason, timeline_line,
-    floor(extract(epoch FROM created_at))::bigint";
+    floor(extract(epoch FROM created_at))::bigint, pending_cross_agent";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum PendingCrossAgent {
+    PrepGoal {
+        assignee: String,
+        title: String,
+        direction: String,
+    },
+    GoalDelivery {
+        goal_agent: String,
+        conversation_id: Uuid,
+        speaker_kind: SpeakerKind,
+        owner_text: String,
+        quoted_payload: String,
+    },
+}
+
+pub(crate) struct StoredDecision {
+    pub decision: IntakeDecision,
+    pub pending: Option<PendingCrossAgent>,
+}
 
 pub(crate) struct NewDecision<'a> {
     pub request_key: &'a str,
@@ -38,6 +62,7 @@ pub(crate) struct NewDecision<'a> {
     pub would_route: Option<Route>,
     pub reason: &'a str,
     pub timeline_line: &'a str,
+    pub pending_cross_agent: Option<&'a PendingCrossAgent>,
 }
 
 fn decision_from_row(row: &Row) -> IntakeDecision {
@@ -80,6 +105,16 @@ fn decision_from_row(row: &Row) -> IntakeDecision {
     }
 }
 
+fn stored_from_row(row: &Row) -> StoredDecision {
+    let pending = row
+        .get::<_, Option<Json<PendingCrossAgent>>>(23)
+        .map(|Json(p)| p);
+    StoredDecision {
+        decision: decision_from_row(row),
+        pending,
+    }
+}
+
 pub(crate) async fn lock_request_key(
     tx: &Transaction<'_>,
     request_key: &str,
@@ -95,26 +130,57 @@ pub(crate) async fn lock_request_key(
 pub(crate) async fn find_by_request_key(
     tx: &Transaction<'_>,
     request_key: &str,
-) -> Result<Option<IntakeDecision>, StoreError> {
+) -> Result<Option<StoredDecision>, StoreError> {
     let sql = format!("SELECT {DECISION_COLS} FROM public.intake_decisions WHERE request_key = $1");
     Ok(tx
         .query_opt(&sql, &[&request_key])
         .await?
         .as_ref()
-        .map(decision_from_row))
+        .map(stored_from_row))
 }
 
-pub(crate) async fn set_linked_goal(
+pub(crate) async fn complete_cross_agent(
     tx: &Transaction<'_>,
     decision_id: Uuid,
-    linked_goal_id: Uuid,
+    linked_goal_id: Option<Uuid>,
 ) -> Result<(), StoreError> {
     tx.execute(
-        "UPDATE public.intake_decisions SET linked_goal_id = $2 WHERE decision_id = $1",
+        "UPDATE public.intake_decisions
+         SET linked_goal_id = coalesce($2, linked_goal_id),
+             pending_cross_agent = NULL
+         WHERE decision_id = $1",
         &[&decision_id, &linked_goal_id],
     )
     .await?;
     Ok(())
+}
+
+pub(crate) async fn find_prep_goal(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    title: &str,
+    direction: &str,
+) -> Result<Option<Uuid>, StoreError> {
+    let agent_str = agent.as_str();
+    let row = tx
+        .query_opt(
+            "SELECT goal_id FROM goals.goals
+             WHERE agent = $1 AND title = $2 AND direction = $3
+             ORDER BY goal_id DESC LIMIT 1",
+            &[&agent_str, &title, &direction],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
+}
+
+pub(crate) async fn turn_exists(tx: &Transaction<'_>, turn_id: Uuid) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM talk.turns WHERE turn_id = $1)",
+            &[&turn_id],
+        )
+        .await?
+        .get(0))
 }
 
 pub(crate) async fn goal_conversation(
@@ -133,16 +199,17 @@ pub(crate) async fn goal_conversation(
 pub(crate) async fn insert_decision(
     tx: &Transaction<'_>,
     new: &NewDecision<'_>,
-) -> Result<(IntakeDecision, bool), StoreError> {
+) -> Result<(StoredDecision, bool), StoreError> {
     let sql = format!(
         "INSERT INTO public.intake_decisions (
             request_key, agent, source, speaker_kind, sender, source_id, thread_key,
             route, decided_by, target_kind, target_id, linked_goal_id, assigned_agent,
-            work_kind, work_size, work_kit, placement, accept_mode, would_route, reason, timeline_line
+            work_kind, work_size, work_kit, placement, accept_mode, would_route, reason,
+            timeline_line, pending_cross_agent
          ) VALUES (
             $1, $2, $3, $4, $5, $6, $7,
             $8, $9, $10, $11, $12, $13,
-            $14, $15, $16, $17, $18, $19, $20, $21
+            $14, $15, $16, $17, $18, $19, $20, $21, $22
          )
          ON CONFLICT (request_key) DO NOTHING
          RETURNING {DECISION_COLS}"
@@ -154,6 +221,7 @@ pub(crate) async fn insert_decision(
     let mode = new.accept_mode.as_str();
     let would = new.would_route.map(Route::as_str);
     let agent = new.agent.as_str();
+    let pending = new.pending_cross_agent.map(Json);
     if let Some(row) = tx
         .query_opt(
             &sql,
@@ -179,18 +247,19 @@ pub(crate) async fn insert_decision(
                 &would,
                 &new.reason,
                 &new.timeline_line,
+                &pending,
             ],
         )
         .await?
     {
-        let decision = decision_from_row(&row);
-        append_event(tx, decision.decision_id).await?;
-        return Ok((decision, false));
+        let stored = stored_from_row(&row);
+        append_event(tx, stored.decision.decision_id).await?;
+        return Ok((stored, false));
     }
     let mut existing = find_by_request_key(tx, new.request_key)
         .await?
         .expect("conflict on request_key must leave an existing row");
-    existing.deduplicated = true;
+    existing.decision.deduplicated = true;
     Ok((existing, true))
 }
 
@@ -327,12 +396,17 @@ pub(crate) async fn resolve_reply_target(
 ) -> Result<Option<(Uuid, &'static str)>, StoreError> {
     if let Some(row) = tx
         .query_opt(
-            "SELECT coalesce(goal_id, todo_id) FROM goals.todos WHERE todo_id = $1",
+            "SELECT goal_id, todo_id FROM goals.todos WHERE todo_id = $1",
             &[&reply_to],
         )
         .await?
     {
-        return Ok(Some((row.get(0), "todo")));
+        let goal_id: Option<Uuid> = row.get(0);
+        let todo_id: Uuid = row.get(1);
+        return Ok(Some(match goal_id {
+            Some(gid) => (gid, "goal"),
+            None => (todo_id, "todo"),
+        }));
     }
     if let Some(row) = tx
         .query_opt(
@@ -341,7 +415,13 @@ pub(crate) async fn resolve_reply_target(
         )
         .await?
     {
-        return Ok(Some((row.get(0), "notice")));
+        let target: Uuid = row.get(0);
+        let kind = if entity_exists(tx, ExplicitTarget::Goal(target)).await? {
+            "goal"
+        } else {
+            "todo"
+        };
+        return Ok(Some((target, kind)));
     }
     if let Some(row) = tx
         .query_opt(
@@ -355,7 +435,12 @@ pub(crate) async fn resolve_reply_target(
             .as_deref()
             .and_then(|s| Uuid::parse_str(s).ok())
             .unwrap_or(reply_to);
-        return Ok(Some((target, "notice")));
+        let kind = if entity_exists(tx, ExplicitTarget::Goal(target)).await? {
+            "goal"
+        } else {
+            "todo"
+        };
+        return Ok(Some((target, kind)));
     }
     Ok(None)
 }
