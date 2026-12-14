@@ -9,6 +9,17 @@ use crate::store::{StoreError, Transaction};
 /// The file's name in the run's folder, and the `message` of the activity text that carries it.
 pub const FILE: &str = "PROGRESS.md";
 
+/// The most bytes of the file the node sends, which it sends whole: a later run reads its last step at its end. Its
+/// masked text in one activity batch stays well inside the body limit of the node's activity route.
+pub const LIMIT: usize = 128 * 1024;
+/// The text the node sends in place of a file over [`LIMIT`], which replaces the run's earlier version at the core, so
+/// a later run never takes an older version or a start of the file for the last one.
+pub const OVER: &str = "PROGRESS.md is over 128 KiB, so the core holds no copy of it.";
+/// What the node tells the worker the first time its file goes over [`LIMIT`].
+pub const TOO_LONG: &str = "Error: your PROGRESS.md is over 128 KiB, the most the core keeps, so a later run of this \
+    task would start without it. Cut it down to what is done, what is left and what you are doing now, a few lines \
+    each.";
+
 const EARLIER: &str =
     "SELECT FROM goals.runs WHERE task_id = $1 AND run_id <> $2 AND node_id IS NOT NULL LIMIT 1";
 /// The core numbers a task's runs as it queues them, and a run numbers its own lines, so neither order rests on a
@@ -51,6 +62,9 @@ pub(crate) async fn resume_note(
     let mut note =
         String::from("This task ran before. This run goes on from where the last one stopped.\n\n");
     match progress.flatten().filter(|p| !p.trim().is_empty()) {
+        Some(text) if text == OVER => note.push_str(&format!(
+            "The last run's {FILE} grew over 128 KiB, so the core holds no copy of it.\n\n"
+        )),
         Some(text) => {
             note.push_str(&format!(
                 "{FILE} as the last run sent it:\n\n{}\n\n",

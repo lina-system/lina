@@ -102,7 +102,7 @@ paths:
   /runs/{run}/activity:
     post:
       operationId: nodeActivity
-      description: Send rows of the run's activity. The rows are the ActivityLine of goals.yaml, which the app reads from the core. Answers 400 with code invalid_activity when the seq numbers do not continue without a gap from the last stored row or the batch has the wrong shape. Answers 409 with code stale_claim when the claim no longer holds the run.
+      description: Send rows of the run's activity. The rows are the ActivityLine of goals.yaml, which the app reads from the core. A text whose message is PROGRESS.md carries the run's whole progress file, masked, up to 128 KiB of the file and never cut; for a file over that, the node sends the text 'PROGRESS.md is over 128 KiB, so the core holds no copy of it.' instead. Answers 400 with code invalid_activity when the seq numbers do not continue without a gap from the last stored row or the batch has the wrong shape. Answers 409 with code stale_claim when the claim no longer holds the run.
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ActivityReport'}}}}
       responses: {'204': {}, '400': {$ref: '#/components/responses/InvalidActivity'}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/StaleClaim'}, '500': {$ref: '#/components/responses/StoreError'}}
