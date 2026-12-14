@@ -2,6 +2,7 @@ import { type ActivityLine, type AgentCard, type AgentChange, type AgentSettings
 import type { Lookup } from "./desk-versions";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
+import { latestRun } from "../model/items";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
@@ -418,6 +419,15 @@ export class SyntheticSource implements Source {
     if (!report) return false;
     edit(report); this.changed({ source: "reports", kind: "updated", id });
     return true;
+  }
+  /** The core queues the task's next attempt, as a retry does, and announces it by the new run's id. */
+  attemptQueuedElsewhere(taskId: string): Run {
+    const row = this.scene.rows.find((r) => r.id === taskId);
+    if (row?.kind !== "task") throw new Error(`no task ${taskId}`);
+    const last = latestRun(row), next: Run = { ...last, run: `${last.run}-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, at: Math.floor(nowSeconds()), artifacts: [] };
+    row.task.runs.push(next);
+    this.changed(work("run", next.run));
+    return next;
   }
   reportImagesChangedElsewhere = (id: string) => this.touchReport(id, (r) => { r.imageRevision = (r.imageRevision ?? 0) + 1; });
   reportEditedElsewhere = (id: string) => this.touchReport(id, (r) => editedReport(r, Math.floor(nowSeconds())));

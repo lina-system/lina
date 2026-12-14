@@ -85,6 +85,32 @@ test("a task follows its latest run, catches a change during the read and resume
   expect(cursors).toEqual([0, 10, 11, 13]);
 });
 
+test("a new attempt announced while the task is open replaces the shown run and reads it from the start", async () => {
+  const { source, task, run } = scene();
+  let socket: ChangeHandlers | undefined;
+  vi.spyOn(source, "changes").mockImplementation((since, handlers) => {
+    socket = handlers;
+    if (!since) queueMicrotask(() => handlers.message({ cursor: "a", events: [] }));
+    return { close() {} };
+  });
+  const reads: [string, number][] = [];
+  vi.spyOn(source, "runActivity").mockImplementation(async (id, after) => {
+    reads.push([id, after]);
+    return id === run.run ? batch(text(5, "first attempt")) : batch(text(1, "next attempt"));
+  });
+  const view = await openApp(`#/items/${task.id}`, { source });
+  await waitFor(() => expect(socket).toBeDefined());
+  const region = within(view.getByRole("region", { name: W.runs }));
+  await region.findByText("first attempt");
+  const next = source.attemptQueuedElsewhere(task.id);
+  await act(async () => socket?.message({ cursor: "b", events: [{ source: "goals", kind: "run", id: next.run, at }] }));
+  await waitFor(() => expect(view.getByRole("region", { name: W.runs }).textContent).toContain("next attempt"));
+  const shown = within(view.getByRole("region", { name: W.runs }));
+  expect(shown.queryByText("first attempt")).toBeNull();
+  expect(shown.getByRole("status").textContent).toContain(RUN_STATE_WORD.queued);
+  expect(reads.filter(([id]) => id === next.run)).toEqual([[next.run, 0]]);
+});
+
 test("run changes abort stale reads and drop previous text, missing and refused runs keep no old activity", async () => {
   const { task, run, source, store } = scene();
   const pending = deferredBatch();

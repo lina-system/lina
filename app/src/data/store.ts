@@ -179,6 +179,8 @@ export class Store {
   }
 
   private slowDue(): Want { const now = nowSeconds(); if (this.slowReadAt !== null && now - this.slowReadAt < SLOW_REFRESH_S - 1) return []; this.slowReadAt = now; return SLOW_ROUTES; }
+  /** The ids of the routes of this name that a screen shows now. */
+  wantedIds = (name: RouteName) => this.wanted.flatMap(([n, id]) => (n === name && id !== undefined ? [id] : []));
   readIds = (name: RouteName) => [...this.entries.keys()].filter((k) => k.startsWith(`${name}:`)).map((k) => k.slice(name.length + 1));
   refresh = () => this.queue(() => this.readAll());
 
