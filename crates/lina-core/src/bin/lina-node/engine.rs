@@ -9,7 +9,7 @@ use lina_core::goals::activity::Number;
 use lina_core::goals::progress;
 use lina_core::goals::recovery::{Cause as Kind, classify};
 use lina_core::goals::run_result::RunResult;
-use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict};
+use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict, When};
 use lina_core::wire::pump::{Report as Frame, WORKER_PATH};
 use lina_core::wire::session::{End, Event};
 use lina_core::wire::worker::{Journal, Start, Worker};
@@ -56,14 +56,19 @@ pub(super) struct Session {
     progress: Progress,
 }
 
-/// The run's `PROGRESS.md` and the version of it the activity last carried (lina#165).
+/// The run's `PROGRESS.md` and what the activity last carried of it (lina#165).
 struct Progress {
     path: PathBuf,
-    sent: Option<Vec<u8>>,
+    sent: Option<Sent>,
 }
 
-/// More than a progress file of a few lines each needs; the activity shows its start.
-const PROGRESS_READ: u64 = 64 * 1024;
+/// A later run starts from what the core holds, so the core holds the whole file or, past the limit, the notice that
+/// it holds none: never a start of it, which would hide the last step, and never an older version.
+#[derive(PartialEq)]
+enum Sent {
+    Whole(Vec<u8>),
+    Over,
+}
 
 pub(super) struct Updates {
     reducer: Reducer,
@@ -460,15 +465,31 @@ impl Session {
     /// any node starts from it.
     fn send_progress(&mut self) {
         let mut text = Vec::new();
+        let most = progress::LIMIT as u64 + 1;
         let read = fs::File::open(&self.progress.path)
-            .and_then(|file| file.take(PROGRESS_READ).read_to_end(&mut text));
-        if read.is_err() || self.progress.sent.as_deref() == Some(&text[..]) {
+            .and_then(|file| file.take(most).read_to_end(&mut text));
+        if read.is_err() {
             return;
         }
-        self.updates
-            .reducer
-            .progress(&String::from_utf8_lossy(&text), now());
-        self.progress.sent = Some(text);
+        let sent = if text.len() > progress::LIMIT {
+            Sent::Over
+        } else {
+            Sent::Whole(text)
+        };
+        if self.progress.sent.as_ref() == Some(&sent) {
+            return;
+        }
+        match &sent {
+            Sent::Whole(text) => self
+                .updates
+                .reducer
+                .progress(&String::from_utf8_lossy(text), now()),
+            Sent::Over => {
+                self.updates.reducer.progress(progress::OVER, now());
+                self.worker.handle.say(progress::TOO_LONG, When::Now, None);
+            }
+        }
+        self.progress.sent = Some(sent);
     }
 
     async fn read(&self, gate: Gate<'_>, call: Call) -> Result<(), Failure> {
