@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{AGENT, TICK};
+use crate::goals::recovery::{Cause, classify};
 use crate::goals::worker::Engine;
 use crate::model::Magpie;
 use crate::serve::{App, AppState, Refusal};
@@ -298,7 +299,18 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
     Ok(response)
 }
 
-fn refused(status: u16, retry_after: Option<HeaderValue>, message: String) -> Response {
+/// A refusal of the core's credential reaches the engine in words the node classifies as authentication, never as a
+/// limit to wait out, even when the gateway answered `429`. The gateway's own words stay in the core (lina#70).
+const CREDENTIAL_REFUSED: &str = "authentication failed: the gateway refused the core's credential";
+
+fn refusal_of(status: u16, message: String) -> Refusal {
+    if classify(Some(status), &message) == Cause::Authentication {
+        return Refusal::new(
+            StatusCode::BAD_GATEWAY,
+            "model_authentication",
+            CREDENTIAL_REFUSED,
+        );
+    }
     let (status, code) = match status {
         429 => (StatusCode::TOO_MANY_REQUESTS, "model_limit"),
         400 | 413 | 422 => (
@@ -307,8 +319,14 @@ fn refused(status: u16, retry_after: Option<HeaderValue>, message: String) -> Re
         ),
         _ => (StatusCode::BAD_GATEWAY, "model_unavailable"),
     };
-    let mut response = Refusal::new(status, code, message).into_response();
-    if let Some(wait) = retry_after.filter(|_| status == StatusCode::TOO_MANY_REQUESTS) {
+    Refusal::new(status, code, message)
+}
+
+fn refused(status: u16, retry_after: Option<HeaderValue>, message: String) -> Response {
+    let refusal = refusal_of(status, message);
+    let limited = refusal.status == StatusCode::TOO_MANY_REQUESTS;
+    let mut response = refusal.into_response();
+    if let Some(wait) = retry_after.filter(|_| limited) {
         response.headers_mut().insert(header::RETRY_AFTER, wait);
     }
     response
@@ -453,6 +471,29 @@ mod tests {
         let third = Slot::take(run, 2).unwrap();
         drop((second, third));
         assert!(!BUSY.lock().unwrap().contains_key(&run));
+    }
+
+    #[test]
+    fn a_refused_credential_reaches_the_engine_as_authentication_and_never_as_a_limit() {
+        for (status, message) in [
+            (401, "rate limit"),
+            (403, "quota exceeded"),
+            (429, "invalid_api_key: try again in 60 seconds"),
+        ] {
+            let refusal = refusal_of(status, message.into());
+            assert_eq!(
+                (refusal.status, refusal.code, refusal.message.as_str()),
+                (
+                    StatusCode::BAD_GATEWAY,
+                    "model_authentication",
+                    CREDENTIAL_REFUSED
+                ),
+                "{status} {message}"
+            );
+            let answer = refused(status, Some(HeaderValue::from_static("7")), message.into());
+            assert!(answer.headers().get(header::RETRY_AFTER).is_none());
+        }
+        assert_eq!(refusal_of(429, "out of quota".into()).code, "model_limit");
     }
 
     #[test]

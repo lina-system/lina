@@ -2,6 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use lina_core::kits::{self, Error, Listed, Manifest, Name, Origin, Proof, Script, SpendLimit};
+use lina_core::permissions::spend::{Kind, Quote};
 use serde_norway::{Mapping, Value};
 use uuid::Uuid;
 
@@ -230,6 +231,71 @@ fn the_spend_limit_agrees_with_the_paid_tools() {
     assert!(matches!(parse(&unbounded), Err(Error::Spend)));
     let nothing_to_bound = with(&[], "paid_tools", "[]");
     assert!(matches!(parse(&nothing_to_bound), Err(Error::Spend)));
+}
+
+#[test]
+fn the_paid_tools_reach_the_spend_gate_in_its_own_form() {
+    let sample = parse(sample()).unwrap();
+    assert_eq!(
+        sample.paid_tools.quote("gpu.rent", 30),
+        Ok(Quote {
+            service: "rental".to_owned(),
+            tool: "gpu.rent".to_owned(),
+            kind: Kind::Metered,
+            estimate: Some(600_000),
+        })
+    );
+    assert!(sample.paid_tools.quote("image.judge", 1).is_err());
+
+    let unpriced = with(
+        &[],
+        "paid_tools",
+        "[{tool: search.deep, service: searchco, kind: metered, price: unpriced}]",
+    );
+    let unpriced = parse(&unpriced).unwrap().paid_tools;
+    assert_eq!(unpriced.quote("search.deep", 3).unwrap().estimate, None);
+
+    for refused in [
+        "[{tool: gpu.rent, service: rental, kind: metered, price: {per_gpu_minute: -1}}]",
+        "[{tool: gpu.rent, service: rental, kind: metered, price: unpriced}, \
+          {tool: gpu.rent, service: other, kind: metered, price: unpriced}]",
+        "[{tool: gpu.rent, service: rental, kind: metered, price: {per_hour: 1}}]",
+        "[{tool: gpu.rent, service: rental, kind: free, price: unpriced}]",
+        "[{tool: gpu rent, service: rental, kind: metered, price: unpriced}]",
+        "[{tool: gpu.rent, service: rental, kind: metered}]",
+        "[{tool: gpu.rent, service: rental, kind: metered, price: unpriced, cost: 1}]",
+    ] {
+        let declared = with(&[], "paid_tools", refused);
+        assert!(
+            matches!(parse(&declared), Err(Error::Unread(_))),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn the_image_kit_prices_its_rental_by_the_minute_and_its_judge_by_the_call() {
+    let image = kits::bundled()
+        .iter()
+        .find(|kit| kit.kind.as_str() == "image")
+        .unwrap();
+    assert_eq!(
+        texts(&image.skills.entry),
+        ["image-generate", "image-rent-gpu", "image-judge"]
+    );
+    let tools = &image.paid_tools;
+    let rent = tools.quote("gpu.rent", 30).unwrap();
+    assert_eq!(
+        (rent.service.as_str(), rent.kind, rent.estimate),
+        ("rental", Kind::Metered, Some(600_000))
+    );
+    let judge = tools.quote("image.judge", 1).unwrap();
+    assert_eq!(
+        (judge.service.as_str(), judge.kind, judge.estimate),
+        ("judges", Kind::Metered, Some(10_000))
+    );
+    assert!(tools.quote("image.judge", 2).is_err());
+    assert!(tools.quote("image.generate", 1).is_err());
 }
 
 #[test]

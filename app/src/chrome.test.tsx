@@ -14,7 +14,7 @@ import { TOKEN_KEY } from "./data/token";
 import { generateScene, SYNTHETIC_OWNER, SYNTHETIC_SEED, type SettingsScene } from "./fixtures/synthetic";
 import { KoreanInput } from "./korean-input";
 import type { CardRow } from "./model";
-import { noticeTag, type OpenRequest, type PushHost } from "./push";
+import type { OpenRequest, PushHost } from "./push";
 import { FAKE_TIMERS, setWide } from "./test/helpers";
 import { dateClock } from "./time";
 import { AgentMark, cardTime, Ctx, type AppContext } from "./ui/parts";
@@ -176,24 +176,22 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     expect(vPhone.container.querySelector(".phone-main > .app-sidebar")).not.toBeNull();
     const card = items.data.items.find((it) => it.kind === "task" && (it.doer ?? it.agent) !== firstId)!;
     if (card.kind !== "task") throw new Error("no task");
-    await act(async () => choose({ kind: "blocked", target: card.id, hash: `#/items/${card.id}`, tag: `blocked:${card.id}` }));
-    expect(window.location.hash).toBe(`#/talk/${card.doer ?? card.agent}`);
+    await act(async () => choose({ kind: "blocked", target: card.id, hash: `#/talk?card=${card.id}`, tag: `blocked:${card.id}` }));
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${card.doer ?? card.agent}?card=${card.id}`));
     vPhone.unmount();
 
     const waitItem = items.data.items.find((it) => it.kind === "todo" && it.on_person && it.agent !== firstId)!;
-    window.history.replaceState(null, "", `/app/?open=${encodeURIComponent(`todo:${waitItem.id}`)}#/todos`);
+    window.history.replaceState(null, "", `/app/#/talk?card=${waitItem.id}`);
     const vWait = render(<App store={new Store(new SyntheticSource())} pushHost={host} />);
-    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${waitItem.agent}`));
-    expect(window.location.search).toBe("");
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${waitItem.agent}?card=${waitItem.id}`));
     vWait.unmount();
 
     const nSrc = new SyntheticSource();
     const notice = nSrc.scene.notices.find((e) => e.item_id === "G2")!, goal = nSrc.scene.rows.find((r) => r.id === "G2")!;
     expect(goal.agent).not.toBe(nSrc.scene.agents.agents[0].id);
-    window.history.replaceState(null, "", `/app/?open=${encodeURIComponent(noticeTag(notice))}#/cards/G2`);
+    window.history.replaceState(null, "", `/app/#/talk?card=${notice.item_id}`);
     render(<App store={new Store(nSrc)} pushHost={host} />);
-    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${goal.agent}`));
-    expect(window.location.search).toBe("");
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${goal.agent}?card=G2`));
   });
 
   test("freshness line shows 연결 중 until stream opens, then 갱신 지연 only after settle time", async () => {

@@ -71,7 +71,8 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 LEFT JOIN talk.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
             WHERE messages.agent_id = $1 AND messages.session_id = $2
                 AND (messages.speaker = 'owner' OR talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE)
-                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'awaiting']) IS NOT TRUE) AS said
+                AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'awaiting']) IS NOT TRUE
+                AND NOT (coalesce(messages.native ? 'pasted', false) AND NOT coalesce(messages.native ? 'forwarded', false))) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
         UNION ALL
@@ -178,6 +179,12 @@ enum Part {
     Reference {
         kind: Kind,
         target: String,
+    },
+    Pasted {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        preview: Option<String>,
     },
 }
 

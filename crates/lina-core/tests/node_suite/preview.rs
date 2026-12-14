@@ -670,7 +670,15 @@ async fn only_a_task_that_asked_gets_a_port_a_base_and_the_notice() {
             .unwrap()
             .1
     );
-    assert_eq!(without, plain_brief);
+    // The last line names each run's own answers file (lina#573).
+    let shared_part = |brief: &str| {
+        brief
+            .rsplit_once("\n\nAnswers file: ")
+            .unwrap()
+            .0
+            .to_owned()
+    };
+    assert_eq!(shared_part(&without), shared_part(&plain_brief));
     stop(&h, plain, plain_run).await;
     stop(&h, asked, asked_run).await;
 }

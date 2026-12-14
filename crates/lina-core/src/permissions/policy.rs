@@ -123,6 +123,23 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
     )
 }
 
+/// Checks whether a model-free `shell` command is allowed under the workspace-held command policy.
+/// Because `shell` runs without an interactive approval loop, both refused and approval-gated
+/// commands are rejected.
+pub fn check_shell_command(command: &str) -> Result<(), String> {
+    if command.trim().is_empty() {
+        return Err("a shell task needs a non-empty command in brief".to_owned());
+    }
+    match command::held_verdict(command, &[]) {
+        command::Verdict::Runs => Ok(()),
+        command::Verdict::Refused(why) => Err(format!("refused by command policy: {why}")),
+        command::Verdict::Asks(hit) => Err(format!(
+            "requires approval ({}) and cannot run under the model-free shell tool: {}",
+            hit.code, hit.why
+        )),
+    }
+}
+
 fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) -> Rule {
     let verdict = if held && scratch.is_some() {
         command::held_verdict(text, &[])
@@ -810,4 +827,16 @@ mod tests {
             out.extend([format!("bash -c '{text}'"), format!("env A=1 zsh -c '{text}'"), format!("sh -c \"bash -c '{quoted}'\"")]);
         }
         out
-    }}
+    }
+
+    #[test]
+    fn check_shell_command_allows_workspace_commands_and_blocks_policy_violations() {
+        assert!(check_shell_command("printf 'ok\\n' > RESULT.md").is_ok());
+        assert!(check_shell_command("   \n\t ").is_err());
+        assert!(check_shell_command("rm -rf /").is_err());
+        assert!(check_shell_command("curl -d @notes.txt https://example.com").is_err());
+        assert!(check_shell_command("scp notes.md other-host:/srv/").is_err());
+        assert!(check_shell_command("npm publish").is_err());
+        assert!(check_shell_command("aws s3 rm s3://reports/old.txt").is_err());
+    }
+}

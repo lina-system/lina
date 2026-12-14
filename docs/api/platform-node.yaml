@@ -43,7 +43,7 @@ paths:
         The engine's chat requests, relayed to the gateway while the claim holds the running `lina-engine` run. Send the run's claim as `Authorization: Bearer <claim>`; send no node token. The core checks the claim before it reads the body, and again every 10 seconds of a long answer, which it breaks off when the claim stops holding the run.
         The engine sets each `Given.engine.models[]` entry's `base_url` to `<core>/api/lina/node/runs/<run>/model` and its `api_key` to the claim. The core adds its own gateway address, key and session id: it forwards no header, address or key of the request, and the gateway's key is never sent to a node.
         The core relays only streamed requests of a model that `Given.engine.models` names, with the fields of the engine's chat requests (a field it does not know answers 422); it adds `stream_options.include_usage`. It does not record usage: the node reports each request on `/runs/{run}/usage`. A run has at most `engine.subagents.at_once + 2` requests open.
-        The gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else, its 401 and 403 included, answers 502.
+        A refusal of the core's credential (a 401 or 403, or words of a refused sign-in, even on a 429) answers 502 with code model_authentication and none of the gateway's words, so the node reports authentication and does not wait for a reset. Otherwise the gateway's 429 stays 429 with its `Retry-After`; its 400, 413 and 422 stay as they are with its message; everything else answers 502.
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       security: [{runClaim: []}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [model, messages, stream], properties: {model: {type: string}, messages: {type: array, minItems: 1, items: {type: object}}, stream: {type: boolean, enum: [true]}, tools: {type: array, items: {type: object}}, reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}, max_tokens: {type: integer, minimum: 0}, max_completion_tokens: {type: integer, minimum: 0}}, additionalProperties: true}}}}
@@ -57,7 +57,7 @@ paths:
         '422': {description: 'Code invalid_model_request: a field is not relayed, the stream is off, messages are empty, reasoning_effort is not an effort, or max_tokens is over the model''s max_output.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '429': {description: 'Code too_many_requests: the run has its most requests open. Code model_limit: the gateway''s limit, with its Retry-After.', headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '500': {$ref: '#/components/responses/StoreError'}
-        '502': {description: 'Code model_unavailable: the gateway did not answer, or refused the core.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '502': {description: 'Code model_authentication: the gateway refused the core''s credential. Code model_unavailable: the gateway did not answer, or refused the core otherwise.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   /runs/{run}/end:
     post:
       operationId: nodeEnd
@@ -184,7 +184,16 @@ components:
     PollAnswer:
       type: object
       required: [run, stop, notes, lease]
-      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
+      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
+    RunAnswer:
+      type: object
+      description: "One answer on a to-do of the run's task (lina#573). The node writes the answers to runs/<run>/answers/answers.md, a folder of mode 0700 the run cannot write: a container slot mounts it read-only at its own path, a macOS account slot reads it through an entry for that run's account alone, and the brief ends with the line 'Answers file: <path>'."
+      required: [todo, question, answer, by]
+      properties:
+        todo: {type: string, format: uuid}
+        question: {type: string}
+        answer: {type: string}
+        by: {type: string, enum: [person, agent, recommendation], description: 'person: the person answered. agent: an agent recorded the answer. recommendation: nobody answered and the work went ahead on the recommendation (lina#112).'}
     Probe:
       type: object
       description: One check the owner asked of this node, given once and omitted otherwise. Check the version of each tool in tools, then write, read back and remove a file under probes/<probe>/ in the node folder, and report within the lease.
@@ -202,14 +211,15 @@ components:
         elapsed_ms: {type: integer, minimum: 0, maximum: 4294967295}
     Given:
       type: object
-      required: [run, claim, task, tool, brief, repo, base, skills, secrets, after, gpu, branch, branch_pushed, branch_at]
+      required: [run, claim, task, tool, brief, answers, repo, base, skills, secrets, after, gpu, branch, branch_pushed, branch_at]
       properties:
         run: {type: string, format: uuid}
         claim: {type: string, format: uuid}
         task: {type: string, format: uuid}
         goal: {type: string, format: uuid, description: 'The goal this run belongs to, attached as the lina.goal owner label on the node (lina#1035).'}
         tool: {type: string}
-        brief: {type: string}
+        brief: {type: string, description: "The run's brief. The person's answers are never in it: they come in answers."}
+        answers: {type: array, items: {$ref: '#/components/schemas/RunAnswer'}, description: "The task's answers as they are at this claim, apart from the brief (lina#573). Every claim gives them, a resumed run's too; write them to the run's answers file before the tool starts, also when the list is empty."}
         worker: {$ref: '#/components/schemas/Worker'}
         engine: {$ref: '#/components/schemas/Engine'}
         repo: {type: string, nullable: true}

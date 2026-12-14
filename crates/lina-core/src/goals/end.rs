@@ -1,7 +1,9 @@
 //! Goal completion (lina#1758): opens one turn in the keeper's app conversation when a goal ends
 //! so the keeper reports it in its own words without exposing the hidden goal conversation.
 
-use serde_json::json;
+use std::time::Duration;
+
+use serde_json::{Value, json};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
@@ -102,10 +104,14 @@ async fn tell(
     {
         return Ok(None);
     }
-    let mat = material(tx, &end).await?;
+    let finish = match super::read::item(tx, goal, Duration::ZERO).await? {
+        Some(item) => item.finish().clone(),
+        None => Value::Null,
+    };
+    let mat = material(tx, &end, &finish).await?;
     let conv = talk::app_conversation(tx, agent, &row).await?;
     let mut turn = talk::queue_turn(tx, agent, &row, conv, id).await?;
-    let native = Some(json!({"ended": {"goal": goal.to_string()}}));
+    let native = Some(json!({"ended": {"goal": goal.to_string(), "finish": finish}}));
     turn.content = talk::insert_message(
         tx,
         &turn,
@@ -118,7 +124,16 @@ async fn tell(
     Ok(Some(turn))
 }
 
-async fn material(tx: &Transaction<'_>, end: &Row) -> Result<String, StoreError> {
+/// What the core proved apart from what the goal's agent accepted on its own judgement, as the finish keeps them (lina#109).
+const CHECKED: [(&str, &str); 2] = [
+    ("Proven by the core's check of the done-when:", "proven"),
+    (
+        "Accepted by the goal's agent, not proven by the core:",
+        "not_proven",
+    ),
+];
+
+async fn material(tx: &Transaction<'_>, end: &Row, finish: &Value) -> Result<String, StoreError> {
     let goal: Uuid = end.get("goal_id");
     let (title, state, why, line): (&str, &str, &str, &str) = (
         end.get("title"),
@@ -137,6 +152,23 @@ async fn material(tx: &Transaction<'_>, end: &Row) -> Result<String, StoreError>
     }
     let (runs, files) = run_facts(tx, goal).await?;
     section_bullets(&mut lines, "Runs:", &runs);
+    for (heading, list) in CHECKED {
+        let tasks: Vec<String> = finish[list]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|task| {
+                let (title, when) = (task["title"].as_str(), task["done_when"].as_str());
+                format!(
+                    "{}. {} (done when: {})",
+                    task["n"],
+                    title.unwrap_or(""),
+                    when.unwrap_or("")
+                )
+            })
+            .collect();
+        section_bullets(&mut lines, heading, &tasks);
+    }
     section_bullets(&mut lines, "Files:", &files);
     let mut reports = Vec::new();
     for r in tx.query(REPORTS, &[&goal.to_string()]).await? {

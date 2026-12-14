@@ -3,12 +3,13 @@ import { useState } from "preact/hooks";
 import type { Item } from "../api/client";
 import { chatHolding, localDay } from "../model";
 import type { Card } from "../model/card";
-import { reopenable, type GoalLine, type TodoGroup, type TodoRow } from "../model/items";
+import { assignedOther, reopenable, type GoalLine, type TodoGroup, type TodoRow } from "../model/items";
 import { back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../time";
 import { CHECK_TOGETHER, useActions } from "../ui/actions";
 import { CardMark, useCards } from "../ui/card";
 import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
+import { PreparedLines } from "../ui/prepared";
 import { QuickAddForm } from "../ui/quick-add";
 import { DueDate, MoreRow } from "../ui/rows";
 import { useOpen } from "../ui/side-nav";
@@ -73,13 +74,15 @@ export function TodoListScreen() {
 
 function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoRow; card: Card; open: boolean; onToggle: () => void; picked?: boolean; onPick: () => void }) {
   const { model } = useApp(), actions = useActions(), name = agentName(model, row.keeper), question = row.kind === "question", evidence = row.item.todo.evidence;
+  const assigned = assignedOther(row.item), assignedName = agentName(model, assigned);
   return (
     <TodoItemRow testid="todo-row" id={row.id} mark={<CardMark card={card} />} title={row.title} expanded={question ? undefined : open} onClick={question ? () => openChat(row.keeper, row.id) : onToggle} error={actions.cardError(row.id)}
-      trail={<>{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}<AgentMark id={row.keeper} /></>}>
+      trail={<>{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}{assignedName ? <span class="todo-assigned" role="img" aria-label={W.preparer(assignedName)} data-testid="todo-assigned"><AgentMark id={assigned} /></span> : null}<AgentMark id={row.keeper} /></>}>
       {evidence && picked !== undefined ? <label class="sub" data-testid="todo-evidence"><input type="checkbox" checked={picked} onChange={onPick} aria-label={W.checkWith(row.title)} />{`${W.evidenceKind[evidence.kind]}${SEP}${evidence.line}`}</label> : null}
       {open && !question ? (
         <div class="decision-panel" data-testid="todo-open">
           {row.note ? <p class="box-text">{row.note}</p> : null}
+          <PreparedLines item={row.item} class="prepared" />
           <span class="sub">{W.kept(name)}</span>
           <div><button type="button" class="text-button" onClick={() => openChat(row.keeper, row.id)} data-testid="todo-talk">{ROUND9_WORD.talkWith(name)}</button></div>
         </div>

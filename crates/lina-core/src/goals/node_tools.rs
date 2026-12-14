@@ -64,6 +64,7 @@ pub enum Proof {
 pub const VERSION: &str = "--version";
 pub const UPDATE: &str = "update";
 pub const ENGINE: &str = "lina-engine";
+pub const SHELL: &str = "shell";
 
 const fn unc(
     args: &'static [&'static str],
@@ -260,6 +261,24 @@ pub const TOOLS: &[Tool] = &[
             &[".gemini"],
         ),
     ),
+    Tool {
+        name: SHELL,
+        binary: "sh",
+        args: &[],
+        web: false,
+        unconfined: None,
+        reads_user: false,
+        brief: Brief::Stdin,
+        continued: &[],
+        skills: None,
+        notes: None,
+        needs: Needs::NONE,
+        proof: Some(Proof::Run {
+            brief: "printf 'ok\\n' > proof.txt\n",
+            file: "proof.txt",
+        }),
+        kind: Kind::Machine,
+    },
     gpu(
         "transcribe",
         "transcribe",
@@ -318,6 +337,10 @@ pub fn outside(name: &str) -> bool {
     lookup(name).is_some_and(|t| t.kind == Kind::CodingApp)
 }
 
+pub fn is_machine(name: &str) -> bool {
+    lookup(name).is_some_and(|t| t.kind == Kind::Machine)
+}
+
 pub fn for_new_work(named: Option<&str>) -> String {
     match named {
         Some(name) if !outside(name) => name.to_owned(),
@@ -326,9 +349,9 @@ pub fn for_new_work(named: Option<&str>) -> String {
 }
 
 /// The tool a run that names none takes on a node offering `tools`: the engine when offered, else (runs queued
-/// before the engine existed) the first tool that needs nothing.
+/// before the engine existed) the first non-machine tool that needs nothing.
 pub fn default_of(tools: &[String]) -> Option<&str> {
-    let plain = |t: &&str| needs(t).is_empty();
+    let plain = |t: &&str| needs(t).is_empty() && !is_machine(t);
     tools
         .iter()
         .map(String::as_str)
@@ -361,10 +384,12 @@ pub fn found() -> Vec<(&'static Tool, PathBuf)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Brief, Mode, TOOLS};
+    use super::{
+        Brief, ENGINE, Kind, Mode, SHELL, TOOLS, default_of, for_new_work, is_machine, outside,
+    };
 
-    // A run claimed again after its usage limit is given its answers in its brief (crate::goals::answers), which
-    // holds only while a continued session gets the brief as a new one does.
+    // A run claimed again after its usage limit counts the answers its claim gives as read (crate::goals::answers),
+    // which holds only while a continued session gets the brief, and with it the answers file, as a new one does.
     #[test]
     fn a_continued_run_is_given_its_brief_as_a_new_one_is() {
         for tool in TOOLS.iter().filter(|t| matches!(t.brief, Brief::After(_))) {
@@ -379,5 +404,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shell_is_registered_as_explicit_machine_tool_and_keeps_engine_default() {
+        let shell = TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+        assert!(shell.kind == Kind::Machine);
+        assert!(shell.needs.is_empty());
+        assert!(is_machine(SHELL));
+        assert!(!outside(SHELL));
+        assert_eq!(for_new_work(None), ENGINE);
+        assert_eq!(for_new_work(Some("claude")), ENGINE);
+        assert_eq!(for_new_work(Some(SHELL)), SHELL);
+        assert_eq!(default_of(&[SHELL.to_owned()]), None);
+        assert_eq!(
+            default_of(&[SHELL.to_owned(), ENGINE.to_owned()]),
+            Some(ENGINE)
+        );
     }
 }

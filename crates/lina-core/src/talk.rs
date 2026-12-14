@@ -2,6 +2,7 @@
 
 pub(crate) mod attempts;
 pub(crate) mod awaiting;
+pub(crate) mod cold;
 mod compact;
 pub(crate) mod desk_notice;
 pub mod failure;
@@ -37,6 +38,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::events;
+use crate::goals::follow_up;
 use crate::goals::session as goal;
 use crate::memory::briefing;
 use crate::model::{self, with_images};
@@ -87,12 +89,25 @@ const INTERRUPT: &str = "UPDATE talk.turns SET state = 'interrupted', ended_at =
      WHERE turn_id = $1 AND state IN ('queued', 'running')";
 /// Excludes internal notes and goal digests; goal wakes may have none.
 const LAST: &str = "SELECT uid FROM talk.messages
-     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded']) IS NOT TRUE
+     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded', 'pasted']) IS NOT TRUE
          AND (role = 'user' OR (role = 'assistant' AND content <> ''))
      ORDER BY message_id DESC LIMIT 1";
 const SEEN: &str = "SELECT (SELECT speaker FROM talk.messages WHERE uid = $1),
          EXISTS (SELECT FROM talk.turns WHERE turn_id = $2)";
 const KIND: &str = "SELECT kind FROM talk.conversations WHERE conversation_id = $1";
+/// The owner's message that opened goal `$2`, while no turn of conversation `$3` has completed.
+const OPENED_BY: &str = "SELECT message_id, turn_id FROM talk.messages
+    WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner' AND native -> 'opened' ? $2
+        AND NOT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $3 AND state = 'complete')
+    ORDER BY message_id DESC LIMIT 1";
+const OPENED_IMAGES: &str = "SELECT p.part #>> '{image_url,url}' FROM talk.messages m
+    CROSS JOIN LATERAL jsonb_array_elements(m.native -> 'parts') WITH ORDINALITY AS p (part, n)
+    WHERE m.message_id = $1 AND jsonb_typeof(m.native -> 'parts') = 'array' AND p.part ->> 'type' = 'image_url'
+    ORDER BY p.n";
+/// The forwarded text of the owner's message `$1`: the `outside` row right after it in its turn.
+const OPENED_OUTSIDE: &str = "SELECT o.content, o.native -> 'forwarded' FROM talk.messages o
+    WHERE o.speaker = 'outside' AND o.native ? 'forwarded' AND o.message_id = (
+        SELECT min(n.message_id) FROM talk.messages n WHERE n.turn_id = $2 AND n.message_id > $1)";
 
 /// What the store holds under a message id a client made.
 pub(crate) enum Seen {
@@ -272,6 +287,8 @@ pub(crate) async fn system(
 pub(crate) enum Said<'a> {
     Owner(&'a Input),
     Core(Opener, &'a str),
+    /// The core's words with the pictures of an owner's message it passes on, read back from that message's row.
+    Relayed(Opener, &'a str, &'a [String]),
 }
 
 #[derive(Clone, Copy)]
@@ -295,21 +312,21 @@ impl<'a> Said<'a> {
     fn label(self) -> &'static str {
         match self {
             Self::Owner(_) => "[LINA app]",
-            Self::Core(opener, _) => opener.label(),
+            Self::Core(opener, _) | Self::Relayed(opener, ..) => opener.label(),
         }
     }
 
     fn speaker(self) -> &'static str {
         match self {
             Self::Owner(_) => "owner",
-            Self::Core(..) => "gateway",
+            Self::Core(..) | Self::Relayed(..) => "gateway",
         }
     }
 
     fn words(self) -> &'a str {
         match self {
             Self::Owner(input) => input.words(),
-            Self::Core(_, words) => words,
+            Self::Core(_, words) | Self::Relayed(_, words, _) => words,
         }
     }
 
@@ -317,6 +334,7 @@ impl<'a> Said<'a> {
         match self {
             Self::Owner(input) => input.images(),
             Self::Core(..) => &[],
+            Self::Relayed(_, _, images) => images,
         }
     }
 }
@@ -408,7 +426,8 @@ async fn add_user_msg(
 
 /// The one writer of a user-role row. Its native column is the image parts, then `native`, then an owner's input. An
 /// owner's forwarded text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
-/// for the model.
+/// for the model. An owner's correction on a done goal's item opens the goal that follows it with the row, which names
+/// that goal in `opened` (crate::goals::follow_up).
 pub(crate) async fn insert_message(
     tx: &Transaction<'_>,
     turn: &Turn,
@@ -425,12 +444,24 @@ pub(crate) async fn insert_message(
         format!("{first}\n\n{}", said.words()),
         said.images().to_vec(),
     );
-    let owner = match said {
-        Said::Owner(input) => Some(input.native()),
-        Said::Core(..) => None,
+    let (owner, next) = match said {
+        Said::Owner(input) => {
+            // The item the message was written on, as `pointing` names it.
+            let item = native.as_ref().and_then(|n| n.pointer("/ref/id")?.as_str());
+            let typed = input.typed();
+            let said = follow_up::Said {
+                item,
+                typed: &typed,
+                words: input.words(),
+            };
+            let next = follow_up::on_correction(tx, &turn.agent, turn.conversation, said).await?;
+            (Some(input.native()), next)
+        }
+        Said::Core(..) | Said::Relayed(..) => (None, None),
     };
+    let opened = next.map(|id| json!({"opened": [id.0.to_string()]}));
     let mut members = Map::new();
-    for set in [parts, native, owner] {
+    for set in [parts, native, owner, opened] {
         if let Some(Value::Object(set)) = set {
             members.extend(set);
         }
@@ -440,7 +471,14 @@ pub(crate) async fn insert_message(
     if let Said::Owner(input) = said
         && let Some(block) = input.outside()
     {
-        let native = Some(json!({"forwarded": input.forwarded()}));
+        let mut outside_native = Map::new();
+        if !input.forwarded().is_empty() {
+            outside_native.insert("forwarded".into(), json!(input.forwarded()));
+        }
+        if !input.pasted().is_empty() {
+            outside_native.insert("pasted".into(), json!(input.pasted()));
+        }
+        let native = Some(Value::Object(outside_native));
         add_user_msg(
             tx,
             &self::uid(&turn.agent),
@@ -450,6 +488,14 @@ pub(crate) async fn insert_message(
             &native,
         )
         .await?;
+    }
+    if let Some(id) = next {
+        let note = format!(
+            "The person's message corrects this goal's result, so the core opened goal {} with it, which follows this \
+             goal. This goal stays done.",
+            id.0
+        );
+        insert_note(tx, turn, &note, json!({"note": {"follow_up": id.0}})).await?;
     }
     Ok(content)
 }
@@ -475,6 +521,52 @@ pub(crate) async fn insert_note(
         &Some(native),
     )
     .await
+}
+
+/// What the model read of an owner's message besides its words: its pictures and its forwarded text, kept as the
+/// quoted outside block with where each piece came from.
+#[derive(Default)]
+pub(crate) struct Carried {
+    pub(crate) images: Vec<String>,
+    outside: Option<(String, Value)>,
+}
+
+/// What the owner's message that opened `goal` (its `native.opened`) carried besides its words, while no turn of
+/// `conversation` has completed: a goal opened by a correction reads it until a turn of its own has read it (lina#55).
+pub(crate) async fn carried(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+    conversation: Uuid,
+) -> Result<Carried, StoreError> {
+    let goal = goal.to_string();
+    let opened = tx
+        .query_opt(OPENED_BY, &[&agent.as_str(), &goal, &conversation])
+        .await?;
+    let Some(opened) = opened else {
+        return Ok(Carried::default());
+    };
+    let (message, turn): (i64, Uuid) = (opened.get(0), opened.get(1));
+    let images = tx.query(OPENED_IMAGES, &[&message]).await?;
+    let outside = tx.query_opt(OPENED_OUTSIDE, &[&message, &turn]).await?;
+    Ok(Carried {
+        images: images.iter().map(|r| r.get(0)).collect(),
+        outside: outside.map(|r| (r.get(0), r.get(1))),
+    })
+}
+
+/// Writes the forwarded text `carried` holds into `turn` as an `outside` row, as the owner's message had it. The row is
+/// a note, so the history of `turn`'s conversation shows only what was said there.
+pub(crate) async fn insert_carried(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    carried: &Carried,
+) -> Result<(), StoreError> {
+    let Some((block, forwarded)) = &carried.outside else {
+        return Ok(());
+    };
+    let native = Some(json!({"forwarded": forwarded, "note": {}}));
+    add_user_msg(tx, &uid(&turn.agent), turn, "outside", block, &native).await
 }
 
 /// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,
@@ -546,32 +638,49 @@ pub(crate) async fn admit(
                 insert_note(tx, &turn, "The person attached a saved Desk source. Workers on tasks added this turn receive it separately if allowed. Do not assume they used it.", json!({"note": {"source_attached": true}})).await?;
                 return Ok(Admission::Admitted(turn));
             }
-            let went = todo::heard(tx, conversation, target.item, input.words()).await?;
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
-            let turn = match goal::of_conversation(tx, conversation).await? {
-                Some(goal) => goal::admit_words(tx, &goal, &row, id, input, native).await?,
-                None => {
-                    queue(
-                        tx,
-                        agent,
-                        &row,
-                        conversation,
-                        id,
-                        Said::Owner(input),
-                        native,
-                    )
-                    .await?
-                }
-            };
-            if let Some(note) = todo::went_ahead_note(&went) {
-                let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
-                insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
-            }
+            let turn = admit_owner_turn(
+                tx,
+                agent,
+                &row,
+                conversation,
+                target.item,
+                id,
+                input,
+                native,
+            )
+            .await?;
             Ok(Admission::Admitted(turn))
         })
         .await
+}
+
+/// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
+/// fresh goal digest when `conversation` is a goal conversation), and appends a `went_ahead`
+/// note if any unanswered card went ahead on its recommendation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_owner_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    item: Option<Uuid>,
+    id: Uuid,
+    input: &Input,
+    native: Option<Value>,
+) -> Result<Turn, StoreError> {
+    let went = todo::heard(tx, conversation, item, input.words()).await?;
+    let turn = match goal::of_conversation(tx, conversation).await? {
+        Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
+        None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
+    };
+    if let Some(note) = todo::went_ahead_note(&went) {
+        let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
+        insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
+    }
+    Ok(turn)
 }
 
 pub(crate) async fn kind(tx: &Transaction<'_>, turn: &Turn) -> Result<Kind, StoreError> {

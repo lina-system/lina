@@ -8,7 +8,8 @@ import { nowSeconds } from "./data/source";
 import { useClock, useStore, type Store, type Want } from "./data/store";
 import { forgetToken, readToken } from "./data/token";
 import { WORK_ONLY } from "./mode";
-import { buildModel, chatHolding, firstChat, type Model } from "./model";
+import { buildModel, firstChat, type Model } from "./model";
+import { itemAgent } from "./model/items";
 import { heldQuestion, todoTitle } from "./model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth, useSheetDrag } from "./report/viewer";
@@ -76,9 +77,14 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "goal" || route.name === "item") return itemWants(route.id, store);
   if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store);
   if (WORK_ONLY) return [];
+  if (route.name === "talks" && route.card) return [["item", route.card]];
   if (route.name === "talk" && route.side?.kind === "agent") return [["items", agentFinalItems(route.id)], ["automations", route.id]];
   if (route.name === "talk" && route.side?.kind === "automation") return [["automations", route.id]];
-  if (route.name === "talk") return route.side?.kind === "item" ? itemWants(route.side.id, store) : route.side?.kind === "report" ? [["report", reportKey(route.side.id, route.side.version)]] : [];
+  if (route.name === "talk") {
+    // The card a chat opens at is drawn from its item, which the lists may not hold (lina#33).
+    const card: Want = route.card ? [["item", route.card]] : [];
+    return [...(route.side?.kind === "item" ? itemWants(route.side.id, store) : route.side?.kind === "report" ? [["report", reportKey(route.side.id, route.side.version)] as const] : []), ...card];
+  }
   if (route.name === "report") return [["report", reportKey(route.id, route.version)]];
   if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
@@ -145,20 +151,28 @@ export function Freshness() {
 }
 
 export function pushHref(model: Model, request: OpenRequest): string {
-  if (!WORK_ONLY) { const a = chatHolding(model, request.target); return href(a ? { name: "talk", id: a } : { name: "talks" }); }
+  if (!WORK_ONLY) return request.hash;
   if (request.kind === "reply") { const item = model.items.get(request.target); return item ? href({ name: item.kind === "goal" ? "goal" : "item", id: request.target }) : href({ name: "todos" }); }
   if (request.kind === "ask" || request.kind === "blocked" || request.kind === "question" || isHiddenInWork(parse(request.hash, false).name)) return href({ name: "todos" });
   return request.hash;
 }
 
-function takeOpened(): string {
-  const url = new URL(window.location.href), tag = url.searchParams.get("open");
-  if (tag === null) return "";
-  url.searchParams.delete("open");
-  if (!WORK_ONLY) url.hash = href({ name: "talks" });
-  window.history.replaceState(WORK_ONLY ? window.history.state : null, "", `${url.pathname}${url.search}${url.hash}`);
-  const [kind, ...rest] = tag.split(":");
-  return (kind === "blocked" || kind === "todo" ? rest : rest.slice(0, -1)).join(":");
+// The chat that holds an item's card (lina#33), read from the store as it is now, not from the model of the last render:
+// the lists or the item's own read may land between the two, and a stale model would send the card to no chat.
+function chatOf(store: Store, id: string): string | null {
+  const item = store.item(id), agent = item ? itemAgent(item) : null;
+  return agent !== null && (store.get("agents")?.agents ?? []).some((a) => a.id === agent) ? agent : null;
+}
+
+// The list of what waits on the person, opened from a notice with no item of its own, starts at its first row, which
+// takes the focus; the address then drops the mark so going back to it is the plain list.
+function openFirstRow(): boolean {
+  const list = document.querySelector<HTMLElement>("[data-testid=screen-todos]");
+  if (!list) return false;
+  const pane = list.closest<HTMLElement>(".pane, .phone-main");
+  if (pane) pane.scrollTop = 0;
+  list.querySelector<HTMLElement>(".todo-row .row-button")?.focus({ preventScroll: true });
+  return true;
 }
 
 export function Toast() {
@@ -325,8 +339,6 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
 
 export function App({ store, pushHost, label = null }: { store: Store; pushHost?: PushHost; label?: AppLabel | null }) {
   const host = useMemo(() => pushHost ?? browserPushHost(), []), version = useStore(store), tick = useClock(), now = Math.max(tick, nowSeconds()), wide = useWide();
-  const opened = useRef<string | null>(null);
-  opened.current ??= takeOpened();
   const nav = useNav(), minute = Math.floor(now / 60), actions = useActionsFor(store, (m) => host.close(m)), settingsEdits = useSettingsEditsFor(store, actions), [seen, setSeen] = useState(readSeen);
   const shown = nav.route.name === "talk" ? nav.route.id : nav.route.name === "todos" && nav.route.panel?.kind === "chat" ? nav.route.panel.agent : null;
   const shownAt = (shown ? store.get("agents")?.agents.find((e) => e.id === shown)?.last_message_at : undefined) ?? null;
@@ -338,7 +350,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const model = useMemo(() => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now), [version, minute, actions.version, seen, shown, shownAt]);
   const latest = useRef(model);
   latest.current = model;
-  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req))), notices = store.get("notices")?.notices;
+  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
   useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   useLayoutEffect(() => {
@@ -349,14 +361,19 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useEffect(() => { if (nav.route.name !== "settings" && nav.route.name !== "setting") settingsEdits.editRules(false); }, [nav.route.name]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
   const first = firstChat(model, store.get("settings")?.lina_agent), settingsPending = store.status("settings") === "pending";
+  const sought = nav.route.name === "talks" ? nav.route.card : undefined;
   useEffect(() => {
-    if (WORK_ONLY || nav.route.name !== "talks" || !first || settingsPending || (!wide && !opened.current)) return;
-    const holding = chatHolding(model, opened.current ?? "");
-    if (opened.current && !holding && store.catchingUp) return;
-    opened.current = "";
-    const agent = holding ?? (wide ? first : null);
-    if (agent) navigate({ name: "talk", id: agent }, { replace: true });
+    if (WORK_ONLY || nav.route.name !== "talks") return;
+    if (sought) {
+      const agent = chatOf(store, sought), read = store.status("item", sought);
+      if (agent) navigate({ name: "talk", id: agent, card: sought }, { replace: true });
+      else if (store.status("agents") === "ok" && (read === "ok" || read === "missing" || read === "failed")) navigate({ name: "talks" }, { replace: true });
+      return;
+    }
+    if (wide && first && !settingsPending) navigate({ name: "talk", id: first }, { replace: true });
   }, [nav.hash, first, settingsPending, version, wide]);
+  const firstRow = nav.route.name === "todos" && nav.route.first === true;
+  useEffect(() => { if (firstRow && openFirstRow()) navigate({ name: "todos" }, { replace: true }); }, [firstRow, version]);
   const base = baseOf(nav.route, nav.state.stack), stood = useRef<{ base: string; hash: string } | null>(null);
   if (isFrame(nav.route)) stood.current = { base: href(base), hash: nav.hash };
   else if (stood.current && stood.current.base !== nav.hash) stood.current = null;

@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use lina_core::goals::node_tools::{Brief, Kind, Mode, Proof as Check, Tool, UPDATE, VERSION};
+use lina_core::goals::node_tools::{
+    Brief, Kind, Mode, Proof as Check, SHELL, Tool, UPDATE, VERSION,
+};
 use lina_core::nodes::{Failure, FailureKind, Gpu, GpuVendor, Permissions};
 use lina_core::wire::frame::VERSION as PROTOCOL;
 use lina_core::wire::pump::{HELLO_LIMIT, isolate};
@@ -563,7 +565,7 @@ fn fail(kind: FailureKind, exit_code: Option<i32>, tail: impl Into<String>) -> F
 
 async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
     let name = job.tool.name;
-    if job.update && job.tool.kind != Kind::Engine {
+    if job.update && job.tool.kind != Kind::Engine && job.tool.name != SHELL {
         update(name, &job.binary).await;
     }
     let due = |ver: &str| {
@@ -576,7 +578,7 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             p.version != ver || p.at.elapsed() >= age
         })
     };
-    let proof = match version(&job.binary, private_home(&job).as_deref()).await {
+    let proof = match version(name, &job.binary, private_home(&job).as_deref()).await {
         Err(f)
             if job
                 .proof
@@ -678,7 +680,14 @@ async fn update(name: &str, binary: &Path) {
 }
 
 /// `home` is the private home of a tool that must not see the machine user's own (the engine).
-pub(crate) async fn version(binary: &Path, home: Option<&Path>) -> Result<String, Option<Failure>> {
+pub(crate) async fn version(
+    name: &str,
+    binary: &Path,
+    home: Option<&Path>,
+) -> Result<String, Option<Failure>> {
+    if name == SHELL {
+        return shell_version(binary).await;
+    }
     if !binary.exists() {
         return Err(None);
     }
@@ -686,6 +695,33 @@ pub(crate) async fn version(binary: &Path, home: Option<&Path>) -> Result<String
         .await
         .map_err(Some)?;
     // 127 (Linux) or 126 (macOS bash exec) means a stale shim whose underlying binary is gone.
+    if matches!(out.status.code(), Some(126 | 127)) {
+        return Err(None);
+    }
+    if !out.status.success() {
+        let msg = combined(&out);
+        return Err(Some(fail(
+            FailureKind::Version,
+            out.status.code(),
+            tail(msg.trim()),
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+async fn shell_version(binary: &Path) -> Result<String, Option<Failure>> {
+    if !binary.exists() {
+        return Err(None);
+    }
+    let mut cmd = Command::new(binary);
+    cmd.args(["-c", "printf 'posix-sh\\n'"]);
+    let out = match run_timed(cmd, VERSION_LIMIT, true).await {
+        Ok(out) => out,
+        Err(TimedErr::Io(e)) => {
+            return Err(Some(fail(FailureKind::NoStart, None, e.to_string())));
+        }
+        Err(TimedErr::Timeout) => return Err(Some(fail(FailureKind::Timeout, None, ""))),
+    };
     if matches!(out.status.code(), Some(126 | 127)) {
         return Err(None);
     }
@@ -1076,5 +1112,36 @@ mod tests {
             AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.container_slot_gpu(),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn shell_version_and_proof_run_work_in_isolated_folder() {
+        let temp = TempDir::new("shell_proof");
+        assert_eq!(
+            shell_version(Path::new("/bin/sh")).await,
+            Ok("posix-sh".to_owned())
+        );
+        assert_eq!(shell_version(&temp.path().join("missing-sh")).await, Err(None));
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        let tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+        let job = Job {
+            tool,
+            binary: PathBuf::from("/bin/sh"),
+            proof: None,
+            update: false,
+            every: Every {
+                update: Duration::from_secs(60),
+                retry: Duration::from_secs(60),
+            },
+            unconfined: false,
+            gpu: None,
+            folder: temp.path().join("proof-shell"),
+        };
+        assert_eq!(prove(&job).await, Ok(Mode::Confined));
     }
 }

@@ -181,6 +181,30 @@ paths:
         - {name: agent, in: query, required: false, schema: {type: string}}
         - {name: limit, in: query, required: false, schema: {type: integer, default: 100, minimum: 1, maximum: 500}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ReleasedOutgoingView'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /intake:
+    post:
+      operationId: submitIntake
+      description: Receive one item from the owner, an agent, or an outside notice into the unified intake pipeline.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/IntakeRequest'}}}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/IntakeDecision'}}}}
+        '400': {$ref: '#/components/responses/CoreRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/CoreRefused'}
+        '409': {$ref: '#/components/responses/CoreRefused'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /intake/decisions:
+    get:
+      operationId: listIntakeDecisions
+      description: List recent intake decisions and their one-line timeline records.
+      parameters:
+        - {name: agent, in: query, required: false, schema: {type: string}}
+        - {name: limit, in: query, required: false, schema: {type: integer, default: 50, minimum: 1, maximum: 200}}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/IntakeDecisionList'}}}}
+        '400': {$ref: '#/components/responses/CoreRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /outgoing/badge:
     get:
       operationId: getOutgoingBadge
@@ -512,6 +536,7 @@ components:
             slack: {$ref: '#/components/schemas/ChannelReader'}
         devices: {type: object, additionalProperties: false, properties: {nodes: {type: object, additionalProperties: {$ref: '#/components/schemas/Device'}}}}
         dnd: {$ref: '#/components/schemas/DndState'}
+        intake: {$ref: '#/components/schemas/IntakeSettings'}
         todos: {type: object, additionalProperties: false, properties: {ceiling: {type: integer, minimum: 1}, times: {type: array, minItems: 1, maxItems: 24, items: {type: string, pattern: '^([01][0-9]|2[0-3]):[0-5][0-9]$'}}}}
         worker: {type: object, additionalProperties: false, properties: {default_runner: {type: string}, access: {type: object, additionalProperties: {type: string, enum: [read-only, workspace-write, full]}}, runners: {type: object, additionalProperties: {$ref: '#/components/schemas/Runner'}}, models: {type: object, additionalProperties: false, properties: {aliases: {type: object, additionalProperties: {type: object, properties: {provider: {type: string}, id: {type: string}, thinking: {type: string}}}}, defaults: {type: object, additionalProperties: {type: string}}, fallback: {type: string}}}, routing: {type: array, items: {$ref: '#/components/schemas/Rule'}}}}
     ChannelReader:
@@ -610,10 +635,13 @@ components:
     ShowMessage:
       type: object
       additionalProperties: false
-      required: [v, type, tag, kind, target, at, title, body]
-      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 1}}
+      required: [v, type, tag, kind, target, at, title, body, navigate]
+      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, navigate: {type: string, pattern: '^#/'}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 1}}
       # `worded`: the title is the core's words for an approval (lina#323), shown as written. `recommend`: a question's
-      # recommended option, shown under the title.
+      # recommended option, shown under the title. `navigate` (lina#33): the app's address of what the push is about,
+      # relative to the app's scope, which the device resolves into the absolute address it opens: `#/talk/<agent>?card=<id>`
+      # for a to-do's or a goal's card in its agent's chat, `#/talk/<agent>/reports/<id>` for a report, and
+      # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own.
     CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
     ChannelAttachment:
       type: object
@@ -757,4 +785,146 @@ components:
       properties:
         ok: {type: boolean, enum: [true]}
         dropped: {type: integer, minimum: 0}
+    IntakeOutsideNotice:
+      type: object
+      additionalProperties: false
+      required: [who, when, what, source_id]
+      properties:
+        who: {type: string, minLength: 1}
+        when: {type: string, format: date-time}
+        what: {type: string, minLength: 1}
+        source_id: {type: string, minLength: 1}
+        channel: {type: string, nullable: true}
+        thread_key: {type: string, nullable: true}
+        is_bot: {type: boolean}
+    IntakeRequest:
+      type: object
+      additionalProperties: false
+      required: [request_key, agent, source]
+      properties:
+        request_key: {type: string, minLength: 1}
+        agent: {type: string, minLength: 1}
+        source: {type: string, enum: [owner, agent, outside]}
+        sender: {type: string}
+        text: {type: string}
+        outside: {$ref: '#/components/schemas/IntakeOutsideNotice', nullable: true}
+        reply_to: {type: string, format: uuid, nullable: true}
+        thread_key: {type: string, nullable: true}
+        is_bot: {type: boolean}
+        kind: {type: string, nullable: true}
+        size: {type: string, enum: [S, M, L, null], nullable: true}
+    IntakeDecision:
+      type: object
+      additionalProperties: false
+      required:
+        - decision_id
+        - request_key
+        - agent
+        - source
+        - speaker_kind
+        - sender
+        - source_id
+        - thread_key
+        - route
+        - decided_by
+        - target_kind
+        - target_id
+        - linked_goal_id
+        - assigned_agent
+        - work_kind
+        - work_size
+        - work_kit
+        - placement
+        - accept_mode
+        - would_route
+        - reason
+        - timeline_line
+        - created_at
+        - deduplicated
+        - session_payload
+      properties:
+        decision_id: {type: string, format: uuid}
+        request_key: {type: string}
+        agent: {type: string}
+        source: {type: string, enum: [owner, agent, outside]}
+        speaker_kind: {type: string, enum: [owner, agent, outside]}
+        sender: {type: string}
+        source_id: {type: string, nullable: true}
+        thread_key: {type: string, nullable: true}
+        route: {type: string, enum: [new_goal, attach_goal, owner_todo, idea, aside, pass, observe, routine_proposal]}
+        decided_by: {type: string}
+        target_kind: {type: string, nullable: true}
+        target_id: {type: string, format: uuid, nullable: true}
+        linked_goal_id: {type: string, format: uuid, nullable: true}
+        assigned_agent: {type: string, nullable: true}
+        work_kind: {type: string, nullable: true}
+        work_size: {type: string, enum: [S, M, L, null], nullable: true}
+        work_kit: {type: string, nullable: true}
+        placement: {type: string, nullable: true}
+        accept_mode: {type: string, enum: [off, observe, auto]}
+        would_route: {type: string, enum: [new_goal, attach_goal, owner_todo, idea, aside, pass, observe, routine_proposal, null], nullable: true}
+        reason: {type: string}
+        timeline_line: {type: string}
+        created_at: {type: integer}
+        deduplicated: {type: boolean}
+        session_payload: {type: string, nullable: true}
+    IntakeDecisionList:
+      type: object
+      additionalProperties: false
+      required: [decisions]
+      properties:
+        decisions: {type: array, items: {$ref: '#/components/schemas/IntakeDecision'}}
+    IntakeSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        accept_mode:
+          type: object
+          additionalProperties: false
+          properties:
+            owner: {type: string, enum: [off, observe, auto]}
+            agent: {type: string, enum: [off, observe, auto]}
+            outside: {type: string, enum: [off, observe, auto]}
+        outside_rules:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, version, route]
+            properties:
+              name: {type: string}
+              version: {type: string}
+              channel: {type: string}
+              sender: {type: string}
+              contains: {type: string}
+              route: {type: string, enum: [new_goal, attach_goal, owner_todo, idea, aside, pass, observe, routine_proposal]}
+              strength: {type: string, enum: [explicit, inferred]}
+              kind: {type: string}
+              size: {type: string, enum: [S, M, L]}
+              enabled: {type: boolean}
+        kit_rules:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, work_kit]
+            properties:
+              name: {type: string}
+              kind: {type: string}
+              keyword: {type: string}
+              work_kit: {type: string}
+              size: {type: string, enum: [S, M, L]}
+        todo_domain_rules:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [domain, agent, keywords]
+            properties:
+              domain: {type: string}
+              agent: {type: string}
+              keywords: {type: array, items: {type: string}}
+        model_enabled: {type: boolean}
+        model: {type: string}
+        reasoning_effort: {type: string, enum: [none, low, medium, high, xhigh]}
     CoreError: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
