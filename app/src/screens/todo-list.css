@@ -1,0 +1,45 @@
+.list.todos { width: min(100%, 824px); margin-inline: auto; padding: var(--inset) clamp(var(--inset), 4%, 32px) 48px; background: var(--bg); }
+.list.todos .rows { margin: 0; overflow: visible; }
+.todos .quick-add-form { margin: 0 0 24px; padding: 3px 8px; background: var(--bg-2); border-radius: var(--r-bubble); }
+.todos .quick-add-form > .note.is-inline:first-child { flex: 1 1 180px; }
+.todos .quick-add-form .note input { background: transparent; min-height: var(--touch-min); }
+.todos .quick-add-form button, .todos .fold-toggle { min-height: var(--touch-min); }
+.todos > h2, .todo-head h2 { font-size: var(--heading); font-weight: 600; }
+.todos > h2 { margin-top: 30px; }
+.todo-head { display: flex; align-items: center; gap: 8px; }
+.todo-filters { display: flex; margin-left: auto; gap: 4px; }
+.todo-filters button { min-height: var(--touch-min); min-width: var(--touch-min); padding: 8px 12px; color: var(--label); }
+.todo-filters [aria-pressed="true"] { box-shadow: inset 0 -3px var(--accent); color: var(--accent); }
+.todo-section > h3 { margin: 15px 0 0; padding: 5px 8px; border-bottom: var(--field-line-width) solid var(--separator); font-size: var(--text-small); font-weight: 600; overflow-wrap: anywhere; }
+.todo-section > h3:not(.is-orange) { color: var(--label-2); }
+.todo-section .todo-agent-head { padding-block: 0; }
+.todo-agent-head > button { width: 100%; min-height: var(--touch-min); }
+.todo-agent-head > button::after { content: "\203A"; margin-left: auto; font-size: var(--text-body); }
+.todos .todo-row { border-radius: var(--r-bubble); }
+.todos .todo-row:has(.decision-panel) { margin-block: 6px; box-shadow: var(--shadow-float); }
+.todos .todo-row + .todo-row .lines::before { display: none; }
+.todos .todo-line { padding-left: 0; }
+.todos .todo-line > .row-button { padding: 4px 8px 4px 0; gap: 8px; }
+.todos .todo-line > .item-card-ring { margin-inline: 8px; }
+.todos .todo-line > .item-card-mark { margin-inline: 12px; }
+.todos .todo-line .item-card-mark { width: 20px; height: 20px; }
+.todos .todo-line .is-checkbox:not(.is-done) { border-color: var(--field-line); }
+.todos .todo-line .is-checkbox::after { content: ""; position: absolute; inset: -14px; }
+.todo-decision { display: grid; place-items: center; flex: none; min-width: var(--touch-min); min-height: var(--touch-min); color: var(--accent); font-size: var(--text-small); }
+.todo-decision .item-card-mark.is-question { display: grid; place-items: center; border-color: currentColor; }
+.todo-decision .is-question::before { content: "?"; }
+.todos .todo-goal { border-radius: var(--r-block); padding: 2px 7px; font-size: var(--text-small); }
+.todos .decision-panel { grid-template-columns: minmax(0, 1fr); padding: 0 14px 10px var(--touch-min); color: var(--label-2); }
+.todos .canon-actions { flex-wrap: wrap; color: var(--accent); }
+.todos .canon-actions button { overflow-wrap: anywhere; }
+.todos .item-card-tile { min-height: var(--touch-min); }
+.todos .list-section { margin-top: 24px; }
+.todos .list-section .section-head { padding: 0; }
+@media (hover: hover) {
+  .todos .todo-row:hover, .todo-filters button[aria-pressed="false"]:hover { background: var(--hover); }
+  .todos .todo-line > .row-button:hover { background: transparent; }
+}
+[data-layout="phone"] .todo-filters button { padding: 6px 9px; }
+[data-layout="phone"] .todos .todo-line > .row-button { gap: 5px; }
+[data-layout="phone"] .todos .todo-goal { padding-inline: 5px; }
+[data-layout="phone"] .todos .decision-panel { padding-left: var(--inset); }
