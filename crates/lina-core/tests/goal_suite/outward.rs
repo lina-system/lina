@@ -191,6 +191,46 @@ async fn words_of_a_brief_or_an_answer_to_another_question_never_approve_an_act(
     assert_eq!(open_cards(&s).await, 1);
 }
 
+/// The person's yes reaches the run in its claim's answers, the field the node writes to the answers file, and the act
+/// still waits on its own card (lina#573, lina#572).
+#[tokio::test]
+async fn an_answer_in_the_claims_answers_never_approves_an_act() {
+    let (_db, s) = store("outward_answers").await;
+    let (goal, _, task) = one_task(&s).await;
+    let options = ["approve".to_owned(), "reject".to_owned()];
+    let mut asked = new_todo(Some(goal), "May the run send the message to the vendor?");
+    asked.task = Some(task);
+    asked.options = &options;
+    let todo = open_todo(&s, "alpha", asked).await;
+    approve(&s, todo.0, "approve").await;
+
+    let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+    let new = NewRun {
+        brief: "Tell the vendor.",
+        started_by: StartedBy::Plan,
+        tool: Some("claude"),
+    };
+    let tools = ["claude".to_owned()];
+    let lease = Duration::from_secs(90);
+    let given = shared(&s, async |tx| {
+        goals::run_queue(tx, task, new).await?;
+        goals::run_claim(tx, machine, &tools, &[], lease).await
+    })
+    .await
+    .expect("the queued run is claimed");
+    let answered: Vec<_> = given
+        .answers
+        .iter()
+        .map(|a| (a.answer.as_str(), a.by))
+        .collect();
+    assert_eq!(answered, [("approve", goals::AnsweredBy::Person)]);
+    assert!(goals::answers_file(&given.answers).contains("-> approve\n"));
+
+    card(ask(&s, given.run, given.claim, &draft()).await);
+    assert_eq!(open_cards(&s).await, 1);
+    assert!(acts(&s, task).await.is_empty());
+}
+
 #[tokio::test]
 async fn a_refusal_cancels_the_run_and_the_goal_session_reads_why_in_its_next_digest() {
     let (db, s) = store("outward_refused").await;

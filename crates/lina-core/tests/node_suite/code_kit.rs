@@ -29,7 +29,8 @@ const NEVER: [&str; 5] = [
 ];
 const ON_REQUEST: [&str; 3] = ["arena", "swarm", "interrogate"];
 /// The entry skills of the image, research and transcribe kits.
-const OTHER_ENTRIES: [&str; 4] = [
+const OTHER_ENTRIES: [&str; 5] = [
+    "image-generate",
     "image-rent-gpu",
     "image-judge",
     "research-report",

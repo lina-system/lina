@@ -76,6 +76,9 @@ pub struct Noted {
     /// end report gives it back in `read`.
     #[serde(default)]
     pub answer: Option<Uuid>,
+    /// The answer the note hands: it is in the run's answers file before the note reaches the tool (lina#573).
+    #[serde(default)]
+    pub answered: Option<lina_core::goals::RunAnswer>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +97,9 @@ pub struct Given {
     pub goal: Option<Uuid>,
     pub tool: Option<String>,
     pub brief: String,
+    /// The person's answers on the task, which the node writes to the run's answers file (lina#573).
+    #[serde(default)]
+    pub answers: Vec<lina_core::goals::RunAnswer>,
     pub worker: Option<lina_core::goals::worker::Worker>,
     pub repo: Option<String>,
     pub base: Option<String>,

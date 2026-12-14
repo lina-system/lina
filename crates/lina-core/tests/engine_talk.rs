@@ -34,6 +34,8 @@ mod calculate;
 mod call_records;
 #[path = "talk/channels.rs"]
 mod channels;
+#[path = "talk/cold.rs"]
+mod cold;
 #[path = "talk/compact.rs"]
 mod compact;
 #[path = "talk/compress.rs"]

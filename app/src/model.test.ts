@@ -415,7 +415,7 @@ describe("todos, cards, goals, and agents", () => {
       expect(itemContext(m3.items, d1).startsWith(stored)).toBe(true);
     }
 
-    expect(cardOf(makeGoal({ state: "stuck", line: "은행 파일이 안 열려 다른 내보내기를 찾고 있어요." }), ctx([])).status).toBe("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾고 있어요.");
+    expect(cardOf(makeGoal({ state: "stuck", line: "은행 파일이 안 열려 다른 내보내기를 찾는 중" }), ctx([])).status).toBe("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾는 중");
     expect(cardOf(makeGoal({ state: "stuck" }), ctx([])).status).toBe("문제 생김");
     expect(cardOf(makeGoal({ state: "stuck", detail: ["decide what is next"] }), ctx([])).status).toBe("문제 생김");
     expect(readingOf(makeGoal({ state: "waiting", goal: { waits: [{ kind: "todo", todo: "두 시간 확인" }] } }))).toEqual({ state: "waiting", reason: "decision" });

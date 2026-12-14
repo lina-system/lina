@@ -8,7 +8,12 @@ use uuid::Uuid;
 
 pub enum Charge {
     Cost(i64),
-    Balance { before: i64, after: i64 },
+    Balance {
+        before: i64,
+        after: i64,
+    },
+    /// The service ended the work and reported no cost: the reservation stays and the goal pauses for review.
+    Unknown,
 }
 
 impl Charge {

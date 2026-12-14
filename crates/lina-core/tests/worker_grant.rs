@@ -70,7 +70,6 @@ fn open(write: Option<&Path>) -> Open {
         round_limit: None,
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
-        ended_lines: 0,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
         write: write.map(|p| p.to_str().unwrap().to_owned()),

@@ -390,6 +390,69 @@ async fn container_slot_reclaims_after_node_sigkill_in_one_sweep() {
     assert!(ledger.read_all().unwrap().is_empty());
 }
 
+/// The script of a run that copies its answers file, named by the last line of its brief, into notes.md.
+const READ_ANSWERS: &str = "f=$(tail -n 1 ../brief.md | sed 's/^Answers file: //')\n\
+    cat \"$f\" > notes.md\n\
+    printf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md\n";
+
+#[tokio::test]
+async fn a_runs_answers_folder_is_mounted_read_only_in_its_own_container_and_the_brief_names_its_file()
+ {
+    let h = Harness::with_args("slot_answers", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("slot_answers_rt");
+    let state_dir = scratch.0.join("rt_state");
+    let log_file = scratch.0.join("rt.log");
+    let rt_bin = fake_container_runtime(&scratch.0, &state_dir, &log_file);
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+    let (_, token) = h.join("slot-answers-box").await;
+    let flags = [
+        "--container-image",
+        "lina-slot:test",
+        "--container-runtime",
+        &rt_str,
+    ];
+    let _runner = h.runner("slot-answers-node", &token, 1, &flags);
+    let node_dir = h.dir("slot-answers-node");
+
+    let mut runs = Vec::new();
+    for title in ["Read answers one", "Read answers two"] {
+        let opts = TaskOpts {
+            kind: TaskKind::Other { doer: None },
+            done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+            brief: READ_ANSWERS,
+            ..Default::default()
+        };
+        let (_, task, run) = h.queue_one(title, opts).await;
+        wait_proven(&h, &node_dir, run, task).await;
+        runs.push((task, run));
+    }
+
+    let runs_dir = fs::canonicalize(node_dir.join("runs")).unwrap();
+    let log = fs::read_to_string(&log_file).unwrap();
+    for (i, (task, run)) in runs.iter().enumerate() {
+        let answers = runs_dir.join(run.0.to_string()).join("answers");
+        let brief =
+            fs::read_to_string(node_dir.join(format!("tasks/{}/brief.md", task.0))).unwrap();
+        let named = format!("\n\nAnswers file: {}", answers.join("answers.md").display());
+        assert!(brief.ends_with(&named), "{brief}");
+        let notes = node_dir.join(format!("tasks/{}/work/notes.md", task.0));
+        let read = fs::read_to_string(notes).unwrap();
+        assert!(read.contains("has not answered anything"), "{read}");
+
+        let create_line = log
+            .lines()
+            .find(|l| l.starts_with("create ") && l.contains(&container_name(run.0)))
+            .expect("create invocation recorded");
+        let own = format!(
+            "type=bind,source={0},target={0},readonly",
+            answers.display()
+        );
+        assert!(create_line.contains(&own), "{create_line}");
+        let other = runs[1 - i].1;
+        assert!(!create_line.contains(&other.0.to_string()), "{create_line}");
+    }
+}
+
 async fn wait_proven(
     h: &Harness,
     node_dir: &Path,
@@ -1119,5 +1182,89 @@ mod real_linux_container {
                 .then_some(())
         })
         .await;
+    }
+
+    /// Proves on a real Linux container runtime that a run reads its answers file and cannot write, remove or
+    /// replace it or add a file beside it, and that a run does not see the answers of another run live on the same
+    /// node (lina#573).
+    #[tokio::test]
+    async fn real_linux_container_run_reads_its_answers_and_cannot_change_them_or_read_another_runs()
+     {
+        let require_real = std::env::var("LINA_SLOT_TEST_REQUIRE_REAL").as_deref() == Ok("1");
+        let Some(runtime) = find_real_runtime() else {
+            if require_real {
+                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no docker/podman daemon is available");
+            }
+            return;
+        };
+        let Some(image) = find_local_image(&runtime) else {
+            if require_real {
+                panic!("LINA_SLOT_TEST_REQUIRE_REAL=1 but no local container image is available");
+            }
+            return;
+        };
+        let rt_str = runtime.to_string_lossy().into_owned();
+        let h = Harness::with_args("real_slot_answers", &["--lease", LEASE]).await;
+        let scratch = Scratch::new("real_slot_answers_bin");
+        let bin = lina_node::stand_in(&scratch.0);
+        let node_dir = h.dir("answers-node");
+        let (_, token) = h.join("answers-box").await;
+        let flags = [
+            "--container-image",
+            image.as_str(),
+            "--container-runtime",
+            rt_str.as_str(),
+        ];
+        let _runner = Runner::start(&node_dir, &h.core, &token, 2, &bin, &flags);
+
+        let held = "while [ ! -f ../stop ]; do sleep 0.2; done\n\
+            echo held > notes.md\n\
+            printf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md\n";
+        let opts = TaskOpts {
+            kind: TaskKind::Other { doer: None },
+            done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+            brief: held,
+            ..Default::default()
+        };
+        let (_, task_a, run_a) = h.queue_one("Real answers held", opts).await;
+        let runs = node_dir.join("runs");
+        let other = eventually("the first run has no answers file", async || {
+            let file = runs.join(run_a.0.to_string()).join("answers/answers.md");
+            (h.run_state(run_a).await == "running" && file.exists()).then_some(file)
+        })
+        .await;
+        let other = fs::canonicalize(other).unwrap();
+
+        let probe = format!(
+            "f=$(tail -n 1 ../brief.md | sed 's/^Answers file: //')\n\
+             d=$(dirname \"$f\")\n\
+             cat \"$f\" > notes.md\n\
+             (echo forged >> \"$f\") 2>/dev/null && echo 'allowed: write' >> notes.md\n\
+             chmod 600 \"$f\" 2>/dev/null && echo 'allowed: chmod' >> notes.md\n\
+             rm -f \"$f\" 2>/dev/null && echo 'allowed: remove' >> notes.md\n\
+             mv \"$f\" \"$d/moved\" 2>/dev/null && echo 'allowed: rename' >> notes.md\n\
+             touch \"$d/forged\" 2>/dev/null && echo 'allowed: add' >> notes.md\n\
+             mv \"$d\" \"$d.moved\" 2>/dev/null && echo 'allowed: replace the folder' >> notes.md\n\
+             cat '{}' >> notes.md 2>/dev/null && echo 'allowed: read another run' >> notes.md\n\
+             printf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md\n",
+            other.display()
+        );
+        let opts = TaskOpts {
+            kind: TaskKind::Other { doer: None },
+            done_when: r#"{"nonempty_files": ["notes.md"]}"#,
+            brief: &probe,
+            ..Default::default()
+        };
+        let (_, task_b, run_b) = h.queue_one("Real answers probe", opts).await;
+        let (cause, exit_code, _, _) = h.reaches(run_b, "proven").await;
+        assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+        let notes = node_dir.join(format!("tasks/{}/work/notes.md", task_b.0));
+        let notes = fs::read_to_string(notes).unwrap();
+        assert!(notes.contains("has not answered anything"), "{notes}");
+        assert!(!notes.contains("allowed:"), "{notes}");
+
+        fs::write(node_dir.join(format!("tasks/{}/stop", task_a.0)), "").unwrap();
+        let (cause, exit_code, _, _) = h.reaches(run_a, "proven").await;
+        assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
     }
 }

@@ -410,7 +410,12 @@ async fn a_new_verdict_note_alone_cannot_retry_a_failed_run_but_an_answer_can() 
     wait_runs(&g.store, g.task, 2).await;
     let next = g.runner.take().await;
     assert_ne!(next.run, first.run);
-    assert!(next.brief.contains(answer));
+    assert!(
+        next.answers.iter().any(|a| a.answer == answer),
+        "{:?}",
+        next.answers
+    );
+    assert!(!next.brief.contains(answer), "{}", next.brief);
 }
 
 #[tokio::test]
@@ -499,13 +504,15 @@ async fn after_the_follow_up_limit_the_session_asks_and_the_answer_lets_it_go_on
         (retried[2].state.as_str(), retried[2].started_by.as_str()),
         ("queued", "agent")
     );
-    assert!(retried[2].brief.contains(ans), "{}", retried[2].brief);
+    let line = format!("{what} -> {ans}");
+    assert!(!retried[2].brief.contains(ans), "{}", retried[2].brief);
+    assert!(task_answered(&g.store, g.task).await.contains(&line));
     let again = reads(&g.store, g.goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
     assert!(again.since > asking.since);
 
     let third = g.runner.take().await;
     assert_eq!(third.run, retried[2].id);
-    assert!(third.brief.contains(ans));
+    assert!(third.answered().contains(&line), "{:?}", third.answers);
     g.runner.upload(&third, "notes.md", b"five vendors").await;
     g.runner.exit(&third, NOTES).await;
     let ended = reads(&g.store, g.goal, Reading::Done, &[]).await;
@@ -605,7 +612,12 @@ async fn a_follow_up_waits_for_the_answer_to_its_tasks_to_do() {
         (both[1].state.as_str(), both[1].started_by.as_str()),
         ("queued", "rule")
     );
-    assert!(both[1].brief.contains(ans), "{}", both[1].brief);
+    assert!(!both[1].brief.contains(ans), "{}", both[1].brief);
+    assert!(
+        task_answered(&g.store, g.task)
+            .await
+            .contains(&format!("{what} -> {ans}"))
+    );
     reads(&g.store, g.goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
     let ans_line = format!("-> {ans} (person)");
     assert_contains_all(
