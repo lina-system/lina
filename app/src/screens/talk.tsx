@@ -774,7 +774,7 @@ export function TalkPanelButton({ agent }: { agent: string }) {
 
 export interface GoalSend {
   readonly key: string; readonly goal: string; readonly message: string; readonly attached: Attached; request: TalkRequest;
-  state: "sending" | "sent" | "unsent"; readonly at: number;
+  state: "sending" | "sent" | "unsent"; readonly at: number; readonly overPrior?: true;
   /** The id of the last line of the history read when it was sent: it is drawn right after that line. */
   readonly after: string | null;
 }
@@ -936,7 +936,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       const outboxNow = outbox(store.source, agent), line = talkError(result);
       outboxNow.goalSends = outboxNow.goalSends.filter((each) => each !== sent);
       const goal: TalkTarget = { kind: "goal", id: sent.goal, ...(sent.request.goal_source ? { source: { kind: "failed" } } : {}) };
-      const refused: Refusal = { line, message: sent.message, attached: sent.attached, quote: null, goal };
+      const refused: Refusal = { line, message: sent.message, attached: sent.attached, quote: null, ...(sent.overPrior ? { overPrior: true } : {}), goal };
       if (outboxNow.window) outboxNow.window.refused(refused); else outboxNow.refusal = refused;
       redrawGoals(); return;
     }
@@ -950,7 +950,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     if (to.source && (to.source.kind !== "ready" || !message)) return;
     if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
     showComplete(); setError(null); edit(restore); setTalkTarget(store, agent, null);
-    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId(), ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last };
+    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId(), ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last, ...(prior ? { overPrior: true as const } : {}) };
     goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
     return deliverToGoal(sent);

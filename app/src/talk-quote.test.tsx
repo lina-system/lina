@@ -225,4 +225,30 @@ describe("a saved page and a quoted goal share the one field", () => {
     expect(agent).not.toHaveBeenCalled();
     await waitFor(() => expect(talk.getByTestId("talk-quote-open")).toBeTruthy());
   });
+
+  test("a question to a goal refused after a page was quoted comes back with its picture and its goal, and the earlier draft returns once the goal is cleared", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 413, code: "too_long", message: "" });
+    const view = await openApp("#/talk/ag-1", { source }), talk = within(view.getByTestId("agent-talk"));
+    const field = () => talk.getByRole("textbox", { name: talk.queryByTestId("talk-quote") ? W.talkQuoteQuestion : W.talkField }) as HTMLTextAreaElement;
+    typeText(field(), "먼저 쓰던 말");
+    fireEvent.click(talk.getByTestId("talk-quote-open"));
+    fireEvent.click(await talk.findByRole("button", { name: W.talkQuoteOption(SYNTHETIC_SOURCE.title, SYNTHETIC_SOURCE.origin) }));
+    typeText(field(), QUESTION);
+    fireEvent.change(talk.getByTestId("talk-picker"), { target: { files: [png()] } });
+    await waitFor(() => expect(talk.getAllByTestId("attach-picture")).toHaveLength(1));
+    fireEvent.click(await talk.findByRole("button", { name: "릴리스 노트 정리 인용" }));
+    await waitFor(() => expect(talk.getByTestId("talk-target")).toBeTruthy());
+    fireEvent.click(talk.getByRole("button", { name: W.send }));
+    await waitFor(() => expect(talk.getByText(W.talkTooLong)).toBeTruthy());
+    expect(item).toHaveBeenCalledTimes(1);
+    expect(field().value).toBe(QUESTION);
+    expect(talk.getAllByTestId("attach-picture")).toHaveLength(1);
+    expect(talk.getByTestId("talk-target").textContent).toContain("릴리스 노트 정리");
+    expect(talk.queryByRole("button", { name: W.cancel })).toBeNull();
+    fireEvent.click(talk.getByRole("button", { name: W.clearTalkTarget }));
+    fireEvent.click(await talk.findByRole("button", { name: W.cancel }));
+    expect(field().value).toBe("먼저 쓰던 말");
+    expect(talk.queryByTestId("attach-picture")).toBeNull();
+  });
 });
