@@ -1986,9 +1986,13 @@ esac
             &mut env,
             &[link_work.as_path(), allowed.as_path(), Path::new("*")],
         );
-        // Repeated call with the same paths must be idempotent.
+        // Repeated call with the canonical target and same paths must be idempotent
+        // (including on macOS where /var is a symlink to /private/var).
         let snapshot = env.clone();
-        append_git_safe_directories(&mut env, &[real_work.as_path(), allowed.as_path()]);
+        append_git_safe_directories(
+            &mut env,
+            &[abs_real.as_path(), link_work.as_path(), allowed.as_path()],
+        );
         assert_eq!(env, snapshot);
 
         let count: usize = env
