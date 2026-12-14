@@ -60,3 +60,7 @@ proof 1: not run: the fix waits on the answer.
 Question
 Keep the old error type and wrap the new cause, or change the public type? Recommended: wrap it, since callers match on the old type.
 ```
+
+## Machines and container images
+
+Before you write a Dockerfile, run `docker`, install a system package or use a GPU, read the `container-image` skill and follow it. A run never picks or reaches another machine.
