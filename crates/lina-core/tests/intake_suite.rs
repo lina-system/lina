@@ -2151,7 +2151,7 @@ async fn explicit_todo_id_routes_goal_todo_to_goal_conversation_and_settles_card
                     let row = tx
                         .query_one(
                             "SELECT count(*) FROM talk.messages
-                             WHERE agent_id = 'alpha' AND conversation_id = $1 AND content LIKE $2",
+                             WHERE agent_id = 'alpha' AND conversation_id = $1 AND speaker = 'owner' AND content LIKE $2",
                             &[&conv.to_string(), &format!("%{needle}%")],
                         )
                         .await?;
