@@ -51,6 +51,8 @@ macro_rules! srows {
 
 #[path = "memory_suite/agent_effort.rs"]
 mod agent_effort;
+#[path = "memory_suite/channel_search.rs"]
+mod channel_search;
 #[path = "memory_suite/channels.rs"]
 mod channels;
 #[path = "memory_suite/data_report.rs"]

@@ -33,6 +33,10 @@ const ORIGINS: &str = "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speak
             CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
         FROM talk.messages AS m WHERE m.uid = ANY($1)";
 
+const CHANNELS: &str =
+    "SELECT ref, to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), origin, excerpt
+    FROM memory.search_channels($1, $2, $3, $4)";
+
 const LINES: &str = "SELECT l.line_id, 'page:' || l.page_slug, CASE WHEN l.agent_id = '*' THEN 'shared' ELSE 'own' END,
         l.who, l.state, 'line:' || l.contested_with,
         ARRAY(SELECT 'span:' || s.span_id FROM memory.line_sources AS s
@@ -118,11 +122,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         ),
         obj!({
             "query": {"type": "string", "description": "The words to look for, separated by spaces."},
+            "channel": {"type": "string", "description": "A channel name (for example talk or sms) to search channel messages."},
+            "person": {"type": "string", "description": "A person name, roster:<id>, or <channel>:<account> to search channel messages."},
             "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "description": format!("Most hits to return (default {DEFAULT_LIMIT}).")}
-        }, "query"),
+        }, []),
         Step::Memory,
         None,
-        |args| arg_str(args, "query").to_owned(),
+        preview,
         ctx,
         |(agent, turn, store, embed, session), args, _| async move {
             search(&store, &embed, &agent, SearchSource::Turn(turn), &args, &session).await
@@ -139,14 +145,19 @@ pub(super) async fn search(
     session: &Session,
 ) -> Result<Value, Value> {
     let query = arg_str(args, "query");
+    let channel = opt_str(args, "channel");
+    let person = opt_str(args, "person");
     let terms: Vec<&str> = query.split_whitespace().collect();
+    let limit = args["limit"]
+        .as_i64()
+        .map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
+    if channel.is_some() || person.is_some() {
+        return search_channels(store, agent, &terms, channel, person, limit, session).await;
+    }
     ensure!(
         !terms.is_empty(),
         "search requires a query with at least one word."
     );
-    let limit = args["limit"]
-        .as_i64()
-        .map_or(DEFAULT_LIMIT, |n| n.clamp(1, MAX_LIMIT.into()) as i32);
     let (hits, lines, mut origins, missing) = loop {
         let name = store
             .shared(async |tx| reembed::active(tx, embed.model()).await)
@@ -244,4 +255,59 @@ fn line_id(row: &Row) -> Option<i64> {
     (row.get::<_, String>(1) == "line")
         .then(|| row.get::<_, String>(0).strip_prefix("line:")?.parse().ok())
         .flatten()
+}
+
+fn opt_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn preview(args: &Value) -> String {
+    let query = arg_str(args, "query");
+    let channel = opt_str(args, "channel");
+    let person = opt_str(args, "person");
+    if channel.is_none() && person.is_none() {
+        return query.to_owned();
+    }
+    let mut parts = Vec::new();
+    if let Some(ch) = channel {
+        parts.push(format!("channel:{ch}"));
+    }
+    if let Some(who) = person {
+        parts.push(format!("person:{who}"));
+    }
+    if !query.trim().is_empty() {
+        parts.push(query.trim().to_owned());
+    }
+    parts.join(" ")
+}
+
+async fn search_channels(
+    store: &Store,
+    agent: &AgentId,
+    terms: &[&str],
+    channel: Option<&str>,
+    person: Option<&str>,
+    limit: i32,
+    session: &Session,
+) -> Result<Value, Value> {
+    let rows = store
+        .scoped(agent, async |tx| {
+            Ok(tx
+                .query(CHANNELS, &[&terms, &channel, &person, &MAX_LIMIT])
+                .await?)
+        })
+        .await
+        .map_err(store_err)?;
+    let records = rows.iter().map(|row| {
+        Hit::Outside(Quoted {
+            source: row.get(0),
+            date: row.get(1),
+            origin: row.get(2),
+            text: row.get(3),
+        })
+    });
+    Ok(session.pack(records, limit, None, super::RESULT_MAX))
 }

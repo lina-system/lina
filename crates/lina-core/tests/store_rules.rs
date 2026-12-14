@@ -4,6 +4,8 @@
 
 #[path = "store_rules/channel_confirmation.rs"]
 mod channel_confirmation;
+#[path = "store_rules/channel_search.rs"]
+mod channel_search;
 #[path = "store_rules/confirm.rs"]
 mod confirm;
 #[path = "store_rules/grants.rs"]

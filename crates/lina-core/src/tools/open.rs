@@ -1,4 +1,4 @@
-//! open: paged text reader for search-hit references (`msg:`, `sum:`, `line:`, `page:`, `goal:`, `todo:`, `decision:`, `file:`).
+//! open: paged text reader for search-hit references (`msg:`, `chan:`, `sum:`, `line:`, `page:`, `goal:`, `todo:`, `decision:`, `file:`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,6 +23,9 @@ const MESSAGE: &str = "SELECT role, to_char(coalesce(ts, observed_at) AT TIME ZO
                CASE WHEN source = 'messages' THEN ' in ' || conversation_id END) AS origin
     FROM talk.messages WHERE uid = $1 AND forgotten_at IS NULL";
 
+const CHANNEL: &str =
+    "SELECT date, text, length, origin FROM memory.open_channel_message($1, $2, $3)";
+
 const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'), s.grade,
         substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length
     FROM talk.summaries AS s, LATERAL (SELECT coalesce(CASE WHEN s.depth = 0 THEN
@@ -45,7 +48,8 @@ const SUMMARY: &str = "SELECT s.depth, to_char(s.made_at AT TIME ZONE 'UTC', 'YY
 const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l.text, $2 + 1, $3) AS text,
         length(l.text) AS length,
         ARRAY(SELECT 'msg:' || m.uid FROM memory.line_sources AS s JOIN talk.messages AS m USING (message_id)
-              WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id),
+              WHERE s.line_id = l.line_id AND m.forgotten_at IS NULL ORDER BY m.message_id)
+            || memory.line_channel_refs(l.line_id),
         coalesce('line of page:' || l.page_slug, 'line about ' || l.who) AS origin,
         l.state, l.replaced_by, successor.grade AS successor_grade, left(successor.text, $3) AS successor_text,
         to_char(l.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS ended_at, l.end_reason,
@@ -92,12 +96,12 @@ const DECISION: &str = "SELECT to_char(d.at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"
 
 const TITLED: &str =
     "SELECT goal_id FROM goals.goals WHERE title = $1 ORDER BY created_at, goal_id";
-const REFS: &str =
-    "msg:..., sum:..., line:..., page:..., goal:..., todo:..., decision:... or file:<run>/<name>";
+const REFS: &str = "msg:..., chan:..., sum:..., line:..., page:..., goal:..., todo:..., decision:... or file:<run>/<name>";
 
 #[derive(Clone, Copy)]
 enum Target<'a> {
     Message(&'a str),
+    Channel(i64),
     Summary(i64),
     Line(i64),
     Page(&'a str),
@@ -113,6 +117,7 @@ impl<'a> Target<'a> {
         let (prefix, rest) = reference.split_once(':')?;
         match prefix {
             "msg" => Some(Self::Message(rest)),
+            "chan" => rest.parse().ok().map(Self::Channel),
             "page" => Some(Self::Page(rest)),
             "line" => rest.parse().ok().map(Self::Line),
             "sum" => rest.parse().ok().map(Self::Summary),
@@ -199,6 +204,7 @@ pub(super) async fn open(
         let reference = resolved.as_deref().unwrap_or(reference);
         let row = match target {
             Target::Message(uid) => tx.query_opt(MESSAGE, &[&uid, &at, &PAGE_CHARS]).await?,
+            Target::Channel(id) => tx.query_opt(CHANNEL, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Summary(id) => tx.query_opt(SUMMARY, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Line(id) => tx.query_opt(LINE, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
@@ -213,6 +219,7 @@ pub(super) async fn open(
         let next = (end < row.get::<_, i32>("length")).then_some(end);
         let mut answer = match target {
             Target::Message(_) => json!({"ref": reference, "kind": "msg", "role": row.get::<_, Option<String>>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
+            Target::Channel(_) => json!({"ref": reference, "kind": "chan", "date": row.get::<_, String>(0), "grade": "external", "text": text, "next": next}),
             Target::Summary(_) => json!({"ref": reference, "kind": "sum", "depth": row.get::<_, i32>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
             Target::Line(_) => line_open(reference, &row, &text, next),
             Target::Page(_) => {
