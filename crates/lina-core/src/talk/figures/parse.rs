@@ -106,24 +106,7 @@ pub fn parse_printed_quantity(raw: &str) -> Result<Quantity, &'static str> {
     } else {
         format!("{sign}{body}")
     };
-    let mut quantity = parse_quantity(&value, prefix_unit)?;
-    quantity.unit = normalize_unit(&quantity.unit);
-    Ok(quantity)
-}
-
-fn normalize_unit(unit: &str) -> String {
-    match unit.to_ascii_lowercase().as_str() {
-        "eur" => "EUR".to_owned(),
-        "gbp" => "GBP".to_owned(),
-        "jpy" => "JPY".to_owned(),
-        "cny" => "CNY".to_owned(),
-        "chf" => "CHF".to_owned(),
-        "cad" => "CAD".to_owned(),
-        "aud" => "AUD".to_owned(),
-        "hkd" => "HKD".to_owned(),
-        "sgd" => "SGD".to_owned(),
-        _ => unit.to_owned(),
-    }
+    parse_quantity(&value, prefix_unit)
 }
 
 fn strip_leading_currency(text: &str) -> (&'static str, &str) {

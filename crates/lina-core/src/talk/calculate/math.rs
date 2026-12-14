@@ -113,6 +113,15 @@ fn base_unit(text: &str) -> Result<String, &'static str> {
         "%" | "percent" | "pct" | "\u{d37c}\u{c13c}\u{d2b8}" => "%",
         "ratio" => "ratio",
         "$" | "usd" => "USD",
+        "eur" => "EUR",
+        "gbp" => "GBP",
+        "jpy" => "JPY",
+        "cny" => "CNY",
+        "chf" => "CHF",
+        "cad" => "CAD",
+        "aud" => "AUD",
+        "hkd" => "HKD",
+        "sgd" => "SGD",
         _ => text,
     }
     .to_owned())
