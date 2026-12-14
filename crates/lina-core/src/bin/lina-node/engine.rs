@@ -205,12 +205,9 @@ impl Session {
             if let Some(m) = bin_mount {
                 mounts.push(m);
             }
-            let has_node_bin = if let Some(m) = slot::node_binary_mount() {
+            if let Some(m) = slot::node_binary_mount() {
                 mounts.push(m);
-                true
-            } else {
-                false
-            };
+            }
             mounts.push(answers::mount(&dirs.temp.root));
             let mut container_env = vec![
                 (
@@ -244,11 +241,7 @@ impl Session {
             if let Some(fetch_server) = dirs.fetch {
                 secret_env.push(fetch_server.container_token_env());
             }
-            let command = if has_node_bin {
-                outbound::bridge_command(vec![cmd_bin, "lina".to_owned()])
-            } else {
-                vec![cmd_bin, "lina".to_owned()]
-            };
+            let command = outbound::bridge_command(vec![cmd_bin, "lina".to_owned()]);
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),

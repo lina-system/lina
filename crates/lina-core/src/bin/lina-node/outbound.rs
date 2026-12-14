@@ -372,15 +372,32 @@ fn ca_env_vars(ca_path: &str) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Wraps a container slot's command with `lina-node outbound-bridge` so the worker reaches the
-/// host gate's Unix socket via container loopback `HTTP_PROXY`/`HTTPS_PROXY`.
+/// Single-line POSIX shell wrapper for container slots. Uses the mounted `lina-node` binary when
+/// it can execute in the container's libc, falls back to an inline `python3` or `node` loopback
+/// bridge on incompatible images (such as Alpine or older glibc), and runs the command directly
+/// under `--network none` when a minimal image provides none of those runtimes.
+const BRIDGE_WRAPPER_SCRIPT: &str = concat!(
+    r#"bin="$1"; sock="$2"; shift 2; "#,
+    r#"if [ -x "$bin" ] && "$bin" --version >/dev/null 2>&1; then "#,
+    r#"exec "$bin" outbound-bridge --socket "$sock" -- "$@"; "#,
+    r#"elif command -v python3 >/dev/null 2>&1; then "#,
+    r#"exec python3 -c 'import os,socket,subprocess,sys,threading;exec("def p(a,b):\n try:\n  while True:\n   d=a.recv(65536)\n   if not d:break\n   b.sendall(d)\n except OSError:pass\n finally:\n  try:b.shutdown(socket.SHUT_WR)\n  except OSError:pass\ndef h(c):\n try:\n  u=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);u.connect(sys.argv[1])\n except OSError:c.close();return\n t1=threading.Thread(target=p,args=(c,u),daemon=True);t2=threading.Thread(target=p,args=(u,c),daemon=True);t1.start();t2.start();t1.join();t2.join();c.close();u.close()\ns=socket.socket(socket.AF_INET,socket.SOCK_STREAM);s.bind((\"127.0.0.1\",0));s.listen(64);port=s.getsockname()[1]\ndef al():\n while True:\n  try:c,_=s.accept()\n  except OSError:break\n  threading.Thread(target=h,args=(c,),daemon=True).start()\nthreading.Thread(target=al,daemon=True).start()\nurl=f\"http://127.0.0.1:{port}\";e=os.environ.copy()\nfor k in (\"HTTP_PROXY\",\"HTTPS_PROXY\",\"ALL_PROXY\",\"http_proxy\",\"https_proxy\",\"all_proxy\"):e[k]=url\nfor k in (\"NO_PROXY\",\"no_proxy\"):e[k]=\"\"\nrc=subprocess.call(sys.argv[2:],env=e);s.close();sys.exit(rc)")' "$sock" "$@"; "#,
+    r#"elif command -v node >/dev/null 2>&1; then "#,
+    r#"exec node -e 'const net=require("net"),cp=require("child_process"),sock=process.argv[1],cmd=process.argv.slice(2);const srv=net.createServer(c=>{const u=net.connect(sock);c.pipe(u);u.pipe(c);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy());});srv.listen(0,"127.0.0.1",()=>{const url="http://127.0.0.1:"+srv.address().port;const env={...process.env,HTTP_PROXY:url,HTTPS_PROXY:url,ALL_PROXY:url,http_proxy:url,https_proxy:url,all_proxy:url,NO_PROXY:"",no_proxy:""};const ch=cp.spawn(cmd[0],cmd.slice(1),{stdio:"inherit",env});ch.on("exit",code=>{srv.close();process.exit(code!==null?code:128);});ch.on("error",e=>{srv.close();console.error(e);process.exit(127);});});' -- "$sock" "$@"; "#,
+    r#"else exec "$@"; fi"#,
+);
+
+/// Wraps a container slot's command with the outbound bridge wrapper so the worker reaches the
+/// host gate's Unix socket via container loopback `HTTP_PROXY`/`HTTPS_PROXY` without breaking
+/// images whose libc cannot execute the host `lina-node` binary.
 pub fn bridge_command(inner: Vec<String>) -> Vec<String> {
-    let mut cmd = Vec::with_capacity(inner.len() + 5);
+    let mut cmd = Vec::with_capacity(inner.len() + 6);
+    cmd.push("/bin/sh".to_owned());
+    cmd.push("-c".to_owned());
+    cmd.push(BRIDGE_WRAPPER_SCRIPT.to_owned());
+    cmd.push("sh".to_owned());
     cmd.push(NODE_BIN_IN_CONTAINER.to_owned());
-    cmd.push("outbound-bridge".to_owned());
-    cmd.push("--socket".to_owned());
     cmd.push(OUTBOUND_SOCK_IN_CONTAINER.to_owned());
-    cmd.push("--".to_owned());
     cmd.extend(inner);
     cmd
 }
@@ -921,29 +938,47 @@ where
     C: AsyncRead + AsyncWrite + Unpin,
     U: AsyncRead + AsyncWrite + Unpin,
 {
-    upstream.write_all(head).await?;
-    match body_kind {
-        BodyKind::None => {}
-        BodyKind::Fixed(total) => {
-            let prefix_len = usize::try_from(total)
-                .unwrap_or(usize::MAX)
-                .min(body_prefix.len());
-            if prefix_len > 0 {
-                upstream.write_all(&body_prefix[..prefix_len]).await?;
+    let (mut client_r, mut client_w) = tokio::io::split(client);
+    let (mut upstream_r, mut upstream_w) = tokio::io::split(upstream);
+
+    let upload = async {
+        upstream_w.write_all(head).await?;
+        upstream_w.flush().await?;
+        match body_kind {
+            BodyKind::None => {}
+            BodyKind::Fixed(total) => {
+                let prefix_len = usize::try_from(total)
+                    .unwrap_or(usize::MAX)
+                    .min(body_prefix.len());
+                if prefix_len > 0 {
+                    upstream_w.write_all(&body_prefix[..prefix_len]).await?;
+                }
+                let remaining = total.saturating_sub(prefix_len as u64);
+                if remaining > 0 {
+                    let mut limited = (&mut client_r).take(remaining);
+                    tokio::io::copy(&mut limited, &mut upstream_w).await?;
+                }
             }
-            let remaining = total.saturating_sub(prefix_len as u64);
-            if remaining > 0 {
-                let mut limited = client.take(remaining);
-                tokio::io::copy(&mut limited, upstream).await?;
+            BodyKind::Chunked => {
+                forward_chunked_body(&mut client_r, &mut upstream_w, body_prefix).await?;
             }
         }
-        BodyKind::Chunked => {
-            forward_chunked_body(client, upstream, body_prefix).await?;
+        upstream_w.flush().await
+    };
+
+    let download = async {
+        tokio::io::copy(&mut upstream_r, &mut client_w).await?;
+        client_w.flush().await
+    };
+    tokio::pin!(download);
+
+    tokio::select! {
+        down = &mut download => down,
+        up = upload => {
+            up?;
+            download.await
         }
     }
-    upstream.flush().await?;
-    tokio::io::copy(upstream, client).await?;
-    client.flush().await
 }
 
 async fn forward_chunked_body<C, U>(
@@ -1405,5 +1440,179 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["outcome"], json!("refused"));
         assert_eq!(lines[0]["size"], json!(4));
+    }
+
+    #[tokio::test]
+    async fn expect_100_continue_relays_interim_response_before_body_upload() {
+        let temp = TempDir::new("outbound-100");
+        let (core_addr, _) = start_mock_core(CoreMode::Refuse).await;
+        let core_url = format!("http://{core_addr}");
+        let sends = Sends::new(
+            &core_url,
+            &Outbound {
+                model: None,
+                declared: vec!["upload.example.com".to_owned()],
+            },
+        )
+        .unwrap();
+
+        // Upstream waits for headers with Expect: 100-continue, sends 100 Continue,
+        // then reads the body and returns 200 OK.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                let n = stream.read(&mut buf).await.unwrap();
+                if n == 0 {
+                    return;
+                }
+                head.extend_from_slice(&buf[..n]);
+                if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .await
+                .unwrap();
+            stream.flush().await.unwrap();
+            let mut body = [0u8; 5];
+            stream.read_exact(&mut body).await.unwrap();
+            assert_eq!(&body, b"hello");
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+
+        let mut map = HashMap::new();
+        map.insert(("upload.example.com".to_owned(), 80), target_addr);
+        let held = Held {
+            run: Uuid::new_v4(),
+            claim: Uuid::new_v4(),
+        };
+        let gate = OutboundGate::start_with(
+            held,
+            sends,
+            Core::new(&core_url, "node-token".to_owned()).unwrap(),
+            temp.path().join("outbound-ca.pem"),
+            temp.path().join(AUDIT_LOG_FILE),
+            false,
+            Duration::from_secs(2),
+            build_upstream_tls(None).unwrap(),
+            Resolver::Static(Arc::new(map)),
+        )
+        .await
+        .unwrap();
+
+        let proxy_addr = gate
+            .proxy_url()
+            .unwrap()
+            .strip_prefix("http://")
+            .unwrap()
+            .to_owned();
+        let mut client = TcpStream::connect(&proxy_addr).await.unwrap();
+        client
+            .write_all(
+                b"POST http://upload.example.com/item HTTP/1.1\r\nHost: upload.example.com\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        client.flush().await.unwrap();
+
+        // Wait for 100 Continue BEFORE sending the body.
+        let mut interim = Vec::new();
+        let mut buf = [0u8; 256];
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let n = client.read(&mut buf).await.unwrap();
+                assert!(n > 0, "connection closed before 100 Continue");
+                interim.extend_from_slice(&buf[..n]);
+                if interim.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for 100 Continue");
+        let interim_str = String::from_utf8_lossy(&interim);
+        assert!(interim_str.starts_with("HTTP/1.1 100"), "{interim_str}");
+
+        // Now upload the body and read the final 200 OK.
+        client.write_all(b"hello").await.unwrap();
+        client.flush().await.unwrap();
+        let mut final_resp = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            client.read_to_string(&mut final_resp),
+        )
+        .await
+        .expect("timed out waiting for 200 OK")
+        .unwrap();
+        assert!(final_resp.starts_with("HTTP/1.1 200"), "{final_resp}");
+        assert!(final_resp.ends_with("ok"), "{final_resp}");
+    }
+
+    #[tokio::test]
+    async fn bridge_wrapper_falls_back_when_host_binary_is_not_runnable() {
+        let temp = TempDir::new("outbound-bridge-fallback");
+        let (core_addr, _) = start_mock_core(CoreMode::Refuse).await;
+        let (target_addr, hits) = start_http_target().await;
+        let core_url = format!("http://{core_addr}");
+        let sends = Sends::new(&core_url, &Outbound::default()).unwrap();
+        let mut map = HashMap::new();
+        map.insert(("read.example.com".to_owned(), 80), target_addr);
+        let held = Held {
+            run: Uuid::new_v4(),
+            claim: Uuid::new_v4(),
+        };
+        let gate = OutboundGate::start_with(
+            held,
+            sends,
+            Core::new(&core_url, "node-token".to_owned()).unwrap(),
+            temp.path().join("outbound-ca.pem"),
+            temp.path().join(AUDIT_LOG_FILE),
+            true,
+            Duration::from_secs(2),
+            build_upstream_tls(None).unwrap(),
+            Resolver::Static(Arc::new(map)),
+        )
+        .await
+        .unwrap();
+        let sock = gate.socket_path().unwrap().to_path_buf();
+
+        // Point the wrapper at a nonexistent host binary (simulating an incompatible-libc image)
+        // and verify it still bridges HTTP_PROXY over the Unix socket via python3/node.
+        let mut argv = bridge_command(vec![
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            r#"python3 -c 'import os,urllib.request; r=urllib.request.urlopen("http://read.example.com/ok",timeout=5); print(r.status, r.read().decode())'"#.to_owned(),
+        ]);
+        for arg in &mut argv {
+            if arg == NODE_BIN_IN_CONTAINER {
+                *arg = "/nonexistent/lina-node-incompatible".to_owned();
+            } else if arg == OUTBOUND_SOCK_IN_CONTAINER {
+                *arg = sock.to_string_lossy().into_owned();
+            }
+        }
+        let out = tokio::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("200"), "{stdout}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
     }
 }

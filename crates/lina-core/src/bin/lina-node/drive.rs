@@ -813,12 +813,9 @@ async fn start(
         if let Some(m) = bin_mount {
             mounts.push(m);
         }
-        let has_node_bin = if let Some(m) = slot::node_binary_mount() {
+        if let Some(m) = slot::node_binary_mount() {
             mounts.push(m);
-            true
-        } else {
-            false
-        };
+        }
         mounts.push(answers::mount(&run_temp.root));
         let mut container_env = vec![
             ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
@@ -858,11 +855,7 @@ async fn start(
                 .iter()
                 .map(|s| (*s).to_owned()),
         );
-        let command = if has_node_bin {
-            outbound::bridge_command(argv)
-        } else {
-            argv
-        };
+        let command = outbound::bridge_command(argv);
         let spec = SlotSpec {
             name: slot::container_name(given.run),
             image: container_cfg.image.clone(),
