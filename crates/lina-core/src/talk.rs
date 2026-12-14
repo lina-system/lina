@@ -2,6 +2,7 @@
 
 pub(crate) mod attempts;
 pub(crate) mod awaiting;
+pub mod calculate;
 pub(crate) mod cold;
 mod compact;
 pub(crate) mod desk_notice;

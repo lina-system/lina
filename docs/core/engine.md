@@ -157,6 +157,27 @@ When `open` includes an agent with a route or sets `worker_activity: true`, the 
 
 Nothing in these rules reads a price, a token count or a time.
 
+### Calculated figures
+
+Use the `calculate` host tool for every figure you compute in a conversation or goal. A call takes an `operation` and an ordered `inputs` array. Each input has four strings. `value` is a decimal, `unit` names the unit or scale, `period` gives the period covered or `unknown`, and `link` names the evidence in this turn.
+
+| Operation | Inputs in order | Result unit |
+| --- | --- | --- |
+| `sum`, `average` | Two or more amounts | Input unit |
+| `difference` | Amount, amount to subtract | Input unit |
+| `ratio` | Numerator, nonzero denominator | `ratio` |
+| `share`, `margin` | Part and total, or profit and revenue | `%` |
+| `growth_rate` | Old amount, new amount | `%` |
+| `cagr` | Two positive amounts with four-digit years, 1 to 100 years apart | `%` |
+| `moving_average` | Two or more observations in one window | Input unit |
+| `discounted_cash_flow` | Annual rate in `%`, then one cash flow per year starting in year one | Cash flow unit |
+
+Use `message:current` for the person's latest message, `tool:<call_id>` for a tool result, `span:<id>` for a checked passage, or `calc:<row_id>` for an earlier calculation. The core resolves the message to its stored ID. It checks the agent and turn and rejects missing links. Each input keeps the publication date, inclusive period and read time of each original source. Unknown dates stay empty. An earlier calculation contributes its underlying sources.
+
+The core converts Korean scales to the base unit. It stores and displays a decimal rounded to eight places, with ties away from zero. `Calculation::compare_printed` checks the exact result against half a unit of the last printed digit. Both endpoints count. A later call can use a previous result only if the stored value and unit agree with a fresh calculation. For example, a figure of `1.20` in units of 100 million won means 120 million won. Its last printed digit stands for one million won.
+
+A successful call writes one `talk.calculations` row and returns `value`, `unit`, `display` and `link`. Put the link after the figure, as in `10% [calc:1]`. `calculate::rerun` checks the links again and computes the figure from the saved operation and inputs. It returns no figure if a link is no longer valid. A calculation can use up to 64 inputs across the whole chain.
+
 ## Result bound
 
 One tool result reaches the model whole or not at all: the gateway route swaps a result above about 50,000 characters (it measured 50,000 whole and 56,000 swapped) for a file on the gateway's own machine, which the model cannot read from here. So no single result the core or its engine sends passes `result_max` UTF-8 bytes, 32,000 (`crate::tools::RESULT_MAX`; bytes are never fewer than characters, so the bound holds however the route counts). A larger result is saved in full and becomes one block: `<lina-saved-result>` with its size in characters, `LINA saved all of it to: <path>`, and a preview of its first 1,500 characters. The model pages the file with `read`. The route's own notes also name a saved file, so LINA's block opens with a tag of its own, and the base text (know-7) tells the agent that only that block's file is its to read.
