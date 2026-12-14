@@ -900,7 +900,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       refused: ({ line, message, attached: kept, quote, overPrior, goal }) => {
         setError(quote?.gone && !boxNow.draft.quote ? null : line);
         const next = afterRefusal(boxNow.draft, message, kept, quote, !!overPrior);
-        if (next !== boxNow.draft) { edit(() => next); if (goal) setTalkTarget(store, agent, goal); }
+        // A saved page goes only to the agent, so a quote that comes back takes the place of a goal chosen meanwhile.
+        if (next !== boxNow.draft) { edit(() => next); if (goal || next.quote) setTalkTarget(store, agent, goal ?? null); }
       },
     };
     boxNow.window = open; tellRows(); opened.current += 1;

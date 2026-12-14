@@ -251,4 +251,28 @@ describe("a saved page and a quoted goal share the one field", () => {
     expect(field().value).toBe("먼저 쓰던 말");
     expect(talk.queryByTestId("attach-picture")).toBeNull();
   });
+
+  test("a quoted question refused after a goal was chosen meanwhile comes back with its page and drops the goal", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    let answer: (result: Awaited<ReturnType<typeof source.agentTalk>>) => void = () => {};
+    const agent = vi.spyOn(source, "agentTalk").mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    const item = vi.spyOn(source, "talk");
+    const view = await openApp("#/talk/ag-1", { source }), talk = within(view.getByTestId("agent-talk"));
+    const field = () => talk.getByRole("textbox", { name: talk.queryByTestId("talk-quote") ? W.talkQuoteQuestion : W.talkField }) as HTMLTextAreaElement;
+    fireEvent.click(talk.getByTestId("talk-quote-open"));
+    fireEvent.click(await talk.findByRole("button", { name: W.talkQuoteOption(SYNTHETIC_SOURCE.title, SYNTHETIC_SOURCE.origin) }));
+    typeText(field(), QUESTION);
+    fireEvent.click(talk.getByRole("button", { name: W.send }));
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    fireEvent.click(await talk.findByRole("button", { name: "릴리스 노트 정리 인용" }));
+    await waitFor(() => expect(talk.getByTestId("talk-target")).toBeTruthy());
+    await act(async () => answer({ ok: false, status: 422, code: "source_unavailable", message: "" }));
+    await waitFor(() => expect(talk.getByTestId("talk-quote-gone").textContent).toBe(W.talkQuoteGone));
+    expect(talk.queryByTestId("talk-target")).toBeNull();
+    expect(field().value).toBe(QUESTION);
+    expect(talk.getByTestId("talk-quote-remove")).toBeTruthy();
+    expect(talk.getByTestId("talk-quote-cancel")).toBeTruthy();
+    expect((talk.getByRole("button", { name: W.send }) as HTMLButtonElement).disabled).toBe(true);
+    expect(item).not.toHaveBeenCalled();
+  });
 });
