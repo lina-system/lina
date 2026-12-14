@@ -1,3 +1,6 @@
+#[path = "kits/research.rs"]
+mod research;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

@@ -33,6 +33,9 @@ pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<K
     if task == Task::Code {
         return kit::code(folder, requested);
     }
+    if kit::research::asked(requested) {
+        return kit::research::research(folder, requested, kit::research::Config::sample());
+    }
     let mut selected: Vec<_> = folder
         .names()
         .filter(|name| matches!(*name, "technical-writing" | "principle-prove-it-works"))
@@ -178,6 +181,29 @@ mod tests {
             matches!(kit(&folder, Task::Other, &["wanted".into()]), Err(GatherError::Missing(name)) if name == "wanted")
         );
         assert!(kit(&folder, Task::Code, &[]).is_err());
+    }
+
+    #[test]
+    fn a_task_naming_the_research_entry_skill_gets_the_research_kit() {
+        let folder =
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills"))
+                .unwrap();
+        let research = kit(&folder, Task::Other, &["research-report".into()]).unwrap();
+        let mut names: Vec<&str> = research
+            .skills
+            .skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["factchk", "research-report", "sourcechk"]);
+        assert!(research.prompt.starts_with("Answer a research question"));
+        assert!(matches!(
+            kit(&folder, Task::Other, &["research-report".into(), "tdd".into()]),
+            Err(GatherError::Role(name)) if name == "tdd"
+        ));
+        let other = kit(&folder, Task::Other, &["tdd".into()]).unwrap();
+        assert!(other.prompt.is_empty() && other.skills.skills.iter().any(|s| s.name == "tdd"));
     }
 
     #[test]
