@@ -45,13 +45,16 @@ test("the current response owns the rows even when older work finishes later", a
   expect(screen.queryByTestId("search-none")).toBeNull();
 });
 
-test("a file opens the artifact belonging to the matching run", async () => {
+test("a file opens the artifact belonging to the matching run, and back returns to the chat list", async () => {
   const source = new SyntheticSource(), load = vi.spyOn(source, "runFile");
-  const type = await palette(source);
+  const type = await palette(source), before = location.hash;
   type("기록 요");
   fireEvent.click(await screen.findByText("백업 기록 요약"));
   await waitFor(() => expect(load).toHaveBeenCalledWith(expect.any(String), "백업 기록 요약"));
   expect(screen.queryByTestId("search-palette")).toBeNull();
+  expect(location.hash).not.toBe(before);
+  history.back();
+  await waitFor(() => expect(location.hash).toBe(before));
 });
 
 test("search sends the text only in an authenticated core request body", async () => {

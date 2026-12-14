@@ -870,6 +870,67 @@ async fn work_search_uses_the_owner_gate_and_matches_only_visible_text() {
 }
 
 #[tokio::test]
+async fn work_search_hides_sign_in_values_and_keeps_amounts_and_dates() {
+    let d = Desk::open("work_search_mask", &["album"], Some("album")).await;
+    let goal = open_goal(
+        &d.s,
+        "alpha",
+        "Order total: 89,000원 / 인증번호 482913 / 배송 12월 20일",
+        Some("album"),
+    )
+    .await;
+    let commit = d.s1("album", "notes.md", b"sample", "Save notes");
+    let (task, run) = d.ran(goal, "album", &commit).await;
+    ex! { &d.s, "UPDATE goals.runs SET result = $1 WHERE run_id = $2", "result: done\nstands: Invoice 1,250,000 KRW due 2026-12-31, verification code is 731942\nnext: send it\n", run.0 };
+    d.verified(task, run).await;
+    sc! { &d.s, "alpha", |tx| {
+        tx.execute("INSERT INTO goals.reports (report_id, agent_id, title, summary, version) VALUES ('rep_000000000006', 'alpha', 'Payout', 'password: hunter2', 1)", &[]).await?;
+        tx.execute("INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body) VALUES
+            ('rep_000000000006', 1, 'alpha', 'Payout', 'password: hunter2', 'Payout 3,400,000원 on 2027-01-05. OTP: 558201')", &[]).await?;
+        Ok(())
+    } };
+    let search = async |query: &str| {
+        d.post(
+            "/goals/search",
+            json!({"query": query}).to_string().into_bytes(),
+        )
+        .await
+    };
+    let values = ["482913", "731942", "hunter2", "558201"];
+    for value in values {
+        eq!(search(value).await, json!({"matches": []}), "{value}");
+    }
+    let masked = "Order total: 89,000원 / 인증번호 «redacted-secret» / 배송 12월 20일";
+    let mut seen = String::new();
+    for (query, kind, title) in [
+        ("89,000원", "goal", masked),
+        (
+            "1,250,000 KRW",
+            "run",
+            "Invoice 1,250,000 KRW due 2026-12-31, verification code is «redacted-secret»",
+        ),
+        ("3,400,000원", "report", "Payout"),
+        ("notes.md", "file", "notes.md"),
+    ] {
+        let found = search(query).await;
+        let hit = &found["matches"][0];
+        eq!(
+            (hit["kind"].as_str(), hit["title"].as_str()),
+            (Some(kind), Some(title)),
+            "{found}"
+        );
+        seen.push_str(&found.to_string());
+    }
+    assert!(
+        seen.contains(&format!("{masked} · Write the notes · #1")),
+        "{seen}"
+    );
+    for value in values {
+        assert!(!seen.contains(value), "{value} in {seen}");
+    }
+}
+
+#[tokio::test]
 async fn a_device_that_is_not_the_owner_s_cannot_save_or_restore_a_desk_file() {
     let d = Desk::open("desk_stranger", &["album", "inbox", "brain"], Some("album")).await;
     let refused = (StatusCode::FORBIDDEN, json!("not_owner_device"), None);

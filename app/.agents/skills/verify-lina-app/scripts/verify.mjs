@@ -2306,6 +2306,18 @@ const drivers = {
       });
     }
     await step("check the groups for 백업", async () => (await find("백업", backup)).join(" / "));
+    await step("open the file 백업 기록 요약 and go back", async () => {
+      await find("기록 요", [["file", "백업 기록 요약"]]);
+      const before = await hashOf(page);
+      await row("file", "백업 기록 요약").click();
+      await palette.waitFor({ state: "detached" });
+      await page.waitForFunction((hash) => location.hash !== hash, before);
+      const opened = await hashOf(page);
+      await page.goBack();
+      await page.waitForFunction((hash) => location.hash === hash, before);
+      await page.getByTestId("chat-search").waitFor({ state: "visible" });
+      return opened + " -> " + before;
+    });
   },
 
   async install(page, step) {

@@ -27,6 +27,7 @@ Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive search` from `
 3. Search for `검색` to open `검색 속도 개선`. Repeat to open the card `자주 쓰는 검색어 열 개 확인 필요`.
 4. Search for `문구 확인` and open the personal to-do `공지 문구 확인`.
 5. Search for `백업` again. Check the goal, both tasks, the run summary and `백업 기록 요약` under their headings. Capture the list.
+6. Search for `기록 요` and open the file `백업 기록 요약`. Go back and check that the chat list returns.
 
 ## Gotchas
 
