@@ -1,10 +1,10 @@
-import { all, defineTask, expect, seen, type AnyTask } from "../model.ts";
+import { all, defineTask, expect, seen, type AnyTask, type Observation } from "../model.ts";
 import { refOf, refWithin } from "../reference/tools.ts";
 import { escape, json, page } from "../server.ts";
 
-const bytes = (observations: string[]) => observations.reduce((n, o) => n + Buffer.byteLength(o), 0);
-/** Index of the first full snapshot: the first observation that starts with a tab header. */
-const firstSnapshot = (observations: string[]) => observations.findIndex((o) => o.startsWith("tab "));
+const bytes = (observations: Observation[]) => observations.reduce((n, o) => n + Buffer.byteLength(o.text), 0);
+/** Index of the first full snapshot of a page or a region. */
+const firstSnapshot = (observations: Observation[]) => observations.findIndex((o) => o.kind === "snapshot");
 
 /** Long text is cut in the snapshot and read in full on request. The code sits past the cut, so the agent
  * must read the paragraph in full to report it. */
@@ -35,7 +35,7 @@ const longText = defineTask({
     all(
       expect(answer?.trim() === state.code, `answer ${JSON.stringify(answer)} is not the account code`),
       seen(run, "the snapshot cut the text", (obs) =>
-        expect(!obs.some((o) => o.includes(state.code) && o.startsWith("tab ")), "the snapshot showed the code: the text was not cut"),
+        expect(!obs.some((o) => o.kind !== "result" && o.text.includes(state.code)), "the snapshot showed the code: the text was not cut"),
       ),
     ),
 });
@@ -170,7 +170,7 @@ const diff = defineTask({
       ),
       seen(run, "only a diff was read after the first snapshot", (obs) => {
         const first = firstSnapshot(obs);
-        const full = Buffer.byteLength(obs[first] ?? "");
+        const full = Buffer.byteLength(obs[first]?.text ?? "");
         const after = bytes(obs.slice(first + 1));
         return all(
           expect(first >= 0, "no snapshot was taken"),

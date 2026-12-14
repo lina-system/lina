@@ -30,6 +30,7 @@ import {
 	type SubagentLifecyclePayload,
 } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
+import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
@@ -280,6 +281,7 @@ export class Engine {
 						open.worker_activity ? sendFrame : undefined,
 					)
 				: undefined;
+		const browserTools = open.browser ? [createBrowserTool(open.browser)] : [];
 		const hostedSubagents: HostedSubagents = {
 			modelForSize(size) {
 				const choice = size && open.subagents.models?.[size];
@@ -295,7 +297,7 @@ export class Engine {
 				open.system_prompt,
 				prompt.render(subagentBlock, { role: role.trim(), context }).trim(),
 			],
-			customTools: createHostTools(open.tools, results, true),
+			customTools: [...createHostTools(open.tools, results, true), ...browserTools],
 			toolCatalog,
 			beforeRequest: (id, agent, signal) => gate.before(id, agent, signal),
 			boundToolResult,
@@ -312,7 +314,7 @@ export class Engine {
 				subagentEventBus: subagentEvents,
 				systemPrompt: open.system_prompt,
 				thinkingLevel: THINKING[open.effort],
-				customTools: createHostTools(open.tools, results),
+				customTools: [...createHostTools(open.tools, results), ...browserTools],
 				hostedSubagents,
 				boundToolResult,
 				extensions: [
@@ -512,7 +514,7 @@ export class Engine {
 			for (const { kind, source, text } of r?.details?.[kReadOriginals] ?? [])
 				if (text !== "") this.#sendRead(tool, call, kind, source, text);
 			delete r?.details?.[kReadOriginals];
-		} else if (tool === "web_search" && r?.details?.error === undefined) {
+		} else if ((tool === "web_search" || tool === "browser") && r?.details?.error === undefined) {
 			const text = (r?.content ?? []).flatMap(p => (p.type === "text" && p.text ? [p.text] : [])).join("\n");
 			if (text !== "") this.#sendRead(tool, call, "tool_result", tool, text);
 		} else if (r?.details?.[kMcpOriginal]) {

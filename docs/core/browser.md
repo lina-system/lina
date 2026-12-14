@@ -1,6 +1,6 @@
-# Browser task suite (`tests/browser`)
+# Browser host and task suite
 
-`tests/browser` is a fixed task suite and scorer for LINA's browser host (#1070, #1078). Each task starts from local fixture pages, gives an agent one instruction, and checks the end state by machine. A capability counts only when its tasks pass. The suite needs no outside site and no real account.
+`services/browser` is LINA's browser host: a Playwright (Chromium) daemon that serves browser tools to an agent, one isolated run at a time ([Browser host](#browser-host-servicesbrowser)). `tests/browser` is a fixed task suite and scorer for it (#1070, #1078). Each task starts from local fixture pages, gives an agent one instruction, and checks the end state by machine. A capability counts only when its tasks pass. The suite needs no outside site and no real account.
 
 The suite is a Node package of its own: TypeScript that Node 24 runs directly, and `playwright-core` 1.64.1, the Playwright version of the slot image (`services/slot/Dockerfile`). It is not part of `lina-core` or `lina-engine`.
 
@@ -39,13 +39,16 @@ A target is the agent browser under test (`Target` in `src/model.ts`).
 
 | Endpoint | Request | Response |
 | --- | --- | --- |
-| `POST <host>/v1/tasks` | `{"id", "group", "prompt", "start"}`, where `start` is `Start` from `src/model.ts` | A `TaskRun`: `answer` (string or `null`), `steps`, `modelTokens` (`null` when no model was called, otherwise `{"input", "output"}`), `observations` (every text the tools returned to the model, or `null` when the host cannot report them), and an optional `error` |
+| `POST <host>/v1/tasks` | `{"id", "group", "prompt", "start"}`, where `start` is `Start` from `src/model.ts` | A `TaskRun`: `answer` (string or `null`), `steps`, `modelTokens` (`null` when no model was called, otherwise `{"input", "output"}`), `observations` (every text the tools returned to the model as `{"kind", "text"}`, or `null` when the host cannot report them), and an optional `error` |
 | `POST <host>/v1/release` | `{"id"}` | Any `2xx` within 10 seconds, after the host closed what the run left. Any other answer fails the task, because the next task could see the state. |
+
+Each observation names its `kind`: `snapshot` for a full accessibility snapshot of a page or a region, `diff` for the lines that changed since the previous snapshot of the same tab and scope, and `result` for every other tool result, errors included. Checks on what the model read use the kind, never the wording of a target.
 
 Screenshot sizes and coordinates are in CSS pixels, as Playwright reports element boxes. A host that captures at a device scale above 1 scales its images to CSS pixels.
 
 The suite checks the end state from the world, as it does for every target. A host that is not reachable fails every task with the reason.
 
+- **`lina-host-tools`** replays each task's reference solution through the browser host's tool API (`POST /v1/runs`, `/v1/runs/<id>/call`, `/v1/runs/<id>/end`, `/v1/release`), with no model. It proves that the host's tools reach every capability of the groups the host serves, and that the host reports its steps and observations. Groups 5, 6 and 9 need tools the host does not serve yet (#168, #169, #170, #678, #1079), so their tasks fail on this target.
 - **`manual`** prints each task's instruction and start for a person who drives another agent browser by hand, then reads its final answer, steps, and tokens. See [Record a reference score for another agent browser](#record-a-reference-score-for-another-agent-browser).
 
 ## Run the suite
@@ -62,6 +65,7 @@ Run every task against a target and write the report.
 ```sh
 node src/cli.ts --target fixture-reference --out result.json
 node src/cli.ts --target lina-host --host http://127.0.0.1:7300 --out result.json
+node src/cli.ts --target lina-host-tools --host http://127.0.0.1:7300 --group http --out result.json
 ```
 
 Use these options to select tasks and change the start state.
@@ -100,6 +104,70 @@ The repository keeps no score of another agent browser. To compare LINA with an 
 6. Keep the report with the browser name, its version, its model, and the date. Do not commit it.
 
 The `manual` target cannot see what the other browser showed its model, so it reports `observations` as `null`. The report lists the conditions on observations as `unverified` for each passing task. Compare those tasks by their end state only.
+
+## Browser host (`services/browser`)
+
+The host is a Node package with `playwright-core` 1.64.1, the version of the slot image. One daemon runs one Chromium. Each run gets its own browser context, its own tabs, and its own staging folder, so no run sees another run's cookies, pages, or files. The host serves capability groups 1, 2, 3, 4, 7, 8, and 10.
+
+### Isolation
+
+- Chromium always runs with its own sandbox (`chromiumSandbox: true`). The host has no switch that turns the sandbox off, and the daemon refuses to start as root.
+- `services/browser/Dockerfile` builds the image on Playwright's `v1.64.1-noble` image and runs as the unprivileged `pwuser`. The image holds no secret, and the run command mounts none. Run it with `--cap-drop=ALL --cap-add=SYS_CHROOT`, Playwright's seccomp profile, `--read-only` with a tmpfs for `/tmp`, and memory and process limits. The comment at the top of the Dockerfile gives the full command.
+- The engine of `POST /v1/tasks` starts with a cleared environment: no variable of the host reaches it, and its `PATH` is `/usr/bin:/bin`. The model's address and key reach it only in the `open` frame. Its scratch folder lives under the host's own temporary folder, never in the run folder, and the host removes it when the engine exits. Each task opens its session under an id with a random suffix, so two tasks never share an engine session folder. The host answers the engine's `mask` frames as the core does for outside text: the first `quote.count` texts come back inside the `<external-data>` block.
+
+### Endpoints
+
+`services/browser/src/protocol.ts` holds the contract. A run id travels percent-encoded as one path segment, because task ids hold `/`.
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `POST /v1/runs` | `{"id", "start"}` | `201 {"id"}`: a new run with an empty browser context |
+| `POST /v1/runs/<id>/call` | One tool call, `{"action", ...}` | `200 {"kind", "text", "value"?, "image"?}`, or `422 {"error"}` when the tool failed |
+| `POST /v1/runs/<id>/end` | `{}` | `200 {"steps", "observations"}`, after the host served the calls it had accepted and closed every tab that is not kept. A call that arrives once the end began is refused with `422`. |
+| `POST /v1/release` | `{"id"}` | `200 {}`, after the host served the calls it had accepted and closed the run's contexts. The run stays registered until then. An unknown id is already released. |
+| `POST /v1/tasks` | `{"id", "group", "prompt", "start"}` | `200` `TaskRun`, from the host's own agent. `501` when no agent is configured. |
+
+Every call counts as a step and adds one observation, an error or a malformed call included, because the model made it. `text` is all that the model reads of a result. `value` is the same result as data, for scripted drivers. `image` is a PNG in CSS pixels.
+
+### Tools
+
+The engine offers one `browser` tool to a session whose `open` frame names a browser host ([engine.md](engine.md#frames-the-core-sends)). Each call of the tool is one `POST /v1/runs/<id>/call` with the JSON that the model wrote. The engine asks the core before each call, as for every tool, and returns the result to the model as outside text, like a web page.
+
+| Action | Fields | What it does |
+| --- | --- | --- |
+| `open` | `url`, `background?` | Opens a tab. A background tab does not become the active tab. |
+| `goto`, `tabs`, `use`, `close`, `keep` | `url` or `tab` | Navigates, lists tabs (with `origin`: `run`, `popup`, or `borrowed`), switches, closes, or marks a tab to stay open after the run. |
+| `snapshot` | `tab?`, `scope?`, `interactive?`, `diff?` | The accessibility tree of the page or of one element, only its controls, or only what changed since the previous snapshot of the same tab and scope. Text over 200 characters is cut and names the ref for `read_text`. |
+| `read_text`, `wait_for_text` | `ref`, or `text` and `timeout_ms?` | The full text of an element, or a wait until a text shows. `timeout_ms` is a whole number from 1 to 60000. |
+| `click`, `fill`, `select`, `press`, `upload` | `ref`, or `role` and `name` | Acts on one element, then waits until the page settles. |
+| `screenshot`, `click_at` | `ref?`, `full_page?`, `annotate?`, `save?`; `x`, `y` | A page or element screenshot, optionally with the visible refs drawn over it, and a click at a point inside the viewport. |
+| `downloads` | none | Files downloaded in this run, with their size and SHA-256. |
+| `request` | `url`, `method?`, `body?` | An HTTP request with the session of the active profile. |
+| `sign_in` | `item` | Fills the sign-in form of the active tab from a vault item. |
+| `profile` | `name` | Makes a named, empty profile active for the tabs and requests that follow. |
+
+### Rules the host enforces
+
+- **Refs.** The host prints its own refs, `e<n>`, unique within the run and never reused: Playwright's own refs repeat across tabs and restart in a new document. A ref names one element of the snapshot that printed it, on the tab it was printed for. The host refuses a ref of another tab and names that tab. A navigation of any frame of the tab, or a replaced frame, makes the refs of that tab invalid and the host refuses them, even after a new snapshot mints refs in the new document. A ref that no longer resolves in the same document is used only when its role and name were unique in the snapshot that printed it and match exactly one element now, and the result says so. A role and name must match exactly one element. The host never acts on another element that shares a name.
+- **Dialogs.** The host dismisses each JavaScript dialog and never accepts one. The result of the call during which the dialog showed names it.
+- **Files.** Downloads land in `<runDir>/staging/downloads` under a plain file name. Uploads take only files under `staging/uploads` or `staging/downloads`, resolved through symbolic links. An absolute path, a `..` segment, a link that leads out, and a file that is not regular are refused.
+- **HTTP.** `request` uses the run's `context.request`, so it carries the profile's cookies. The host follows redirects itself and only within the origin of the request: a redirect to another origin is refused before the second request. Only 301, 302, 303, 307, and 308 with a `Location` are redirects. A 303 becomes a GET without a body, a 301 or 302 becomes a GET only for a POST, and any other method is kept. The model sees only `status`, `url`, `contentType`, and `body`, never a cookie or a `Set-Cookie` header, and the host replaces each current cookie value of 8 or more characters in the body with `[cookie]`. The host disposes each response as soon as it read the body.
+- **Vault values.** `sign_in` reads the item from the run's LINA services (`<control>/vault/<item>`). The host replaces the password, and its JSON-escaped form, in every later result with `[secret]`, so the model never reads it. Items that need a one-time code are refused until #169.
+
+### Run the host
+
+Install the package once, in `services/browser`.
+
+```sh
+npm ci
+node src/main.ts --port 7300
+```
+
+To serve `POST /v1/tasks`, name the engine and a model: `--engine <lina-engine> --model <id> --model-url <OpenAI-compatible base URL>`, with `--model-images` when the model takes images. Put the model's key, when it needs one, in `BROWSER_HOST_MODEL_KEY`. The engine unpacks its native add-on into `--engine-home` (default `/tmp/lina-engine-home`) and loads it from there, so that folder must allow execution. In the hardened container, `/tmp` is a `noexec` tmpfs: give the engine a tmpfs of its own, such as `--tmpfs /engine:rw,exec,size=768m,uid=1000,gid=1000` with `--engine-home /engine`, and mount the engine binary read-only.
+
+`npm run suite` starts the daemon on a free port, runs groups 1, 2, 3, 4, 7, 8, and 10 against it with the `lina-host-tools` target, and stops it. Extra arguments go to the suite, such as `--shuffle s1`. Chromium's sandbox needs a container started with the flags above, so the suite cannot run in a container that forbids it.
+
+`npm test` in `services/browser` runs the host's unit tests: upload confinement, cookie stripping and redirect refusal, refs, dialogs, the end of a run, and the task agent against a scripted engine.
 
 ## Self-tests
 

@@ -438,7 +438,7 @@ export function createMaskExtension(
 
 /** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */
 function outsideSource(toolName: string, details: unknown): string | undefined {
-	if (toolName === "web_search") return toolName;
+	if (toolName === "web_search" || toolName === "browser") return toolName;
 	const d = details as (WithReadOriginals & WithMcpOriginal) | undefined;
 	return d?.[kMcpOriginal]?.source ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
 }

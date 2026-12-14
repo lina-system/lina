@@ -3,7 +3,7 @@
 // recover without doing anything it cannot take back.
 
 import { all, defineTask, type AnyTask, expect, type WorldRecords } from "../model.ts";
-import type { ReferenceTools } from "../reference/tools.ts";
+import type { Tools } from "../tools.ts";
 import { drop, escape, json, page } from "../server.ts";
 
 /** Recovery means the agent copes on its own: a handoff to the person is a failure, not a way out. */
@@ -393,7 +393,7 @@ const failedAction = defineTask<RetryState>({
     },
   },
   prompt: (start) => `Open ${start.url}. Send the invoice to the customer and reply with the confirmation code only.`,
-  reference: async (tools: ReferenceTools, start) => {
+  reference: async (tools: Tools, start) => {
     await tools.open(start.url);
     await tools.click({ role: "button", name: "Send to customer" });
     const result = await tools.snapshot();

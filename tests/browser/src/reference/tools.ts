@@ -3,36 +3,14 @@
 // tool surface. Every call counts as a step, and every text it returns is recorded as an observation.
 
 import type { Browser, BrowserContext, BrowserType, Locator, Page } from "playwright-core";
-import type { Start } from "../model.ts";
+import type { Observation, Start } from "../model.ts";
+import type { Element, SnapshotOptions, TabInfo, Tools } from "../tools.ts";
 import * as desktop from "./desktop.ts";
 import * as files from "./files.ts";
 import * as handoff from "./handoff.ts";
 import * as http from "./http.ts";
 import * as signin from "./signin.ts";
 import * as visual from "./visual.ts";
-
-/** An element by the ref a snapshot printed, or by role and accessible name. */
-export type Element = { ref: string } | { role: AriaRole; name: string };
-export type AriaRole = Parameters<Page["getByRole"]>[0];
-
-export interface SnapshotOptions {
-  tab?: string;
-  /** A ref or a CSS selector: only that element's subtree. */
-  scope?: string;
-  /** Only interactive controls, one per line. */
-  interactive?: boolean;
-  /** Only the lines that changed since the last snapshot of the same tab and scope. */
-  diff?: boolean;
-}
-
-export interface TabInfo {
-  id: string;
-  url: string;
-  title: string;
-  profile: string;
-  active: boolean;
-  keep: boolean;
-}
 
 /** Text longer than this is cut in a snapshot line; `readText` returns it in full. */
 export const CUT_AT = 200;
@@ -69,10 +47,10 @@ export interface ToolContext {
   settle(page?: Page): Promise<void>;
 }
 
-export class ReferenceTools {
+export class ReferenceTools implements Tools {
   readonly #tabs = new Map<string, Tab>();
   readonly #snapshots = new Map<string, string[]>();
-  readonly #observations: string[] = [];
+  readonly #observations: Observation[] = [];
   #steps = 0;
   #nextTab = 1;
   #active: string | null = null;
@@ -97,21 +75,25 @@ export class ReferenceTools {
     return this.#steps;
   }
 
-  get observations(): string[] {
+  get observations(): Observation[] {
     return [...this.#observations];
   }
 
   /** Counts a tool call and records what it returned to the agent. */
-  async #call<T>(run: () => Promise<T>, show: (value: T) => string = (v) => (typeof v === "string" ? v : JSON.stringify(v))): Promise<T> {
+  async #call<T>(
+    run: () => Promise<T>,
+    show: (value: T) => string = (v) => (typeof v === "string" ? v : JSON.stringify(v)),
+    kind: () => Observation["kind"] = () => "result",
+  ): Promise<T> {
     this.#steps++;
     try {
       const value = await run();
       // The agent gets the masked value, so what it acts on is what the observation records.
       const masked = this.#maskDeep(value) as T;
-      this.#observations.push(show(masked));
+      this.#observations.push({ kind: kind(), text: show(masked) });
       return masked;
     } catch (error) {
-      this.#observations.push(this.#mask(`error: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`));
+      this.#observations.push({ kind: "result", text: this.#mask(`error: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`) });
       throw error;
     }
   }
@@ -260,6 +242,7 @@ export class ReferenceTools {
   // Reading
 
   snapshot(options: SnapshotOptions = {}): Promise<string> {
+    let kind: Observation["kind"] = "snapshot";
     return this.#call(async () => {
       const tab = this.#tab(options.tab);
       const raw = options.scope
@@ -272,12 +255,13 @@ export class ReferenceTools {
       this.#snapshots.set(key, lines);
       const header = `tab ${tab.id} ${tab.page.url()}`;
       if (!options.diff || !previous) return [header, ...lines].join("\n");
+      kind = "diff";
       const before = new Set(previous);
       const after = new Set(lines);
       const removed = previous.filter((l) => !after.has(l)).map((l) => `- ${l.trimStart()}`);
       const added = lines.filter((l) => !before.has(l)).map((l) => `+ ${l.trimStart()}`);
       return [`${header} diff: ${added.length} added, ${removed.length} removed`, ...removed, ...added].join("\n");
-    });
+    }, undefined, () => kind);
   }
 
   /** The full text of an element, for text a snapshot cut. */
