@@ -320,6 +320,54 @@ async fn one_instruction_survives_a_refused_push_and_links_only_the_committed_re
 }
 
 #[tokio::test]
+async fn moving_a_goal_keeps_a_revoked_source_private_and_the_original_report_readable() {
+    use lina_core::talk::point::{NewReport, report_save};
+
+    let d = Desk::open(
+        "goal_source_move",
+        &["inbox", "spring", "autumn"],
+        Some("spring"),
+    )
+    .await;
+    d.s1("inbox", PATH, FIRST.as_bytes(), "Saved source");
+    let source = selection(&d).await;
+    grant(&d, "alpha", &source).await;
+    let id = Uuid::new_v4();
+    assert_eq!(send(&d, d.goal, id, &source).await, StatusCode::OK);
+    assert_eq!(links(&d, d.goal, Some(id)).await[0]["text"], FIRST);
+    let conv: Uuid =
+        q1! { &d.s, "SELECT conversation_id FROM goals.goals WHERE goal_id = $1", d.goal.0 };
+    let report = NewReport {
+        title: "Review",
+        summary: "List reviewed",
+        body: "Two entries remain.",
+        images: &[],
+        line: "Read the review.",
+        item: Some(d.goal.0),
+    };
+    let saved = sc! { &d.s, "alpha", |tx| report_save(tx, conv, &report).await };
+    let path = format!("/reports/{}?version=1", saved.report);
+    let original = ok_json(d.raw(Method::GET, &path, vec![]).await).await;
+    assert_eq!(original["body"], report.body);
+
+    revoke(&d).await;
+    d.area("autumn").await;
+    for instruction in [None, Some(id)] {
+        let restricted = links(&d, d.goal, instruction).await;
+        assert_eq!(restricted[0]["instruction"], json!(id));
+        assert!(restricted[0].get("origin").is_none());
+        assert!(restricted[0].get("text").is_none());
+        for private in ["sample-note.txt", "Exclude amber", "springstone"] {
+            assert!(!restricted.to_string().contains(private));
+        }
+    }
+    assert_eq!(
+        ok_json(d.raw(Method::GET, &path, vec![]).await).await,
+        original
+    );
+}
+
+#[tokio::test]
 async fn a_worker_without_a_grant_or_a_revoked_goal_gets_no_source() {
     for (db, worker) in [
         ("goal_source_worker", "beta"),

@@ -27,6 +27,8 @@ pub enum RoutineError {
     Full,
     #[error("use a reference instead of a secret in a routine")]
     Secret,
+    #[error("give a single public condition separately from the action")]
+    Condition,
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.

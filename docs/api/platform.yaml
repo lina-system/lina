@@ -255,9 +255,9 @@ components:
       required: [id, kind, name, when, state, next_run, fires]
       properties:
         id: {type: string, format: uuid}
-        kind: {type: string, enum: [routine]}
+        kind: {type: string, enum: [routine, monitor]}
         name: {type: string}
-        when: {type: string}
+        when: {type: string, description: 'Cron and time zone for a routine, or the condition checked by a monitor.'}
         state: {type: string, enum: ['on', 'off']}
         next_run: {type: integer, nullable: true}
         fires:

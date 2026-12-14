@@ -538,6 +538,7 @@ async fn set_routine(store: &Store, agent: &str, name: &str, at: &str) -> Routin
         cron: Some("0 0 1 1 *"),
         zone: Some("UTC"),
         prompt: Some(PROMPT),
+        condition: None,
         on: None,
     };
     cron::set(store, &AgentId::new(agent), name, ch, instant(at))
@@ -601,6 +602,48 @@ async fn pause_resume_and_the_list_of_an_agents_routines() {
         let (st, body) = e.opost(&p).await;
         assert!(st == 404 && body["error"]["code"] == "unknown_automation");
     }
+}
+
+#[tokio::test]
+async fn a_monitor_keeps_its_identity_and_history_when_the_condition_changes() {
+    let e = Env::owner("monitor_history", &["alpha"], vec![says("Checked.")], false);
+    let store = Store::connect(&e.db.app_dsn(), 2).await.unwrap();
+    let id = set_routine(&store, "alpha", "stock", "2030-06-01T00:00:00Z").await;
+    let path = format!("/agents/alpha/automations/{}", id.0);
+    let update = async |condition: &str| {
+        let change = RoutineChange {
+            condition: Some(condition),
+            ..Default::default()
+        };
+        cron::set(
+            &store,
+            &AgentId::new("alpha"),
+            "stock",
+            change,
+            SystemTime::now().into(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+    };
+    assert_eq!(update("Stock below 10").await, id);
+    let (_, paused) = e.opost(&format!("{path}/pause")).await;
+    assert_eq!(paused["kind"], "monitor");
+    assert_eq!(paused["when"], "Stock below 10");
+    let (status, checked) = e.opost(&format!("{path}/run")).await;
+    assert_eq!(status, 200);
+    assert_eq!(checked["state"], "off");
+    assert_eq!(checked["fires"].as_array().unwrap().len(), 1);
+    assert_eq!(update("Stock below 5").await, id);
+    let (_, resumed) = e.opost(&format!("{path}/resume")).await;
+    assert_eq!(resumed["when"], "Stock below 5");
+    assert_eq!(resumed["state"], "on");
+    assert_eq!(resumed["fires"], checked["fires"]);
+    assert_eq!(update("").await, id);
+    let listed = e.autos("alpha").await;
+    assert_eq!(listed[0]["kind"], "routine");
+    assert_eq!(listed[0]["when"], "0 0 1 1 * UTC");
+    assert_eq!(listed[0]["fires"], checked["fires"]);
 }
 
 #[tokio::test]

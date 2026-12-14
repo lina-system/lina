@@ -2,9 +2,24 @@ import { mkdirSync } from "node:fs";
 import { chromium, expect, test, type Page } from "@playwright/test";
 import { APP, gotoSynthetic, settledAnimations } from "./helpers";
 
+async function openAgentPage(page: Page) {
+  await page.getByTestId("talk-panel").click();
+  const side = page.getByTestId("side-panel");
+  await expect(side.getByRole("list", { name: "목표" }).getByRole("button")).toHaveCount(2);
+  await expect(side.getByRole("button", { name: /Inventory/ })).toBeVisible();
+  await settledAnimations(page);
+}
+
 const SCREENS: readonly { id: string; hash: string; query?: string; line?: string; wideOnly?: boolean; phoneOnly?: boolean; open?: (page: Page) => Promise<void> }[] = [
   { id: "talk-agents", hash: "#/talk" },
   { id: "talk-agent", hash: "#/talk/ag-1", open: async (page) => void (await page.getByTestId("talk-mine").first().waitFor()) },
+  { id: "agent-page", hash: "#/talk/ag-1", open: openAgentPage },
+  { id: "monitor-history", hash: "#/talk/ag-1", open: async (page) => {
+    await openAgentPage(page);
+    await page.getByTestId("side-panel").getByRole("button", { name: /Inventory/ }).click();
+    await expect(page.getByTestId("automation-detail")).toContainText("Inventory unavailable");
+    await settledAnimations(page);
+  } },
   { id: "todos", hash: "#/todos" },
   { id: "live-connecting", hash: "#/todos", query: "&live=down", line: "연결 중" },
   { id: "goal-detail", hash: "#/goals/G2" },
