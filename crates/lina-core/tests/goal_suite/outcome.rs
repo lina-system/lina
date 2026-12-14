@@ -10,7 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 /// Client ids for messages after the first two, one per message.
-const MORE: [&str; 16] = [
+const MORE: [&str; 17] = [
     "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
     "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
     "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
@@ -27,6 +27,7 @@ const MORE: [&str; 16] = [
     "d3a6c541-f6d7-4e89-8b10-67e6d5c4b3ad",
     "e4b7d652-a7e8-4f9a-9c21-78f7e6d5c4be",
     "f5c8e763-b8f9-4a0b-8d32-89a8f7e6d5cf",
+    "06d9f874-c9a0-4b1c-9e43-9ab9a8f7e6d0",
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
@@ -68,7 +69,7 @@ async fn closed(name: &str) -> (Database, Store, Magpie, Core, GoalId) {
     })
     .await;
     assert!(ended);
-    let replies = (0..20).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
+    let replies = (0..24).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
     let m = keyed(replies.collect());
     let core = driver(&db, &m);
     until("the end was not told", async || {
@@ -179,6 +180,7 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "Explain why you chose March and how you calculated the total",
         "Could you explain why you chose March and used the old source?",
         "Could you explain why you used March and April instead of May?",
+        "How many rows did you include",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {
@@ -264,6 +266,16 @@ async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
     correct(&core, goal, MORE[9], both).await;
     settle(&s, goal).await;
     assert_eq!(followed_by(&core, goal).await.len(), 12);
+
+    let need = "What I need is the totals grouped by month.";
+    correct(&core, goal, MORE[10], need).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 13);
+
+    let regenerate = "When you regenerate the chart, use April instead of March.";
+    correct(&core, goal, MORE[11], regenerate).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 14);
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
