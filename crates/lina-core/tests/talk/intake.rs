@@ -131,7 +131,7 @@ async fn ordinary_owner_chat_with_non_text_parts_bypasses_intake_without_loss() 
 
     let requests = m.requests();
     assert_eq!(requests.len(), 1);
-    let prompt = serde_json::to_string(&requests[0]).unwrap();
+    let prompt = serde_json::to_string(&requests[0].body).unwrap();
     assert!(prompt.contains("Remind me to review the attached spec"));
     assert!(prompt.contains("alpha parking spec details"));
 }
