@@ -162,6 +162,7 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "Could you have used an outdated source?",
         "Did you use docs.python.org?",
         "Did you use version 1.2 or 1.3?",
+        "Did you use\nMarch or April\nfor these numbers?",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {
@@ -204,6 +205,12 @@ async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
     correct(&core, goal, MORE[0], "Could you switch to version 1.3?").await;
     settle(&s, goal).await;
     assert_eq!(followed_by(&core, goal).await.len(), 3);
+
+    let regenerate = "Could you regenerate the chart with April data instead of March";
+    correct(&core, goal, MORE[1], regenerate).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 4);
+    assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
 }
 
