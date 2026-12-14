@@ -1437,6 +1437,21 @@ export interface AssistantMessageRewriteEvent {
 	message: AssistantMessage;
 }
 
+/**
+ * Fired once for each assistant message the model wrote whose tool calls hold
+ * a string value, after the calls it dispatches are prepared and before agent context, session
+ * persistence, or `message_end` listeners receive it. `strings` holds each
+ * distinct string value of the calls' arguments. Return
+ * {@link ToolCallStringsEventResult} to replace them: the replacement is what
+ * history, persistence, and later provider requests carry, while the tools run
+ * with the arguments the model wrote. Handlers chain: each sees the previous
+ * handler's replacement.
+ */
+export interface ToolCallStringsEvent {
+	type: "tool_call_strings";
+	strings: string[];
+}
+
 /** Fired when a tool starts executing */
 export interface ToolExecutionStartEvent {
 	type: "tool_execution_start";
@@ -1858,6 +1873,7 @@ export type ExtensionEvent =
 	| MessageUpdateEvent
 	| MessageEndEvent
 	| AssistantMessageRewriteEvent
+	| ToolCallStringsEvent
 	| ToolExecutionStartEvent
 	| ToolExecutionUpdateEvent
 	| ToolExecutionEndEvent
@@ -1906,6 +1922,11 @@ export interface ContextEventResult {
  */
 export interface AssistantMessageRewriteResult {
 	content?: AssistantMessage["content"];
+}
+
+/** Result from a `tool_call_strings` handler: one string for each string of the event, in its order. */
+export interface ToolCallStringsEventResult {
+	strings?: string[];
 }
 
 export type BeforeProviderRequestEventResult = unknown;
@@ -2146,6 +2167,7 @@ export interface ExtensionAPI {
 		event: "assistant_message",
 		handler: ExtensionHandler<AssistantMessageRewriteEvent, AssistantMessageRewriteResult>,
 	): void;
+	on(event: "tool_call_strings", handler: ExtensionHandler<ToolCallStringsEvent, ToolCallStringsEventResult>): void;
 	on(event: "tool_execution_start", handler: ExtensionHandler<ToolExecutionStartEvent>): void;
 	on(event: "tool_execution_update", handler: ExtensionHandler<ToolExecutionUpdateEvent>): void;
 	on(event: "tool_execution_end", handler: ExtensionHandler<ToolExecutionEndEvent>): void;

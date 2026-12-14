@@ -8,6 +8,7 @@ import type {
 	ProviderPayload,
 	TextContent,
 } from "@lina-engine/ai";
+import { clearStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
 import { dropReasoningDetailsEnvelopes } from "@lina-engine/ai/utils/reasoning-source";
 import { isRecord } from "@lina-engine/utils";
 import type { JsonValue, SecretObfuscator } from "./obfuscator";
@@ -416,6 +417,53 @@ export function transformNativeReplayText<
 				...(providerPayload !== payload ? { providerPayload } : {}),
 				...(preserveData !== message.preserveData ? { preserveData } : {}),
 			};
+}
+
+/** Each distinct string value of a message's tool calls: their arguments and the intent drawn from them. */
+export function toolCallStrings(message: AssistantMessage): string[] {
+	const found = new Set<string>();
+	const collect = (text: string): string => {
+		found.add(text);
+		return text;
+	};
+	for (const block of message.content) {
+		if (block.type !== "toolCall") continue;
+		mapJsonStrings(block.arguments as JsonValue, collect);
+		if (block.intent !== undefined) found.add(block.intent);
+	}
+	return [...found];
+}
+
+/**
+ * Replace tool-call strings in place wherever a later request replays them: each
+ * call's arguments and intent, and the native replay items sent verbatim. Keys,
+ * numbers, booleans, and nulls stay as they are. A call whose strings change
+ * drops its owned syntax and streamed JSON, and a payload that copies the turn
+ * byte for byte is dropped, since they still hold the old text.
+ */
+export function replaceToolCallStrings(message: AssistantMessage, replaced: ReadonlyMap<string, string>): void {
+	const replace = (text: string): string => replaced.get(text) ?? text;
+	let changed = false;
+	message.content = message.content.map(block => {
+		if (block.type !== "toolCall") return block;
+		const args = mapJsonStrings(block.arguments as JsonValue, replace) as Record<string, unknown>;
+		const intent = block.intent === undefined ? undefined : replace(block.intent);
+		if (args === block.arguments && intent === block.intent) return block;
+		changed = true;
+		const { rawBlock: _stale, ...rest } = block;
+		const next = { ...rest, arguments: args, ...(intent !== undefined && { intent }) };
+		clearStreamingPartialJson(next);
+		return next;
+	});
+	if (!changed) return;
+	const payload = message.providerPayload;
+	if (payload?.type === "cursorHistory" || payload?.type === "geminiNativeContent") {
+		// Both keep a byte-exact second copy of the turn; without it the turn replays from its blocks.
+		delete message.providerPayload;
+		return;
+	}
+	const { providerPayload } = transformNativeReplayText(message, replace);
+	if (providerPayload !== payload) message.providerPayload = providerPayload;
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
