@@ -2951,3 +2951,93 @@ async fn outside_owner_todo_prep_goals_record_grounds_and_block_resume_when_rule
         assert!(matches!(resume_err, IntakeError::GroundsInvalid(_)));
     }
 }
+
+async fn work_opened(store: &Store) -> (Vec<String>, i64) {
+    store
+        .shared(async |tx| {
+            let rows = tx
+                .query("SELECT title FROM goals.goals ORDER BY created_at", &[])
+                .await?;
+            let todos: i64 = tx
+                .query_one("SELECT count(*) FROM goals.todos", &[])
+                .await?
+                .get(0);
+            Ok((rows.iter().map(|r| r.get(0)).collect(), todos))
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn work_titled_only_by_bucket_words_opens_no_goal_and_goes_to_the_session() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "operations"]).await;
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "desk-mail".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("desk@example.com".into()),
+        contains: None,
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::S),
+        enabled: true,
+    });
+    let mail = |key: &str, what: &str| IntakeRequest {
+        request_key: key.into(),
+        agent: "alpha".into(),
+        source: Source::Outside,
+        sender: "desk@example.com".into(),
+        text: String::new(),
+        outside: Some(OutsideNotice {
+            who: "desk@example.com".into(),
+            when: "2026-12-15T09:00:00Z".into(),
+            what: what.into(),
+            source_id: key.into(),
+            channel: Some("mail".into()),
+            thread_key: None,
+            is_bot: false,
+        }),
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+
+    let todo = owner_req(
+        "bucket-todo",
+        "alpha",
+        "Todo: misc stuff\nbuy chairs\nrenew the domain",
+    );
+    let bucket_mail = mail("bucket-mail", "Other tasks\nfix the printer\norder toner");
+    for (req, opens) in [(todo, Route::OwnerTodo), (bucket_mail, Route::NewGoal)] {
+        let dec = intake::receive(&store, &req, &config).await.unwrap();
+        assert_eq!(dec.route, Route::Pass, "{dec:?}");
+        assert_eq!(dec.would_route, Some(opens), "{dec:?}");
+        assert_eq!(dec.decided_by, "rule:catch_all_title");
+        assert!(dec.reason.contains("names a bucket for work"), "{dec:?}");
+        assert!(dec.target_id.is_none() && dec.linked_goal_id.is_none());
+        assert!(
+            dec.session_payload
+                .is_some_and(|p| p.contains("renew the domain") || p.contains("order toner"))
+        );
+    }
+    assert_eq!(work_opened(&store).await, (Vec::new(), 0));
+
+    // One concrete item still opens a goal of its own, titled by what it does.
+    let lease = mail("lease-mail", "Renew the office lease");
+    let dec = intake::receive(&store, &lease, &config).await.unwrap();
+    assert_eq!(dec.route, Route::NewGoal);
+    assert_eq!(dec.would_route, None);
+    assert_eq!(dec.target_kind.as_deref(), Some("goal"));
+    assert_eq!(
+        work_opened(&store).await,
+        (vec!["Renew the office lease".to_owned()], 0)
+    );
+}
