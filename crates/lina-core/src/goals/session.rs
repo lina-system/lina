@@ -20,6 +20,7 @@ use crate::quoted;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::input::Input;
 use crate::talk::{self, Kind, Opener, Said, Turn};
+use crate::world::others::{Other, others};
 
 const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";
 const STORED: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1";
@@ -208,15 +209,17 @@ async fn system(
     row: &Row,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     let b = briefing::render(tx, agent).await?;
-    let text = render_prompt(prompt::goal_system, agent, row, &b);
+    let others = others(tx, agent).await?;
+    let text = render_prompt(prompt::goal_system, agent, row, &b, &others);
     Ok((text, b.rule_receipts().to_vec()))
 }
 
 pub(crate) fn render_prompt(
-    p: fn(&str, &str, &str, &str, &briefing::Briefing) -> String,
+    p: fn(&str, &str, &str, &str, &briefing::Briefing, &[Other]) -> String,
     agent: &AgentId,
     row: &Row,
     b: &briefing::Briefing,
+    others: &[Other],
 ) -> String {
     p(
         agent.as_str(),
@@ -224,6 +227,7 @@ pub(crate) fn render_prompt(
         row.get("specialty"),
         row.get("persona"),
         b,
+        others,
     )
 }
 
