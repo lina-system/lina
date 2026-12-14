@@ -1,4 +1,4 @@
-import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { ActivityLine, AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
@@ -74,6 +74,8 @@ export interface Source {
   deskAccess(file: DeskRef): Promise<AccessRead>;
   allowAccess(file: DeskRef, shown: string, agent: string, can: AccessCan): Promise<AccessWrite>;
   revokeAccess(file: DeskRef, agent: string): Promise<AccessWrite>;
+  runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>>;
+  cancelRun(run: string): Promise<WriteResult<null>>;
   runFile(run: string, name: string): Promise<DeskFile>;
 }
 

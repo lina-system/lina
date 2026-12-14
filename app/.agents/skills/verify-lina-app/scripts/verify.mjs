@@ -553,6 +553,11 @@ const drivers = {
       check(lines[0].includes("검증 통과") && !lines[0].includes("완료"), "the first run reads " + lines[0]);
       check(lines[1].includes("검증 실패") && lines[1].includes("변경마다 한 줄 요약이 빠짐"), "the second run reads " + lines[1]);
       check(lines[2].includes("진행 중"), "the last run reads " + lines[2]);
+      const activity = page.getByRole("region", { name: "실행", exact: true });
+      check(await activity.getByRole("button").count() === 1, "one stop button on a running task");
+      await activity.getByRole("button", { name: "중단", exact: true }).click();
+      await activity.getByRole("status").filter({ hasText: "중단됨" }).waitFor();
+      check(await activity.getByRole("button").count() === 0, "a cancelled run has no stop button");
       return lines.join(" | ");
     });
     await step("a long history entry stays on one line with enlarged text and its end remains reachable", async () => {

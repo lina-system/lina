@@ -1,5 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { WorkerActivity } from "../activity/WorkerActivity";
 import type { Answer, GoalItem, Item } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import { WORK_ONLY } from "../mode";
@@ -156,7 +157,7 @@ function GoalBody({ item }: { item: GoalItem }) {
 }
 
 function TodoBody({ item }: { item: Item }) {
-  const { model } = useApp(), parent = !WORK_ONLY && item.goal_id ? model.items.get(item.goal_id) : null, parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
+  const { model, store } = useApp(), parent = !WORK_ONLY && item.goal_id ? model.items.get(item.goal_id) : null, parentTitle = parent?.kind === "goal" ? storedTitle(parent.title) : null;
   const ownName = ownTitle(item);
   const title = parent && parentTitle ? <><Link href={href({ name: "goal", id: parent.id })}>{parentTitle}</Link>{ownName && `${CRUMB}${ownName}`}</> : itemHead(model, item);
   return (
@@ -164,7 +165,10 @@ function TodoBody({ item }: { item: Item }) {
       <Header title={title}><DoneHead item={item} />{WORK_ONLY ? null : <TodoKeeper item={item} />}{parent?.kind === "goal" && !parentTitle && <Link href={href({ name: "goal", id: parent.id })}>{W.agentGoals}</Link>}</Header>
       {!WORK_ONLY && heldQuestion(item) && <ItemCard id={item.id} selected />}
       {item.kind === "todo" && item.task_id && <CardResults item={item} />}
-      <StoryBoxes id={item.id} />{item.kind === "task" ? <RunActions item={item} /> : null}{WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
+      <StoryBoxes id={item.id} />
+      {item.kind === "task" ? <RunActions item={item} /> : null}
+      {!WORK_ONLY && item.kind === "task" && <WorkerActivity store={store} task={item} />}
+      {WORK_ONLY ? <ItemDecision key={item.id} item={item} /> : <CardReports id={item.id} />}
     </article>
   );
 }

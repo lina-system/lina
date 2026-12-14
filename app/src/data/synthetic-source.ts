@@ -1,7 +1,8 @@
-import { type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup } from "./desk-versions";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
+import { latestRun } from "../model/items";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
@@ -375,6 +376,26 @@ export class SyntheticSource implements Source {
   allowAccess = (file: DeskRef, shown: string, agent: string, can: AccessCan) => this.accessCore.allow(file, shown, agent, can);
   revokeAccess = (file: DeskRef, agent: string) => this.accessCore.revoke(file, agent);
 
+
+  private findRun(id: string) {
+    return this.scene.rows.flatMap((item) => item.kind === "task" ? item.task.runs : []).find((r) => r.run === id);
+  }
+
+  async runActivity(run: string, _after: number, _signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {
+    const at = nowSeconds();
+    if (this.tokenRefused) return { kind: "failed", offline: false, denied: true, at };
+    return this.findRun(run) ? { kind: "data", data: [], at } : { kind: "missing", at };
+  }
+
+  async cancelRun(id: string): Promise<WriteResult<null>> {
+    if (this.tokenRefused) return { ok: false, status: 401, detail: null };
+    const run = this.findRun(id);
+    if (run?.state !== "running") return { ok: false, status: 409, detail: null };
+    run.state = "cancelled";
+    this.changed(work("run", id));
+    return okData(null);
+  }
+
   async runFile(run: string, name: string): Promise<DeskFile> {
     if (this.tokenRefused) return { ok: false, status: 401 };
     const known = this.scene.rows.find((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
@@ -398,6 +419,15 @@ export class SyntheticSource implements Source {
     if (!report) return false;
     edit(report); this.changed({ source: "reports", kind: "updated", id });
     return true;
+  }
+  /** The core queues the task's next attempt, as a retry does, and announces it by the new run's id. */
+  attemptQueuedElsewhere(taskId: string): Run {
+    const row = this.scene.rows.find((r) => r.id === taskId);
+    if (row?.kind !== "task") throw new Error(`no task ${taskId}`);
+    const last = latestRun(row), next: Run = { ...last, run: `${last.run}-${last.attempt + 1}`, attempt: last.attempt + 1, state: "queued", line: null, at: Math.floor(nowSeconds()), artifacts: [] };
+    row.task.runs.push(next);
+    this.changed(work("run", next.run));
+    return next;
   }
   reportImagesChangedElsewhere = (id: string) => this.touchReport(id, (r) => { r.imageRevision = (r.imageRevision ?? 0) + 1; });
   reportEditedElsewhere = (id: string) => this.touchReport(id, (r) => editedReport(r, Math.floor(nowSeconds())));

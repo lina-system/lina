@@ -61,7 +61,7 @@ Preconditions:
 - The driver opens each item by its address, at 1280 and 390 wide.
 
 - **Detail frame.** Open a goal, task, card, run result, report, device and to-do. Check that one frame contains each detail, aligned to the right at 1280 px and to the bottom at 390 px. Check the list's goal and to-do links too. A history row must fit one line at both widths.
-- **Running task.** `#/items/k-101`: `왜` reads its purpose `릴리스 노트에 바뀐 점을 빠짐없이 실으려고`, not its done condition; `기록` reads three timed runs, each its state word and its line with no worker or machine, and no `등록`. The first run reads `검증 통과`, the second `검증 실패` and its line, the last `진행 중`.
+- **Running task.** `#/items/k-101`: `왜` reads its purpose `릴리스 노트에 바뀐 점을 빠짐없이 실으려고`, not its done condition; `기록` reads three timed runs, each its state word and its line with no worker or machine, and no `등록`. The first run reads `검증 통과`, the second `검증 실패` and its line, the last `진행 중`. The running task has one stop button in `실행`. Click it. The state changes to `중단됨` and the button disappears.
 - **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기열`; `#/items/k-108` (its run checking) reads `검증 중`; `#/items/G3` (waiting on the person's to-do) reads `결정 필요`. None reads `진행 중`.
 - **Goal steps.** `#/items/G2` shows `진행 중`, `중단됨` and `대기` in plan order. Fold `계획` to see the running task, expand it and open the stopped task.
 - **Goal line.** `#/items/G1`: the goal's own line under its state, its keeper and `<agent>와 대화 ›`, and no talk box, message or field; after a reload the same.
