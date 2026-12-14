@@ -454,7 +454,7 @@ where
                     ObjectKind::TempDir => {
                         temp_dirs.insert(PathBuf::from(entry.id), meta);
                     }
-                    ObjectKind::Image => {}
+                    ObjectKind::Image | ObjectKind::Account => {}
                 }
             }
         }

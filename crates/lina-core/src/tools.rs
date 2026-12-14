@@ -278,7 +278,14 @@ pub(crate) async fn worker_read(
             {
                 return None;
             }
-            open::open(&services.store, agent, None, args).await
+            open::open(
+                &services.store,
+                agent,
+                crate::memory::reads::Target::Run(run),
+                None,
+                args,
+            )
+            .await
         }
         _ => return None,
     };

@@ -63,6 +63,8 @@ mod outward;
 mod run_answers;
 #[path = "goal_suite/run_brief.rs"]
 mod run_brief;
+#[path = "goal_suite/run_reads.rs"]
+mod run_reads;
 #[path = "goal_suite/tick.rs"]
 mod tick;
 #[path = "goal_suite/verify.rs"]
