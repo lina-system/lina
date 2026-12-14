@@ -20,7 +20,7 @@ async fn setup_agents(db: &support::Database, agents: &[&str]) -> Store {
             agent,
             "--model",
             "test-model",
-            "--effort",
+            "--reasoning-effort",
             "low",
             "--timezone",
             "UTC",
