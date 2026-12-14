@@ -102,6 +102,8 @@ mod search_hits;
 mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
+#[path = "talk/source_quote.rs"]
+mod source_quote;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]

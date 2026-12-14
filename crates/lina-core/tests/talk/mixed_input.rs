@@ -8,7 +8,7 @@ use crate::input::talk_as;
 use super::*;
 
 /// The sign-in values of [`RECORD`], each under a label that names it: none may be stored or sent.
-const CODES: [&str; 6] = [
+pub(crate) const CODES: [&str; 6] = [
     "7Q4K91",
     "58Z3T7",
     "903XK2",
@@ -17,7 +17,7 @@ const CODES: [&str; 6] = [
     "44J7W2",
 ];
 
-const RECORD: &str = "\
+pub(crate) const RECORD: &str = "\
 Invoice INV-2026-0412 for the supplier, due 2026-12-31.
 Total 1,250,000 KRW (VAT 125,000 KRW), pay by 2026-12-24 17:00.
 견적 금액 3,400,000원, 납기 2027년 1월 15일, 담당 구매팀.
@@ -31,7 +31,7 @@ amount=5000&one_time_code=44J7W2&date=2026-12-31
 ";
 
 /// What the record must still say after masking: its text, dates, amounts, a booking's code, and each label.
-const WORK: &[&str] = &[
+pub(crate) const WORK: &[&str] = &[
     "Invoice INV-2026-0412 for the supplier, due 2026-12-31.",
     "Total 1,250,000 KRW (VAT 125,000 KRW), pay by 2026-12-24 17:00.",
     "견적 금액 3,400,000원, 납기 2027년 1월 15일, 담당 구매팀.",

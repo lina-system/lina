@@ -64,6 +64,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/talk/sources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        /** @description Preview up to twelve recent web pages saved by this agent. This reads stored text only and sends no message. */
+        get: operations["listTalkSources"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk/stop": {
         parameters: {
             query?: never;
@@ -555,6 +574,8 @@ export interface components {
              * @description The id of an earlier message of the person's in the same conversation, which this new message tries again (lina#827): one instruction with it. A goal's turn that reads the new message is told what every earlier attempt at that instruction saved, and its plan does not add again a task an attempt saved under the same title, nor a decision of the same words. Without retry_of a message is a new instruction, whatever its words. A message with retry_of is never steered into a running turn. A retry_of that names no message of the person's in this conversation is refused with 409 retry_of_unknown, and nothing is stored.
              */
             retry_of?: string;
+            /** @description One reference from listTalkSources. Only for agent chat with typed text and no forwarded parts. The server checks the source again before queuing the message. A missing or changed source returns 422 source_unavailable without posting. */
+            source_quote?: string;
         };
         TalkScreenCapture: {
             /**
@@ -576,6 +597,16 @@ export interface components {
                 timestamp: number;
             }[];
         };
+        TalkSource: {
+            /** @description The masked text to quote, up to 600 characters. */
+            excerpt: string;
+            origin: string;
+            /** @description Opaque reference for this agent and page. Select the page again after a server restart. */
+            reference: string;
+            /** @description The first line of the saved text, up to 80 characters. */
+            title: string;
+        };
+        TalkSources: components["schemas"]["TalkSource"][];
         TalkText: {
             text: string;
             /**
@@ -767,6 +798,29 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TalkReferences"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+        };
+    };
+    listTalkSources: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TalkSources"];
                 };
             };
             401: components["responses"]["ErrorResponse"];

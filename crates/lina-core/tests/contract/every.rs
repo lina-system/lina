@@ -416,6 +416,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "POST /talk/search" => with("/talk/search", json!({"query": "train"})), with("/talk/search", json!({"query": " "}));
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
         "talk" "GET /agents/{agent}/talk/messages/{message}/images/{position}" => to(format!("/agents/alpha/talk/messages/{picture}/images/0")), to(format!("/agents/alpha/talk/messages/{picture}/images/1"));
+        "talk" "GET /agents/{agent}/talk/sources" => to("/agents/alpha/talk/sources"), to("/agents/nobody/talk/sources");
         "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "goals" "POST /goals/search" => with("/goals/search", json!({"query": "milk"})), with("/goals/search", json!({"query": " "}));
