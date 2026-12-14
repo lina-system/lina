@@ -2127,7 +2127,7 @@ esac
         slot2.grant_read(&shared_cache).unwrap();
         std::mem::forget(slot2);
 
-        let report = sweep_once_with_active(&node, &config, |_| false, |_| false).unwrap();
+        let report = sweep_once_with_active(&node, &config, &|_| false, &|_| false, i64::MAX);
         assert!(
             report.errors.is_empty(),
             "unexpected sweep errors: {:?}",
