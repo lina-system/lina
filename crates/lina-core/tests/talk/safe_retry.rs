@@ -391,3 +391,32 @@ async fn one_message_written_on_an_item_is_in_the_agents_history_and_the_items()
     }
     assert_eq!(owner_rows(&db).await, 1);
 }
+
+#[tokio::test]
+async fn a_numbered_notice_reply_is_taken_once_even_after_the_card_closes() {
+    let ask =
+        json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
+    let (db, _m, core) = start_alpha(
+        "retry_notice_reply",
+        rs! { call1("ask_day", "clarify", ask), says("I asked."), says("Friday it is.") },
+    );
+    say_ok(&core, "Book the meeting.").await;
+    let card = on_person(&core).await.remove(0);
+    assert_eq!(card["todo"]["clarification"], true);
+    let id = vs(&card, "id");
+    let body = with_id(typed("2"), ID);
+    let send = || {
+        client()
+            .post(format!("{}/goals/items/{id}/talk", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .json(&body)
+            .send()
+    };
+    let first = frames(&whole(send().await.unwrap()).await);
+    ev_end(&first, "run.completed done");
+    let again = frames(&whole(send().await.unwrap()).await);
+    assert_duplicate(&again, &first[0].data["message_id"]);
+    assert_eq!(item_json(&core, id).await["todo"]["answer"], "Friday");
+    assert_eq!(db_cnt(&db, "talk.turns").await, 2);
+    assert_eq!(owner_rows(&db).await, 2);
+}

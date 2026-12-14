@@ -126,6 +126,7 @@ pub(crate) enum Admission {
     /// The message tries again one this conversation does not hold as the person's.
     UnknownRetry,
     UnavailableGoal,
+    ClosedQuestion,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +139,7 @@ pub(crate) enum Kind {
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
     pub(crate) item: Option<Uuid>,
+    pub(crate) clarification: bool,
 }
 
 pub struct Turn {
@@ -667,6 +669,10 @@ pub(crate) async fn admit(
             }
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
+            }
+            if target.clarification && let Some(item) = target.item
+                && !todo::lock_and_check_reply(tx, agent, conversation, item).await? {
+                return Ok(Admission::ClosedQuestion);
             }
             let turn = admit_owner_turn(
                 tx,

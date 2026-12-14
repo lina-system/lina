@@ -49,8 +49,9 @@ const TICK: Duration = Duration::from_secs(10);
 /// The goals' rules look at the store at most this often, as the events socket sends its batches.
 const GAP: Duration = Duration::from_millis(300);
 
-const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id
-    FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id WHERE i.item_id = $1";
+const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key
+    FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id
+    LEFT JOIN goals.todos w ON w.todo_id = i.item_id WHERE i.item_id = $1";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -195,6 +196,7 @@ async fn talk(
     let target = Target {
         conversation: None,
         item: None,
+        clarification: false,
     };
     said(&app, AgentId::new(agent), target, client, None, body).await
 }
@@ -215,7 +217,7 @@ async fn item_talk(
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
-    let (item, agent, conversation) = item_place(&app, &id).await?;
+    let (item, agent, target) = item_place(&app, &id).await?;
     let item_str = item.to_string();
     let _ = app
         .shared(async |tx| {
@@ -224,17 +226,13 @@ async fn item_talk(
             Ok(())
         })
         .await;
-    let target = Target {
-        conversation,
-        item: Some(item),
-    };
     said(&app, agent, target, client, device, body).await
 }
 
 async fn item_history(State(app): AppState, Path(id): Path<String>) -> JsonRes<History> {
-    let (_, agent, conversation) = item_place(&app, &id).await?;
+    let (_, agent, target) = item_place(&app, &id).await?;
     let services = &app.services;
-    let history = match conversation {
+    let history = match target.conversation {
         Some(conversation) => Some(talk::history::history_of(services, &agent, conversation).await),
         None => talk::history::history(services, &agent).await.transpose(),
     };
@@ -244,14 +242,22 @@ async fn item_history(State(app): AppState, Path(id): Path<String>) -> JsonRes<H
     }
 }
 
-async fn item_place(app: &App, id: &str) -> Result<(Uuid, AgentId, Option<Uuid>), Refusal> {
+async fn item_place(app: &App, id: &str) -> Result<(Uuid, AgentId, Target), Refusal> {
     let item = Uuid::parse_str(id).map_err(|_| items::unknown_item())?;
     let place = app
         .shared(async |tx| {
-            Ok(tx
-                .query_opt(PLACE, &[&item])
-                .await?
-                .map(|row| (AgentId::new(row.get::<_, String>(0)), row.get(1))))
+            Ok(tx.query_opt(PLACE, &[&item]).await?.map(|row| {
+                (
+                    AgentId::new(row.get::<_, String>(0)),
+                    Target {
+                        conversation: row.get(1),
+                        item: Some(item),
+                        clarification: row
+                            .get::<_, Option<&str>>(2)
+                            .is_some_and(crate::permissions::ask::todo::clarification),
+                    },
+                )
+            }))
         })
         .await?
         .ok_or_else(items::unknown_item)?;
@@ -428,6 +434,7 @@ async fn enqueue(
         // A new try of an earlier message is never steered: its admission checks what it names.
         if !posting.after_this
             && alive
+            && !target.clarification
             && input.source.is_none()
             && !input.holds_stored_file()
             && posting.retry_of.is_none()
@@ -463,6 +470,12 @@ async fn enqueue(
         })? {
             Admission::Admitted(turn) => turn,
             Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
+            Admission::ClosedQuestion => {
+                return Err(Refusal::conflict(
+                    "not_open",
+                    "read the original question for its outcome",
+                ));
+            }
             Admission::UnknownRetry => return Err(unknown_retry()),
             Admission::UnavailableGoal => return Err(super::goal_sources::unavailable()),
         };
@@ -757,7 +770,12 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
     .await;
     let failure = match admitted {
         Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
-        Ok(Admission::UnknownAgent | Admission::UnknownRetry | Admission::UnavailableGoal) => {
+        Ok(
+            Admission::ClosedQuestion
+            | Admission::UnknownAgent
+            | Admission::UnknownRetry
+            | Admission::UnavailableGoal,
+        ) => {
             let text = format!("no agent {}", steer.agent.as_str());
             eprintln!("lina-core: {text}");
             Failure {

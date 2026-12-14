@@ -115,7 +115,7 @@ async fn a_chat_shows_one_question_card_at_a_time() {
     );
     let (db, _m, core) = start_alpha(
         "question_default_one_card",
-        rs! { asks_day("call_ask"), second, says("I asked."), says("Noted.") },
+        rs! { asks_day("call_ask"), second, says("I asked."), says("Noted."), says("Room B.") },
     );
     ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
     let first = cards(&hist(&core).await);
@@ -146,6 +146,18 @@ async fn a_chat_shows_one_question_card_at_a_time() {
         (r.get(0), r.get(1))
     };
     assert_eq!(room, (true, true), "its wait starts when it is shown");
+
+    let before = db_cnt(&db, "talk.turns").await;
+    let path = format!("/goals/items/{}/talk", first[0]);
+    let (status, result) = post_json(&core, &path, &typed("2")).await;
+    assert_eq!(status, 409);
+    assert_eq!(result["error"]["code"], "not_open");
+    assert_eq!(db_cnt(&db, "talk.turns").await, before);
+    assert_eq!(todo_row(&db, DAY).await.1.as_deref(), Some("Monday"));
+    assert_eq!(todo_row(&db, "Which room?").await.0, "open");
+    assert_eq!(on_person(&core).await[0]["id"], shown[1]);
+    ev_end(&say(&core, "2").await, "run.completed done");
+    assert_eq!(todo_row(&db, "Which room?").await.1.as_deref(), Some("B"));
 }
 
 #[tokio::test]
