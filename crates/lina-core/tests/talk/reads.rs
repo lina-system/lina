@@ -486,58 +486,85 @@ async fn mid_turn_compaction_records_new_briefing_and_rule_receipts_while_retain
         .map(|n| format!("w{:06x}", n * 2_654_435_761 % 0xff_ffff))
         .collect();
     let oldest = format!("I will remember the plum dumpling. {}", words.join(" "));
-    let m = Magpie::start(rs! {
-        Reply::Stream(vec![oldest], Some(usage(500, 3))),
-        Reply::Stream(vec!["Second answer.".to_owned()], Some(usage(500, 3))),
-        Reply::Asked(
-            vec![call("call_search", "search", json!({"query": "zzqxvk"}))],
-            usage(3_500, 3),
-        ),
-        says("The person asked the agent to remember a snack, and it agreed."),
-        Reply::Stream(vec!["I looked.".to_owned()], Some(usage(500, 3)))
+    let (tx_compact, rx_compact) = tokio::sync::oneshot::channel::<()>();
+    let (tx_updated, rx_updated) = std::sync::mpsc::channel::<()>();
+    let mut tx_compact = Some(tx_compact);
+    let mut step = 0usize;
+    let m = Magpie::answering(move |_req| {
+        step += 1;
+        match step {
+            1 => Reply::Stream(vec![oldest.clone()], Some(usage(500, 3))),
+            2 => Reply::Stream(vec!["Second answer.".to_owned()], Some(usage(500, 3))),
+            3 => Reply::Asked(
+                vec![call("call_search", "search", json!({"query": "zzqxvk"}))],
+                usage(3_500, 3),
+            ),
+            4 => {
+                if let Some(tx) = tx_compact.take() {
+                    let _ = tx.send(());
+                    rx_updated.recv().unwrap();
+                }
+                says("The person asked the agent to remember a snack, and it agreed.")
+            }
+            _ => Reply::Stream(vec!["I looked.".to_owned()], Some(usage(500, 3))),
+        }
     });
     let core = core_at(&db, &m, &h);
 
     done(&say(&core, "Please remember the plum dumpling.").await);
     done(&say(&core, "A second request.").await);
 
-    // Update the standing rule to v2, end line_1, and add line_2 before Turn 3 starts.
-    app_store
-        .scoped(&alpha_id, async |tx| {
-            tx.execute(
-                "SELECT memory.record_standing_rule($1, 'alpha:seed3', 'conduct', 'all', '*', NULL, 'Use lists.')",
-                &[&rule_id],
+    // Update the standing rule to v2, end line_1, and add line_2 mid-turn while Turn 3 compacts
+    // (after Turn 3 has already dispatched with rule v1 and line_1).
+    let updater_dsn = db.owner_dsn();
+    let updater = tokio::spawn(async move {
+        rx_compact.await.unwrap();
+        let (own_bg, conn) = tokio_postgres::connect(&updater_dsn, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        app_store
+            .scoped(&alpha_id, async |tx| {
+                tx.execute(
+                    "SELECT memory.record_standing_rule($1, 'alpha:seed3', 'conduct', 'all', '*', NULL, 'Use lists.')",
+                    &[&rule_id],
+                )
+                .await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        own_bg
+            .execute(
+                "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'changed' WHERE line_id = $1",
+                &[&line_1],
             )
-            .await?;
-            Ok(())
-        })
-        .await
-        .unwrap();
-    own.execute(
-        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'changed' WHERE line_id = $1",
-        &[&line_1],
-    )
-    .await
-    .unwrap();
-    let line_2: i64 = own
-        .query_one(
-            "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
-             VALUES ('*', 'person:owner', '2026-11-22', 'agent', 'Rowan prefers tea.')
-             RETURNING line_id",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    own.execute(
-        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'alpha')",
-        &[&line_2, &seed_msg_id],
-    )
-    .await
-    .unwrap();
+            .await
+            .unwrap();
+        let line_2: i64 = own_bg
+            .query_one(
+                "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+                 VALUES ('*', 'person:owner', '2026-11-22', 'agent', 'Rowan prefers tea.')
+                 RETURNING line_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        own_bg
+            .execute(
+                "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'alpha')",
+                &[&line_2, &seed_msg_id],
+            )
+            .await
+            .unwrap();
+        tx_updated.send(()).unwrap();
+        line_2
+    });
 
     // Turn 3 starts with the frozen prompt (rule v1, line_1), then compacts mid-turn to rule v2 and line_2.
     done(&say(&core, "A third request.").await);
+    let line_2 = updater.await.unwrap();
 
     let turn_ids: Vec<Uuid> = own
         .query(

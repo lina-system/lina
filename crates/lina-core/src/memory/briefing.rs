@@ -202,6 +202,12 @@ fn stored_compiled(stored: &str, heading: &str) -> String {
     lines[..end].join("\n")
 }
 
+fn rule_body(line: &str) -> Option<&str> {
+    let body = line.strip_prefix("- ")?;
+    let (text, _) = body.rsplit_once(" (")?;
+    Some(text)
+}
+
 /// Checks whether a stored briefing prompt is still fresh for `agent` in this agent-scoped transaction:
 /// every card line id must still be readable and in `current | contested` state, compiled sections must
 /// match the current page rows byte for byte, and every stored fixed rule must still be active.
@@ -232,7 +238,11 @@ pub async fn fresh(
     if let Some(section) = prompt_section(stored, RULES_HEADING) {
         let active = query_rules(tx, agent, &["active"]).await?;
         for line in section.lines() {
-            if line.starts_with("- ") && !active.iter().any(|(rendered, _)| rendered == line) {
+            if let Some(body) = rule_body(line)
+                && !active
+                    .iter()
+                    .any(|(_, receipt)| one_line(&receipt.words) == body)
+            {
                 return Ok(false);
             }
         }
