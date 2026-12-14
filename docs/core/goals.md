@@ -94,7 +94,7 @@ The node sends the exit code, digest or HTTP status and the results of optional 
 
 ## Run recovery
 
-The node classifies a failed worker before it chooses a reset time. The goal line names the cause. An authentication refusal takes precedence even when the same response mentions `429`.
+The node classifies a failed worker before it chooses a reset time. The goal line names the cause. An authentication refusal takes precedence even when the same response mentions `429`. For the worker engine, the core relays a refusal of its own credential as `502` with code `model_authentication` and none of the gateway's words, even when the gateway answered `429`, so the run is not parked for a reset ([the relay](../api/platform-node.yaml)).
 
 | Cause or state | Recovery rule |
 | --- | --- |
@@ -108,7 +108,7 @@ The node classifies a failed worker before it chooses a reset time. The goal lin
 | Waiting for input | This is not a failure. Keep the question open and use the answer when it arrives. |
 | Stopped by the person | Leave the work stopped. |
 
-Each new run records the requested model and effort, task kind, skills and kit version, repository, base and branch generation (`branch_n`, [a run's branch](#a-runs-branch-on-the-persons-mac)), and hashes of the instructions and access requirements. The model is the request known at queue time. The fingerprint contains no tool name or credential value. Earlier runs without a snapshot keep a null fingerprint.
+Each new run records the requested model and effort, task kind, skills and kit version, repository, base and branch generation (`branch_n`, [a run's branch](#a-runs-branch-on-the-persons-mac)), and hashes of the instructions, the person's answers and access requirements. The model is the request known at queue time. The kit version is the version of the core's skills folder. A worker engine run is given a kit from that folder even when its task names no skill, so its attempt records the version too. The fingerprint contains no tool name or credential value. Earlier runs without a snapshot keep a null fingerprint.
 
 Before a retry, the core reads the installed skills and their dependencies again. It checks the agent's role and combines their requirements with the task's own requirements. An unreadable or disallowed skill prevents the retry. The previous run keeps its snapshot.
 

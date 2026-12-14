@@ -193,12 +193,19 @@ fn parse_reset_at(found: &Captures) -> Option<i64> {
 
 fn failure(text: &str, now: SystemTime) -> (Cause, Option<i64>) {
     match classify(None, text) {
-        Failure::Authentication => (Cause::Authentication, None),
-        Failure::Permission => (Cause::Permission, None),
-        Failure::MissingBinary => (Cause::MissingBinary, None),
-        Failure::Stalled => (Cause::Timeout, None),
         Failure::Limit => (Cause::Exit, Some(reset_limit(text, now))),
-        Failure::Lost | Failure::Other => (Cause::Exit, None),
+        failure => (reported(failure), None),
+    }
+}
+
+/// The cause the end report names for a failure. A usage limit is reported as its reset time, not as a cause.
+fn reported(failure: Failure) -> Cause {
+    match failure {
+        Failure::Authentication => Cause::Authentication,
+        Failure::Permission => Cause::Permission,
+        Failure::MissingBinary => Cause::MissingBinary,
+        Failure::Stalled => Cause::Timeout,
+        Failure::Limit | Failure::Lost | Failure::Other => Cause::Exit,
     }
 }
 
