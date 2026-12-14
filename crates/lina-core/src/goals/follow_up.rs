@@ -89,7 +89,7 @@ const THANKS: &str = "thanks thank you thx ty tysm so very much a lot ok okay k 
     알겠어 알겠어요 알겠습니다 알았어 알았어요 확인했어 확인했어요 확인했습니다 넵 네 예 응 굿 완벽해 완벽해요 최고 최고야 \
     최고예요 수고했어 수고했어요 수고하셨습니다 잘했어 잘했어요 훌륭해 훌륭해요 멋져 멋져요 정말 진짜 너무 아주 완전 really";
 /// Words before what a sentence asks or says, which change neither.
-const SOFT: &str = "please pls kindly just also so and then ok okay hey oh actually now mind possibly perhaps maybe really";
+const SOFT: &str = "please pls kindly just also so and but then ok okay hey oh actually now mind possibly perhaps maybe really";
 /// Modals that, with `you` or `we` after them, may ask for something to be done.
 const MODALS: &str = "could can would will couldn't can't wouldn't won't";
 /// Verbs that, after `could you` or `can we`, ask what is or was rather than for something to be done
@@ -106,9 +106,10 @@ const ASKS_WHAT: &str = "what which who whom whose where when why how whether if
 /// What the result rests on: showing it tells, it does not change the result.
 const GROUNDS: &str =
     "source sources reference references citation citations evidence reasoning link links";
-/// First words of a question. `do` and `have` open one only before who does it, since they also open an instruction.
+/// First words of a question. `do`, `have`, `don't` and `haven't` open one only before who does it, since they also open
+/// an instruction (`Don't include cancelled orders`).
 const OPENS_QUESTION: &str = "what which who whom whose where when why how did does is are was were has had am can \
-    could would will should shall may might didn't doesn't don't isn't aren't wasn't weren't hasn't haven't can't \
+    could would will should shall may might didn't doesn't isn't aren't wasn't weren't hasn't can't \
     couldn't wouldn't won't shouldn't";
 const WHO: &str = "you i we they it he she this that these those";
 /// Endings, written without spaces, that ask someone to do what comes before them.
@@ -190,7 +191,7 @@ fn thanks(words: &[String]) -> bool {
 }
 
 fn says(sentence: &str, asked: bool) -> Says {
-    let words = words(sentence);
+    let words = words(past_thanks(sentence));
     if thanks(&words) {
         return Says::Thanks;
     }
@@ -204,6 +205,17 @@ fn says(sentence: &str, asked: bool) -> Says {
     } else {
         Says::Wants
     }
+}
+
+/// The sentence after the clauses before it that only thank or accept (`Thanks, could you ...`, `고마워, ...`).
+fn past_thanks(sentence: &str) -> &str {
+    let mut rest = sentence;
+    while let Some((clause, after)) = rest.split_once([',', '，', '、', ';', ':'])
+        && thanks(&words(clause))
+    {
+        rest = after;
+    }
+    rest
 }
 
 fn skip_soft<'a, 'w>(words: &'a [&'w str]) -> &'a [&'w str] {
@@ -283,7 +295,7 @@ fn request_ko(compact: &str) -> Option<Says> {
 
 fn question(words: &[&str]) -> bool {
     match skip_soft(words) {
-        ["do" | "have", who, ..] => listed(WHO, who),
+        ["do" | "have" | "don't" | "haven't", who, ..] => listed(WHO, who),
         [first, ..] => listed(OPENS_QUESTION, first),
         [] => false,
     }
