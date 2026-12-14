@@ -1716,6 +1716,7 @@ mod tests {
                 read: Arc::default(),
                 slot: None,
                 mac_slot: None,
+                build_cache: None,
             };
             let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
             assert_eq!(
@@ -1989,7 +1990,10 @@ mod tests {
             build_cache: Some(prepared_cache),
         };
         let mut report = ended(&folder, process, Ending::Exit(code), &[]).await.unwrap();
-        report.result = run_result(&folder, &[]).unwrap();
+        report.result = match run_result(&folder, &[]) {
+            Ok(result) => result,
+            Err(leak) => panic!("unexpected leak: {} in {}", leak.item, leak.file),
+        };
 
         let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
         assert_eq!(report.exit_code, Some(0), "log: {log}");
