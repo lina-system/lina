@@ -544,6 +544,13 @@ export class SyntheticSource implements Source {
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     const row = this.scene.rows.find((e) => e.id === id);
     if (!row) return { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    if (row.kind === "todo" && row.todo.clarification && !row.todo.approval) {
+      if (!row.on_person && !(body.id && this.takenIds.has(body.id))) return { ok: false, status: 409, code: "not_open" };
+      return this.startTalk(row.agent, body, signal, this.talkRefusal, "", async (text) => {
+        const option = row.todo.options[Number(text) - 1];
+        await this.answer(id, option ? { option } : { text });
+      }, true);
+    }
     const agent = row.doer ?? row.agent, result = await this.startTalk(agent, body, signal, this.talkRefusal, `-${id}`);
     // As the core reads it: the person's message to a goal is a line of the agent's chat that points at the goal; the
     // goal's reply stays in the goal (lina#793).
