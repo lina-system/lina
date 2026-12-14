@@ -1043,3 +1043,149 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
     ok!(resolved);
     let _ = future_todo;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn badge_count_change_does_not_resend_shown_push_and_approval_keeps_wording() {
+    let db = db_init("outgoing_badge_no_resend_and_wording", &["alpha"]);
+    let s = store(&db, 2).await;
+
+    sh!(&s, |tx| {
+        lina_core::push::push_subscribe(
+            tx,
+            "https://fcm.googleapis.com/fcm/send/test-dev",
+            &[4u8; 65],
+            &[1u8; 16],
+            None,
+        )
+        .await?;
+        Ok(())
+    });
+
+    let t0 = utc("2026-12-14T10:00:00Z");
+
+    // Open an approval todo due today and attach an approval payload.
+    let approval_todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            goal: None,
+            task: None,
+            what: "raw command title",
+            why: "needs approval",
+            recommend: "approve",
+            material: "",
+            once_key: None,
+            options: &["approve".to_owned(), "deny".to_owned()],
+            due: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 14).unwrap()),
+            judgement: false,
+            held: false,
+            opened_by: OpenedBy::Agent,
+        },
+    )
+    .await
+    .unwrap();
+    let approval_payload = json!({
+        "tool": "bash",
+        "command": "rm -rf /tmp/demo",
+        "kind": "command",
+        "summary": "Delete /tmp/demo"
+    });
+    sh!(&s, |tx| {
+        goals::todo_approval(tx, approval_todo, &approval_payload).await
+    });
+
+    // Release the approval via the outgoing dispatcher and mark it shown on the device.
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t0, "UTC", None).await);
+    let owed1 = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    eq!(owed1.len(), 1);
+    let msg1: serde_json::Value = serde_json::from_str(&owed1[0].message).unwrap();
+    if let Some(expected_words) = lina_core::permissions::words::of_approval(&approval_payload) {
+        eq!(msg1["title"], expected_words.text);
+        eq!(msg1["worded"], true);
+        ok!(msg1.get("recommend").is_none());
+    }
+    sh!(&s, |tx| {
+        lina_core::push::push_shown(
+            tx,
+            &owed1[0].subscription.id,
+            &owed1[0].tag,
+            Some(&owed1[0].message),
+        )
+        .await
+    });
+
+    // Record and release a second `now` item, changing badge_count from 1 to 2.
+    sh!(&s, |tx| {
+        outgoing::record_risk(
+            tx,
+            NewRisk {
+                agent: "alpha",
+                purpose: Purpose::Answer,
+                item_kind: Some("storage"),
+                item_id: Some("disk-2"),
+                title: "Second alert",
+                body: "98 percent used",
+                attention: None,
+                once_key: Some("badge-no-resend:disk-2"),
+            },
+            t0 + TimeDelta::seconds(5),
+        )
+        .await
+        .unwrap();
+        Ok(())
+    });
+    sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, t0 + TimeDelta::seconds(5), "UTC", None).await
+    });
+
+    // Only the new storage alert is owed; the already-shown approval must NOT be resent due to badge change.
+    let owed2 = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    eq!(owed2.len(), 1);
+    eq!(owed2[0].tag, "storage:disk-2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn todo_open_computes_due_at_in_person_timezone() {
+    let db = db_init("outgoing_todo_timezone", &["alpha"]);
+    let s = store(&db, 2).await;
+
+    // Configure person's timezone via settings.dnd.zone (fallback when world.agents is RLS-hidden in shared tx).
+    revise_settings(
+        &s,
+        &json!({"dnd": {"enabled": false, "zone": "Asia/Seoul"}}),
+    )
+    .await;
+
+    let todo_id = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            goal: None,
+            task: None,
+            what: "Check Seoul deadline",
+            why: "",
+            recommend: "",
+            material: "",
+            once_key: None,
+            options: &[],
+            due: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
+            judgement: false,
+            held: false,
+            opened_by: OpenedBy::Agent,
+        },
+    )
+    .await
+    .unwrap();
+
+    // 2026-12-20 23:59:59 Asia/Seoul (+09:00) == 2026-12-20T14:59:59Z (not 23:59:59Z).
+    let due_sys: Option<std::time::SystemTime> = q1!(
+        &s,
+        "SELECT due_at FROM public.outgoing WHERE item_kind = 'todo' AND item_id = $1",
+        todo_id.0.to_string()
+    );
+    let due_utc = chrono::DateTime::<chrono::Utc>::from(due_sys.unwrap());
+    eq!(
+        outgoing::dnd::format_rfc3339(due_utc),
+        "2026-12-20T14:59:59Z"
+    );
+}

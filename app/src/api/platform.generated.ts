@@ -839,6 +839,9 @@ export interface components {
             class: "now" | "later" | "listed";
             /** Format: date-time */
             deliver_after_rfc3339?: string;
+            /** @enum {string} */
+            delivery_kind?: "single" | "dnd_summary" | "later_digest";
+            delivery_tag?: string | null;
             /** Format: date-time */
             due_at_rfc3339?: string;
             /** Format: uuid */

@@ -634,6 +634,8 @@ components:
         deliver_after_rfc3339: {type: string, format: date-time}
         sent_at_rfc3339: {type: string, format: date-time}
         once_key: {type: string, nullable: true}
+        delivery_kind: {type: string, enum: [single, dnd_summary, later_digest]}
+        delivery_tag: {type: string, nullable: true}
     ReleasedOutgoingView:
       type: object
       additionalProperties: false

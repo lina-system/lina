@@ -349,12 +349,18 @@ async fn insert(
     };
     event(tx, Kind::Todo, todo.0).await?;
     if new.opened_by == OpenedBy::Agent {
+        use chrono::TimeZone as _;
         let todo_str = todo.0.to_string();
         let once_key = format!("todo:{todo_str}");
-        let due_at = new
-            .due
-            .and_then(|d| d.and_hms_opt(23, 59, 59))
-            .map(|dt| DateTime::<Utc>::from_naive_utc_and_offset(dt, Utc));
+        let zone = super::drive::zone_in_tx(tx, keeper).await?;
+        let tz = outgoing::dispatch::parse_zone(&zone);
+        let due_at = new.due.and_then(|d| {
+            let naive = d.and_hms_opt(23, 59, 59)?;
+            tz.from_local_datetime(&naive)
+                .earliest()
+                .or_else(|| tz.from_local_datetime(&naive).latest())
+                .map(|dt| dt.with_timezone(&Utc))
+        });
         let (purpose, attention) = if !new.options.is_empty() && !new.recommend.trim().is_empty() {
             (
                 outgoing::Purpose::Attention,
@@ -387,7 +393,7 @@ async fn insert(
                 failed_or_stopped_run: false,
             },
             outgoing::now_utc(),
-            "UTC",
+            &zone,
         )
         .await;
         if let Err(OutgoingError::Store(err)) = res {
@@ -720,6 +726,7 @@ pub async fn went_ahead(
 ) -> Result<(), StoreError> {
     touch(tx, goal).await?;
     exec(tx, NO_WAIT, &[&todo.0]).await?;
+    outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     let sentence = format!("{what} -> {recommend}");
     let decision = Decision {
         content: Content::Sentence(&sentence),

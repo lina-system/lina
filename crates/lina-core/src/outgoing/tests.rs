@@ -447,6 +447,8 @@ fn push_payload_sets_interruption_level_and_omits_zero_badge() {
         deliver_after_rfc3339: None,
         sent_at_rfc3339: Some(format_rfc3339(now)),
         once_key: None,
+        delivery_kind: "single".to_owned(),
+        delivery_tag: None,
         due_at: None,
         deliver_after: None,
         sent_at: Some(now),

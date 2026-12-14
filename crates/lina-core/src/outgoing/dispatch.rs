@@ -24,20 +24,23 @@ pub const DISPATCH_TICK: Duration = Duration::from_secs(10);
 const DEFAULT_TODO_TIMES: &[&str] = &["09:00", "18:00"];
 
 const SELECT_ACTIVE_DUE: &str = "SELECT id, agent, kind, purpose, item_kind, item_id, class, state,
-        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at
+        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at,
+        delivery_kind, delivery_tag
     FROM public.outgoing
     WHERE state IN ('pending', 'held') AND (deliver_after IS NULL OR deliver_after <= $1)
     ORDER BY created_at, id";
 
 const SELECT_PENDING_DUE: &str =
     "SELECT id, agent, kind, purpose, item_kind, item_id, class, state,
-        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at
+        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at,
+        delivery_kind, delivery_tag
     FROM public.outgoing
     WHERE state = 'pending' AND (deliver_after IS NULL OR deliver_after <= $1)
     ORDER BY created_at, id";
 
 const SELECT_HELD_DUE: &str = "SELECT id, agent, kind, purpose, item_kind, item_id, class, state,
-        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at
+        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at,
+        delivery_kind, delivery_tag
     FROM public.outgoing
     WHERE state = 'held' AND (deliver_after IS NULL OR deliver_after <= $1)
     ORDER BY created_at, id";
@@ -54,7 +57,8 @@ const EVENT_DISPATCHED: &str =
     "INSERT INTO public.events (source, kind, id) VALUES ('outgoing', 'dispatched', $1)";
 
 const RELEASED_SINCE: &str = "SELECT id, agent, kind, purpose, item_kind, item_id, class, state,
-        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at
+        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at,
+        delivery_kind, delivery_tag
     FROM public.outgoing
     WHERE state = 'sent'
       AND (

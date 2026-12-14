@@ -320,6 +320,9 @@ pub struct OutgoingRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_at_rfc3339: Option<String>,
     pub once_key: Option<String>,
+    pub delivery_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_tag: Option<String>,
     #[serde(skip)]
     pub due_at: Option<DateTime<Utc>>,
     #[serde(skip)]
@@ -672,6 +675,16 @@ pub(crate) fn row_from_pg(row: &Row) -> OutgoingRow {
         .map(DateTime::<Utc>::from);
     let created_at = DateTime::<Utc>::from(row.get::<_, SystemTime>(15));
     let updated_at = DateTime::<Utc>::from(row.get::<_, SystemTime>(16));
+    let delivery_kind = if row.len() > 17 {
+        row.get::<_, String>(17)
+    } else {
+        "single".to_owned()
+    };
+    let delivery_tag = if row.len() > 18 {
+        row.get::<_, Option<String>>(18)
+    } else {
+        None
+    };
 
     OutgoingRow {
         id: OutgoingId(row.get(0)),
@@ -689,6 +702,8 @@ pub(crate) fn row_from_pg(row: &Row) -> OutgoingRow {
         deliver_after_rfc3339: deliver_after.map(dnd::format_rfc3339),
         sent_at_rfc3339: sent_at.map(dnd::format_rfc3339_micros),
         once_key: row.get(14),
+        delivery_kind,
+        delivery_tag,
         due_at,
         deliver_after,
         sent_at,
