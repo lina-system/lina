@@ -42,6 +42,7 @@ export type NodeUpdate = Platform["schemas"]["NodeUpdate"]; export type NodeDeta
 export type Automation = Platform["schemas"]["Automation"];
 export type AutomationAction = "pause" | "resume" | "run";
 export type PreviewAddress = Goals["schemas"]["PreviewAddress"];
+export type ActivityLine = Json<GoalsPaths["/runs/{run}/activity"]["get"]>[number];
 
 export type Routes = {
   items: Json<GoalsPaths["/goals/items"]["get"]>; item: Json<GoalsPaths["/goals/items/{id}"]["get"]>;
@@ -132,4 +133,6 @@ export const accessPath = (repo: string, path: string) => `${BOARD_BASE}/desk/ac
 export const ACCESS_ALLOW_PATH = `${BOARD_BASE}/desk/access/allow`, ACCESS_REVOKE_PATH = `${BOARD_BASE}/desk/access/revoke`;
 export const deskFilePath = (repo: string, path: string) => `${BOARD_BASE}/desk/file?${new URLSearchParams({ repo, path })}`;
 export const previewPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/preview`;
+export const runActivityPath = (run: string, after: number) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/activity?after=${after}`;
+export const runCancelPath = (run: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/cancel`;
 export const runFilePath = (run: string, name: string) => `${BOARD_BASE}/runs/${encodeURIComponent(run)}/artifacts/${name.split("/").map(encodeURIComponent).join("/")}`;

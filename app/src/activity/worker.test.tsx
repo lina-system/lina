@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
-import type { ChangeEvent, TaskItem } from "../api/client";
+import type { ActivityLine, ChangeEvent, TaskItem } from "../api/client";
 import { HttpSource } from "../data/http-source";
 import type { ChangeHandlers } from "../data/source";
 import { Store } from "../data/store";
@@ -9,7 +9,7 @@ import { latestRun } from "../model/items";
 import { openApp, settle } from "../test/helpers";
 import { RUN_STATE_WORD, W } from "../words";
 import { ActivityDetails } from "./Details";
-import { activityBatch, appendActivity, type ActivityLine } from "./lines";
+import { activityBatch, appendActivity } from "./lines";
 import { WorkerActivity } from "./WorkerActivity";
 import css from "./details.css?raw";
 
@@ -138,6 +138,8 @@ test("empty runs show just progress and a single stop while running, and no cont
   await waitFor(() => expect(region.queryByRole("button")).toBeNull());
   expect(stop).toHaveBeenCalledExactlyOnceWith(run.run);
   expect(region.getByRole("status").textContent).toContain(RUN_STATE_WORD.cancelled);
+  expect(task.task.runs.filter((r) => r.state === "queued" || r.state === "running")).toEqual([]);
+  expect(await source.cancelRun(run.run)).toMatchObject({ ok: false, status: 409 });
 });
 
 test("activity reads and stop use the app token, a fresh cursor request and the run's own URL", async () => {
@@ -185,6 +187,17 @@ test("the last usage per model, sources and proof are visible with raw output fo
   expect(view.getByText(/^70 /)).toBeTruthy();
   expect(view.queryByText(/^20 /)).toBeNull();
   for (const value of ["topic", "result.txt", "proof.png", "totals"]) expect(view.getByText(value)).toBeTruthy();
+});
+
+test("the core's pull request reads as PR with its branch, never as its internal path", () => {
+  const { run } = scene();
+  const request = "/forge/pulls/0b9c1f4e-8f3a-4c2e-9d1b-7a6e5f4d3c2b";
+  const end: ActivityLine = { seq: 1, at, kind: "end", data: { branch: "topic", pull_request: request, files: [], pictures: [], numbers: [] } };
+  const view = render(<ActivityDetails run={run} lines={[end]} />);
+  const row = view.getByText("PR").closest("li");
+  expect(row?.textContent).toContain("topic");
+  expect(view.container.textContent).not.toContain("/forge/pulls");
+  expect(view.queryByRole("link")).toBeNull();
 });
 
 test("retries require an agent ID and show each reason with the requested model ID", () => {

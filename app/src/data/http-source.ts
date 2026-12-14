@@ -1,14 +1,14 @@
 import {
   agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
-  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, takeOverPath, handBackPath, reportImagePath,
+  noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
-  type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
+  type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
-import { activityBatch, type ActivityLine } from "../activity/lines";
+import { activityBatch } from "../activity/lines";
 import { pointerSize } from "../model/desk";
 import type { DeskViewConflictBody, DeskViewSavedBody } from "../api/client";
 import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
@@ -203,12 +203,12 @@ export class HttpSource implements Source {
   private freshGet<T>(url: string): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url); }
 
   async runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {
-    const result = await this.get<unknown>(`${BOARD_BASE}/runs/${encodeURIComponent(run)}/activity?after=${after}`, signal, false);
+    const result = await this.get<unknown>(runActivityPath(run, after), signal, false);
     if (result.kind !== "data") return result;
     return activityBatch(result.data, after) ? { ...result, data: result.data } : { kind: "failed", at: result.at, offline: false };
   }
 
-  cancelRun = (run: string) => this.postEmpty(`${BOARD_BASE}/runs/${encodeURIComponent(run)}/cancel`);
+  cancelRun = (run: string) => this.postEmpty(runCancelPath(run));
   stopAgentTalk = (agent: string) => this.postEmpty(agentTalkStopPath(agent));
 
   private async postEmpty(path: string): Promise<WriteResult<null>> {

@@ -1,19 +1,4 @@
-type ActivityData = {
-  step: { id: string; name: string; phase: "start" | "end"; intent: string | null; failed: boolean | null };
-  file: { path: string; added: number; removed: number };
-  command: { command: string; exit_code: number | null; tail: string[] };
-  test: { passed: number; failed: number };
-  source: { title: string; address: string; read_at: number };
-  subagent: { id: string; agent: string; state: "start" | "end" | "failed"; model: string; tokens: number };
-  retry: { id: string; from: string; to: string; reason: "unavailable" | "check_failed" | "low_confidence" };
-  text: { message: string; text: string };
-  usage: { model: string; tokens: number };
-  end: { pull_request: string | null; branch: string | null; files: string[]; pictures: string[]; numbers: { value: string; source: string }[] };
-};
-
-export type ActivityLine = {
-  [K in keyof ActivityData]: { seq: number; at: number; kind: K; data: ActivityData[K] }
-}[keyof ActivityData];
+import type { ActivityLine } from "../api/client";
 
 const record = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const string = (v: unknown) => typeof v === "string";

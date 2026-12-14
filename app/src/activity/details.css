@@ -2,7 +2,7 @@
 .act-status { display: flex; gap: var(--gap); align-items: center; justify-content: space-between; font-weight: 600; }
 .act-status button { flex: none; min-height: var(--hit, var(--row-dense)); color: var(--red-fill); }
 .act { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; color: var(--label); font-size: var(--text-body); line-height: 1.35; }
-.act code, .act pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--text-small); }
+.act code, .act pre { font-family: var(--font-mono); font-size: var(--text-small); }
 .act code { min-width: 0; overflow-wrap: anywhere; }
 .act-words { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .act-retry { margin: 0; color: var(--label-2); font-size: var(--text-small); overflow-wrap: anywhere; }

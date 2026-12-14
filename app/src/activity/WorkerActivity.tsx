@@ -1,11 +1,11 @@
 import { useLayoutEffect, useState } from "preact/hooks";
-import type { Run, TaskItem } from "../api/client";
+import type { ActivityLine, Run, TaskItem } from "../api/client";
 import { backoffMs } from "../data/live";
 import type { Store } from "../data/store";
 import { latestRun } from "../model/items";
 import { RUN_STATE_WORD, SEP, W } from "../words";
 import { ActivityDetails } from "./Details";
-import { appendActivity, type ActivityLine } from "./lines";
+import { appendActivity } from "./lines";
 import "./details.css";
 
 export function WorkerActivity({ store, task }: { store: Store; task: TaskItem }) {

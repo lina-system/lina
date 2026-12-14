@@ -1,8 +1,7 @@
 import type { ComponentChildren } from "preact";
-import type { Run } from "../api/client";
+import type { ActivityLine, Run } from "../api/client";
 import { dateClock } from "../time";
 import { STEP_DONE_WORD, STEP_WORD } from "../words";
-import type { ActivityLine } from "./lines";
 import { A } from "./words";
 
 const only = <K extends ActivityLine["kind"]>(lines: readonly ActivityLine[], kind: K) =>
@@ -24,12 +23,12 @@ const Row = ({ main, sub, side, failed }: { main: ComponentChildren; sub?: Compo
   <li class={`act-row${failed ? " is-failed" : ""}`}><span class="act-main">{main}</span>{side ? <span class="act-side">{side}</span> : null}{sub ? <span class="act-sub">{sub}</span> : null}</li>;
 
 function Proof({ end, run }: { end?: Extract<ActivityLine, { kind: "end" }>["data"]; run: Run }) {
-  const request = end?.pull_request ?? run.pull_request;
+  const request = end?.pull_request ?? run.pull_request, branch = end?.branch ?? run.branch?.name;
   if (!request && !end?.branch && !end?.files.length && !end?.pictures.length && !end?.numbers.length) return null;
   return (
     <Block title={A.proof}>
-      {request && <Row main={A.pullRequest} side={<Address address={request} />} />}
-      {end?.branch && <Row main={A.branch} side={<code>{end.branch}</code>} />}
+      {/* The core names its pull request by an internal path; the person knows it by its branch. */}
+      {(request || end?.branch) && <Row main={request ? A.pullRequest : A.branch} side={branch && <code>{branch}</code>} />}
       {end?.files.map((path) => <Row key={path} main={<code>{path}</code>} />)}
       {end?.pictures.map((name) => <Row key={name} main={A.pictures} side={<Address address={name} />} />)}
       {end?.numbers.map((number) => <Row key={`${number.value}:${number.source}`} main={number.value} side={<Address address={number.source} />} />)}
