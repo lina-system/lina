@@ -294,8 +294,10 @@ fn then_instructs(words: &[&str]) -> bool {
         .any(|(at, _)| instructs(skip_soft(&words[at + 1..])))
 }
 
+/// Reads the clause by its own first request only: `then_instructs` already tries each later clause once, and reading the
+/// rest again here would repeat that for every overlapping suffix.
 fn instructs(clause: &[&str]) -> bool {
-    if request(clause) == Some(Says::Wants) {
+    if first_request(clause) == Some(Says::Wants) {
         return true;
     }
     match clause {
