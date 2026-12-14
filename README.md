@@ -50,7 +50,7 @@ The [documentation map](docs/README.md) connects the product design to implement
 | `app/` | Web app and glasses client |
 | `helper/macos/` | macOS helper (`lina-helper`) and screen/accessibility driver |
 | `services/` | `server/`: the install command and the `lina-server` service unit; `store/`: PostgreSQL + `pgvector` schema migrations and row-level security |
-| `library/` | Built-in library ([library/README.md](library/README.md)): `base/` (base rules) and `skills/` (playbooks and work kits, not yet split into separate folders) |
+| `library/` | [Built-in library](library/README.md) with base rules in [`base/`](library/base/), playbooks, kit skills, and code in [`skills/`](library/skills/), kit manifests and sample configs in [`kits/`](library/kits/), and worker definitions in [`workers/`](library/workers/) |
 | `docs/` | [Documentation map](docs/README.md), [Core docs](docs/core/README.md), [install and upgrade guide](docs/operations/install.md), OpenAPI schemas (`docs/api/`), and [delivery rules](docs/development/delivery.md) |
 | `scripts/` | CI and tooling scripts |
 | `tests/` | CI script tests |
