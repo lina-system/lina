@@ -97,3 +97,60 @@ async fn a_repeated_read_keeps_one_set_of_document_dates_for_its_agent() {
         matches!(evidence(&store, "alpha", span).await, Err(StoreError::Postgres(e)) if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE))
     );
 }
+
+#[tokio::test]
+async fn a_second_tool_call_reading_the_same_file_sets_reread_at_and_links_the_source() {
+    let c = TurnCtx::new("source_reread_calc").await;
+    let filing = "24 USD\nFiling date: 2024-02-29\nPeriod: 2021-01-01 to 2021-12-31\n";
+    let calc_args = json!({
+        "operation": "sum",
+        "inputs": [
+            {"value": "24", "unit": "USD", "period": "2021", "link": "tool:f2"},
+            {"value": "6", "unit": "USD", "period": "2021", "link": "message:current"}
+        ]
+    });
+    let frames = json!([
+        line_frame(json!({"type": "message", "id": "t1", "message": {
+            "role": "assistant", "timestamp": 1, "content": [
+                {"type": "toolCall", "id": "f1", "name": "read", "arguments": {"path": "report.md"}},
+                {"type": "toolCall", "id": "f2", "name": "read", "arguments": {"path": "report.md"}},
+                {"type": "toolCall", "id": "c1", "name": "calculate", "arguments": calc_args}
+            ]
+        }})),
+        {"type": "read", "tool": "read", "call": "f1", "kind": "file", "source": "report.md", "text": filing},
+        {"type": "line", "line": result_line("r1", "f1", "read", false)},
+        {"type": "read", "tool": "read", "call": "f2", "kind": "file", "source": "report.md", "text": filing},
+        {"type": "line", "line": result_line("r2", "f2", "read", false)},
+        tool_call("c1", "calculate", calc_args),
+        {"type": "line", "line": result_line("r3", "c1", "calculate", false)},
+        answer_frame("t2", Some(2), "30 USD [calc:1]")
+    ]);
+    c.post(&awaiting(&frames)).await;
+    c.settled(1).await;
+    assert_eq!(c.answer("c1")["is_error"], json!(false));
+
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let agent = AgentId::new("alpha");
+    let (source_id, reread, turn): (i64, bool, Uuid) = store
+        .scoped(&agent, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT source_id, reread_at IS NOT NULL, turn_id FROM memory.sources WHERE origin = 'report.md'",
+                    &[],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1), row.get(2)))
+        })
+        .await
+        .unwrap();
+    assert!(reread, "a second read must record reread_at");
+    let calc = lina_core::calculate::rerun(&store, &agent, turn, "calc:1")
+        .await
+        .unwrap()
+        .unwrap();
+    let [source] = calc.inputs[0].sources.as_slice() else {
+        panic!("the second read must keep just the report");
+    };
+    assert_eq!(source.source_id, source_id);
+    assert_eq!(source.published_on.as_deref(), Some("2024-02-29"));
+}
