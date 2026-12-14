@@ -29,6 +29,22 @@ use crate::talk::point;
 use crate::talk::{self, Opener, Said, Turn};
 use crate::world::others::Other;
 
+/// True when every non-dropped task of the goal is a `shell` task that opted out of agent wake-ups.
+macro_rules! no_wake_shell {
+    ($goal:literal) => {
+        concat!(
+            "(EXISTS (SELECT 1 FROM goals.tasks t WHERE t.goal_id = ",
+            $goal,
+            " AND t.state <> 'dropped') AND NOT EXISTS (SELECT 1 FROM goals.tasks t WHERE t.goal_id = ",
+            $goal,
+            " AND t.state <> 'dropped' AND (t.tool IS DISTINCT FROM 'shell' OR t.needs -> 'no_wake' IS DISTINCT FROM 'true'::jsonb)))"
+        )
+    };
+}
+pub(super) use no_wake_shell;
+
+const NO_WAKE_SHELL: &str = concat!("SELECT ", no_wake_shell!("$1"));
+
 /// The open and stopped goals, each with the task it was opened for when it was handed to its agent.
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, task_id FROM goals.goals
     WHERE state IN ('open', 'stopped') ORDER BY created_at, goal_id";
@@ -516,6 +532,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         title: goal_row.get(2),
         state,
     };
+    let no_wake_shell: bool = tx.query_one(NO_WAKE_SHELL, &[&goal.id.0]).await?.get(0);
     let turns = tx.query_one(PENDING, &[&goal.conversation]).await?;
     let (pending, last_turn): (bool, Option<SystemTime>) = (turns.get(0), turns.get(1));
     let mut slots = 0;
@@ -531,7 +548,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             if pending {
                 return Ok(Driven::None);
             }
-            if goal_row.get::<_, Option<Uuid>>(4).is_some() {
+            if no_wake_shell || goal_row.get::<_, Option<Uuid>>(4).is_some() {
                 goals::goal_stop(tx, goal.id, reason).await?;
                 return Ok(Driven::None);
             }
@@ -549,7 +566,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         }
         slots = LIMITS.runs - runs;
     }
-    if !pending {
+    if !pending && !no_wake_shell {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
         } else if goal.state == "open"
@@ -620,6 +637,9 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             break;
         }
         live += i64::from(queue(tx, goal, &r, r.get(1), StartedBy::Plan, None, home).await?);
+    }
+    if no_wake_shell {
+        return Ok(Driven::None);
     }
     let stand = goals::stand(tx, goal.id)
         .await?
@@ -746,6 +766,7 @@ pub(crate) async fn attempt(
             .map(|mut needs| {
                 needs.work_kit = old.work_kit.clone();
                 needs.work_size = old.work_size.clone();
+                needs.no_wake = old.no_wake;
                 needs
             });
         match current {

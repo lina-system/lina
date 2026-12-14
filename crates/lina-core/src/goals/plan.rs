@@ -157,6 +157,9 @@ pub struct TaskNeeds {
     pub work_kit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_size: Option<String>,
+    /// Suppresses automatic agent wake-ups after a standalone `shell` task finishes.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub no_wake: bool,
 }
 
 impl TaskNeeds {
@@ -167,6 +170,7 @@ impl TaskNeeds {
             skills: None,
             work_kit: None,
             work_size: None,
+            no_wake: false,
         }
     }
 
@@ -177,6 +181,7 @@ impl TaskNeeds {
             skills: None,
             work_kit: None,
             work_size: None,
+            no_wake: false,
         })
     }
 }
@@ -328,5 +333,28 @@ mod tests {
 
         let legacy: Needs = serde_json::from_value(json!({"gpu_memory": 8000})).unwrap();
         assert_eq!(legacy.gpu_vendor, None);
+    }
+
+    #[test]
+    fn task_needs_no_wake_omits_false_and_round_trips_true() {
+        let default_needs = TaskNeeds::default();
+        let raw_default = serde_json::to_value(&default_needs).unwrap();
+        assert!(raw_default.get("no_wake").is_none(), "{raw_default}");
+        assert!(
+            !serde_json::from_value::<TaskNeeds>(raw_default)
+                .unwrap()
+                .no_wake
+        );
+
+        let no_wake = TaskNeeds {
+            no_wake: true,
+            ..TaskNeeds::default()
+        };
+        let raw_no_wake = serde_json::to_value(&no_wake).unwrap();
+        assert_eq!(raw_no_wake["no_wake"], json!(true));
+        assert_eq!(
+            serde_json::from_value::<TaskNeeds>(raw_no_wake).unwrap(),
+            no_wake
+        );
     }
 }
