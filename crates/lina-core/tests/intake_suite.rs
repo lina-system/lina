@@ -1680,21 +1680,34 @@ async fn goal_resume_refuses_outside_goal_when_stored_rule_is_disabled_or_remove
                         .await?
                         .expect("settings revision must exist");
                     let etag = rev.etag();
-                    lina_core::settings::settings_write(
+                    let first = lina_core::settings::settings_write(
                         tx,
                         &etag,
                         lina_core::settings::SettingsEdit::Patch(&patch),
                         &by,
                         false,
                     )
-                    .await
+                    .await?;
+                    match first {
+                        lina_core::settings::SettingsWrite::Stale { etag, .. } => {
+                            lina_core::settings::settings_write(
+                                tx,
+                                &etag,
+                                lina_core::settings::SettingsEdit::Patch(&patch),
+                                &by,
+                                false,
+                            )
+                            .await
+                        }
+                        other => Ok(other),
+                    }
                 })
                 .await
                 .unwrap();
-            assert!(matches!(
-                written,
-                lina_core::settings::SettingsWrite::Written { .. }
-            ));
+            assert!(
+                matches!(written, lina_core::settings::SettingsWrite::Written { .. }),
+                "settings_write failed: {written:?}"
+            );
         }
     };
 
