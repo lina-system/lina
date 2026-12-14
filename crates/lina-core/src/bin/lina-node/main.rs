@@ -271,6 +271,9 @@ async fn run_sweep(
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
     sweep_gate: Arc<tokio::sync::Mutex<()>>,
 ) {
+    if container.is_none() && mac_account.is_none() {
+        return;
+    }
     let _gate = sweep_gate.lock().await;
     let _ = tokio::task::spawn_blocking(move || {
         let is_active = |run: Uuid| {
@@ -279,6 +282,18 @@ async fn run_sweep(
                 .unwrap_or_else(PoisonError::into_inner)
                 .contains(&run)
         };
+        if let Some(container) = container {
+            let runtime = container.resolve_runtime().ok();
+            let report = slot::sweep_once_with_active(
+                &folder,
+                runtime.as_ref(),
+                &is_active,
+                slot::unix_now(),
+            );
+            for err in report.errors {
+                eprintln!("lina-node: sweep: {err}");
+            }
+        }
         if let Some(mac_account) = mac_account {
             let node_id = owner::node_id_for_folder(&folder);
             let is_active_account = |acct: &str| {
@@ -297,19 +312,6 @@ async fn run_sweep(
             );
             for err in report.errors {
                 eprintln!("lina-node: mac sweep: {err}");
-            }
-        } else {
-            let runtime = container
-                .as_ref()
-                .and_then(|cfg| cfg.resolve_runtime().ok());
-            let report = slot::sweep_once_with_active(
-                &folder,
-                runtime.as_ref(),
-                &is_active,
-                slot::unix_now(),
-            );
-            for err in report.errors {
-                eprintln!("lina-node: sweep: {err}");
             }
         }
     })
