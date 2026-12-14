@@ -557,6 +557,13 @@ export interface components {
             fires: {
                 at: number;
                 missed: number;
+                /**
+                 * @description The result reported by the routine. Absent if it reported neither outcome.
+                 * @enum {string}
+                 */
+                outcome?: "quiet" | "failed";
+                /** @description The reason the routine gave for a failed check. Only present for failed outcomes. */
+                reason?: string;
                 slot: number;
                 /** Format: uuid */
                 turn: string;

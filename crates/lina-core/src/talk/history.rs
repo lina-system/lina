@@ -70,6 +70,7 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
             FROM talk.messages LEFT JOIN talk.turns ON turns.turn_id = messages.turn_id
                 LEFT JOIN talk.turns AS asked ON asked.turn_id = (messages.native ->> 'asked_in')::uuid
             WHERE messages.agent_id = $1 AND messages.session_id = $2
+                AND (messages.speaker = 'owner' OR talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE)
                 AND (messages.native ?| array['skills', 'machines', 'hook', 'ended', 'awaiting']) IS NOT TRUE) AS said
         WHERE (role = 'user' AND NOT note) OR turn_id IS NULL
             OR (role = 'assistant' AND state IN ('complete', 'interrupted') AND content <> '')
@@ -103,6 +104,7 @@ const USED: &str = "SELECT messages.message_id, messages.turn_id, messages.role,
         extract(epoch FROM messages.ts)::float8 AS ts
     FROM talk.messages JOIN talk.turns ON turns.turn_id = messages.turn_id
     WHERE messages.agent_id = $1 AND messages.session_id = $2 AND turns.state IN ('complete', 'interrupted')
+        AND talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE
         AND ((messages.role = 'assistant' AND messages.tool_calls IS NOT NULL) OR messages.role = 'tool')
     ORDER BY messages.message_id";
 
@@ -114,6 +116,7 @@ const RUNNING_REPLY: &str = "SELECT messages.uid, messages.content
         AND messages.role = 'assistant'
         AND messages.content <> ''
         AND turns.state = 'running'
+        AND talk.routine_hidden(turns.turn_id, turns.state) IS NOT TRUE
         AND (messages.native ?| array['skills', 'hook', 'note']) IS NOT TRUE
     ORDER BY messages.message_id";
 

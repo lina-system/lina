@@ -668,6 +668,9 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
           AND indisunique AND indisvalid AND indnkeyatts = 1 AND pg_get_indexdef(indexrelid, 1, false) = 'name'" };
     eq! { predicate, "(removed_at IS NULL)" };
     eq! { platform_tables(&c, "public", &columns).await, before };
+    let unchanged: i64 =
+        q1! { c, "SELECT count(*) FROM public.fires WHERE outcome IS NULL AND reason IS NULL" };
+    eq! { unchanged, 1 };
     let left: i64 = q1! { c, "SELECT count(*) FROM pg_class WHERE relnamespace = 'goals'::regnamespace
     AND relname IN ('nodes', 'node_asks', 'routines', 'fires')" };
     eq! { left, 0 };

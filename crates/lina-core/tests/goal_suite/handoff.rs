@@ -133,6 +133,8 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let handed = "I handed the vendor look-up to beta.";
     assert!(talked.iter().any(|x| content(x) == handed), "{talked:?}");
 
+    let unread = "SELECT count(*) FROM talk.notices WHERE read_at IS NULL";
+    let before = sq1::<i64>(&s, "beta", unread, &[]).await;
     gate.send(()).unwrap();
     let given = runner.take().await;
     runner.upload(&given, "vendors.md", b"Five vendors.").await;
@@ -167,6 +169,16 @@ async fn the_first_goal_waits_for_the_handed_part_and_goes_on_when_it_is_done() 
     let b_sql = "SELECT conversation_id::text FROM goals.goals WHERE agent = 'beta'";
     let part: Vec<String> = scol1(&s, "beta", b_sql, &[]).await;
     assert_eq!(scol1::<String>(&s, "beta", conv_sql, &[]).await, part);
+    assert!(history(&core, "/agents/beta/talk").await.is_empty());
+    assert_eq!(sq1::<i64>(&s, "beta", unread, &[]).await, before);
+    let shown = "SELECT last_message_at FROM world.agent_list WHERE id = 'beta'";
+    assert_eq!(q1::<Option<f64>>(&s, shown, &[]).await, None);
+    assert_eq!(
+        q1::<i64>(&s, "SELECT count(*) FROM public.pushes", &[]).await,
+        0
+    );
+    let beta_out = "SELECT count(*) FROM public.outgoing WHERE agent = 'beta'";
+    assert_eq!(q1::<i64>(&s, beta_out, &[]).await, 0);
     let app = history(&core, "/agents/alpha/talk").await;
     let is_ans = |x: &Value| x["role"] == "assistant" && !content(x).is_empty();
     let answers: Vec<_> = app.iter().filter(|x| is_ans(x)).map(content).collect();

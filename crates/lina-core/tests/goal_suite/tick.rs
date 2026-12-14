@@ -244,7 +244,7 @@ async fn a_refused_set_leaves_no_conversation() {
 async fn a_due_routine_runs_as_one_turn_in_its_conversation() {
     let (db, s, conv) = due_routine("tick_turn", PROMPT).await;
     let m = Magpie::start(vec![text("Nothing changed.")]);
-    let _core = Core::start(&db, &m);
+    let core = Core::start(&db, &m);
     wait_fire_complete(&s, conv).await;
 
     let fires = fire_rows(&s).await;
@@ -273,6 +273,13 @@ async fn a_due_routine_runs_as_one_turn_in_its_conversation() {
         ("assistant", "Nothing changed.")
     );
     assert_eq!(m.requests().len(), 1);
+    assert!(agent_last_message_at(&core).await.is_number());
+    assert!(
+        history(&core, "/agents/alpha/talk")
+            .await
+            .iter()
+            .any(|m| content(m) == "Nothing changed.")
+    );
 }
 
 #[tokio::test]
@@ -536,4 +543,359 @@ async fn a_saved_minute_schedule_keeps_its_id_and_can_still_pause_and_resume() {
         "* * * * *"
     );
     assert_eq!(fires(&s).await[&id.0].len(), 2);
+}
+
+const REASON: &str = "The feed could not be reached.";
+
+struct Fired {
+    core: Core,
+    model: Magpie,
+    s: Store,
+    _db: Database,
+    turn: Uuid,
+}
+
+async fn agent_last_message_at(core: &Core) -> Value {
+    let agents = get_json(core, "/agents").await;
+    let alpha = agents["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == "alpha");
+    alpha.unwrap()["last_message_at"].clone()
+}
+
+async fn fire_from_talk(name: &str, fire: Vec<Reply>) -> Fired {
+    let (db, s, conv) = due_routine(name, PROMPT).await;
+    shared(&s, async |tx| {
+        lina_core::push::push_subscribe(
+            tx,
+            "https://example.invalid/test",
+            &[0; 65],
+            &[0; 16],
+            None,
+        )
+        .await
+    })
+    .await;
+    let model = Magpie::start(fire);
+    let core = Core::start(&db, &model);
+    wait_fire_complete(&s, conv).await;
+    let [(turn, _)] = fire_rows(&s).await[..] else {
+        panic!("not one fire")
+    };
+    Fired {
+        _db: db,
+        s,
+        core,
+        turn,
+        model,
+    }
+}
+
+async fn listed_fire(f: &Fired) -> Value {
+    let listed = get_json(&f.core, "/agents/alpha/automations").await;
+    let [routine] = &listed["automations"].as_array().unwrap()[..] else {
+        panic!("{listed} is not one routine")
+    };
+    let [fire] = &routine["fires"].as_array().unwrap()[..] else {
+        panic!("{routine} is not one fire")
+    };
+    assert_eq!(fire["turn"], f.turn.to_string());
+    for key in ["slot", "missed", "at", "outcome"] {
+        assert!(fire.get(key).is_some(), "{key} missing from {fire}");
+    }
+    fire.clone()
+}
+
+#[tokio::test]
+async fn a_scheduled_routine_that_says_no_update_is_quiet_whatever_the_model_adds() {
+    let fire = vec![
+        call_id("find", "tool_search", json!({"query": "routine_no_update"})),
+        call("routine_no_update", json!({})),
+        text("Nothing changed, so I will say nothing."),
+    ];
+    let f = fire_from_talk("tick_quiet", fire).await;
+    assert_eq!(agent_last_message_at(&f.core).await, Value::Null);
+    let requests = f.model.requests();
+    let catalog = tool(&requests[0], "tool_search");
+    for name in ["routine_no_update", "routine_report_failure"] {
+        assert!(catalog["description"].as_str().unwrap().contains(name));
+    }
+    assert_eq!(
+        tool_result(&requests[1], "find")["name"],
+        "routine_no_update"
+    );
+    assert_eq!(requests[0].body["tools"], requests[2].body["tools"]);
+    assert!(history(&f.core, "/agents/alpha/talk").await.is_empty());
+    let sql = "SELECT outcome FROM public.fires WHERE turn_id = $1";
+    assert_eq!(q1::<String>(&f.s, sql, &[&f.turn]).await, "quiet");
+    assert_eq!(listed_fire(&f).await["outcome"], "quiet");
+    let notices = get_json(&f.core, "/notices").await;
+    assert_eq!(notices["notices"], json!([]));
+    let unread = "SELECT count(*) FROM talk.notices WHERE read_at IS NULL";
+    assert_eq!(sq1::<i64>(&f.s, "alpha", unread, &[]).await, 0);
+    assert_eq!(
+        q1::<i64>(
+            &f.s,
+            "SELECT count(*) FROM goals.items WHERE on_person",
+            &[]
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        q1::<i64>(&f.s, "SELECT count(*) FROM public.pushes", &[]).await,
+        0
+    );
+    assert_eq!(
+        q1::<i64>(&f.s, "SELECT count(*) FROM public.outgoing", &[]).await,
+        0
+    );
+    let owed = shared(&f.s, async |tx| lina_core::push::push_owed(tx).await).await;
+    assert!(owed.is_empty(), "{} pushes are owed", owed.len());
+}
+
+#[tokio::test]
+async fn a_scheduled_routine_that_reports_a_failure_stores_the_reason_and_lists_it() {
+    let fire = vec![
+        call("routine_report_failure", json!({"reason": REASON})),
+        text("I could not finish."),
+    ];
+    let f = fire_from_talk("tick_failed", fire).await;
+    let sql = "SELECT outcome, reason FROM public.fires WHERE turn_id = $1";
+    let stored = row2::<String, Option<String>>(&f.s, sql, &[&f.turn]).await;
+    assert_eq!(stored, ("failed".into(), Some(REASON.into())));
+
+    assert!(agent_last_message_at(&f.core).await.is_number());
+    assert!(
+        history(&f.core, "/agents/alpha/talk")
+            .await
+            .iter()
+            .any(|m| content(m) == "I could not finish.")
+    );
+    let fire = listed_fire(&f).await;
+    assert_eq!(
+        (&fire["outcome"], &fire["reason"]),
+        (&json!("failed"), &json!(REASON))
+    );
+}
+
+#[tokio::test]
+async fn a_routine_cannot_name_another_turn_or_replace_a_result() {
+    let fire = vec![
+        call_id(
+            "foreign",
+            "routine_no_update",
+            json!({"turn": Uuid::new_v4()}),
+        ),
+        call_id("empty", "routine_report_failure", json!({"reason": "   "})),
+        call_id(
+            "report",
+            "routine_report_failure",
+            json!({"reason": REASON}),
+        ),
+        call_id("replace", "routine_no_update", json!({})),
+        text("Check failed."),
+    ];
+    let f = fire_from_talk("tick_conflict", fire).await;
+    let listed = listed_fire(&f).await;
+    assert_eq!(listed["outcome"], "failed");
+    assert_eq!(listed["reason"], REASON);
+    let requests = f.model.requests();
+    let last = requests.last().unwrap();
+    for id in ["foreign", "empty", "replace"] {
+        assert!(tool_result(last, id)["error"].is_string());
+    }
+    assert_eq!(tool_result(last, "report")["recorded"], true);
+}
+
+#[tokio::test]
+async fn a_routine_reason_stays_masked_in_storage_and_model_requests() {
+    const MARKER: &str = "synthetic-only-42";
+    let (db, s, conv) = due_routine("tick_private", PROMPT).await;
+    let (release, gate) = std::sync::mpsc::channel();
+    let model = Magpie::start(vec![
+        call_id(
+            "report",
+            "routine_report_failure",
+            json!({"reason": "Read failed. Amount 5900. Password: synthetic-only-42"}),
+        ),
+        Reply::Gated(vec!["Check failed.".into()], gate),
+    ]);
+    let core = Core::start(&db, &model);
+    until("the model received the tool result", async || {
+        model.requests().len() == 2
+    })
+    .await;
+    let requests = model.requests();
+    let current = &requests[1];
+    let result = tool_result(current, "report");
+    assert_eq!(result["recorded"], true);
+    let lines: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT line FROM talk.session_lines WHERE conversation_id = $1 ORDER BY seq",
+        &[&conv],
+    )
+    .await;
+    let calls: Vec<String> = scol1(&s, "alpha", "SELECT tool_calls::text FROM talk.messages WHERE role = 'assistant' AND tool_calls IS NOT NULL", &[]).await;
+    let tool_rows: Vec<String> = scol1(
+        &s,
+        "alpha",
+        "SELECT content FROM talk.messages WHERE role = 'tool'",
+        &[],
+    )
+    .await;
+    let stored = q1::<String>(&s, "SELECT reason FROM public.fires", &[]).await;
+    release.send(()).unwrap();
+    wait_fire_complete(&s, conv).await;
+    let listed = get_json(&core, "/agents/alpha/automations").await;
+    assert_eq!(listed["automations"][0]["fires"][0]["reason"], stored);
+    assert!(stored.contains("Amount 5900"));
+    assert!(lines.iter().any(|s| s.contains("routine_report_failure")));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(tool_rows.len(), 1);
+    drop(core);
+    let later = Magpie::start(vec![text("Here is your answer.")]);
+    let restarted = Core::start(&db, &later);
+    talk(&restarted, "What happened?").await;
+    let rebuilt = &later.requests()[0];
+    let arguments = |request: &Request| {
+        request.body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["tool_calls"].as_array())
+            .flatten()
+            .find(|c| c["function"]["name"] == "routine_report_failure")
+            .map(|c| c["function"]["arguments"].to_string())
+            .expect("the model sees the reported call")
+    };
+    let traces = [
+        ("first_request", requests[0].body.to_string()),
+        ("session_lines", lines.join("")),
+        ("assistant_call", calls.join("")),
+        ("stored_tool_result", tool_rows.join("")),
+        ("tool_result", result.to_string()),
+        ("fire_reason", stored),
+        ("automations", listed.to_string()),
+        ("next_arguments", arguments(current)),
+        ("next_request", current.body.to_string()),
+        ("rebuilt_arguments", arguments(rebuilt)),
+        ("after_restart", rebuilt.body.to_string()),
+    ];
+    let exposed: Vec<_> = traces
+        .iter()
+        .filter_map(|(place, text)| text.contains(MARKER).then_some(*place))
+        .collect();
+    assert!(exposed.is_empty(), "unmasked in {exposed:?}");
+}
+
+#[tokio::test]
+async fn a_failed_engine_turn_keeps_the_failure_but_no_partial_reply_or_unread_mark() {
+    let answer = json!({"type": "message", "id": "partial", "message": {"role": "assistant", "timestamp": 1, "content": [{"type": "text", "text": "Unfinished check."}]}});
+    let frames = json!([{"type": "line", "line": answer.to_string()}, {"type": "settled", "says": 1, "outcome": "failed", "error": {"message": "check stopped", "model_call": false}}]);
+    let (db, s, conv) = due_routine("tick_failed_engine", &format!("send:{frames}")).await;
+    let dir = temp_dir("tick-engine-failure");
+    let engine = stand_in_engine(&dir);
+    let m = Magpie::start(Vec::new());
+    let core = Core::start_with_args(&db, &m, &["--engine", engine.to_str().unwrap()]);
+    until("the engine turn failed", async || {
+        turns(&s, conv)
+            .await
+            .iter()
+            .any(|(_, state)| state == "failed")
+    })
+    .await;
+    let rows = history(&core, "/agents/alpha/talk").await;
+    assert!(rows.iter().any(|m| m["state"] == "failed"));
+    assert!(!rows.iter().any(|m| m["role"] == "assistant"));
+    assert_eq!(agent_last_message_at(&core).await, Value::Null);
+    let sql = "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content = 'Unfinished check.'";
+    assert_eq!(sq1::<i64>(&s, "alpha", sql, &[]).await, 1);
+}
+
+#[tokio::test]
+async fn words_sent_while_a_routine_is_quiet_get_their_own_reply() {
+    let (db, s, conv) = due_routine("tick_owner", PROMPT).await;
+    let (release, gate) = std::sync::mpsc::channel();
+    let m = Magpie::start(vec![
+        call("routine_no_update", json!({})),
+        Reply::Gated(vec!["Still quiet.".into()], gate),
+        text("Here is your answer."),
+    ]);
+    let core = Core::start(&db, &m);
+    until("the routine is answering", async || m.requests().len() == 2).await;
+    let response = http()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({"parts": [{"type": "text", "text": "An unrelated question."}]}))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    let during = get_json(&core, "/agents/alpha/talk").await;
+    assert!(during["reply"].is_null());
+    assert_eq!(agent_last_message_at(&core).await, Value::Null);
+    release.send(()).unwrap();
+    let _ = response.text().await.unwrap();
+    until("the owner got an answer", async || {
+        turns(&s, conv)
+            .await
+            .iter()
+            .filter(|(_, state)| state == "complete")
+            .count()
+            == 2
+    })
+    .await;
+    let visible = history(&core, "/agents/alpha/talk").await;
+    assert_eq!(visible.len(), 2);
+    assert!(content(&visible[0]).contains("An unrelated question."));
+    assert_eq!(content(&visible[1]), "Here is your answer.");
+    assert!(agent_last_message_at(&core).await.is_number());
+    let requests = m.requests();
+    let tools = requests.last().unwrap().body["tools"].to_string();
+    assert!(!tools.contains("routine_no_update") && !tools.contains("routine_report_failure"));
+}
+
+#[tokio::test]
+async fn only_the_keeper_sees_the_reason_and_a_regular_turn_cannot_report_for_it() {
+    let (db, s) = store_agents("tick_keeper", &["alpha", "beta"]).await;
+    let routine = set(
+        &s,
+        "daily",
+        new("0 0 * * *", "UTC"),
+        DateTime::<Utc>::from(SystemTime::now()) - TimeDelta::days(2),
+    )
+    .await;
+    let m = Magpie::start(vec![
+        call("routine_report_failure", json!({"reason": REASON})),
+        text("The check failed."),
+        call("routine_no_update", json!({})),
+        text("Your regular reply."),
+    ]);
+    let core = Core::start(&db, &m);
+    let conv = q1(
+        &s,
+        "SELECT conversation_id FROM public.routines WHERE routine_id = $1",
+        &[&routine.0],
+    )
+    .await;
+    wait_fire_complete(&s, conv).await;
+    let other = get_json(&core, "/agents/beta/automations").await;
+    assert_eq!(other["automations"], json!([]));
+    assert!(history(&core, "/agents/beta/talk").await.is_empty());
+    talk_agent(&core, "beta", "[LINA routine] Please check the source.").await;
+    let own = get_json(&core, "/agents/alpha/automations").await;
+    let report = &own["automations"][0]["fires"][0];
+    assert_eq!(report["outcome"], "failed");
+    assert_eq!(report["reason"], REASON);
+    assert!(
+        history(&core, "/agents/beta/talk")
+            .await
+            .iter()
+            .any(|m| content(m) == "Your regular reply.")
+    );
+    assert_eq!(fire_rows(&s).await.len(), 1);
 }

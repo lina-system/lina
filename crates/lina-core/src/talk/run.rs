@@ -553,6 +553,9 @@ impl<'a> Stream<'a> {
     }
 
     fn send(&mut self, answer: &str, bubbles: &mut usize, pieces: Vec<Piece>) {
+        if self.turn.routine {
+            return;
+        }
         let answer = &lines::named(self.scope, answer);
         for piece in pieces {
             let frame = match piece {
@@ -605,7 +608,7 @@ pub async fn run(
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
         Some(Ok((setup, tools, servers, handle, mut reports, base))) => {
-            if setup.awaiting {
+            if setup.awaiting || turn.routine {
                 handle.may_end_empty();
             }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
@@ -1401,7 +1404,7 @@ impl<'a> Conversing<'a, '_> {
 
     /// Runs the turn again, on this engine or a fresh one; a turn that may end without a reply still may (lina#599).
     fn retry(&self, without_images: bool) {
-        if self.setup.awaiting {
+        if self.setup.awaiting || self.turn.routine {
             self.handle.may_end_empty();
         }
         if without_images {
@@ -1437,6 +1440,9 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn steers(&mut self) -> Result<u32, Failure> {
+        if self.turn.routine {
+            return Ok(0);
+        }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
         for words in &stored {
             self.handle.say(words.clone(), When::Now, None);

@@ -127,6 +127,7 @@ pub struct Turn {
     pub id: Uuid,
     pub message: String,
     pub content: String,
+    pub(crate) routine: bool,
 }
 
 impl Turn {
@@ -354,6 +355,7 @@ pub(crate) async fn queue_turn_with_model(
         id,
         message: opening(agent, id),
         content: String::new(),
+        routine: false,
     })
 }
 
@@ -369,6 +371,7 @@ pub(crate) async fn queue(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let mut turn = queue_turn(tx, agent, row, conversation, id).await?;
+    turn.routine = matches!(said, Said::Core(Opener::Routine, _));
     let tz = row.get("timezone");
     turn.content = insert_message(tx, &turn, &turn.message, tz, said, native).await?;
     Ok(turn)

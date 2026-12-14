@@ -23,6 +23,7 @@ macro_rules! owed {
         "m.role = 'user' AND m.speaker = 'owner' AND t.state IN ('complete', 'failed', 'interrupted')
          AND NOT coalesce(m.native ? 'carried', false)
          AND t.seq > coalesce((SELECT max(r.seq) FROM talk.turns AS r WHERE r.conversation_id = $1 AND r.state = 'complete'
+             AND talk.routine_hidden(r.turn_id, r.state) IS NOT TRUE
              AND (coalesce((SELECT a.content <> '' AND a.tool_calls IS NULL FROM talk.messages AS a
                             WHERE a.turn_id = r.turn_id AND a.role = 'assistant' ORDER BY a.message_id DESC LIMIT 1), false)
                   OR EXISTS (SELECT FROM talk.tool_calls AS q WHERE q.turn_id = r.turn_id AND q.question IS NOT NULL))), 0)"
@@ -57,6 +58,9 @@ pub(crate) async fn carry(
     turn: &Turn,
     timezone: &str,
 ) -> Result<Option<String>, StoreError> {
+    if turn.routine {
+        return Ok(None);
+    }
     let rows = tx
         .query(CARRY, &[&turn.conversation, &turn.id, &timezone])
         .await?;
