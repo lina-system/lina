@@ -679,4 +679,16 @@ mod tests {
             assert!(corrects(said), "{said:?}");
         }
     }
+
+    #[test]
+    fn many_questions_joined_by_and_correct_nothing() {
+        let asked = ["Tell me the sources"; 30].join(" and ");
+        assert!(!corrects(&asked));
+    }
+
+    #[test]
+    fn a_change_after_many_questions_joined_by_and_corrects() {
+        let asked = ["Tell me the sources"; 25].join(" and ");
+        assert!(corrects(&format!("{asked} and update the chart to April")));
+    }
 }
