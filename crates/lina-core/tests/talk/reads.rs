@@ -593,7 +593,8 @@ async fn pre_0276_app_conversation_initializes_prompt_rules_on_warm_turn() {
         says("First."),
         says("Second."),
         says("Third."),
-        says("Fourth.")
+        says("Fourth."),
+        says("Fifth.")
     });
     let core = core_at(&db, &m, &h);
 
@@ -652,6 +653,27 @@ async fn pre_0276_app_conversation_initializes_prompt_rules_on_warm_turn() {
     // Turn 4 is warm; it must initialize prompt_rules from system_prompt and record the rule receipt.
     done(&say(&core, "Fourth turn initializes legacy prompt_rules.").await);
 
+    // End the rule on the same calendar day with the same statement (creating ended v2 and marking v1 replaced),
+    // then simulate a legacy warm row whose prompt still holds v1. Recovery must select v1, never ended v2.
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed4', 'conduct', 'all', '*', NULL, 'Use tables.', 'ended')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    own.execute(
+        "UPDATE talk.conversations SET prompt_rules = '[]'::jsonb WHERE kind = 'app'",
+        &[],
+    )
+    .await
+    .unwrap();
+    done(&say(&core, "Fifth turn recovers v1 after same-day end.").await);
+
     let turn_ids: Vec<Uuid> = own
         .query(
             "SELECT t.turn_id FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
@@ -663,7 +685,7 @@ async fn pre_0276_app_conversation_initializes_prompt_rules_on_warm_turn() {
         .iter()
         .map(|r| r.get(0))
         .collect();
-    assert_eq!(turn_ids.len(), 4);
+    assert_eq!(turn_ids.len(), 5);
 
     let t2_rule_count: i64 = own
         .query_one(
@@ -688,6 +710,19 @@ async fn pre_0276_app_conversation_initializes_prompt_rules_on_warm_turn() {
         .collect();
     assert_eq!(t4_rules, vec![(rule_id, 1, "Use tables.".to_owned())]);
 
+    let t5_rules: Vec<(Uuid, i32, String)> = own
+        .query(
+            "SELECT rule_id, rule_version, words FROM memory.reads
+             WHERE turn_id = $1 AND via = 'rule'",
+            &[&turn_ids[4]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    assert_eq!(t5_rules, vec![(rule_id, 1, "Use tables.".to_owned())]);
+
     let persisted_rules: Value = own
         .query_one(
             "SELECT prompt_rules FROM talk.conversations WHERE kind = 'app'",
@@ -696,5 +731,8 @@ async fn pre_0276_app_conversation_initializes_prompt_rules_on_warm_turn() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(persisted_rules.as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        persisted_rules,
+        json!([{"rule_id": rule_id, "version": 1, "words": "Use tables."}])
+    );
 }

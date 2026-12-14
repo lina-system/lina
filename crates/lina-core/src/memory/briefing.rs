@@ -22,10 +22,8 @@ const RELATIONSHIP_HEADING: &str = "## You and the person";
 const OPENING: &str = "What you know of the person, as it stood when this prompt was last written.";
 
 const RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD')
-    FROM memory.standing_rules WHERE kind = 'conduct' AND status = 'active' AND scope IN ('all', 'agent') ORDER BY scope <> 'all', said_at, rule_id";
-const READABLE_RULES: &str = "SELECT rule_id, version, statement, to_char(said_at AT TIME ZONE coalesce((SELECT timezone FROM world.agents WHERE agent_id = $1), 'UTC'), 'YYYY-MM-DD')
-    FROM memory.standing_rules WHERE kind = 'conduct' AND status IN ('active', 'replaced', 'ended') AND scope IN ('all', 'agent') AND forgotten_at IS NULL
-    ORDER BY (status = 'active') DESC, version DESC, scope <> 'all', said_at, rule_id";
+    FROM memory.standing_rules WHERE kind = 'conduct' AND status = ANY($2) AND scope IN ('all', 'agent')
+    ORDER BY (status = 'active') DESC, scope <> 'all', said_at, rule_id, version DESC";
 const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME ZONE (SELECT timezone FROM world.agents WHERE agent_id = $1), 'YYYY-MM-DD')
     FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
 const OWN_PAGE: &str =
@@ -92,16 +90,24 @@ fn rule_item(row: &Row) -> (String, RuleReceipt) {
     (rendered, receipt)
 }
 
+async fn query_rules(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    statuses: &[&str],
+) -> Result<Vec<(String, RuleReceipt)>, StoreError> {
+    Ok(tx
+        .query(RULES, &[&agent.as_str(), &statuses])
+        .await?
+        .iter()
+        .map(rule_item)
+        .collect())
+}
+
 pub async fn rules_with_receipts(
     tx: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
-    let items: Vec<(String, RuleReceipt)> = tx
-        .query(RULES, &[&agent.as_str()])
-        .await?
-        .iter()
-        .map(rule_item)
-        .collect();
+    let items = query_rules(tx, agent, &["active"]).await?;
     let lines: Vec<String> = items.iter().map(|(line, _)| line.clone()).collect();
     let (text, kept) = listed(&lines);
     Ok((text, items.into_iter().take(kept).map(|(_, r)| r).collect()))
@@ -119,12 +125,8 @@ pub(crate) async fn prompt_rule_receipts(
     if !receipts.is_empty() && holds_rules(stored, &current) {
         return Ok(receipts);
     }
-    let candidates: Vec<(String, RuleReceipt)> = tx
-        .query(READABLE_RULES, &[&agent.as_str()])
-        .await?
-        .iter()
-        .map(rule_item)
-        .collect();
+    // Only active or replaced versions could have been rendered into a stored prompt; ended versions are never delivered.
+    let candidates = query_rules(tx, agent, &["active", "replaced"]).await?;
     let mut matched = Vec::new();
     for line in section.lines() {
         if !line.starts_with("- ") {

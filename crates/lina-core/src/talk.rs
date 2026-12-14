@@ -581,6 +581,17 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Store
     Ok(())
 }
 
+pub(crate) async fn set_prompt_rules(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    receipts: &[briefing::RuleReceipt],
+) -> Result<(), StoreError> {
+    let rules_json = serde_json::to_value(receipts).expect("rule receipts serialize");
+    tx.execute(SET_PROMPT_RULES, &[&conversation, &rules_json])
+        .await?;
+    Ok(())
+}
+
 /// Refreshes the stored system prompt if the conversation has been idle longer than the prompt cache life.
 pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
@@ -592,9 +603,7 @@ pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(),
             let prompt: &str = row.get(0);
             let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, prompt).await?;
             if !receipts.is_empty() {
-                let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
-                tx.execute(SET_PROMPT_RULES, &[&turn.conversation, &rules_json])
-                    .await?;
+                set_prompt_rules(tx, turn.conversation, &receipts).await?;
             }
         }
         return Ok(());

@@ -25,8 +25,6 @@ const CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, age
 const STORED: &str =
     "SELECT system_prompt, prompt_rules FROM talk.conversations WHERE conversation_id = $1";
 const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
-const SET_PROMPT_RULES: &str =
-    "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
 const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE conversation_id = $1";
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
@@ -244,9 +242,7 @@ pub(crate) async fn keep_rules(tx: &Transaction<'_>, turn: &Turn) -> Result<(), 
                 .await?;
         }
     } else if stored_rules.as_array().is_some_and(Vec::is_empty) && !receipts.is_empty() {
-        let rules_json = serde_json::to_value(&receipts).expect("rule receipts serialize");
-        tx.execute(SET_PROMPT_RULES, &[&turn.conversation, &rules_json])
-            .await?;
+        talk::set_prompt_rules(tx, turn.conversation, &receipts).await?;
     }
     Ok(())
 }
