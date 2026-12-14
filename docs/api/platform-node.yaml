@@ -101,6 +101,13 @@ paths:
       parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [claim, head], properties: {claim: {type: string, format: uuid}, head: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}, pushing: {type: string, nullable: true, pattern: '^([0-9a-f]{40}|[0-9a-f]{64})$'}}}}}}
       responses: {'204': {}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/Unauthorized'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /runs/{run}/sends:
+    post:
+      operationId: nodeSend
+      description: 'A node''s outbound gate asks where a run may send when a request sends to a host not listed for the run (lina#619). The gate holds the request until this answers and treats no answer as refuse. This decides the destination only, never an act on the approval floor.'
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Send'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SendAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '409': {$ref: '#/components/responses/StaleClaim'}, '422': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /runs/{run}/artifacts/{name}:
     put:
       operationId: nodeArtifactPut
@@ -235,6 +242,26 @@ components:
         secrets: {type: array, items: {type: object, required: [item, env, file, value], properties: {item: {type: string}, env: {type: string}, file: {type: boolean, description: 'Always false: no value is handed in a file. Kept for nodes that read it.'}, value: {type: string, format: byte}}}}
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
         write: {type: string, description: "The one absolute path outside its folders that the person allowed this run, and only this run, to write on this node. Left out when nothing was allowed; a node that does not read it holds the run to its folders."}
+        outbound: {$ref: '#/components/schemas/Outbound'}
+    Outbound:
+      type: object
+      description: 'Destinations a run may send to besides the core (lina#619).'
+      properties:
+        model: {type: string, nullable: true, description: 'Optional model gateway address when distinct from the core origin.'}
+        files: {type: string, nullable: true, description: 'Optional large-file store address when distinct from the core origin.'}
+        hosts: {type: array, default: [], items: {type: string}, description: 'Lowercase host names declared by the task work kit.'}
+    Send:
+      type: object
+      required: [host, size]
+      properties:
+        host: {type: string, description: 'The destination origin: scheme, host and port, such as https://api.example.com:443.'}
+        size: {type: integer, minimum: 0, nullable: true, description: 'The bytes of the request body; null when the gate cannot count them before sending.'}
+    SendAnswer:
+      type: object
+      required: [answer, reason]
+      properties:
+        answer: {type: string, enum: [allow, refuse]}
+        reason: {type: string}
     Worker:
       type: object
       required: [system_prompt, brief, tools, kit]

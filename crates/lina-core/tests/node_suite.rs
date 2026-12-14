@@ -48,6 +48,8 @@ mod routing;
 mod run_checks;
 #[path = "node_suite/secrets.rs"]
 mod secrets;
+#[path = "node_suite/sends.rs"]
+mod sends;
 #[path = "node_suite/skills.rs"]
 mod skills;
 #[path = "node_suite/staging.rs"]

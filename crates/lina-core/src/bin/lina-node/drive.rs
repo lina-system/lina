@@ -34,6 +34,7 @@ use crate::answers::{self, Answers};
 use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
+use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
@@ -94,11 +95,18 @@ pub fn held_command(
     mode: Mode,
     folders: &[&Path],
     allowed: Option<&Path>,
+    outbound_ports: &[u16],
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
         _ if tool.name == SHELL => &[],
-        _ => return Ok(Command::new(binary)),
+        _ => {
+            return if outbound_ports.is_empty() {
+                Ok(Command::new(binary))
+            } else {
+                outbound_command(binary, outbound_ports)
+            };
+        }
     };
     let home = if state.is_empty() {
         None
@@ -125,7 +133,7 @@ pub fn held_command(
         })
         .collect::<io::Result<Vec<_>>>()?;
     writable.extend(allowed.map(allowed_target).transpose()?);
-    confinement_command(binary, &writable)
+    confinement_command(binary, &writable, outbound_ports)
 }
 
 /// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
@@ -151,8 +159,28 @@ fn allowed_target(path: &Path) -> io::Result<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
+fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command> {
+    let ruleset = lina_core::wire::landlock::outbound_only(outbound_ports)?;
+    let mut cmd = Command::new(binary);
+    // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
+    unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
+    Ok(cmd)
+}
+
+#[cfg(target_os = "linux")]
+fn confinement_command(
+    binary: &Path,
+    writable: &[PathBuf],
+    outbound_ports: &[u16],
+) -> io::Result<Command> {
     let folders: Vec<&Path> = writable.iter().map(PathBuf::as_path).collect();
+    if !outbound_ports.is_empty() {
+        let ruleset = lina_core::wire::landlock::ruleset_with_outbound(&folders, outbound_ports)?;
+        let mut cmd = Command::new(binary);
+        // SAFETY: `restrict_with_outbound` uses only allocation-free syscalls between fork and exec.
+        unsafe { cmd.pre_exec(move || ruleset.restrict_with_outbound()) };
+        return Ok(cmd);
+    }
     let ruleset = lina_core::wire::landlock::ruleset(&folders)?.ok_or_else(|| {
         io::Error::other("this machine has no Landlock to hold a run without its sandbox")
     })?;
@@ -163,7 +191,40 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
 }
 
 #[cfg(target_os = "macos")]
-fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Command> {
+fn outbound_command(binary: &Path, outbound_ports: &[u16]) -> io::Result<Command> {
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "whole-device outbound gate requires /usr/bin/sandbox-exec",
+        ));
+    }
+    let mut profile = String::from(
+        "(version 1)\n(allow default)\n(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n",
+    );
+    for &port in outbound_ports {
+        profile.push_str(&format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+        ));
+    }
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("-p").arg(profile).arg("--").arg(binary);
+    Ok(cmd)
+}
+
+#[cfg(target_os = "macos")]
+fn confinement_command(
+    binary: &Path,
+    writable: &[PathBuf],
+    outbound_ports: &[u16],
+) -> io::Result<Command> {
+    let sandbox = Path::new("/usr/bin/sandbox-exec");
+    if !sandbox.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "whole-device outbound gate requires /usr/bin/sandbox-exec",
+        ));
+    }
     let quoted = |p: &str| format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\""));
     let mut kept: Vec<String> = writable
         .iter()
@@ -173,12 +234,21 @@ fn confinement_command(binary: &Path, writable: &[PathBuf]) -> io::Result<Comman
         kept.push(format!("(require-not (literal {}))", quoted(dev)));
     }
     kept.push(r##"(require-not (regex #"^/dev/ttys[0-9]+$"))"##.to_owned());
-    let profile = format!(
+    let mut profile = format!(
         "(version 1)\n(allow default)\n(deny file-write* (require-all {}))\n",
         kept.join(" ")
     );
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    cmd.arg("-p").arg(profile).arg(binary);
+    if !outbound_ports.is_empty() {
+        profile
+            .push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
+        for &port in outbound_ports {
+            profile.push_str(&format!(
+                "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+            ));
+        }
+    }
+    let mut cmd = Command::new(sandbox);
+    cmd.arg("-p").arg(profile).arg("--").arg(binary);
     Ok(cmd)
 }
 
@@ -723,6 +793,7 @@ struct RunDirs<'a> {
     temp: &'a RunTemp,
     ledger: &'a LedgerServer,
     fetch: Option<&'a FetchServer>,
+    outbound: &'a OutboundGate,
     owner: &'a Owner,
     container: Option<&'a ContainerConfig>,
     mac_account: Option<&'a MacAccountConfig>,
@@ -815,6 +886,10 @@ async fn start(
         if let Some(fetch_server) = dirs.fetch {
             mounts.push(fetch_server.container_mount());
         }
+        if let Some(sock_mount) = dirs.outbound.container_socket_mount() {
+            mounts.push(sock_mount);
+        }
+        mounts.push(dirs.outbound.container_ca_mount());
         if let Some(allowed_real) = allowed_real {
             let allowed_real = slot::absolute_mount_path(&allowed_real);
             mounts.push(SlotMount {
@@ -841,6 +916,9 @@ async fn start(
         for (k, v) in preview::variables(port, given.run) {
             container_env.push((k.to_owned(), v));
         }
+        for (k, v) in dirs.outbound.container_env() {
+            container_env.push((k.to_owned(), v));
+        }
         if let Some(fetch_server) = dirs.fetch {
             container_env.push(fetch_server.container_socket_env());
         }
@@ -865,6 +943,7 @@ async fn start(
                 .iter()
                 .map(|s| (*s).to_owned()),
         );
+        let command = outbound::bridge_command(argv);
         let spec = SlotSpec {
             name: slot::container_name(given.run),
             image: container_cfg.image.clone(),
@@ -876,7 +955,7 @@ async fn start(
             secret_env,
             gpu: container_gpu,
             user: Some(slot::current_uid_gid()),
-            command: argv,
+            command,
         };
         let node_root = dirs.node_root.to_path_buf();
         let cfg = container_cfg.clone();
@@ -904,6 +983,7 @@ async fn start(
         let tmp_for_grant = run_tmp.clone();
         let allowed_for_grant = allowed_real.clone();
         let answers_for_grant = answers::dir(&run_temp.root);
+        let ca_for_grant = dirs.outbound.ca_path().to_path_buf();
         let mac_slot = tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
             let slot =
                 MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
@@ -915,6 +995,7 @@ async fn start(
             slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
             slot.grant_read(&answers_for_grant)
                 .map_err(io::Error::other)?;
+            slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
             Ok(slot)
         })
         .await
@@ -924,8 +1005,11 @@ async fn start(
         if let Some(ref extra) = allowed_real {
             safe_dirs.push(extra.as_path());
         }
-        let account_env =
+        let mut account_env =
             mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+        for (k, v) in dirs.outbound.host_env() {
+            account_env.push((k.to_owned(), v));
+        }
         let secret_env: Vec<(String, String)> = given
             .secrets
             .iter()
@@ -948,22 +1032,53 @@ async fn start(
                 .iter()
                 .map(|s| (*s).to_owned()),
         );
+        let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "macOS account slot outbound gate has no loopback port",
+            )
+        })?;
+        if matches!(
+            mac_slot.backend(),
+            crate::mac_slot::AccountBackend::NativeMacos
+        ) && !Path::new("/usr/bin/sandbox-exec").is_file()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "macOS account slot outbound gate requires /usr/bin/sandbox-exec",
+            )
+            .into());
+        }
         let spec = AccountSpec {
             workdir: task_work,
             env: account_env,
             secret_env,
             command: argv,
+            outbound_port: Some(outbound_port),
         };
         let mut command = mac_slot.start_command(&spec);
         command.process_group(0).stdin(stdin);
         (command, None, Some(mac_slot))
     } else {
+        let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "whole-device outbound gate has no loopback port",
+            )
+        })?;
         let writable_folders: Vec<&Path> = if tool.name == SHELL {
             vec![&folder.work, &run_temp.tmp]
         } else {
             vec![&folder.work, &tasks, &files, &run_temp.tmp]
         };
-        let mut command = held_command(&binary, tool, mode, &writable_folders, allowed)?;
+        let mut command = held_command(
+            &binary,
+            tool,
+            mode,
+            &writable_folders,
+            allowed,
+            &[outbound_port, dirs.ledger.port()],
+        )?;
         if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
             let mut paths = vec![run_temp.bin.clone()];
             paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
@@ -984,6 +1099,7 @@ async fn start(
             command.envs(gpu.env_vars());
         }
         command.envs(preview::variables(port, given.run));
+        command.envs(dirs.outbound.host_env());
         (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;
@@ -1259,6 +1375,40 @@ pub async fn drive(
     } else {
         None
     };
+    let sends = match lina_core::nodes::outbound::Sends::new(core.base_url(), &given.outbound) {
+        Ok(sends) => sends,
+        Err(error) => {
+            let line = format!("invalid outbound destination list: {error}");
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
+    let outbound_gate = match OutboundGate::start(
+        Held {
+            run: given.run,
+            claim: given.claim,
+        },
+        sends,
+        core.clone(),
+        run_temp.root.join("outbound-ca.pem"),
+        node_root.join(AUDIT_LOG_FILE),
+        container.is_some(),
+    )
+    .await
+    {
+        Ok(gate) => gate,
+        Err(error) => {
+            let line = format!("could not start run outbound gate: {error}");
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
@@ -1301,6 +1451,7 @@ pub async fn drive(
                 temp: &run_temp,
                 ledger: &ledger_server,
                 fetch: fetch_server.as_ref(),
+                outbound: &outbound_gate,
                 owner: &owner,
                 container,
                 mac_account,
@@ -1624,6 +1775,7 @@ mod tests {
                     Mode::Confined,
                     &[&folder.work, &run_tmp],
                     None,
+                    &[],
                 )
                 .unwrap();
                 cmd.args(shell_tool.args(Mode::Confined, &script, false))
