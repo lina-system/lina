@@ -24,6 +24,14 @@ public enum MessagesReader {
         config: MessagesStoreConfig,
         afterRowID: Int64
     ) throws -> (messages: [ChannelMessage], nextRowID: Int64) {
+        let result = try readNewRecords(config: config, afterRowID: afterRowID)
+        return (result.records.map(\.message), result.nextRowID)
+    }
+
+    public static func readNewRecords(
+        config: MessagesStoreConfig,
+        afterRowID: Int64
+    ) throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         try StoreSnapshotCopy.withReadOnlyCopy(of: config.storePath) { snapshot in
             var db: OpaquePointer?
             guard sqlite3_open_v2(snapshot.mainFile.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
@@ -72,7 +80,7 @@ public enum MessagesReader {
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_int64(stmt, 1, afterRowID)
 
-            var messages: [ChannelMessage] = []
+            var records: [ChannelMessageRecord] = []
             var maxRowID = afterRowID
             while sqlite3_step(stmt) == SQLITE_ROW {
                 let rowID = sqlite3_column_int64(stmt, 0)
@@ -103,27 +111,26 @@ public enum MessagesReader {
                 }
 
                 let ts = ChannelDateFormat.rfc3339(appleDate(rawDate))
-                messages.append(
-                    ChannelMessage(
-                        channel: "messages",
-                        account: account,
-                        room: chatGUID,
-                        roomName: roomName,
-                        id: msgGUID,
-                        sender: sender,
-                        senderName: nil,
-                        senderPhone: senderPhone,
-                        senderMail: senderMail,
-                        ts: ts,
-                        text: text,
-                        attachments: attachments.isEmpty ? nil : attachments
-                    )
+                let message = ChannelMessage(
+                    channel: "messages",
+                    account: account,
+                    room: chatGUID,
+                    roomName: roomName,
+                    id: msgGUID,
+                    sender: sender,
+                    senderName: nil,
+                    senderPhone: senderPhone,
+                    senderMail: senderMail,
+                    ts: ts,
+                    text: text,
+                    attachments: attachments.isEmpty ? nil : attachments
                 )
+                records.append(ChannelMessageRecord(rowID: rowID, message: message))
                 if rowID > maxRowID {
                     maxRowID = rowID
                 }
             }
-            return (messages, maxRowID)
+            return (records, maxRowID)
         }
     }
 

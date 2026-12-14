@@ -5,22 +5,42 @@ import XCTest
 @testable import HelperCore
 
 private final class RecordingTransport: ChannelIntakeTransport, @unchecked Sendable {
-    private let state = Locked<(reports: [ChannelPassReport], shouldFail: Bool)>(([], false))
+    private let state = Locked<(reports: [ChannelPassReport], shouldFail: Bool, failAtAttempt: Int?, attempts: Int)>(([], false, nil, 0))
 
     var reports: [ChannelPassReport] {
         state.withLock { $0.reports }
     }
 
     func setFail(_ value: Bool) {
-        state.withLock { $0.shouldFail = value }
+        state.withLock {
+            $0.shouldFail = value
+            $0.failAtAttempt = nil
+        }
+    }
+
+    func setFailAtAttempt(_ attempt: Int?) {
+        state.withLock {
+            $0.shouldFail = false
+            $0.failAtAttempt = attempt
+            $0.attempts = 0
+        }
+    }
+
+    func resetReports() {
+        state.withLock {
+            $0.reports = []
+            $0.attempts = 0
+        }
     }
 
     func submit(_ report: ChannelPassReport) async throws {
         let fail = state.withLock { current -> Bool in
-            if !current.shouldFail {
+            current.attempts += 1
+            let shouldReject = current.shouldFail || (current.failAtAttempt == current.attempts)
+            if !shouldReject {
                 current.reports.append(report)
             }
-            return current.shouldFail
+            return shouldReject
         }
         if fail {
             throw ChannelIntakeError.httpStatus(503)
@@ -422,5 +442,213 @@ final class ChannelReadersTests: XCTestCase {
             dispatcher.dispatch(Request(action: "screenshot"), policy: channelsOnly)
         }.value
         XCTAssertEqual(deniedScreen.error?.code, .notAllowed)
+    }
+
+    func testKakaoEncryptedWALStoreDecryptsAndQueriesInMemory() throws {
+        let dir = try makeTempDir()
+        let hwUUID = "22222222-3333-4444-5555-666666666666"
+        let userID = "900200"
+
+        let plainURL = dir.appendingPathComponent("plain-kakao-wal.db")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(plainURL.path, &db), SQLITE_OK)
+        guard let db else { throw ChannelReadError.storeUnreadable }
+        defer { sqlite3_close(db) }
+
+        try execSQL(db, "PRAGMA page_size = 4096;")
+        var reserve: Int32 = Int32(SQLCipherDecryptor.reserveLength)
+        XCTAssertEqual(sqlite3_file_control(db, "main", SQLITE_FCNTL_RESERVE_BYTES, &reserve), SQLITE_OK)
+        try execSQL(db, "PRAGMA journal_mode = WAL;")
+        try execSQL(db, "PRAGMA wal_autocheckpoint = 0;")
+        try execSQL(db, """
+            CREATE TABLE NTChat (ZCHATID INTEGER PRIMARY KEY, ZTITLE TEXT);
+            CREATE TABLE NTUser (ZUSERID INTEGER PRIMARY KEY, ZNICKNAME TEXT, ZPHONENUMBER TEXT);
+            CREATE TABLE NTChatMessage (
+                ZLOGID INTEGER PRIMARY KEY,
+                ZCHATID INTEGER NOT NULL,
+                ZAUTHORID INTEGER NOT NULL,
+                ZSENTAT REAL NOT NULL,
+                ZMESSAGE TEXT NOT NULL,
+                ZATTACHMENT TEXT
+            );
+            INSERT INTO NTChat VALUES (42, 'WAL Room');
+            INSERT INTO NTUser VALUES (900200, 'Owner', NULL);
+            INSERT INTO NTChatMessage VALUES (101, 42, 900200, 1797238800, 'Checkpointed row', NULL);
+            """)
+        try execSQL(db, "PRAGMA wal_checkpoint(TRUNCATE);")
+
+        let checkpointedPlain = try Data(contentsOf: plainURL)
+        XCTAssertGreaterThanOrEqual(checkpointedPlain.count, 4096)
+        XCTAssertEqual(checkpointedPlain[18], 2)
+        XCTAssertEqual(checkpointedPlain[19], 2)
+
+        var key = try SQLCipherDecryptor.deriveKakaoKey(hardwareUUID: hwUUID, userID: userID)
+        defer { SQLCipherDecryptor.zeroBytes(&key) }
+        let salt = Data((0..<16).map { UInt8($0 + 17) })
+
+        // 1. Checkpointed WAL-mode database (header bytes 18/19 == 2, no -wal file).
+        let checkpointedEnc = try SQLCipherDecryptor.encryptDatabase(
+            plainSQLite: checkpointedPlain,
+            key: key,
+            salt: salt
+        )
+        let checkpointedURL = dir.appendingPathComponent("kakao-wal-checkpointed.db")
+        try checkpointedEnc.write(to: checkpointedURL)
+
+        let checkpointedResult = try KakaoTalkReader.readNew(
+            config: KakaoTalkStoreConfig(
+                storePath: checkpointedURL.path,
+                userID: userID,
+                hardwareUUIDProvider: { hwUUID }
+            ),
+            afterRowID: 0
+        )
+        XCTAssertEqual(checkpointedResult.nextRowID, 101)
+        XCTAssertEqual(checkpointedResult.messages.map(\.text), ["Checkpointed row"])
+
+        // 2. Active uncheckpointed WAL frames written on top of the WAL-mode database.
+        try execSQL(db, """
+            INSERT INTO NTChatMessage VALUES (102, 42, 900200, 1797238900, 'Row from encrypted WAL', NULL);
+            """)
+        let activeMainPlain = try Data(contentsOf: plainURL)
+        let activeWALPlain = try Data(contentsOf: URL(fileURLWithPath: plainURL.path + "-wal"))
+        XCTAssertEqual(activeMainPlain[18], 2)
+        XCTAssertEqual(activeMainPlain[19], 2)
+        XCTAssertGreaterThanOrEqual(activeWALPlain.count, 32 + 24 + 4096)
+
+        let activeMainEnc = try SQLCipherDecryptor.encryptDatabase(
+            plainSQLite: activeMainPlain,
+            key: key,
+            salt: salt
+        )
+        let activeWALEnc = try SQLCipherDecryptor.encryptWAL(
+            plainWAL: activeWALPlain,
+            key: key,
+            salt: salt
+        )
+        let activeURL = dir.appendingPathComponent("kakao-wal-active.db")
+        try activeMainEnc.write(to: activeURL)
+        try activeWALEnc.write(to: URL(fileURLWithPath: activeURL.path + "-wal"))
+
+        let activeResult = try KakaoTalkReader.readNew(
+            config: KakaoTalkStoreConfig(
+                storePath: activeURL.path,
+                userID: userID,
+                hardwareUUIDProvider: { hwUUID }
+            ),
+            afterRowID: 0
+        )
+        XCTAssertEqual(activeResult.nextRowID, 102)
+        XCTAssertEqual(activeResult.messages.map(\.text), ["Checkpointed row", "Row from encrypted WAL"])
+    }
+
+    func testSchedulerSplitsLargeReportsAdvancesCursorPerBatchAndTruncatesOversizedMessage() async throws {
+        let dir = try makeTempDir()
+        let hwUUID = "33333333-4444-5555-6666-777777777777"
+        let userID = "user-batch"
+        let payloadChunk = String(repeating: "x", count: 5_000)
+        let rows: [(logID: Int64, chatID: Int64, title: String, authorID: Int64, nick: String, phone: String?, sentAt: Double, text: String, attachment: String?)] = (1...20).map { i in
+            (Int64(i), 10, "Bulk", 2, "Sam", nil, 1_797_238_800 + Double(i), "msg-\(i)-\(payloadChunk)", nil)
+        }
+        let kakaoURL = try buildEncryptedKakaoStore(
+            in: dir,
+            filename: "kakao-bulk.db",
+            hardwareUUID: hwUUID,
+            userID: userID,
+            rows: rows
+        )
+
+        let encoder = JSONEncoder()
+        let policy = parsePolicy(#"{"actions":{"channels.read":{}}}"#)
+        let settings = ChannelReaderSettings(
+            machine: "mac-a",
+            kakao: KakaoTalkStoreConfig(storePath: kakaoURL.path, userID: userID, hardwareUUIDProvider: { hwUUID }),
+            messages: nil
+        )
+
+        // 1. >64 KiB of unread messages splits into multiple <64 KiB requests and delivers all 20.
+        let transport = RecordingTransport()
+        let cursors = ChannelCursorStore(home: dir.appendingPathComponent("home-full").path)
+        let scheduler = ChannelReaderScheduler(
+            settings: settings,
+            cursors: cursors,
+            transport: transport,
+            policyProvider: { policy },
+            now: { Date(timeIntervalSince1970: 1_797_240_000) }
+        )
+        let fullPass = await scheduler.runPass()
+        XCTAssertEqual(fullPass.count, 1)
+        XCTAssertEqual(fullPass[0].messages?.count, 20)
+        XCTAssertGreaterThan(transport.reports.count, 1)
+        for report in transport.reports {
+            let encoded = try encoder.encode(report)
+            XCTAssertLessThan(encoded.count, ChannelReaderSettings.hardMaxBodyBytes)
+            XCTAssertLessThanOrEqual(encoded.count, settings.maxBatchBytes)
+        }
+        let deliveredIDs = transport.reports.flatMap { $0.messages ?? [] }.map(\.id)
+        XCTAssertEqual(deliveredIDs, (1...20).map(String.init))
+        XCTAssertEqual(cursors.cursor(for: "kakao"), 20)
+
+        // 2. If a later batch fails, the cursor advances only through previously succeeded batches.
+        let partialTransport = RecordingTransport()
+        partialTransport.setFailAtAttempt(2)
+        let partialCursors = ChannelCursorStore(home: dir.appendingPathComponent("home-partial").path)
+        let partialScheduler = ChannelReaderScheduler(
+            settings: settings,
+            cursors: partialCursors,
+            transport: partialTransport,
+            policyProvider: { policy },
+            now: { Date(timeIntervalSince1970: 1_797_240_000) }
+        )
+        _ = await partialScheduler.runPass()
+        XCTAssertEqual(partialTransport.reports.count, 1)
+        let firstBatchCount = partialTransport.reports[0].messages?.count ?? 0
+        XCTAssertGreaterThan(firstBatchCount, 0)
+        XCTAssertLessThan(firstBatchCount, 20)
+        XCTAssertEqual(partialCursors.cursor(for: "kakao"), Int64(firstBatchCount))
+
+        // Retrying after transport recovers delivers only the remaining messages.
+        partialTransport.setFailAtAttempt(nil)
+        _ = await partialScheduler.runPass()
+        let totalDelivered = partialTransport.reports.flatMap { $0.messages ?? [] }.map(\.id)
+        XCTAssertEqual(totalDelivered, (1...20).map(String.init))
+        XCTAssertEqual(partialCursors.cursor(for: "kakao"), 20)
+
+        // 3. A single oversized (>64 KiB) message is truncated safely without deadlocking.
+        let hugeText = String(repeating: "z", count: 80 * 1024)
+        let hugeURL = try buildEncryptedKakaoStore(
+            in: dir,
+            filename: "kakao-huge.db",
+            hardwareUUID: hwUUID,
+            userID: userID,
+            rows: [
+                (1, 10, "Huge", 2, "Sam", nil, 1_797_238_800, hugeText, nil),
+                (2, 10, "Huge", 2, "Sam", nil, 1_797_238_810, "after huge", nil),
+            ]
+        )
+        let hugeTransport = RecordingTransport()
+        let hugeCursors = ChannelCursorStore(home: dir.appendingPathComponent("home-huge").path)
+        let hugeScheduler = ChannelReaderScheduler(
+            settings: ChannelReaderSettings(
+                machine: "mac-a",
+                kakao: KakaoTalkStoreConfig(storePath: hugeURL.path, userID: userID, hardwareUUIDProvider: { hwUUID }),
+                messages: nil
+            ),
+            cursors: hugeCursors,
+            transport: hugeTransport,
+            policyProvider: { policy },
+            now: { Date(timeIntervalSince1970: 1_797_240_000) }
+        )
+        _ = await hugeScheduler.runPass()
+        XCTAssertGreaterThanOrEqual(hugeTransport.reports.count, 2)
+        for report in hugeTransport.reports {
+            let encoded = try encoder.encode(report)
+            XCTAssertLessThan(encoded.count, ChannelReaderSettings.hardMaxBodyBytes)
+        }
+        let hugeMessages = hugeTransport.reports.flatMap { $0.messages ?? [] }
+        XCTAssertEqual(hugeMessages.map(\.id), ["1", "2"])
+        XCTAssertTrue(hugeMessages[0].text.hasSuffix("... [truncated]"))
+        XCTAssertEqual(hugeMessages[1].text, "after huge")
+        XCTAssertEqual(hugeCursors.cursor(for: "kakao"), 2)
     }
 }

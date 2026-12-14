@@ -61,6 +61,16 @@ public struct ChannelMessage: Codable, Equatable, Sendable {
     }
 }
 
+public struct ChannelMessageRecord: Equatable, Sendable {
+    public let rowID: Int64
+    public let message: ChannelMessage
+
+    public init(rowID: Int64, message: ChannelMessage) {
+        self.rowID = rowID
+        self.message = message
+    }
+}
+
 public struct ChannelPassReport: Codable, Equatable, Sendable {
     public let status: String
     public let channel: String

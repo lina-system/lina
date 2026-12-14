@@ -50,6 +50,14 @@ public enum KakaoTalkReader {
         config: KakaoTalkStoreConfig,
         afterRowID: Int64
     ) throws -> (messages: [ChannelMessage], nextRowID: Int64) {
+        let result = try readNewRecords(config: config, afterRowID: afterRowID)
+        return (result.records.map(\.message), result.nextRowID)
+    }
+
+    public static func readNewRecords(
+        config: KakaoTalkStoreConfig,
+        afterRowID: Int64
+    ) throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         try StoreSnapshotCopy.withReadOnlyCopy(of: config.storePath) { snapshot in
             guard let hardwareUUID = config.hardwareUUIDProvider(), !hardwareUUID.isEmpty else {
                 throw ChannelReadError.keyMismatch
@@ -86,7 +94,7 @@ public enum KakaoTalkReader {
         plainSQLite: Data,
         accountID: String,
         afterRowID: Int64
-    ) throws -> (messages: [ChannelMessage], nextRowID: Int64) {
+    ) throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         var db: OpaquePointer?
         guard sqlite3_open(":memory:", &db) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
@@ -141,7 +149,7 @@ public enum KakaoTalkReader {
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_int64(stmt, 1, afterRowID)
 
-        var messages: [ChannelMessage] = []
+        var records: [ChannelMessageRecord] = []
         var maxRowID = afterRowID
         while sqlite3_step(stmt) == SQLITE_ROW {
             let logID = sqlite3_column_int64(stmt, 0)
@@ -155,27 +163,26 @@ public enum KakaoTalkReader {
             let attachments = parseAttachments(sqliteText(stmt, 8))
 
             let ts = ChannelDateFormat.rfc3339(Date(timeIntervalSince1970: sentAt))
-            messages.append(
-                ChannelMessage(
-                    channel: "kakao",
-                    account: accountID,
-                    room: chatID,
-                    roomName: roomName,
-                    id: String(logID),
-                    sender: authorID,
-                    senderName: senderName,
-                    senderPhone: senderPhone,
-                    senderMail: nil,
-                    ts: ts,
-                    text: text,
-                    attachments: attachments
-                )
+            let message = ChannelMessage(
+                channel: "kakao",
+                account: accountID,
+                room: chatID,
+                roomName: roomName,
+                id: String(logID),
+                sender: authorID,
+                senderName: senderName,
+                senderPhone: senderPhone,
+                senderMail: nil,
+                ts: ts,
+                text: text,
+                attachments: attachments
             )
+            records.append(ChannelMessageRecord(rowID: logID, message: message))
             if logID > maxRowID {
                 maxRowID = logID
             }
         }
-        return (messages, maxRowID)
+        return (records, maxRowID)
     }
 
     private static func sqliteText(_ stmt: OpaquePointer, _ index: Int32) -> String? {

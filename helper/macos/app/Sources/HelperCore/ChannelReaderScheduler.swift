@@ -3,22 +3,28 @@ import OSLog
 
 public struct ChannelReaderSettings: Sendable {
     public static let defaultIntervalSeconds: TimeInterval = 600 // 10 minutes
+    /// Safe target budget below core's 64 KiB (`talk::MAX_BODY_BYTES`) intake request limit.
+    public static let defaultMaxBatchBytes: Int = 48 * 1024
+    public static let hardMaxBodyBytes: Int = 64 * 1024
 
     public let machine: String
     public let kakao: KakaoTalkStoreConfig?
     public let messages: MessagesStoreConfig?
     public let intervalSeconds: TimeInterval
+    public let maxBatchBytes: Int
 
     public init(
         machine: String,
         kakao: KakaoTalkStoreConfig? = nil,
         messages: MessagesStoreConfig? = nil,
-        intervalSeconds: TimeInterval = defaultIntervalSeconds
+        intervalSeconds: TimeInterval = defaultIntervalSeconds,
+        maxBatchBytes: Int = defaultMaxBatchBytes
     ) {
         self.machine = machine
         self.kakao = kakao
         self.messages = messages
         self.intervalSeconds = intervalSeconds
+        self.maxBatchBytes = min(max(1024, maxBatchBytes), Self.hardMaxBodyBytes - 1024)
     }
 }
 
@@ -85,14 +91,14 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
 
         if let kakao = settings.kakao {
             let report = await runChannel(name: "kakao") { cursor in
-                try KakaoTalkReader.readNew(config: kakao, afterRowID: cursor)
+                try KakaoTalkReader.readNewRecords(config: kakao, afterRowID: cursor)
             }
             reports.append(report)
         }
 
         if let messages = settings.messages {
             let report = await runChannel(name: "messages") { cursor in
-                try MessagesReader.readNew(config: messages, afterRowID: cursor)
+                try MessagesReader.readNewRecords(config: messages, afterRowID: cursor)
             }
             reports.append(report)
         }
@@ -100,27 +106,64 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
         return reports
     }
 
+    private struct Batch {
+        let messages: [ChannelMessage]
+        let maxRowID: Int64
+    }
+
     private func runChannel(
         name: String,
-        read: (Int64) throws -> (messages: [ChannelMessage], nextRowID: Int64)
+        read: (Int64) throws -> (records: [ChannelMessageRecord], nextRowID: Int64)
     ) async -> ChannelPassReport {
         let passTime = now()
         let cursor = cursors.cursor(for: name)
         do {
-            let (messages, nextRowID) = try read(cursor)
-            let report = ChannelPassReport.ok(
+            let (records, nextRowID) = try read(cursor)
+            if records.isEmpty {
+                let report = ChannelPassReport.ok(
+                    channel: name,
+                    machine: settings.machine,
+                    at: passTime,
+                    messages: []
+                )
+                do {
+                    try await transport.submit(report)
+                    try? cursors.advance(channel: name, to: nextRowID)
+                } catch {
+                    logger.error("channel intake delivery failed")
+                }
+                return report
+            }
+
+            let batches = partitionBatches(
+                records: records,
+                channel: name,
+                at: passTime,
+                budget: settings.maxBatchBytes
+            )
+            var delivered: [ChannelMessage] = []
+            for batch in batches {
+                let report = ChannelPassReport.ok(
+                    channel: name,
+                    machine: settings.machine,
+                    at: passTime,
+                    messages: batch.messages
+                )
+                do {
+                    try await transport.submit(report)
+                    try? cursors.advance(channel: name, to: batch.maxRowID)
+                    delivered.append(contentsOf: batch.messages)
+                } catch {
+                    logger.error("channel intake delivery failed")
+                    break
+                }
+            }
+            return ChannelPassReport.ok(
                 channel: name,
                 machine: settings.machine,
                 at: passTime,
-                messages: messages
+                messages: delivered
             )
-            do {
-                try await transport.submit(report)
-                try? cursors.advance(channel: name, to: nextRowID)
-            } catch {
-                logger.error("channel intake delivery failed")
-            }
-            return report
         } catch let error as ChannelReadError {
             let report = ChannelPassReport.failed(
                 channel: name,
@@ -148,5 +191,114 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
             }
             return report
         }
+    }
+
+    private func partitionBatches(
+        records: [ChannelMessageRecord],
+        channel: String,
+        at passTime: Date,
+        budget: Int
+    ) -> [Batch] {
+        let encoder = JSONEncoder()
+        let envelopeBytes = (try? encoder.encode(
+            ChannelPassReport.ok(channel: channel, machine: settings.machine, at: passTime, messages: [])
+        ).count) ?? 128
+
+        var batches: [Batch] = []
+        var currentMessages: [ChannelMessage] = []
+        var currentBytes = envelopeBytes
+        var currentMaxRowID: Int64 = 0
+
+        for record in records {
+            let fitted = fitMessage(
+                record.message,
+                channel: channel,
+                at: passTime,
+                budget: budget,
+                encoder: encoder
+            )
+            let messageBytes = (try? encoder.encode(fitted).count) ?? budget
+            let separatorBytes = currentMessages.isEmpty ? 0 : 1
+            if !currentMessages.isEmpty && currentBytes + separatorBytes + messageBytes > budget {
+                batches.append(Batch(messages: currentMessages, maxRowID: currentMaxRowID))
+                currentMessages = []
+                currentBytes = envelopeBytes
+                currentMaxRowID = 0
+            }
+            currentMessages.append(fitted)
+            currentBytes += (currentMessages.count > 1 ? 1 : 0) + messageBytes
+            if record.rowID > currentMaxRowID {
+                currentMaxRowID = record.rowID
+            }
+        }
+        if !currentMessages.isEmpty {
+            batches.append(Batch(messages: currentMessages, maxRowID: currentMaxRowID))
+        }
+        return batches
+    }
+
+    private func fitMessage(
+        _ message: ChannelMessage,
+        channel: String,
+        at passTime: Date,
+        budget: Int,
+        encoder: JSONEncoder
+    ) -> ChannelMessage {
+        func reportSize(_ candidate: ChannelMessage) -> Int {
+            let report = ChannelPassReport.ok(
+                channel: channel,
+                machine: settings.machine,
+                at: passTime,
+                messages: [candidate]
+            )
+            return (try? encoder.encode(report).count) ?? Int.max
+        }
+        if reportSize(message) <= budget {
+            return message
+        }
+
+        // Drop attachments only if even empty text with attachments exceeds the budget.
+        var attachments = message.attachments
+        func withText(_ text: String) -> ChannelMessage {
+            ChannelMessage(
+                channel: message.channel,
+                account: message.account,
+                room: message.room,
+                roomName: message.roomName,
+                id: message.id,
+                sender: message.sender,
+                senderName: message.senderName,
+                senderPhone: message.senderPhone,
+                senderMail: message.senderMail,
+                ts: message.ts,
+                text: text,
+                attachments: attachments
+            )
+        }
+        if attachments != nil && reportSize(withText("")) > budget {
+            attachments = nil
+        }
+
+        let suffix = "... [truncated]"
+        if reportSize(withText(suffix)) > budget {
+            return withText("")
+        }
+
+        let scalars = Array(message.text.unicodeScalars)
+        var low = 0
+        var high = scalars.count
+        var best = suffix
+        while low <= high {
+            let mid = low + (high - low) / 2
+            let prefix = String(String.UnicodeScalarView(scalars[0..<mid]))
+            let candidate = prefix + suffix
+            if reportSize(withText(candidate)) <= budget {
+                best = candidate
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return withText(best)
     }
 }

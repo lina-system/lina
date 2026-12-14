@@ -91,6 +91,14 @@ public enum SQLCipherDecryptor {
             )
         }
 
+        // sqlite3_deserialize uses the in-memory VFS, which cannot open WAL-marked databases
+        // (header bytes 18 and 19 == 2). Normalize to rollback-journal format (1) after WAL
+        // frames are merged so read-only queries succeed.
+        if plain.count >= 20 {
+            if plain[18] == 2 { plain[18] = 1 }
+            if plain[19] == 2 { plain[19] = 1 }
+        }
+
         return plain
     }
 
@@ -129,6 +137,48 @@ public enum SQLCipherDecryptor {
                 hmacKey: hmacKey
             )
             out.append(encrypted)
+        }
+        return out
+    }
+
+    /// Encrypts a plain SQLite `-wal` file's page frames into SQLCipher v4 format for tests.
+    static func encryptWAL(
+        plainWAL: Data,
+        key: [UInt8],
+        salt: Data,
+        pageSize: Int = defaultPageSize
+    ) throws -> Data {
+        guard key.count == keyLength,
+              salt.count == saltLength,
+              plainWAL.count >= 32 else {
+            throw ChannelReadError.storeUnreadable
+        }
+        let saltBytes = Array(salt)
+        var encKey = try pbkdf2SHA256(password: key, salt: saltBytes, rounds: 1, length: keyLength)
+        defer { zeroBytes(&encKey) }
+        let hmacSalt = saltBytes.map { $0 ^ 0x3a }
+        var hmacKey = try pbkdf2SHA256(password: encKey, salt: hmacSalt, rounds: 2, length: keyLength)
+        defer { zeroBytes(&hmacKey) }
+
+        var out = Data(capacity: plainWAL.count)
+        out.append(plainWAL[plainWAL.startIndex..<(plainWAL.startIndex + 32)])
+        let frameSize = 24 + pageSize
+        var pos = 32
+        while pos + frameSize <= plainWAL.count {
+            let frameHeader = plainWAL[(plainWAL.startIndex + pos)..<(plainWAL.startIndex + pos + 24)]
+            let pgno = readBE32(plainWAL, at: pos)
+            let pageSlice = plainWAL[(plainWAL.startIndex + pos + 24)..<(plainWAL.startIndex + pos + frameSize)]
+            let encrypted = try encryptPage(
+                pageSlice,
+                pageNumber: pgno,
+                salt: saltBytes,
+                pageSize: pageSize,
+                encKey: encKey,
+                hmacKey: hmacKey
+            )
+            out.append(frameHeader)
+            out.append(encrypted)
+            pos += frameSize
         }
         return out
     }
