@@ -873,6 +873,7 @@ async fn launch(
         },
         agents: Vec::new(),
         compaction: false,
+        worker_activity: false,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());
@@ -1238,6 +1239,8 @@ impl<'a> Conversing<'a, '_> {
                         if let Some(id) = call.id { self.handle.counted(id); }
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
+                    // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
+                    Some(Report::Event(Event::Subagent(_) | Event::Retry(_))) => {}
                     Some(Report::Event(Event::Held)) => {
                         if course != Course::Running { return Ended::Stopped; }
                         length = Length::Idle;
