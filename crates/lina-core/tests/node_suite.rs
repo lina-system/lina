@@ -2,6 +2,8 @@
 
 #[allow(dead_code)]
 mod lina_node;
+#[path = "../src/bin/lina-node/mac_slot.rs"]
+pub mod mac_slot;
 #[path = "../src/bin/lina-node/owner.rs"]
 pub mod owner;
 #[path = "../src/bin/lina-node/protocol.rs"]
@@ -32,6 +34,8 @@ mod live_forge;
 #[cfg(feature = "engine")]
 #[path = "node_suite/live_worker.rs"]
 mod live_worker;
+#[path = "node_suite/mac_account_slot.rs"]
+mod mac_account_slot;
 #[path = "node_suite/node.rs"]
 mod node;
 #[path = "node_suite/owner_labels.rs"]

@@ -6,6 +6,7 @@ mod disk;
 mod drive;
 mod fetch;
 mod folder;
+pub mod mac_slot;
 pub mod owner;
 mod preview;
 mod probe;
@@ -47,10 +48,14 @@ usage: lina-node --version
                         [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>]
                         [--container-image <image>] [--container-runtime <path>]
                         [--slot-memory <MiB>] [--slot-cpus <n>]
+                        [--mac-account-slots] [--mac-account-helper <path>]
+                        [--mac-account-home-root <path>]
        lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
                         [--os-only] [--container-image <image>] [--container-runtime <path>]
                         [--slot-memory <MiB>] [--slot-cpus <n>]
+                        [--mac-account-slots] [--mac-account-helper <path>]
+                        [--mac-account-home-root <path>]
        lina-node fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
@@ -109,6 +114,8 @@ struct State {
     gpu_slots: u32,
     #[serde(default)]
     container: Option<slot::ContainerConfig>,
+    #[serde(default)]
+    mac_account: Option<mac_slot::MacAccountConfig>,
 }
 
 fn yes() -> bool {
@@ -224,6 +231,7 @@ struct Runner {
     every: Every,
     unconfined: bool,
     container: Option<slot::ContainerConfig>,
+    mac_account: Option<mac_slot::MacAccountConfig>,
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
     sweep_gate: Arc<tokio::sync::Mutex<()>>,
     tools: Vec<Kept>,
@@ -253,25 +261,52 @@ impl Drop for ActiveRunGuard {
 async fn run_sweep(
     folder: PathBuf,
     container: Option<slot::ContainerConfig>,
+    mac_account: Option<mac_slot::MacAccountConfig>,
     active_runs: Arc<Mutex<HashSet<Uuid>>>,
     sweep_gate: Arc<tokio::sync::Mutex<()>>,
 ) {
-    let Some(container) = container else {
+    if container.is_none() && mac_account.is_none() {
         return;
-    };
+    }
     let _gate = sweep_gate.lock().await;
     let _ = tokio::task::spawn_blocking(move || {
-        let runtime = container.resolve_runtime().ok();
         let is_active = |run: Uuid| {
             active_runs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .contains(&run)
         };
-        let report =
-            slot::sweep_once_with_active(&folder, runtime.as_ref(), &is_active, slot::unix_now());
-        for err in report.errors {
-            eprintln!("lina-node: sweep: {err}");
+        if let Some(container) = container {
+            let runtime = container.resolve_runtime().ok();
+            let report = slot::sweep_once_with_active(
+                &folder,
+                runtime.as_ref(),
+                &is_active,
+                slot::unix_now(),
+            );
+            for err in report.errors {
+                eprintln!("lina-node: sweep: {err}");
+            }
+        }
+        if let Some(mac_account) = mac_account {
+            let node_id = owner::node_id_for_folder(&folder);
+            let is_active_account = |acct: &str| {
+                active_runs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .any(|&r| mac_slot::account_name(&node_id, r) == acct)
+            };
+            let report = mac_slot::sweep_once_with_active(
+                &folder,
+                &mac_account,
+                &is_active,
+                &is_active_account,
+                slot::unix_now(),
+            );
+            for err in report.errors {
+                eprintln!("lina-node: mac sweep: {err}");
+            }
         }
     })
     .await;
@@ -334,6 +369,7 @@ impl Runner {
         run_sweep(
             self.folder.clone(),
             self.container.clone(),
+            self.mac_account.clone(),
             Arc::clone(&self.active_runs),
             Arc::clone(&self.sweep_gate),
         )
@@ -449,8 +485,12 @@ impl Runner {
                 notes,
             },
         );
-        let (folder, limits, container) =
-            (self.folder.clone(), self.limits, self.container.clone());
+        let (folder, limits, container, mac_account) = (
+            self.folder.clone(),
+            self.limits,
+            self.container.clone(),
+            self.mac_account.clone(),
+        );
         let active_runs = Arc::clone(&self.active_runs);
         let sweep_gate = Arc::clone(&self.sweep_gate);
         {
@@ -482,11 +522,12 @@ impl Runner {
                 notes: noted,
                 gpu: assigned_gpu,
                 container: container.as_ref(),
+                mac_account: mac_account.as_ref(),
             };
             let report =
                 drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
             drop(guard);
-            run_sweep(folder, container, active_runs, sweep_gate).await;
+            run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
             let Some(report) = report else {
                 return;
             };
@@ -624,11 +665,41 @@ impl ContainerFlags {
     }
 }
 
+#[derive(Default)]
+struct MacAccountFlags {
+    enabled: bool,
+    helper: Option<PathBuf>,
+    home_root: Option<PathBuf>,
+}
+
+impl MacAccountFlags {
+    fn into_config(
+        self,
+        base: Option<mac_slot::MacAccountConfig>,
+    ) -> Option<Option<mac_slot::MacAccountConfig>> {
+        let any = self.enabled || self.helper.is_some() || self.home_root.is_some();
+        if !any {
+            return Some(base);
+        }
+        let cfg = mac_slot::MacAccountConfig {
+            helper: self
+                .helper
+                .or_else(|| base.as_ref().and_then(|b| b.helper.clone())),
+            home_root: self
+                .home_root
+                .or_else(|| base.as_ref().and_then(|b| b.home_root.clone())),
+        };
+        cfg.validate().ok()?;
+        Some(Some(cfg))
+    }
+}
+
 fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> {
     let (mut room, mut folder) = (DEFAULT_ROOM, None);
     let (mut steady, mut fast_link, mut unconfined, mut os_only) = (true, true, false, false);
     let (mut gpus, mut gpu_slots) = (None, None);
     let mut container = ContainerFlags::default();
+    let mut mac_account = MacAccountFlags::default();
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -654,6 +725,9 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
             "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
             "--slot-memory" => container.memory_mib = Some(gib(it.next()?)?),
             "--slot-cpus" => container.cpus = Some(positive_f64(it.next()?)?),
+            "--mac-account-slots" => mac_account.enabled = true,
+            "--mac-account-helper" => mac_account.helper = Some(PathBuf::from(it.next()?)),
+            "--mac-account-home-root" => mac_account.home_root = Some(PathBuf::from(it.next()?)),
             _ => return None,
         }
     }
@@ -661,6 +735,10 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         return None;
     }
     let container = container.into_config(None)?;
+    let mac_account = mac_account.into_config(None)?;
+    if container.is_some() && mac_account.is_some() {
+        return None;
+    }
     let state = State {
         core: core.to_owned(),
         token: String::new(),
@@ -672,13 +750,15 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         gpus,
         gpu_slots: gpu_slots.unwrap_or_else(one),
         container,
+        mac_account,
     };
     Some((state, folder))
 }
 
-fn parse_run(flags: &[String]) -> Option<(Limits, Every, ContainerFlags, bool)> {
+fn parse_run(flags: &[String]) -> Option<(Limits, Every, ContainerFlags, MacAccountFlags, bool)> {
     let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
     let mut container = ContainerFlags::default();
+    let mut mac_account = MacAccountFlags::default();
     let mut os_only = false;
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
@@ -693,10 +773,13 @@ fn parse_run(flags: &[String]) -> Option<(Limits, Every, ContainerFlags, bool)> 
             "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
             "--slot-memory" => container.memory_mib = Some(gib(it.next()?)?),
             "--slot-cpus" => container.cpus = Some(positive_f64(it.next()?)?),
+            "--mac-account-slots" => mac_account.enabled = true,
+            "--mac-account-helper" => mac_account.helper = Some(PathBuf::from(it.next()?)),
+            "--mac-account-home-root" => mac_account.home_root = Some(PathBuf::from(it.next()?)),
             _ => return None,
         }
     }
-    Some((limits, every, container, os_only))
+    Some((limits, every, container, mac_account, os_only))
 }
 
 async fn dispatch(args: &[String]) -> Result<(), Error> {
@@ -710,8 +793,9 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
                 [folder, flags @ ..] if !folder.starts_with("--") => (PathBuf::from(folder), flags),
                 flags => (home_folder()?, flags),
             };
-            let (limits, every, container, os_only) = parse_run(flags).ok_or(Error::Usage)?;
-            run(&folder, limits, every, container, os_only).await
+            let (limits, every, container, mac_account, os_only) =
+                parse_run(flags).ok_or(Error::Usage)?;
+            run(&folder, limits, every, container, mac_account, os_only).await
         }
         [cmd, flags @ .., target] if cmd == "fetch" => {
             let disk = match flags {
@@ -801,6 +885,7 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
         DEFAULT_LIMITS,
         DEFAULT_EVERY,
         ContainerFlags::default(),
+        MacAccountFlags::default(),
         false,
     )
     .await
@@ -811,12 +896,19 @@ async fn run(
     limits: Limits,
     every: Every,
     container_flags: ContainerFlags,
+    mac_account_flags: MacAccountFlags,
     os_only_flag: bool,
 ) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let container = container_flags
         .into_config(state.container)
         .ok_or(Error::Usage)?;
+    let mac_account = mac_account_flags
+        .into_config(state.mac_account)
+        .ok_or(Error::Usage)?;
+    if container.is_some() && mac_account.is_some() {
+        return Err(Error::Usage);
+    }
     let ((reported, reports), (notes, noted)) =
         (mpsc::unbounded_channel(), mpsc::unbounded_channel());
     let tools: Vec<Kept> = node_tools::found()
@@ -841,6 +933,7 @@ async fn run(
         every,
         unconfined: state.unconfined,
         container,
+        mac_account,
         active_runs: Arc::new(Mutex::new(HashSet::new())),
         sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
@@ -985,9 +1078,9 @@ mod tests {
         let (restricted_state, _) = parse_join("http://core.local", &flags(&["--os-only"])).unwrap();
         assert!(restricted_state.os_only);
 
-        let (_, _, _, run_default) = parse_run(&flags(&["--disk", "20"])).unwrap();
+        let (_, _, _, _, run_default) = parse_run(&flags(&["--disk", "20"])).unwrap();
         assert!(!run_default);
-        let (limits, _, _, run_restricted) = parse_run(&flags(&["--os-only", "--disk", "20"])).unwrap();
+        let (limits, _, _, _, run_restricted) = parse_run(&flags(&["--os-only", "--disk", "20"])).unwrap();
         assert!(run_restricted);
         assert_eq!(limits.disk, 20);
         assert!(parse_run(&flags(&["--disk"])).is_none());

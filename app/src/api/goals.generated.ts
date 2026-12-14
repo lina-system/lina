@@ -808,6 +808,34 @@ export interface components {
             updatedAt: number;
             version: number;
         };
+        /** @description The core queued the task again after its node went quiet or its token was revoked. */
+        DecisionNodeRecovery: {
+            /** @enum {string} */
+            kind: "node_quiet" | "node_revoked";
+            quiet_seconds?: number;
+            /** Format: uuid */
+            task: string;
+        };
+        /** @description The core's verdict on the person's words for a vault item that task `n` names. */
+        DecisionSecretGrounds: {
+            item: string;
+            /** @enum {string} */
+            kind: "secret_grounds";
+            n: number;
+            /** @enum {string} */
+            verdict: "allowed" | "held";
+        };
+        /** @description The agent added, changed or archived a vault item. */
+        DecisionVaultWrite: {
+            /** @enum {string} */
+            action: "add" | "change" | "archive";
+            fields?: string[];
+            /** @enum {string} */
+            kind: "vault_write";
+            restorable?: boolean;
+            title: string;
+            vault: string;
+        };
         DeskAccept: {
             path: string;
             repo: string;
@@ -941,40 +969,12 @@ export interface components {
                 message: string;
             };
         };
-        /** @description The core queued the task again after its node went quiet or its token was revoked. */
-        FinishNodeRecovery: {
-            /** @enum {string} */
-            kind: "node_quiet" | "node_revoked";
-            quiet_seconds?: number;
-            /** Format: uuid */
-            task: string;
-        };
-        /** @description The core's verdict on the person's words for a vault item that task `n` names. */
-        FinishSecretGrounds: {
-            item: string;
-            /** @enum {string} */
-            kind: "secret_grounds";
-            n: number;
-            /** @enum {string} */
-            verdict: "allowed" | "held";
-        };
         FinishTask: {
             done_when: string;
             n: number;
             /** Format: uuid */
             task: string;
             title: string;
-        };
-        /** @description The agent added, changed or archived a vault item. */
-        FinishVaultWrite: {
-            /** @enum {string} */
-            action: "add" | "change" | "archive";
-            fields?: string[];
-            /** @enum {string} */
-            kind: "vault_write";
-            restorable?: boolean;
-            title: string;
-            vault: string;
         };
         ForgeBranch: {
             head: components["schemas"]["CommitId"];
@@ -996,14 +996,8 @@ export interface components {
                 area: string | null;
                 decided: string[];
                 decisions: {
-                    data: {
-                        /** @enum {string} */
-                        action: "add" | "change" | "archive";
-                        fields?: string[];
-                        restorable?: boolean;
-                        title: string;
-                        vault: string;
-                    } | null;
+                    /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
+                    data: (components["schemas"]["DecisionVaultWrite"] | components["schemas"]["DecisionSecretGrounds"] | components["schemas"]["DecisionNodeRecovery"] | null) | null;
                     /**
                      * Format: uuid
                      * @description The original question has not been shown. Reveal this entry only when the person opens it.
@@ -1021,7 +1015,7 @@ export interface components {
                 finish: {
                     decisions: {
                         /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
-                        data: (components["schemas"]["FinishVaultWrite"] | components["schemas"]["FinishSecretGrounds"] | components["schemas"]["FinishNodeRecovery"] | null) | null;
+                        data: (components["schemas"]["DecisionVaultWrite"] | components["schemas"]["DecisionSecretGrounds"] | components["schemas"]["DecisionNodeRecovery"] | null) | null;
                         decision: number;
                         /** @enum {string} */
                         origin: "agent" | "default";

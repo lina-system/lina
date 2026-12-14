@@ -565,15 +565,9 @@ components:
                 properties:
                   sentence: { type: string, nullable: true }
                   data:
-                    type: object
+                    description: What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied.
                     nullable: true
-                    required: [action, title, vault]
-                    properties:
-                      action: { type: string, enum: [add, change, archive] }
-                      title: { type: string }
-                      fields: { type: array, items: { type: string } }
-                      vault: { type: string }
-                      restorable: { type: boolean }
+                    oneOf: [{ $ref: '#/components/schemas/DecisionVaultWrite' }, { $ref: '#/components/schemas/DecisionSecretGrounds' }, { $ref: '#/components/schemas/DecisionNodeRecovery' }, { enum: [null] }]
                   held_todo: { type: string, format: uuid, description: 'The original question has not been shown. Reveal this entry only when the person opens it.' }
                   origin: { type: string, enum: [person, agent, default] }
                   tier: { type: integer, nullable: true, enum: [1, 2, 3, null] }
@@ -600,7 +594,7 @@ components:
                       data:
                         description: What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied.
                         nullable: true
-                        oneOf: [{ $ref: '#/components/schemas/FinishVaultWrite' }, { $ref: '#/components/schemas/FinishSecretGrounds' }, { $ref: '#/components/schemas/FinishNodeRecovery' }, { enum: [null] }]
+                        oneOf: [{ $ref: '#/components/schemas/DecisionVaultWrite' }, { $ref: '#/components/schemas/DecisionSecretGrounds' }, { $ref: '#/components/schemas/DecisionNodeRecovery' }, { enum: [null] }]
                       origin: { type: string, enum: [agent, default] }
             tasks_verified: { type: integer, nullable: true }
             tasks_planned: { type: integer, nullable: true }
@@ -649,7 +643,7 @@ components:
               nullable: true
               enum: [limit, stopped, stuck, overdue, check_left, null]
               description: 'Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task''s last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person''s own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.'
-    FinishVaultWrite:
+    DecisionVaultWrite:
       description: The agent added, changed or archived a vault item.
       type: object
       additionalProperties: false
@@ -661,7 +655,7 @@ components:
         fields: { type: array, items: { type: string } }
         vault: { type: string }
         restorable: { type: boolean }
-    FinishSecretGrounds:
+    DecisionSecretGrounds:
       description: The core's verdict on the person's words for a vault item that task `n` names.
       type: object
       additionalProperties: false
@@ -671,7 +665,7 @@ components:
         n: { type: integer }
         item: { type: string }
         verdict: { type: string, enum: [allowed, held] }
-    FinishNodeRecovery:
+    DecisionNodeRecovery:
       description: The core queued the task again after its node went quiet or its token was revoked.
       type: object
       additionalProperties: false

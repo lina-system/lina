@@ -602,6 +602,40 @@ async fn a_done_goal_item_carries_its_finish_in_the_declared_shape() {
 }
 
 #[tokio::test]
+async fn a_goal_item_carries_each_kind_of_decision_data_in_the_declared_shape() {
+    let (_db, store, _m, core, goal, _conv) = trip("contract_goal_decision_data").await;
+    let task = Uuid::new_v4();
+    // The rows the core writes, in the shapes tools/secrets.rs, goals/grounds.rs and goals/run.rs give them.
+    let rows = [
+        json!({"action": "archive", "title": "Old pass", "vault": "Travel", "restorable": true}),
+        json!({"secret_grounds": {"task": 1, "item": "portal", "verdict": "held", "why": "no words"}}),
+        json!({"choice": "requeue", "kind": "node_quiet", "quiet_seconds": 90, "node_id": Uuid::new_v4(), "task_id": task, "run_id": Uuid::new_v4(), "next_run_id": Uuid::new_v4()}),
+        json!({"choice": "requeue", "kind": "node_revoked", "node_id": Uuid::new_v4(), "task_id": task, "run_id": Uuid::new_v4(), "next_run_id": Uuid::new_v4()}),
+    ];
+    for data in &rows {
+        let row = goals::Decision {
+            content: goals::Content::Data(data),
+            origin: goals::Origin::Default,
+            tier: None,
+            todo: None,
+            message: None,
+            why: None,
+            turn: None,
+        };
+        sh! { &store, |tx| goals::decision_add(tx, goal, row).await };
+    }
+    let data = mapv(arr(&item(&core, goal.0).await["goal"]["decisions"]), |d| {
+        d["data"].clone()
+    });
+    eq! { data => vec![
+        json!({"kind": "vault_write", "action": "archive", "title": "Old pass", "vault": "Travel", "restorable": true}),
+        json!({"kind": "secret_grounds", "n": 1, "item": "portal", "verdict": "held"}),
+        json!({"kind": "node_quiet", "task": task, "quiet_seconds": 90}),
+        json!({"kind": "node_revoked", "task": task}),
+    ]; }
+}
+
+#[tokio::test]
 async fn each_agent_s_goal_shows_in_the_list_and_each_history_holds_only_its_own_talk() {
     let replies = vec![stream_reply("Alpha here."), stream_reply("Beta here.")];
     let (_db, store, _m, core) = setup_core("contract_two_agents", replies).await;
@@ -923,7 +957,7 @@ async fn a_write_in_a_goal_session_is_a_tier_2_decision_of_the_agent_that_holds_
     let data = json!({"action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"});
     let notices = get_ok(&core, "GET /notices", "/notices").await;
     seq! {
-        eq! { added => data; read["goal"]["decisions"] => json!([{"sentence": null, "data": data, "origin": "agent", "tier": 2}]); read["goal"]["decided"] => json!([]); }
+        eq! { added => data; read["goal"]["decisions"] => json!([{"sentence": null, "data": {"kind": "vault_write", "action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"}, "origin": "agent", "tier": 2}]); read["goal"]["decided"] => json!([]); }
         check!(notices["notices"][0]; "kind" => "secret_write", "agent" => "alpha", "data" => data, "item_id" => json!(goal.0));
     }
 }

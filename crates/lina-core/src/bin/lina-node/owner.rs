@@ -66,6 +66,7 @@ pub enum ObjectKind {
     Network,
     Image,
     TempDir,
+    Account,
 }
 
 impl ObjectKind {
@@ -76,6 +77,7 @@ impl ObjectKind {
             Self::Network => "ledger_network",
             Self::Image => "ledger_image",
             Self::TempDir => "ledger_temp_dir",
+            Self::Account => "ledger_account",
         }
     }
 }
@@ -88,6 +90,7 @@ impl fmt::Display for ObjectKind {
             Self::Network => "network",
             Self::Image => "image",
             Self::TempDir => "temp_dir",
+            Self::Account => "account",
         };
         f.write_str(name)
     }
@@ -556,7 +559,7 @@ impl Runtime {
             ObjectKind::Volume => &["volume", "create", "--help"],
             ObjectKind::Network => &["network", "create", "--help"],
             ObjectKind::Image => &["build", "--help"],
-            ObjectKind::TempDir => return Ok(()),
+            ObjectKind::TempDir | ObjectKind::Account => return Ok(()),
         };
         let output = Command::new(&self.binary)
             .args(help_args)
