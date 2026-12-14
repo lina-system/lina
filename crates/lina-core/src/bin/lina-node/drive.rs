@@ -31,7 +31,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
-use crate::owner::{LedgerServer, Owner, RunTemp, prepare_run_temp};
+use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Report,
@@ -739,19 +739,22 @@ async fn start(
         );
     }
     let (mut command, slot) = if let Some(container_cfg) = dirs.container {
+        let task_root = slot::absolute_mount_path(&folder.root);
+        let task_work = slot::absolute_mount_path(&folder.work);
+        let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
         let allowed_real = allowed.map(allowed_target).transpose()?;
-        let run_home = run_temp.root.join("home");
+        let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
         fs::create_dir_all(&run_home)?;
         let (cmd_bin, bin_mount) = slot::container_binary(&binary);
         let mut mounts = vec![
             SlotMount {
-                source: folder.root.clone(),
-                target: folder.root.clone(),
+                source: task_root.clone(),
+                target: task_root,
                 readonly: false,
             },
             SlotMount {
-                source: run_temp.tmp.clone(),
-                target: run_temp.tmp.clone(),
+                source: run_tmp.clone(),
+                target: run_tmp.clone(),
                 readonly: false,
             },
             SlotMount {
@@ -761,6 +764,7 @@ async fn start(
             },
         ];
         if files.exists() {
+            let files = slot::absolute_mount_path(&files);
             mounts.push(SlotMount {
                 source: files.clone(),
                 target: files,
@@ -768,6 +772,7 @@ async fn start(
             });
         }
         if let Some(allowed_real) = allowed_real {
+            let allowed_real = slot::absolute_mount_path(&allowed_real);
             mounts.push(SlotMount {
                 source: allowed_real.clone(),
                 target: allowed_real,
@@ -782,23 +787,11 @@ async fn start(
         }
         let mut container_env = vec![
             ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
-            (
-                "TMPDIR".to_owned(),
-                run_temp.tmp.to_string_lossy().into_owned(),
-            ),
-            (
-                "TEMP".to_owned(),
-                run_temp.tmp.to_string_lossy().into_owned(),
-            ),
-            (
-                "TMP".to_owned(),
-                run_temp.tmp.to_string_lossy().into_owned(),
-            ),
+            ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
         ];
-        if let Some(gpu) = given.gpu {
-            container_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
-            container_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
-        }
+        container_env.extend(slot::container_gpu_env(given.gpu));
         for (k, v) in preview::variables(port, given.run) {
             container_env.push((k.to_owned(), v));
         }
@@ -825,7 +818,7 @@ async fn start(
             image: container_cfg.image.clone(),
             memory_mib: container_cfg.memory_mib,
             cpus: container_cfg.cpus,
-            workdir: folder.work.clone(),
+            workdir: task_work,
             mounts,
             env: container_env,
             secret_env,
@@ -1083,7 +1076,7 @@ pub async fn drive(
         }
     };
     let owner = match Owner::for_run(given.run, given.goal, limits.wall)
-        .map(|o| o.with_node(owner::node_id_for_folder(&node_root)))
+        .map(|o| o.with_node(node_id_for_folder(&node_root)))
     {
         Ok(owner) => owner,
         Err(error) => {

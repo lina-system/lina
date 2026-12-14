@@ -14,7 +14,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -156,8 +156,53 @@ pub struct SlotSpec {
     pub command: Vec<String>,
 }
 
+/// Returns the CUDA environment variables for a container slot.
+///
+/// Because `--gpus device=<host_gpu>` exposes only that single physical GPU into the container,
+/// the device is re-indexed to ordinal `0` inside the container namespace.
+pub fn container_gpu_env(gpu: Option<u32>) -> Vec<(String, String)> {
+    if gpu.is_some() {
+        vec![
+            ("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()),
+            ("CUDA_VISIBLE_DEVICES".to_owned(), "0".to_owned()),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Normalizes a path to an absolute path suitable for container bind mounts and `--workdir`.
+///
+/// Uses `fs::canonicalize` when the path exists; otherwise joins with `env::current_dir()` and
+/// lexically collapses `.` and `..` components so relative node folders never produce invalid
+/// relative bind targets.
+pub fn absolute_mount_path(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    let joined = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
 impl SlotSpec {
     pub fn to_object_spec(&self) -> ObjectSpec {
+        let workdir = absolute_mount_path(&self.workdir);
         let mut args = vec![
             "--init".to_owned(),
             "--interactive".to_owned(),
@@ -166,7 +211,7 @@ impl SlotSpec {
             "--cpus".to_owned(),
             format_cpus(self.cpus),
             "--workdir".to_owned(),
-            self.workdir.to_string_lossy().into_owned(),
+            workdir.to_string_lossy().into_owned(),
         ];
         if let Some(user) = &self.user {
             args.push("--user".to_owned());
@@ -177,10 +222,12 @@ impl SlotSpec {
             args.push(format!("device={gpu}"));
         }
         for mount in &self.mounts {
+            let source = absolute_mount_path(&mount.source);
+            let target = absolute_mount_path(&mount.target);
             let mut spec = format!(
                 "type=bind,source={},target={}",
-                mount.source.to_string_lossy(),
-                mount.target.to_string_lossy()
+                source.to_string_lossy(),
+                target.to_string_lossy()
             );
             if mount.readonly {
                 spec.push_str(",readonly");
@@ -925,6 +972,100 @@ esac
                 .any(|a| a == "-p" || a == "--publish" || a == "--publish-all"),
             "container slot must never publish host ports"
         );
+    }
+
+    #[test]
+    fn slot_spec_maps_host_gpu_to_container_ordinal_zero() {
+        assert!(container_gpu_env(None).is_empty());
+
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
+        let spec = SlotSpec {
+            name: container_name(run),
+            image: "lina-slot:test".to_owned(),
+            memory_mib: 4096,
+            cpus: 2.0,
+            workdir: PathBuf::from("/work"),
+            mounts: Vec::new(),
+            env: container_gpu_env(Some(1)),
+            secret_env: Vec::new(),
+            gpu: Some(1),
+            user: None,
+            command: vec!["true".to_owned()],
+        };
+        let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
+        let joined = argv.join(" ");
+        assert!(joined.contains("--gpus device=1"), "{joined}");
+        assert!(
+            joined.contains("-e CUDA_DEVICE_ORDER=PCI_BUS_ID"),
+            "{joined}"
+        );
+        assert!(joined.contains("-e CUDA_VISIBLE_DEVICES=0"), "{joined}");
+        assert!(!joined.contains("CUDA_VISIBLE_DEVICES=1"), "{joined}");
+    }
+
+    #[test]
+    fn slot_spec_canonicalizes_relative_mounts_and_workdir() {
+        let run = Uuid::new_v4();
+        let goal = Uuid::new_v4();
+        let owner = Owner::for_run(run, Some(goal), Duration::from_secs(600)).unwrap();
+        let rel_task = PathBuf::from("./rel-node/tasks/t1");
+        let rel_work = rel_task.join("work");
+        let spec = SlotSpec {
+            name: container_name(run),
+            image: "lina-slot:test".to_owned(),
+            memory_mib: 4096,
+            cpus: 2.0,
+            workdir: rel_work,
+            mounts: vec![SlotMount {
+                source: rel_task.clone(),
+                target: rel_task,
+                readonly: false,
+            }],
+            env: Vec::new(),
+            secret_env: Vec::new(),
+            gpu: None,
+            user: None,
+            command: vec!["true".to_owned()],
+        };
+        let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
+        let workdir_idx = argv.iter().position(|a| a == "--workdir").unwrap();
+        let workdir_arg = &argv[workdir_idx + 1];
+        assert!(
+            Path::new(workdir_arg).is_absolute(),
+            "workdir must be absolute: {workdir_arg}"
+        );
+        assert!(
+            workdir_arg.ends_with("/rel-node/tasks/t1/work"),
+            "unexpected workdir: {workdir_arg}"
+        );
+        assert!(!workdir_arg.contains("/./"), "{workdir_arg}");
+
+        let mount_idx = argv.iter().position(|a| a == "--mount").unwrap();
+        let mount_arg = &argv[mount_idx + 1];
+        let mut src = None;
+        let mut dst = None;
+        for part in mount_arg.split(',') {
+            if let Some(v) = part.strip_prefix("source=") {
+                src = Some(v);
+            } else if let Some(v) = part.strip_prefix("target=") {
+                dst = Some(v);
+            }
+        }
+        let src = src.expect("source= present");
+        let dst = dst.expect("target= present");
+        assert!(
+            Path::new(src).is_absolute(),
+            "source must be absolute: {src}"
+        );
+        assert!(
+            Path::new(dst).is_absolute(),
+            "target must be absolute: {dst}"
+        );
+        assert!(src.ends_with("/rel-node/tasks/t1"), "{src}");
+        assert!(dst.ends_with("/rel-node/tasks/t1"), "{dst}");
+        assert!(!src.contains("/./") && !dst.contains("/./"), "{mount_arg}");
     }
 
     #[test]

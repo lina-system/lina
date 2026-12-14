@@ -143,7 +143,10 @@ impl Session {
             ended_lines: 0,
         };
         let (worker, slot) = if let Some(container_cfg) = dirs.container {
-            let run_dir = folder.root.join(given.run.to_string());
+            let task_root = slot::absolute_mount_path(&folder.root);
+            let task_work = slot::absolute_mount_path(&folder.work);
+            let run_tmp = slot::absolute_mount_path(&dirs.temp.tmp);
+            let run_dir = task_root.join(given.run.to_string());
             let engine_home = run_dir.join("home");
             if !run_dir.exists() {
                 fs::DirBuilder::new().mode(0o700).create(&run_dir)?;
@@ -160,18 +163,19 @@ impl Session {
             let (cmd_bin, bin_mount) = slot::container_binary(program);
             let mut mounts = vec![
                 SlotMount {
-                    source: folder.root.clone(),
-                    target: folder.root.clone(),
+                    source: task_root.clone(),
+                    target: task_root.clone(),
                     readonly: false,
                 },
                 SlotMount {
-                    source: dirs.temp.tmp.clone(),
-                    target: dirs.temp.tmp.clone(),
+                    source: run_tmp.clone(),
+                    target: run_tmp.clone(),
                     readonly: false,
                 },
             ];
             let [_, files] = folder.shared();
             if files.exists() {
+                let files = slot::absolute_mount_path(&files);
                 mounts.push(SlotMount {
                     source: files.clone(),
                     target: files,
@@ -179,6 +183,7 @@ impl Session {
                 });
             }
             if let Some(allowed) = allowed {
+                let allowed = slot::absolute_mount_path(&allowed);
                 mounts.push(SlotMount {
                     source: allowed.clone(),
                     target: allowed,
@@ -204,32 +209,20 @@ impl Session {
                     "LINA_ENGINE_NATIVES_DIR".to_owned(),
                     engine_home.join("natives").to_string_lossy().into_owned(),
                 ),
-                (
-                    "TMPDIR".to_owned(),
-                    dirs.temp.tmp.to_string_lossy().into_owned(),
-                ),
-                (
-                    "TEMP".to_owned(),
-                    dirs.temp.tmp.to_string_lossy().into_owned(),
-                ),
-                (
-                    "TMP".to_owned(),
-                    dirs.temp.tmp.to_string_lossy().into_owned(),
-                ),
+                ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+                ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+                ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
             ];
             for (k, v) in preview::variables(port, given.run) {
                 container_env.push((k.to_owned(), v));
             }
-            if let Some(gpu) = given.gpu {
-                container_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
-                container_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
-            }
+            container_env.extend(slot::container_gpu_env(given.gpu));
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),
                 memory_mib: container_cfg.memory_mib,
                 cpus: container_cfg.cpus,
-                workdir: folder.work.clone(),
+                workdir: task_work,
                 mounts,
                 env: container_env,
                 secret_env: Vec::new(),
@@ -249,7 +242,7 @@ impl Session {
             let worker = Worker::start_contained(
                 &slot.runtime().binary,
                 slot.start_args(),
-                &folder.root,
+                &task_root,
                 open,
                 start,
             )?;
