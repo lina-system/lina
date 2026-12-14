@@ -1275,6 +1275,25 @@ const drivers = {
       await page.getByTestId("agent-talk").waitFor();
       return new URL(page.url()).hash;
     });
+    await step("a to-do another agent prepared: its face on the row, its record on the open row and the detail, nothing on a plain to-do (lina#60)", async () => {
+      await openApp(page, "#/todos", "&todos=prepared");
+      const scene = await page.evaluate(() => window.__linaScene), name = (id) => scene.agents.agents.find((a) => a.id === id).name;
+      const desk = scene.rows.find((row) => row.id === "T16"), run = scene.rows.find((row) => row.id === "T17").todo.prepared.results.run;
+      const row = page.locator('[data-testid=todo-row][data-id="T16"]');
+      check(await row.getByTestId("todo-assigned").getAttribute("aria-label") === `${name(desk.todo.assignedAgent)} 맡음`, "the row has no assigned face");
+      check(await page.locator('[data-testid=todo-row][data-id="T3"]').locator("[data-testid=todo-assigned], [data-testid=prepared]").count() === 0, "a plain to-do draws more");
+      await row.locator(".row-button").click();
+      const open = row.getByTestId("todo-open").getByTestId("prepared");
+      check((await open.innerText()).includes("남은 일 · 계약금 결제"), "the open row has no needs line");
+      check(await open.getByRole("link", { name: "quote.pdf" }).getAttribute("href") === "#/desk/inbox/quote.pdf", "the Desk link is wrong");
+      await openApp(page, "#/items/T17", "&todos=prepared");
+      const box = page.getByTestId("item-prepared");
+      await box.getByRole("link", { name: "contract.pdf" }).click();
+      check(new URL(page.url()).hash === `#/runs/${run}/contract.pdf`, "the run's file opened " + new URL(page.url()).hash);
+      await openApp(page, "#/items/T3", "&todos=prepared");
+      check(await page.getByTestId("item-prepared").count() === 0, "a plain to-do has a 준비 box");
+      return "T16 desk quote.pdf; T17 run " + run + "/contract.pdf; T3 none";
+    });
   },
 
   // Every write control on the synthetic instance: what it changes on screen and in the page's copy of the record.
@@ -2456,6 +2475,28 @@ const drivers = {
       await page.reload();
       await page.waitForFunction(async () => Boolean((await navigator.serviceWorker.getRegistration())?.active), null, { timeout: 15_000 });
       return "service worker active";
+    });
+  },
+  async "notifications-push"(page, step) {
+    const wide = page.viewportSize().width >= 900;
+    for (const [form, hash] of [["the core's address", "#/talk/ag-1?card=G7"], ["the card alone", "#/talk?card=G7"]]) {
+      await step(`open ${form} ${hash}`, async () => {
+        await openApp(page, hash, "&cards=demo");
+        await waitHash(page, "#/talk/ag-1?card=G7", `${hash} did not open ag-1's chat at G7: ${hashOf(page)}`);
+        const card = page.locator('.agent-talk [data-testid=item-card][data-item="G7"]');
+        await waitCheck(card.and(page.locator(".is-marked")).waitFor({ timeout: 5_000 }), "the card G7 is not marked");
+        const field = page.locator(".agent-talk-form textarea");
+        check(await field.isEditable(), "the write field is not editable");
+        if (wide) await waitCheck(page.waitForFunction(() => document.activeElement?.matches(".agent-talk-form textarea"), null, { timeout: 3_000 }), "the write field has no focus");
+        return `${hashOf(page)}, card marked, field ${wide ? "focused" : "editable"}`;
+      });
+    }
+    await step("open the first row of what waits", async () => {
+      await openApp(page, "#/todos?at=first");
+      await waitHash(page, "#/todos", `the list kept ${hashOf(page)}`);
+      const focused = await page.evaluate(() => document.activeElement === document.querySelector("[data-testid=screen-todos] .todo-row .row-button"));
+      check(focused, "the first row has no focus");
+      return "#/todos, first row focused";
     });
   },
 };

@@ -63,10 +63,25 @@ describe("pictures in the write field", () => {
     expect(box.queryByTestId("attach-row")).toBeNull();
   });
 
-  test("a paste of text is left to the field, and a picture over the core's 20 MiB is refused with a line", async () => {
-    const { box, field, previews, attach } = await openTalk();
-    expect(fireEvent.paste(field, { clipboardData: { items: [{ kind: "string", type: "text/plain", getAsFile: () => null }], getData: () => "글" } })).toBe(true);
+  test("a paste of text is attached as a removable pasted block and sent as a pasted part, and a picture over the core's 20 MiB is refused with a line", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), bodies = sentBodies(source);
+    const { box, field, previews, attach } = await openTalk(source);
+    const kept = fireEvent.paste(field, { clipboardData: { items: [{ kind: "string", type: "text/plain", getAsFile: () => null }], getData: () => "Quoted vendor mail\nSecond line" } });
+    expect(kept).toBe(false);
     expect(previews()).toHaveLength(0);
+    expect(box.getAllByTestId("attach-pasted").map((each) => each.textContent)).toEqual(["Quoted vendor mail"]);
+
+    fireEvent.click(box.getByRole("button", { name: W.talkRemoveReference("Quoted vendor mail") }));
+    expect(box.queryByTestId("attach-pasted")).toBeNull();
+    expect(box.queryByTestId("attach-row")).toBeNull();
+
+    fireEvent.paste(field, { clipboardData: { items: [{ kind: "string", type: "text/plain", getAsFile: () => null }], getData: () => "Pasted excerpt" } });
+    fireEvent.click(box.getByRole("button", { name: W.send }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0].parts).toEqual([{ type: "pasted", text: "Pasted excerpt", source: "clipboard" }]);
+    const mine = box.getAllByTestId("talk-mine").at(-1)!;
+    expect(within(mine).getByTestId("talk-chip").textContent).toBe("Pasted excerpt");
+    expect(box.queryByTestId("attach-row")).toBeNull();
 
     await attach(png("one.png", 9 * 1024 * 1024));
     fireEvent.change(box.getByTestId("talk-picker"), { target: { files: [png("two.png", 9 * 1024 * 1024)] } });

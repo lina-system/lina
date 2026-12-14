@@ -319,6 +319,11 @@ impl Item {
             .unwrap_or(false)
     }
 
+    /// A done goal's `goal.finish`, null for an open goal, a task or a to-do.
+    pub(crate) fn finish(&self) -> &Value {
+        &self.row["goal"]["finish"]
+    }
+
     /// The agent whose goal, task or to-do this is.
     pub fn agent(&self) -> Option<AgentId> {
         self.row

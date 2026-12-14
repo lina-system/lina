@@ -171,6 +171,40 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
 }
 
 #[tokio::test]
+async fn a_goal_plans_an_engine_task_that_names_a_skill_its_kit_gives_on_request() {
+    let (db, s) = store("goal_kit_skill").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Review a change", "Review it.", &[]).await;
+    let home = temp_dir(&format!("goal-kit-skill-{}", std::process::id()));
+    for (name, marked) in [
+        ("follow-playbook", ""),
+        ("arena", "disable-model-invocation: true\n"),
+    ] {
+        let dir = home.join("skills").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let text = format!("---\nname: {name}\ndescription: A skill.\n{marked}---\nDo it.\n");
+        fs::write(dir.join("SKILL.md"), text).unwrap();
+    }
+    let task = json!({"title": "Review with arena", "purpose": "A reviewed change",
+        "done_when": "the review is in RESULT.md", "proof": [{"kind": "test", "what": "the change's tests"}],
+        "kind": "code", "repo": "https://example.com/o/n.git", "brief": "Review the change.", "skills": ["arena"]});
+    let m = keyed(vec![
+        ("goal", call_id("call_plan", "plan", json!({"add": [task]}))),
+        ("goal", text("Planned.")),
+    ]);
+    let _core = driver_home(&db, &m, &home);
+    wait_asked(&m, "goal", 2).await;
+
+    let planned = tool_result(&asked(&m, "goal")[1], "call_plan");
+    assert_eq!(
+        planned["tasks"][0]["title"], "Review with arena",
+        "{planned}"
+    );
+    let tsql = "SELECT title, skills FROM goals.tasks WHERE goal_id = $1 ORDER BY n";
+    let tasks: Vec<(String, Vec<String>)> = rows2(&s, tsql, &[&goal.0]).await;
+    assert_eq!(tasks, [("Review with arena".into(), vec!["arena".into()])]);
+}
+
+#[tokio::test]
 async fn a_goal_turn_refuses_a_program_a_redirect_and_even_cat() {
     let (db, s) = store_agents("goal_bash", &["alpha"]).await;
     let home = temp_dir(&format!("goal-bash-{}", std::process::id()));

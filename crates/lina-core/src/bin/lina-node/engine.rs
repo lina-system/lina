@@ -136,6 +136,8 @@ impl Session {
             )?,
             tools: package.tools,
             agents: package.agents,
+            // A run is one long turn, which the core cannot compact between turns (docs/core/engine.md#compaction).
+            compaction: true,
             models: config.models,
             model: config.model,
             effort: config.effort,

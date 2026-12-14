@@ -16,7 +16,7 @@ use crate::store::{StoreError, Transaction};
 /// Todos already handled by the outgoing dispatcher (`held`, `sent`, `dropped`) or pending during active DND ($1)
 /// are excluded here and delivered through `OUTGOING_RELEASED`.
 const ASKED: &str = "SELECT 'todo:' || i.item_id, i.item_id::text, floor(extract(epoch FROM i.since))::bigint, i.title,
-        coalesce(a.name, i.agent) || coalesce(' · ' || g.title, ''), w.approval, w.recommend
+        coalesce(a.name, i.agent) || coalesce(' · ' || g.title, ''), w.approval, w.recommend, i.agent
     FROM goals.items i
     LEFT JOIN world.agent_list a ON a.id = i.agent
     LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
@@ -53,6 +53,25 @@ macro_rules! wanted {
     };
 }
 const MOST: usize = 300;
+/// The list of what waits on the person, at its first row: where a push with no item of its own opens.
+const WAITING: &str = "#/todos?at=first";
+
+/// Where the app opens what a push is about (lina#33): a to-do's or a goal's card in its agent's chat, a report beside
+/// that chat, and the list of what waits on the person for anything else. It names the chat, so the app opens it
+/// without first loading the item. The address is relative to the app's scope, which only the device knows: the
+/// device resolves it against the scope it subscribed from.
+fn address(item_kind: Option<&str>, item_id: Option<&str>, agent: &str) -> String {
+    let part = |text: &str| {
+        url::form_urlencoded::byte_serialize(text.as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    };
+    match (item_kind, item_id) {
+        (Some("todo" | "goal"), Some(id)) => format!("#/talk/{}?card={}", part(agent), part(id)),
+        (Some("report"), Some(id)) => format!("#/talk/{}/reports/{}", part(agent), part(id)),
+        _ => WAITING.to_owned(),
+    }
+}
 
 const SUBSCRIBE: &str =
     "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, expires_at)
@@ -68,13 +87,15 @@ const SEED: &str = concat!(
 );
 const UNSUBSCRIBE: &str = "DELETE FROM public.push_subscriptions WHERE endpoint = $1";
 const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= now()";
+/// A device is not shown a wait again when only its badge or its address changed, so a core that starts sending
+/// addresses does not ring every open wait once more.
 const OWED: &str = concat!(
     wanted!("$1", "$2"),
     "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, w.tag, w.message, false AS close
     FROM public.push_subscriptions s CROSS JOIN wanted w
     LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
     WHERE p.message IS NULL
-       OR (p.message::jsonb - 'badge') IS DISTINCT FROM (w.message::jsonb - 'badge')
+       OR (p.message::jsonb - 'badge' - 'navigate') IS DISTINCT FROM (w.message::jsonb - 'badge' - 'navigate')
     UNION ALL
     SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, p.tag,
            json_build_object('v', 1, 'type', 'close', 'tag', p.tag)::text, true
@@ -117,6 +138,7 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
     for row in tx.query(ASKED, &[&dnd_active]).await? {
         let (tag, target, at, title, body): (String, String, i64, String, String) =
             (row.get(0), row.get(1), row.get(2), row.get(3), row.get(4));
+        let navigate = address(Some("todo"), Some(&target), row.get::<_, &str>(7));
         let words = row
             .get::<_, Option<Json<Value>>>(5)
             .and_then(|Json(a)| words::of_approval(&a));
@@ -124,7 +146,7 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
             .get::<_, Option<String>>(6)
             .filter(|r| !r.is_empty() && words.is_none());
         let mut message = json!({"v": 1, "type": "show", "tag": tag, "kind": "ask", "target": target, "at": at,
-            "title": cut(words.as_ref().map_or(title, |w| w.text.clone())), "body": cut(body)});
+            "title": cut(words.as_ref().map_or(title, |w| w.text.clone())), "body": cut(body), "navigate": navigate});
         if words.is_some() {
             message["worded"] = json!(true);
         }
@@ -353,6 +375,7 @@ pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Val
                 "at": row.sent_at.unwrap_or(row.created_at).timestamp(),
                 "title": cut(&row.title),
                 "body": cut(&row.body),
+                "navigate": address(row.item_kind.as_deref(), row.item_id.as_deref(), &row.agent),
                 "interruptionLevel": interruption.as_str(),
             });
             if let Some(att) = &row.attention {
@@ -381,6 +404,7 @@ pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Val
                 "title": "While quiet",
                 "worded": true,
                 "body": cut(&body),
+                "navigate": WAITING,
                 "interruptionLevel": interruption.as_str(),
             })
         }
@@ -408,6 +432,7 @@ pub fn payload_for_released(released: &Released, badge_count: i64) -> Option<Val
                 "title": "Waiting items",
                 "worded": true,
                 "body": cut(&body),
+                "navigate": WAITING,
                 "interruptionLevel": interruption.as_str(),
             })
         }

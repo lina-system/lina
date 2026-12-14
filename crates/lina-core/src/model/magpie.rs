@@ -998,6 +998,7 @@ mod tests {
             subagent: false,
             reasoning_effort: None,
             selection: None,
+            compaction: false,
         }
     }
 

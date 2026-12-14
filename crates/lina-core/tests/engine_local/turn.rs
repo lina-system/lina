@@ -16,6 +16,8 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "notebook.rs"]
+mod notebook;
 #[path = "turn/source_dates.rs"]
 mod source_dates;
 
@@ -321,6 +323,23 @@ async fn a_message_is_answered_by_a_turn_on_the_engine() {
     );
 }
 
+/// A conversation's compaction is the core's (lina#110): its `open` leaves the engine's own off, as it did before.
+#[tokio::test]
+async fn a_conversation_leaves_compaction_to_the_core() {
+    let c = TurnCtx::new("compaction-off").await;
+    c.post(&format!(
+        "send:{}",
+        json!([{"type": "settled", "says": 1, "outcome": "completed"}])
+    ))
+    .await;
+    let opens = c.of("open");
+    assert!(!opens.is_empty());
+    assert!(
+        opens.iter().all(|o| o.get("compaction").is_none()),
+        "{opens:?}"
+    );
+}
+
 #[tokio::test]
 async fn the_engine_opens_at_the_turns_effort() {
     let c = TurnCtx::with_args(
@@ -353,6 +372,7 @@ fn arguments(tool: &str) -> Value {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
         "goal_tell" => json!({"goal": "no-such-goal"}),
+        "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),
         "report" => {
