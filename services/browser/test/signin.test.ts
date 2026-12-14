@@ -19,6 +19,8 @@ const VAULT: Record<string, object> = {
   shop: { id: "shop", username: "ada", password: PASSWORD },
   quoted: { id: "quoted", username: "ada", password: QUOTED },
   bank: { id: "bank", username: "ada", password: PASSWORD, totp: TOTP_SECRET },
+  // The site knows another secret for this account, so every code from the vault is wrong.
+  stale: { id: "stale", username: "ada", password: PASSWORD, totp: "KRSXG5CTMVRXEZLUKN2XAZLSKNSWG4TF" },
 };
 
 const FORM = `<form id="f"><label>Username <input name="u"></label><label>Password <input name="p" type="password"></label>
@@ -56,6 +58,11 @@ const PAGES: Record<string, string> = {
   "/echo-redirect": login(`location.href = "/go?u=" + encodeURIComponent(f.u.value);`),
   "/echo-popup": login(`sessionStorage.pw = f.p.value; f.remove(); document.body.insertAdjacentHTML("beforeend", '<a id="out" target="_blank">Open receipt</a>');
     out.href = "/account?pw=" + encodeURIComponent(sessionStorage.pw);`),
+  // A sign-in in two pages: the password page goes on to a page that asks only for the code.
+  "/twostep": `<title>twostep</title>${FORM.replace(/<p id="codebox"[^]*?<\/p>/, "")}<script>
+    f.onsubmit = async (e) => { e.preventDefault(); const r = await (await fetch("/api/login", { method: "POST", body: JSON.stringify({ u: f.u.value, p: f.p.value }) })).json(); if (r.ok) location.href = "/otp"; };</script>`,
+  "/otp": `<title>otp</title><form id="o"><label>One-time code <input name="c" autocomplete="one-time-code"></label><button>Verify</button></form><p id="msg"></p><script>
+    o.onsubmit = async (e) => { e.preventDefault(); const r = await (await fetch("/api/otp", { method: "POST", body: JSON.stringify({ c: o.c.value }) })).json(); if (r.ok) location.href = "/account"; else msg.textContent = "That code is not valid"; };</script>`,
   "/account": `<title>account</title><h1>Account of ada</h1>`,
   "/other": `<title>other</title><h1>Other</h1>`,
 };
@@ -97,6 +104,13 @@ describe("sign_in and profile", () => {
         if (c !== undefined) codes.push(c);
         if (c !== undefined && c !== totp(TOTP_SECRET)) return json(401, { error: "bad code" });
         return json(200, { ok: true }, { "set-cookie": "sid=s3ss10n-token; Path=/; Max-Age=3600" });
+      }
+      if (req.url === "/api/otp") {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        const { c } = JSON.parse(body) as { c: string };
+        codes.push(c);
+        return json(200, { ok: c === totp(TOTP_SECRET) });
       }
       if (req.url === "/me") sent.push(req.headers.cookie ?? "");
       if (req.url === "/me") return json(200, { cookie: req.headers.cookie ?? "" });
@@ -225,6 +239,16 @@ describe("sign_in and profile", () => {
     assert.match(codes[0]!, /^\d{6}$/);
     const snapshot = await run.call({ action: "snapshot" });
     noLeak(run, signed, snapshot);
+    await run.release();
+  });
+
+  it("finishes a sign-in whose code is asked on a page of its own, and fails when the site refuses the code", async () => {
+    const run = await Run.create("twostep", start(), browser);
+    await run.call({ action: "open", url: `${base}/twostep` });
+    assert.match((await run.call({ action: "sign_in", item: "bank" })).text, /^signed in as ada, now at http:\/\/127\.0\.0\.1:\d+\/account$/);
+    await run.call({ action: "goto", url: `${base}/twostep` });
+    await assert.rejects(run.call({ action: "sign_in", item: "stale" }), /the one-time code field is still shown: the code was not accepted/);
+    noLeak(run);
     await run.release();
   });
 

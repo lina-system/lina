@@ -606,6 +606,10 @@ export class Run {
     this.#secrets.add(code, "code");
     await field.fill(code);
     await field.press("Enter");
+    // On a page of its own, the code field is all that is left of the form: its going away is the sign-in finishing.
+    await field.waitFor({ state: "hidden", timeout: SIGN_IN_MS }).catch(() => {
+      throw new ToolError("the one-time code field is still shown: the code was not accepted");
+    });
   }
 
   /** From the first sign-in on, every navigation of the context, and the redirects it follows, is checked: one whose

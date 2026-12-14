@@ -149,6 +149,17 @@ test("an approval waits for a person as long as a hand-off does", async () => {
 	expect(approving).toBeGreaterThan(looking!);
 });
 
+test("an action the host may hold for an approval waits for a person as long as an approval does", async () => {
+	const timeouts = spyOn(AbortSignal, "timeout");
+	const tool = createBrowserTool(browser);
+	const gated = ["open", "goto", "click", "click_at", "fill", "select", "press"];
+	for (const action of ["approve", ...gated]) {
+		await tool.execute("call", { action } as never, undefined, undefined as never, undefined);
+	}
+	const [approving, ...waits] = timeouts.mock.calls.slice(-1 - gated.length).map(([ms]) => ms);
+	expect(waits).toEqual(gated.map(() => approving!));
+});
+
 const frame = (browser: unknown) =>
 	JSON.stringify({
 		type: "open",
