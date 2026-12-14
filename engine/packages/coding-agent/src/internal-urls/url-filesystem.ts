@@ -868,6 +868,12 @@ export class InternalUrlFilesystem {
 			return this.#node(redirected, follow, create, hops + 1);
 		}
 		if (create) throw this.#readOnly({ url, spec });
+		if (!writable && spec.write?.scope === "sandbox") {
+			if (target.segments.length === 0) {
+				return { kind: "virtual", url, spec, directory: true, bytes: new Uint8Array(), entries: new Map() };
+			}
+			throw new UrlFsError("ENOENT", `No such file or directory: ${url}`);
+		}
 		// No backing file (agent://<id>/<json-path>) or a missing entry: the handler renders it or reports why not.
 		return this.#virtualNode(route, target, url);
 	}
