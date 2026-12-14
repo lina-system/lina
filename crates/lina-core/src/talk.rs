@@ -89,7 +89,7 @@ const INTERRUPT: &str = "UPDATE talk.turns SET state = 'interrupted', ended_at =
      WHERE turn_id = $1 AND state IN ('queued', 'running')";
 /// Excludes internal notes and goal digests; goal wakes may have none.
 const LAST: &str = "SELECT uid FROM talk.messages
-     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded']) IS NOT TRUE
+     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded', 'pasted']) IS NOT TRUE
          AND (role = 'user' OR (role = 'assistant' AND content <> ''))
      ORDER BY message_id DESC LIMIT 1";
 const SEEN: &str = "SELECT (SELECT speaker FROM talk.messages WHERE uid = $1),
@@ -468,7 +468,14 @@ pub(crate) async fn insert_message(
     if let Said::Owner(input) = said
         && let Some(block) = input.outside()
     {
-        let native = Some(json!({"forwarded": input.forwarded()}));
+        let mut outside_native = Map::new();
+        if !input.forwarded().is_empty() {
+            outside_native.insert("forwarded".into(), json!(input.forwarded()));
+        }
+        if !input.pasted().is_empty() {
+            outside_native.insert("pasted".into(), json!(input.pasted()));
+        }
+        let native = Some(Value::Object(outside_native));
         add_user_msg(
             tx,
             &self::uid(&turn.agent),
@@ -628,32 +635,49 @@ pub(crate) async fn admit(
                 insert_note(tx, &turn, "The person attached a saved Desk source. Workers on tasks added this turn receive it separately if allowed. Do not assume they used it.", json!({"note": {"source_attached": true}})).await?;
                 return Ok(Admission::Admitted(turn));
             }
-            let went = todo::heard(tx, conversation, target.item, input.words()).await?;
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
-            let turn = match goal::of_conversation(tx, conversation).await? {
-                Some(goal) => goal::admit_words(tx, &goal, &row, id, input, native).await?,
-                None => {
-                    queue(
-                        tx,
-                        agent,
-                        &row,
-                        conversation,
-                        id,
-                        Said::Owner(input),
-                        native,
-                    )
-                    .await?
-                }
-            };
-            if let Some(note) = todo::went_ahead_note(&went) {
-                let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
-                insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
-            }
+            let turn = admit_owner_turn(
+                tx,
+                agent,
+                &row,
+                conversation,
+                target.item,
+                id,
+                input,
+                native,
+            )
+            .await?;
             Ok(Admission::Admitted(turn))
         })
         .await
+}
+
+/// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
+/// fresh goal digest when `conversation` is a goal conversation), and appends a `went_ahead`
+/// note if any unanswered card went ahead on its recommendation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn admit_owner_turn(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    item: Option<Uuid>,
+    id: Uuid,
+    input: &Input,
+    native: Option<Value>,
+) -> Result<Turn, StoreError> {
+    let went = todo::heard(tx, conversation, item, input.words()).await?;
+    let turn = match goal::of_conversation(tx, conversation).await? {
+        Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
+        None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,
+    };
+    if let Some(note) = todo::went_ahead_note(&went) {
+        let ids: Vec<Uuid> = went.iter().map(|w| w.todo.0).collect();
+        insert_note(tx, &turn, &note, json!({"went_ahead": ids})).await?;
+    }
+    Ok(turn)
 }
 
 pub(crate) async fn kind(tx: &Transaction<'_>, turn: &Turn) -> Result<Kind, StoreError> {

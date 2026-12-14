@@ -66,6 +66,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core node probe <name>
        lina-core secrets check --secrets <vault>
        lina-core goal receipt <goal-id>
+       lina-core intake file <agent> [--source owner|agent|outside] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
        lina-core turn failure <turn-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
@@ -808,6 +809,118 @@ async fn secrets_check(flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
+    use lina_core::intake::{self, IntakeRequest, OutsideNotice, Source};
+
+    let mut source = Source::Owner;
+    let mut request_key: Option<String> = None;
+    let mut sender = String::new();
+    let mut text = String::new();
+    let mut file_path: Option<String> = None;
+    let mut thread_key: Option<String> = None;
+    let mut reply_to: Option<Uuid> = None;
+    let mut channel: Option<String> = None;
+    let mut when: Option<String> = None;
+    let mut source_id: Option<String> = None;
+
+    parse_pairs(flags, |flag, value| match flag {
+        "--source" => {
+            source = Source::parse(value).ok_or(Error::Usage)?;
+            Ok(())
+        }
+        "--key" => {
+            request_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--sender" => {
+            sender = value.to_owned();
+            Ok(())
+        }
+        "--text" => {
+            text = value.to_owned();
+            Ok(())
+        }
+        "--file" => {
+            file_path = Some(value.to_owned());
+            Ok(())
+        }
+        "--thread" => {
+            thread_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--reply-to" => {
+            reply_to = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
+            Ok(())
+        }
+        "--channel" => {
+            channel = Some(value.to_owned());
+            Ok(())
+        }
+        "--when" => {
+            when = Some(value.to_owned());
+            Ok(())
+        }
+        "--source-id" => {
+            source_id = Some(value.to_owned());
+            Ok(())
+        }
+        _ => Err(Error::Usage),
+    })?;
+
+    if let Some(path) = file_path {
+        let content = std::fs::read_to_string(&path)
+            .map_err(|e| Error::Storage(format!("could not read {path}: {e}")))?;
+        text = content;
+    }
+
+    let request_key = request_key.unwrap_or_else(|| format!("cli:{}", Uuid::new_v4()));
+    let outside = if source == Source::Outside {
+        Some(OutsideNotice {
+            who: sender.clone(),
+            when: when.ok_or(Error::Usage)?,
+            what: text.clone(),
+            source_id: source_id.ok_or(Error::Usage)?,
+            channel,
+            thread_key: thread_key.clone(),
+            is_bot: false,
+        })
+    } else {
+        None
+    };
+
+    let request = IntakeRequest {
+        request_key,
+        agent: agent.to_owned(),
+        source,
+        sender,
+        text,
+        outside,
+        reply_to,
+        thread_key,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 2).await?;
+    let config = store
+        .shared(async |tx| intake::load_config(tx).await)
+        .await?;
+    let model = if config.model_enabled {
+        magpie().ok().map(|m| m.recording(store.clone()))
+    } else {
+        None
+    };
+    let decision = intake::receive_with_model(&store, &request, &config, model.as_ref())
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&decision).map_err(|e| Error::Storage(e.to_string()))?
+    );
+    Ok(())
+}
+
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
@@ -908,6 +1021,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             println!("{receipt}");
             Ok(())
         }
+        ["intake", "file", agent, flags @ ..] => intake_file(agent, flags).await,
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["voice", "check", args @ ..] => voice_check(args).await,
         _ => Err(Error::Usage),
