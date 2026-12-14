@@ -38,7 +38,7 @@ import { shortenPath } from "../utils/render-utils";
 import { truncateForPrompt } from "./approval";
 import { readSnapshot } from "./file-changes";
 import { type WritethroughCallback, writethroughNoop } from "./file-write-fallback";
-import { earlierCalls, type FileTouchingTool, fileWriteOrder } from "./earlier-calls";
+import { earlierCalls, type FileTouchingTool, fileWriteOrder, touchesArtifactsDir } from "./earlier-calls";
 import { approvalTargetKey } from "./approval-targets";
 import { assertEditableFile } from "./auto-generated-guard";
 import { recoverConflictUriPrefix } from "./conflict-detect";
@@ -567,12 +567,13 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		// After the batch's earlier commands and its earlier calls on this file (or on files they cannot name);
 		// writes to other files run alongside. The batch's last edit/write waits for all the others first: its LSP
 		// flush covers their files.
-		const earlier = earlierCalls(
-			context,
-			signal,
-			fileWriteOrder(this.touchedFiles({ path: rawPath }), context?.toolCall),
-		);
+		const touched = this.touchedFiles({ path: rawPath });
+		const earlier = earlierCalls(context, signal, fileWriteOrder(touched, context?.toolCall));
 		if (earlier) await earlier;
+		const artifactsDir = this.session.getArtifactsDir?.() ?? null;
+		const artifacts = this.session.getArtifactManager?.() ?? null;
+		const touchesSession = artifacts !== null && touchesArtifactsDir(touched, artifactsDir);
+		const runWithGuard = <T>(fn: () => Promise<T>): Promise<T> => (touchesSession ? artifacts.withWrite(fn) : fn());
 		// Downstream decisions must see one target: unwrap a pasted `[path#TAG]` header, peel a read selector,
 		// and normalize `<file>:conflict://N` to its URL.
 		const router = InternalUrlRouter.instance();
@@ -590,196 +591,198 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 				content: [{ type: "text", text: `Writing ${byteLength} bytes to ${shortenPath(displayPath)}...` }],
 				details: resolvedPath ? { resolvedPath } : {},
 			});
-		return untilAborted(signal, async () => {
-			// Text payloads lose hashline display prefixes copied from read output; verbatim payloads
-			// (messages, stdin, setting values, conflict directives) reach their handler as written.
-			const verbatim = policy?.payload === "verbatim";
-			const { text: cleanContent, stripped } = verbatim
-				? { text: content, stripped: false }
-				: stripWriteContent(this.session, content, {
-						targetPath: target ? undefined : resolveToCwd(path, this.session.cwd),
-					});
-			const cleanBytes = Buffer.byteLength(cleanContent, "utf8");
-			assertWriteTargetAddressable(path, router);
-			if (target) {
-				if (policy?.via === "handler") {
-					if (!verbatim) {
-						await assertCompleteReadProjection(path, content, cleanContent, () =>
-							router.resolve(path, sessionResolveContext(this.session, { signal })).then(
-								// Bytes were never read as text, so no read projection of them can be truncated.
-								({ content: current }) => (typeof current === "string" ? current : undefined),
-								// A missing target has no source to discard, as for a new disk file.
-								error => {
-									if (!isEnoent(error)) throw error;
-									return undefined;
-								},
-							),
+		return runWithGuard(() =>
+			untilAborted(signal, async () => {
+				// Text payloads lose hashline display prefixes copied from read output; verbatim payloads
+				// (messages, stdin, setting values, conflict directives) reach their handler as written.
+				const verbatim = policy?.payload === "verbatim";
+				const { text: cleanContent, stripped } = verbatim
+					? { text: content, stripped: false }
+					: stripWriteContent(this.session, content, {
+							targetPath: target ? undefined : resolveToCwd(path, this.session.cwd),
+						});
+				const cleanBytes = Buffer.byteLength(cleanContent, "utf8");
+				assertWriteTargetAddressable(path, router);
+				if (target) {
+					if (policy?.via === "handler") {
+						if (!verbatim) {
+							await assertCompleteReadProjection(path, content, cleanContent, () =>
+								router.resolve(path, sessionResolveContext(this.session, { signal })).then(
+									// Bytes were never read as text, so no read projection of them can be truncated.
+									({ content: current }) => (typeof current === "string" ? current : undefined),
+									// A missing target has no source to discard, as for a new disk file.
+									error => {
+										if (!isEnoent(error)) throw error;
+										return undefined;
+									},
+								),
+							);
+						}
+						if (!touchesNoFiles) {
+							await enforcePlanModeWrite(this.session, path, { op: "update", signal });
+						}
+						emitWriteProgress(cleanBytes, path);
+						const handlerResult = await router.write(
+							path,
+							cleanContent,
+							sessionWriteContext(this.session, { signal, toolCall: { id: toolCallId, onUpdate, context } }),
 						);
-					}
-					if (!touchesNoFiles) {
-						await enforcePlanModeWrite(this.session, path, { op: "update", signal });
-					}
-					emitWriteProgress(cleanBytes, path);
-					const handlerResult = await router.write(
-						path,
-						cleanContent,
-						sessionWriteContext(this.session, { signal, toolCall: { id: toolCallId, onUpdate, context } }),
-					);
-					// The flag tells the prewalk gate this write was not implementation work.
-					const fileFreeDetails: WriteToolDetails = touchesNoFiles ? { touchesNoFiles: true } : {};
-					if (handlerResult) {
-						const result: AgentToolResult<WriteToolDetails> = {
-							content: handlerResult.content,
-							details: { ...handlerResult.details, ...fileFreeDetails },
-							isError: handlerResult.isError,
-							useless: handlerResult.useless,
+						// The flag tells the prewalk gate this write was not implementation work.
+						const fileFreeDetails: WriteToolDetails = touchesNoFiles ? { touchesNoFiles: true } : {};
+						if (handlerResult) {
+							const result: AgentToolResult<WriteToolDetails> = {
+								content: handlerResult.content,
+								details: { ...handlerResult.details, ...fileFreeDetails },
+								isError: handlerResult.isError,
+								useless: handlerResult.useless,
+							};
+							if (recovered.note) appendNoteToResult(result, recovered.note);
+							return result;
+						}
+						const resultText = `Successfully wrote ${cleanBytes} bytes to ${path}`;
+						return {
+							content: [{ type: "text", text: stripped ? `${resultText}\n${STRIPPED_NOTE}` : resultText }],
+							details: fileFreeDetails,
 						};
-						if (recovered.note) appendNoteToResult(result, recovered.note);
-						return result;
 					}
-					const resultText = `Successfully wrote ${cleanBytes} bytes to ${path}`;
-					return {
-						content: [{ type: "text", text: stripped ? `${resultText}\n${STRIPPED_NOTE}` : resultText }],
-						details: fileFreeDetails,
-					};
+					// Read-only scheme: the router rejects the write with its uniform error. `via: "file"`
+					// falls through so the pipeline below writes the located target (resolvePlanPath).
+					if (!policy) await router.write(path, cleanContent);
 				}
-				// Read-only scheme: the router rejects the write with its uniform error. `via: "file"`
-				// falls through so the pipeline below writes the located target (resolvePlanPath).
-				if (!policy) await router.write(path, cleanContent);
-			}
 
-			const archive = await this.#resolveArchiveWritePath(path, signal);
-			if (archive) {
-				const op = archive.exists ? "update" : "create";
-				await enforcePlanModeWrite(this.session, archive.archivePath, { op, signal });
-				const displayPath = `${formatPathRelativeToCwd(archive.absolutePath, this.session.cwd)}:${archive.archiveSubPath}`;
-				emitWriteProgress(cleanBytes, displayPath, archive.absolutePath);
-				const result = await this.#writeArchiveEntry(
-					toolCallId,
-					archive,
-					displayPath,
-					cleanContent,
-					cleanBytes,
-					content,
-					signal,
+				const archive = await this.#resolveArchiveWritePath(path, signal);
+				if (archive) {
+					const op = archive.exists ? "update" : "create";
+					await enforcePlanModeWrite(this.session, archive.archivePath, { op, signal });
+					const displayPath = `${formatPathRelativeToCwd(archive.absolutePath, this.session.cwd)}:${archive.archiveSubPath}`;
+					emitWriteProgress(cleanBytes, displayPath, archive.absolutePath);
+					const result = await this.#writeArchiveEntry(
+						toolCallId,
+						archive,
+						displayPath,
+						cleanContent,
+						cleanBytes,
+						content,
+						signal,
+					);
+					if (stripped) appendNoteToResult(result, STRIPPED_NOTE);
+					return result;
+				}
+
+				const sqlite = await this.#resolveSqliteWritePath(path, signal);
+				if (sqlite) {
+					await enforcePlanModeWrite(this.session, sqlite.sqlitePath, { op: "update", signal });
+					emitWriteProgress(cleanBytes, path, sqlite.absolutePath);
+					const afterWrite =
+						sqlite.exists &&
+						(await this.session
+							.getArtifactManager?.()
+							?.beforeContainerWrite?.(
+								this.session.getAgentId?.() ?? "",
+								toolCallId,
+								await fs.realpath(sqlite.absolutePath),
+							));
+					const result = await this.#writeSqliteRow(path, cleanContent, sqlite);
+					if (afterWrite) await afterWrite(sqlite.absolutePath);
+					if (stripped) appendNoteToResult(result, STRIPPED_NOTE);
+					return result;
+				}
+
+				await assertNotReadSelectorMisfire(path, cleanContent, this.session.cwd);
+				await enforcePlanModeWrite(this.session, path, { op: "create", signal });
+				const absolutePath = await resolvePlanPath(this.session, path, signal);
+				// A located URL write keeps its URL identity in progress, results, and the hashline header.
+				const displayPath = target ? path : formatPathRelativeToCwd(absolutePath, this.session.cwd);
+
+				const existing = await fs.stat(absolutePath).catch(() => undefined);
+				if (target && existing?.isDirectory()) {
+					throw new ToolError(`${target.url.protocol}// URL must resolve to a file: ${path}`);
+				}
+				const kind = existing && specialFileKind(existing);
+				if (kind) {
+					throw new ToolError(`Cannot write '${path}': it is a ${kind}, not a regular file or directory.`);
+				}
+				if (existing) {
+					// Overwriting a live SQLite database or `-shm` destroys it (issue #15586).
+					try {
+						assertNotHeldOpen(absolutePath);
+					} catch (error) {
+						throw new ToolError(`Cannot write '${path}': ${errorMessage(error)}`);
+					}
+					await assertEditableFile(absolutePath, path, this.session.settings);
+				}
+				await assertCompleteReadProjection(displayPath, content, cleanContent, () =>
+					readCurrentWriteSource(this.session, path, absolutePath),
 				);
-				if (stripped) appendNoteToResult(result, STRIPPED_NOTE);
-				return result;
-			}
 
-			const sqlite = await this.#resolveSqliteWritePath(path, signal);
-			if (sqlite) {
-				await enforcePlanModeWrite(this.session, sqlite.sqlitePath, { op: "update", signal });
-				emitWriteProgress(cleanBytes, path, sqlite.absolutePath);
-				const afterWrite =
-					sqlite.exists &&
-					(await this.session
-						.getArtifactManager?.()
-						?.beforeContainerWrite?.(
-							this.session.getAgentId?.() ?? "",
-							toolCallId,
-							await fs.realpath(sqlite.absolutePath),
-						));
-				const result = await this.#writeSqliteRow(path, cleanContent, sqlite);
-				if (afterWrite) await afterWrite(sqlite.absolutePath);
-				if (stripped) appendNoteToResult(result, STRIPPED_NOTE);
-				return result;
-			}
+				const convention = existing?.isFile()
+					? await readTextFileConvention(absolutePath, existing.size, signal).catch(() => undefined)
+					: undefined;
+				// `untilAborted` has already rejected the call if it was cancelled during the scan; don't write.
+				signal?.throwIfAborted();
+				const { text: writeContent, applied } = applyTextFileConvention(cleanContent, convention);
+				const writeBytes = writeContent === cleanContent ? cleanBytes : Buffer.byteLength(writeContent, "utf8");
+				emitWriteProgress(writeBytes, displayPath, absolutePath);
 
-			await assertNotReadSelectorMisfire(path, cleanContent, this.session.cwd);
-			await enforcePlanModeWrite(this.session, path, { op: "create", signal });
-			const absolutePath = await resolvePlanPath(this.session, path, signal);
-			// A located URL write keeps its URL identity in progress, results, and the hashline header.
-			const displayPath = target ? path : formatPathRelativeToCwd(absolutePath, this.session.cwd);
-
-			const existing = await fs.stat(absolutePath).catch(() => undefined);
-			if (target && existing?.isDirectory()) {
-				throw new ToolError(`${target.url.protocol}// URL must resolve to a file: ${path}`);
-			}
-			const kind = existing && specialFileKind(existing);
-			if (kind) {
-				throw new ToolError(`Cannot write '${path}': it is a ${kind}, not a regular file or directory.`);
-			}
-			if (existing) {
-				// Overwriting a live SQLite database or `-shm` destroys it (issue #15586).
-				try {
-					assertNotHeldOpen(absolutePath);
-				} catch (error) {
-					throw new ToolError(`Cannot write '${path}': ${errorMessage(error)}`);
-				}
-				await assertEditableFile(absolutePath, path, this.session.settings);
-			}
-			await assertCompleteReadProjection(displayPath, content, cleanContent, () =>
-				readCurrentWriteSource(this.session, path, absolutePath),
-			);
-
-			const convention = existing?.isFile()
-				? await readTextFileConvention(absolutePath, existing.size, signal).catch(() => undefined)
-				: undefined;
-			// `untilAborted` has already rejected the call if it was cancelled during the scan; don't write.
-			signal?.throwIfAborted();
-			const { text: writeContent, applied } = applyTextFileConvention(cleanContent, convention);
-			const writeBytes = writeContent === cleanContent ? cleanBytes : Buffer.byteLength(writeContent, "utf8");
-			emitWriteProgress(writeBytes, displayPath, absolutePath);
-
-			const before = this.session.recordFileChange ? await readSnapshot(absolutePath) : undefined;
-			const fileResult = (
-				finalContent: string,
-				bytes: number,
-				madeExecutable: boolean,
-				conventionNote?: string,
-				diagnostics?: WriteToolDetails["diagnostics"],
-			): AgentToolResult<WriteToolDetails> => {
-				if (before) {
-					this.session.recordFileChange?.({
-						path: absolutePath,
-						tool: "write",
-						before: before.text,
-						after: finalContent,
-					});
-				}
-				const lines = [
-					maybeWriteSnapshotHeader(this.session, absolutePath, finalContent, displayPath),
-					`Successfully wrote ${bytes} bytes to ${displayPath}`,
-					stripped ? STRIPPED_NOTE : undefined,
-					conventionNote,
-					madeExecutable ? EXECUTABLE_NOTICE : undefined,
-				];
-				return {
-					content: [{ type: "text", text: lines.filter(Boolean).join("\n") }],
-					details: {
-						resolvedPath: absolutePath,
-						madeExecutable: madeExecutable || undefined,
-						...(diagnostics && {
-							diagnostics,
-							meta: outputMeta()
-								.diagnostics(diagnostics.summary, diagnostics.messages ?? [])
-								.get(),
-						}),
-					},
+				const before = this.session.recordFileChange ? await readSnapshot(absolutePath) : undefined;
+				const fileResult = (
+					finalContent: string,
+					bytes: number,
+					madeExecutable: boolean,
+					conventionNote?: string,
+					diagnostics?: WriteToolDetails["diagnostics"],
+				): AgentToolResult<WriteToolDetails> => {
+					if (before) {
+						this.session.recordFileChange?.({
+							path: absolutePath,
+							tool: "write",
+							before: before.text,
+							after: finalContent,
+						});
+					}
+					const lines = [
+						maybeWriteSnapshotHeader(this.session, absolutePath, finalContent, displayPath),
+						`Successfully wrote ${bytes} bytes to ${displayPath}`,
+						stripped ? STRIPPED_NOTE : undefined,
+						conventionNote,
+						madeExecutable ? EXECUTABLE_NOTICE : undefined,
+					];
+					return {
+						content: [{ type: "text", text: lines.filter(Boolean).join("\n") }],
+						details: {
+							resolvedPath: absolutePath,
+							madeExecutable: madeExecutable || undefined,
+							...(diagnostics && {
+								diagnostics,
+								meta: outputMeta()
+									.diagnostics(diagnostics.summary, diagnostics.messages ?? [])
+									.get(),
+							}),
+						},
+					};
 				};
-			};
 
-			const { writethrough } = this.#lspWritethrough();
-			// Linters read a shebang's execute bits (Ruff's EXE001), so they are set once the final
-			// bytes land, before the writethrough collects diagnostics for them.
-			let madeExecutable = false;
-			const result = await writethrough(
-				absolutePath,
-				writeContent,
-				signal,
-				undefined,
-				undefined,
-				undefined,
-				async committed => {
-					madeExecutable = await maybeMarkExecutableForShebang(absolutePath, committed);
-				},
-			);
-			this.session.bumpFileMutationVersion?.(absolutePath);
-			const { finalContent } = result;
-			const finalBytes = finalContent === writeContent ? writeBytes : Buffer.byteLength(finalContent, "utf8");
-			const conventionNote = textFileConventionNote(applied, finalContent);
-			return fileResult(finalContent, finalBytes, madeExecutable, conventionNote, result.diagnostics);
-		});
+				const { writethrough } = this.#lspWritethrough();
+				// Linters read a shebang's execute bits (Ruff's EXE001), so they are set once the final
+				// bytes land, before the writethrough collects diagnostics for them.
+				let madeExecutable = false;
+				const result = await writethrough(
+					absolutePath,
+					writeContent,
+					signal,
+					undefined,
+					undefined,
+					undefined,
+					async committed => {
+						madeExecutable = await maybeMarkExecutableForShebang(absolutePath, committed);
+					},
+				);
+				this.session.bumpFileMutationVersion?.(absolutePath);
+				const { finalContent } = result;
+				const finalBytes = finalContent === writeContent ? writeBytes : Buffer.byteLength(finalContent, "utf8");
+				const conventionNote = textFileConventionNote(applied, finalContent);
+				return fileResult(finalContent, finalBytes, madeExecutable, conventionNote, result.diagnostics);
+			}),
+		);
 	}
 }

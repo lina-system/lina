@@ -642,7 +642,6 @@ export async function materializeReadUrlToFile(
 	// Without a session file there is no artifacts dir; a per-process temp dir still gives grep a file.
 	const root = session.getArtifactsDir?.();
 	const dir = root ? path.join(root, URL_SEARCH_DIR) : path.join(os.tmpdir(), "omp-url-search", String(process.pid));
-	await fs.mkdir(dir, { recursive: true });
 	const hash = Bun.hash(`${params.raw ? "raw" : "rendered"}:${details.finalUrl}`).toString(36);
 	const ext = getExtensionHint(details.finalUrl);
 	const contentPath = path.join(dir, `${hash}${/^\.[a-z0-9][a-z0-9+.-]{0,15}$/i.test(ext) ? ext : ".txt"}`);
@@ -650,7 +649,12 @@ export async function materializeReadUrlToFile(
 	const kept = artifacts ? await artifacts.keep(content) : content;
 	if (kept === undefined)
 		throw new ToolError("This page cannot be searched: its text could not be kept in the session's folder.");
-	await Bun.write(contentPath, kept);
+	const write = async () => {
+		await fs.mkdir(dir, { recursive: true });
+		await Bun.write(contentPath, kept);
+	};
+	if (root && artifacts) await artifacts.withWrite(write);
+	else await write();
 	return { path: contentPath, details };
 }
 

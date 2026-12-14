@@ -825,7 +825,8 @@ export class InternalUrlFilesystem {
 			if (create) throw this.#readOnly({ url, spec });
 			return this.#virtualNode(route, target, url);
 		}
-		const writable = spec.write?.via === "file" && !spec.immutable;
+		const maskedOnly = this.#context.session?.getArtifactManager?.()?.streams === false;
+		const writable = spec.write?.via === "file" && !spec.immutable && !(maskedOnly && spec.write.scope === "sandbox");
 		if (writable && spec.write?.scope === "sandbox") await this.#ensureSandboxRoot(route, target.scheme);
 
 		if (!follow && target.segments.length > 0) {
@@ -867,6 +868,12 @@ export class InternalUrlFilesystem {
 			return this.#node(redirected, follow, create, hops + 1);
 		}
 		if (create) throw this.#readOnly({ url, spec });
+		if (!writable && spec.write?.scope === "sandbox") {
+			if (target.segments.length === 0) {
+				return { kind: "virtual", url, spec, directory: true, bytes: new Uint8Array(), entries: new Map() };
+			}
+			throw new UrlFsError("ENOENT", `No such file or directory: ${url}`);
+		}
 		// No backing file (agent://<id>/<json-path>) or a missing entry: the handler renders it or reports why not.
 		return this.#virtualNode(route, target, url);
 	}
@@ -1031,7 +1038,13 @@ export class InternalUrlFilesystem {
 	/** Why `node` must not be mutated through the shell, or undefined when it may be. */
 	#writeRefusal(node: FsNode): UrlFsError | undefined {
 		if (node.kind === "native") return undefined;
-		if (node.kind === "virtual" || node.spec.write?.via !== "file" || node.spec.immutable)
+		const maskedOnly = this.#context.session?.getArtifactManager?.()?.streams === false;
+		if (
+			node.kind === "virtual" ||
+			node.spec.write?.via !== "file" ||
+			node.spec.immutable ||
+			(maskedOnly && node.spec.write.scope === "sandbox")
+		)
 			return this.#readOnly(node);
 		return this.#tierRefusal(node.url);
 	}
