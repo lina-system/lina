@@ -48,7 +48,7 @@ mod todo;
 pub mod verify;
 pub mod worker;
 
-pub(crate) use goal::goal_link;
+pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 
@@ -80,8 +80,8 @@ pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
     decision_add, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
     goal_done_and_verified, goal_done_by_person, goal_expect, goal_folders, goal_follow,
-    goal_known, goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_stop, goal_wake,
-    item_has_active_run, line_set, valid_area,
+    goal_known, goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan,
+    goal_stop, goal_wake, item_has_active_run, line_set, valid_area,
 };
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};

@@ -1,6 +1,7 @@
 import type { Notice, PushSubscriptionRequest } from "./api/client";
 import type { Source } from "./data/source";
 import { noticeLine } from "./model/notice";
+import { href } from "./router";
 import { isStandalone } from "./swipe-back";
 import { W } from "./words";
 
@@ -8,7 +9,7 @@ export interface PushSubscriptionLike { readonly endpoint: string; toJSON(): Pus
 export interface PushManagerLike { getSubscription(): Promise<PushSubscriptionLike | null>; subscribe(options: { userVisibleOnly: true; applicationServerKey: Uint8Array<ArrayBuffer> }): Promise<PushSubscriptionLike>; }
 export interface CloseMatch { readonly tags?: readonly string[]; readonly prefixes?: readonly string[]; }
 export const noticeTag = (notice: Notice) => `notice:${notice.item_id ?? ""}:${notice.id}`;
-export interface Shown { readonly tag: string; readonly body: string; readonly kind: string; readonly target: string; }
+export interface Shown { readonly tag: string; readonly body: string; readonly kind: string; readonly target: string; readonly navigate: string; }
 export interface OpenRequest { readonly kind: string; readonly target: string; readonly hash: string; readonly tag: string; }
 
 export interface PushHost {
@@ -27,7 +28,10 @@ export function browserPushHost(host: Host = window as unknown as Host, manager?
     requestPermission: () => (host.Notification ? host.Notification.requestPermission() : Promise.resolve("denied")),
     manager: async () => (!worker || !("PushManager" in host) ? null : manager ?? (production ? (await worker.ready).pushManager : null)),
     close: (match) => { if (worker && production) void worker.ready.then((r) => r.active?.postMessage({ type: "lina-close", tags: [...(match.tags ?? [])], prefixes: [...(match.prefixes ?? [])] })); },
-    show: ({ tag, body, kind, target }) => { if (worker && production) void worker.ready.then((r) => r.showNotification("LINA", { tag, body, lang: "ko", icon: new URL("icons/icon-192.png", r.scope).href, data: { kind, target } })); },
+    // `navigate` (Declarative Web Push's notification option) opens the address where the browser does it itself.
+    show: ({ tag, body, kind, target, navigate }) => {
+      if (worker && production) void worker.ready.then((r) => { const address = new URL(navigate, r.scope).href; return r.showNotification("LINA", { tag, body, lang: "ko", icon: new URL("icons/icon-192.png", r.scope).href, navigate: address, data: { kind, target, navigate: address } } as NotificationOptions); });
+    },
     onOpen: (listener) => {
       if (!worker) return () => {};
       const receive = (e: MessageEvent) => { const d = e.data as { type?: unknown } & Partial<OpenRequest>; if (d?.type === "lina-open" && typeof d.hash === "string") listener({ kind: String(d.kind ?? ""), target: String(d.target ?? ""), hash: d.hash, tag: String(d.tag ?? "") }); };
@@ -93,7 +97,7 @@ export class Push {
     const told = this.told;
     this.told = new Set(notices.map((n) => n.id));
     if (!told || this.state !== "on") return;
-    for (const n of notices) if (!n.read && !told.has(n.id)) this.host.show({ tag: noticeTag(n), body: noticeLine(n), kind: "notice", target: n.item_id ?? "" });
+    for (const n of notices) if (!n.read && !told.has(n.id)) this.host.show({ tag: noticeTag(n), body: noticeLine(n), kind: "notice", target: n.item_id ?? "", navigate: href(n.item_id ? { name: "talks", card: n.item_id } : { name: "todos", first: true }) });
   }
 
   async turnOff(): Promise<void> {

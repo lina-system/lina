@@ -1,4 +1,5 @@
 import type { AgentCard, GoalItem, Item, TaskItem, TodoItem, WorkState } from "../api/client";
+import { isHiddenInWork, type Route } from "../router";
 import { localDay } from "./index";
 import { goalAsk, heldQuestion, openTodos, todoTitle } from "./todos";
 
@@ -52,6 +53,16 @@ export const stopResult = (item: Item) =>
   item.kind !== "task" || workState(item.state) !== "stopped" ? null : item.detail[0] ?? (item.line || null) ?? (latestRun(item)?.line || null);
 export const reopenable = (item: Item): item is TodoItem => item.kind === "todo" && item.state === "done" && item.todo.answered_by === "person";
 export const ownTodo = (item: TodoItem) => item.todo.opened_by === "person";
+
+export type Prepared = NonNullable<TodoItem["todo"]["prepared"]>;
+/** The agent assigned to prepare a to-do, unless it is the keeper, whose face the to-do already shows (lina#60). */
+export const assignedOther = (item: TodoItem): string | null => (item.todo.assignedAgent !== item.agent ? item.todo.assignedAgent : null);
+/** Where a prepared file opens: the Desk once committed, else the run's own file. `route` is null where this app has no such screen. */
+export function preparedFile(results: Prepared["results"], workOnly: boolean): { readonly name: string; readonly route: Route | null } | null {
+  if (!results) return null;
+  const [path, route]: [string, Route] = results.kind === "desk" ? [results.path, { name: "file", repo: results.repo, path: results.path }] : [results.name, { name: "result", run: results.run, path: results.name }];
+  return { name: path.split("/").pop() || path, route: workOnly && isHiddenInWork(route.name) ? null : route };
+}
 export const endable = (item: TodoItem) => item.todo.endable;
 const finishedTodo = (item: Item): item is TodoItem =>
   item.kind === "todo" && item.state === "done" && (item.todo.answered_by === "person" || (item.todo.answered_by === "agent" && item.todo.answer_source !== "evidence"));

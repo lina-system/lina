@@ -16,6 +16,8 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "notebook.rs"]
+mod notebook;
 #[path = "turn/source_dates.rs"]
 mod source_dates;
 
@@ -370,6 +372,7 @@ fn arguments(tool: &str) -> Value {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
         "goal_tell" => json!({"goal": "no-such-goal"}),
+        "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),
         "report" => {

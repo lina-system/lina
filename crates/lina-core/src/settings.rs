@@ -195,6 +195,17 @@ pub async fn channel_readers(
     Ok((channels, readers))
 }
 
+pub async fn intake_config(
+    tx: &Transaction<'_>,
+) -> Result<crate::intake::IntakeConfig, StoreError> {
+    let current = newest(tx).await?;
+    let raw = &current.settings["intake"];
+    if raw.is_null() {
+        return Ok(crate::intake::IntakeConfig::default());
+    }
+    Ok(serde_json::from_value(raw.clone()).unwrap_or_default())
+}
+
 pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Value>, StoreError> {
     Ok(tx
         .query(HISTORY, &[&limit])

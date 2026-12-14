@@ -1,10 +1,11 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { KoreanInput } from "../korean-input";
+import { openedAgain } from "../router";
 import { W } from "../words";
 import {
   type Attached, hasAttached, type Mention, mentionAt, PictureGlyph, readPictures, type Reference, ReferenceList, AttachedRow,
-  useReferenceEntries, withoutMention, withPictures, withReference,
+  useReferenceEntries, withoutMention, withPasted, withPictures, withReference,
 } from "./talk-attach";
 import { type QuoteControl, QuoteSlot } from "./talk-quote";
 
@@ -33,9 +34,11 @@ interface FieldProps {
   readonly attached: Attached; readonly onAttached: (next: Attached) => void; readonly onRefuse: (line: string) => void;
   readonly posting: boolean; readonly streaming: boolean; readonly open: boolean; readonly afterThis: boolean;
   readonly onAfterThis: () => void; readonly onSend: () => void; readonly onStop: () => void; readonly quote?: QuoteControl; readonly children?: ComponentChildren;
+  /** The card the chat was opened at: the field is ready to write again each time it opens at another (lina#33). */
+  readonly card?: string;
 }
 
-export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children }: FieldProps) {
+export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card }: FieldProps) {
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
   // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
@@ -48,7 +51,8 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   const listed = mention !== null && entries.length > 0 && dismissed !== `${mention.start}:${mention.query}`;
   const canSend = quote?.chosen ? text.trim().length > 0 && !quote.chosen.gone : text.trim().length > 0 || hasAttached(attached);
 
-  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, []);
+  const again = openedAgain();
+  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, [card, again]);
   useEffect(() => {
     const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
     if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
@@ -116,7 +120,20 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   return (
     <div ref={form} class={`comment-form talk-form${className ? ` ${className}` : ""}${dropping ? " is-dropping" : ""}`}
       onKeyDownCapture={keys} onKeyUp={readCaret} onClick={readCaret} onInput={readCaret} onCompositionEnd={readCaret}
-      onPaste={(event) => { const pictures = pastedPictures(event.clipboardData); if (pictures.length) { event.preventDefault(); void take(pictures); } }}
+      onPaste={(event) => {
+        const pictures = pastedPictures(event.clipboardData);
+        if (pictures.length) {
+          event.preventDefault();
+          void take(pictures);
+          return;
+        }
+        const pasted = event.clipboardData?.getData("text/plain") ?? "";
+        if (pasted.trim()) {
+          event.preventDefault();
+          current.current = withPasted(current.current, pasted, "clipboard");
+          onAttached(current.current);
+        }
+      }}
       onDragOver={(event) => { if (hasFiles(event.dataTransfer)) { event.preventDefault(); setDropping(true); } }}
       onDragLeave={(event) => { if (!form.current?.contains(event.relatedTarget as Node | null)) setDropping(false); }}
       onDrop={(event) => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); setDropping(false); void take(Array.from(event.dataTransfer?.files ?? [])); }}>

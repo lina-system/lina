@@ -81,3 +81,4 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [Nodes](./nodes.md) covers the nodes screen: the work nodes with their connection and failing tools, and the one button that joins a new node.
 - [Navigation](./phone-nav.md) covers the phone navigation stack, the wide split view and back.
 - [Install on the Home Screen](./install.md) covers the web app manifest, the icons and the service worker.
+- [Notifications open where they point](./notifications-push.md) covers a notice opening the chat at its card, an item the app has not loaded, and the first row of what waits.
