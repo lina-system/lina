@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import JSZip from "jszip";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DeskTree } from "./api/client";
@@ -12,6 +12,54 @@ import { SyntheticSource } from "./data/synthetic-source";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+test("recent files open the same tree entry without preloading other files", async () => {
+  const source = new SyntheticSource();
+  const read = vi.spyOn(source, "deskFile");
+  const app = await openApp("#/desk", { source });
+  const recent = await app.findByRole("region", { name: "최근 파일" });
+  const first = within(recent).getAllByRole("button")[0];
+  expect(first.textContent).toContain("take-1.txt");
+  expect(read).not.toHaveBeenCalled();
+  fireEvent.click(first);
+  const file = await app.findByRole("link", { name: "take-1.txt" });
+  expect(file.getAttribute("aria-current")).toBe("page");
+  expect(file.textContent).toContain("1.2 KB");
+  await waitFor(() => expect(read).toHaveBeenCalledWith("studio", "notes/mix/take-1.txt"));
+});
+
+test("sorting file sizes keeps each link in its open folder", async () => {
+  const source = new SyntheticSource();
+  const read = source.read.bind(source);
+  source.read = async (name, id) => {
+    const result = await read(name, id);
+    if (result.kind !== "data" || !("areas" in result.data)) return result;
+    const inbox = result.data.inbox;
+    return { ...result, data: { ...result.data, inbox: { ...inbox, entries: [...inbox.entries,
+      { kind: "file" as const, path: "G1/small.txt", size: 42, changed_at: 1_796_100_000 }] } } };
+  };
+  const app = await openApp("#/desk/inbox/G1/changes.md", { source });
+  const desk = within(await app.findByTestId("screen-desk"));
+  const ordered = () => desk.getAllByRole("link").map((link) => link.getAttribute("href")).filter((url) => url?.startsWith("#/desk/inbox/G1/"));
+  const paths = ["#/desk/inbox/G1/changes.md", "#/desk/inbox/G1/small.txt"];
+  await waitFor(() => expect(ordered()).toEqual(paths));
+  const size = desk.getByRole("button", { name: "크기" });
+  fireEvent.click(size);
+  expect(ordered()).toEqual([...paths].reverse());
+  fireEvent.click(size);
+  expect(ordered()).toEqual(paths);
+  expect(desk.getByRole("link", { name: "changes.md" }).getAttribute("aria-current")).toBe("page");
+});
+
+test("CSV preview preserves leading zeroes and quoted commas as cell text", async () => {
+  const source = new SyntheticSource();
+  const blob = new Blob(['code,name\n001,"one,two"']);
+  source.deskFile = async () => ({ ok: true, kind: "bytes", size: blob.size, blob });
+  const app = await openApp("#/desk/inbox/data.csv", { source });
+  const grid = within(await app.findByRole("table"));
+  expect(app.getByRole("link", { name: "파일 받기" }).getAttribute("download")).toBe("data.csv");
+  expect(grid.getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["code", "name", "001", "one,two"]);
 });
 
 test("desk folder tree shows empty label for empty folders and never renders empty lists", async () => {
@@ -53,6 +101,32 @@ test.each([404, 410, 403, 503, 0])("the file view distinguishes missing content 
   source.runFile = async () => ({ ok: false, status });
   const view = await openApp("#/runs/demo/missing.pdf", { source });
   await view.findByText(status === 404 || status === 410 ? "찾을 수 없음" : "읽기 실패");
+});
+
+test("an external Desk download saves the fetched bytes under the original name", async () => {
+  const source = new SyntheticSource();
+  const url = "https://storage.example.com/objects/abc123?signature=test";
+  source.deskFile = async () => ({ ok: true, kind: "large", size: 4, url });
+  const fetchFile = vi.fn(async () => new Response("data"));
+  vi.stubGlobal("fetch", fetchFile);
+  const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:desk-download");
+  const saved: string[][] = [];
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    saved.push([this.href, this.download]);
+  });
+  try {
+    const app = await openApp("#/desk/inbox/exports/summary.bin", { source });
+    const action = await app.findByText("파일 받기");
+    expect(fetchFile).not.toHaveBeenCalled();
+    fireEvent.click(action);
+    await waitFor(() => expect(saved).toEqual([["blob:desk-download", "summary.bin"]]));
+    expect(fetchFile).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ credentials: "omit" }));
+    const [blob] = created.mock.calls[0];
+    expect("text" in blob && await blob.text()).toBe("data");
+  } finally {
+    click.mockRestore();
+    created.mockRestore();
+  }
 });
 
 test("an expired download gets a new address only when the reader retries", async () => {

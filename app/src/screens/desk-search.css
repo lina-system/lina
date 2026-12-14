@@ -1,9 +1,13 @@
 .desk-search { min-width: 0; margin-bottom: 18px; }
 .desk-search-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; padding: 8px var(--inset) 10px; }
-.desk-search-form > .note.is-inline { flex: 1 1 160px; }
-.desk-search-form > .text-button { flex: none; }
-.desk-search-hit { display: grid; gap: 4px; min-width: 0; padding: 8px var(--inset); transition: background-color var(--motion); }
-.desk-search-hit:hover, .desk-search-hit:active { background: var(--fill); }
+.desk-search-form > .note.is-inline { flex: 1 1 120px; }
+.desk-search .desk-search-form .note.is-inline input { height: var(--touch-min); border-radius: var(--r-block); padding-inline: var(--gap); }
+.desk-search-form > .text-button { flex: none; min-height: var(--touch-min); }
+.desk-search .desk-search-form button[type=submit] { padding-inline: var(--gap); border-radius: var(--r-pill); background: var(--fill); }
+.desk-search .desk-search-form button[type=submit]:enabled { background: var(--accent-fill); color: var(--on-accent); }
+.desk-search-list li + li { border-top: var(--line) solid var(--separator); }
+.desk-search-hit { display: grid; gap: 6px; min-width: 0; min-height: var(--touch-min); align-content: center; padding: var(--gap); transition: background-color var(--motion); }
+.desk-search-hit:hover, .desk-search-hit:active { background: var(--hover); }
 .desk-search-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
 .desk-search-path { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
 .desk-search-brain { flex: none; padding: 0 6px; border-radius: var(--r-row); background: var(--fill); color: var(--label-2); font-size: var(--text-small); font-weight: 600; }
