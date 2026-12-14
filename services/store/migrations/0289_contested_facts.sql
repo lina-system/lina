@@ -167,7 +167,33 @@ BEGIN
     IF write_line.replaces IS NOT NULL AND write_line.replaces <> made THEN
         UPDATE memory.lines SET state = 'replaced', replaced_by = made, contested_with = NULL
         WHERE line_id = prior.line_id;
-        UPDATE memory.lines SET state = 'current', contested_with = NULL WHERE line_id = prior.contested_with;
+        UPDATE memory.lines AS l
+        SET state = CASE
+                WHEN EXISTS (
+                    SELECT 1 FROM memory.lines AS o
+                    WHERE o.line_id <> l.line_id AND o.line_id <> prior.line_id
+                        AND o.state = 'contested'
+                        AND (o.contested_with = l.line_id
+                             OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
+                                 AND o.page_slug = l.page_slug
+                                 AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
+                                 AND o.at = l.at))
+                ) THEN 'contested'
+                ELSE 'current'
+            END,
+            contested_with = (
+                SELECT o.line_id FROM memory.lines AS o
+                WHERE o.line_id <> l.line_id AND o.line_id <> prior.line_id
+                    AND o.state = 'contested'
+                    AND (o.contested_with = l.line_id
+                         OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
+                             AND o.page_slug = l.page_slug
+                             AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
+                             AND o.at = l.at))
+                ORDER BY o.line_id LIMIT 1
+            )
+        WHERE l.state = 'contested'
+            AND (l.line_id = prior.contested_with OR l.contested_with = prior.line_id);
         INSERT INTO memory.line_events (line_id, kind, sources, channel_source, before)
         VALUES (prior.line_id, 'replaced', write_line.sources, write_line.channel_source, left(prior.text, 300));
         PERFORM memory.stale_compiled(prior.page_slug);
@@ -214,11 +240,33 @@ BEGIN
                     UPDATE memory.lines
                     SET state = 'ended', ended_at = now(), end_reason = 'superseded', contested_with = NULL
                     WHERE line_id = earlier.line_id;
-                    IF earlier.contested_with IS NOT NULL THEN
-                        UPDATE memory.lines
-                        SET state = 'current', contested_with = NULL
-                        WHERE line_id = earlier.contested_with AND state = 'contested';
-                    END IF;
+                    UPDATE memory.lines AS l
+                    SET state = CASE
+                            WHEN EXISTS (
+                                SELECT 1 FROM memory.lines AS o
+                                WHERE o.line_id <> l.line_id AND o.line_id <> earlier.line_id
+                                    AND o.state = 'contested'
+                                    AND (o.contested_with = l.line_id
+                                         OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
+                                             AND o.page_slug = l.page_slug
+                                             AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
+                                             AND o.at = l.at))
+                            ) THEN 'contested'
+                            ELSE 'current'
+                        END,
+                        contested_with = (
+                            SELECT o.line_id FROM memory.lines AS o
+                            WHERE o.line_id <> l.line_id AND o.line_id <> earlier.line_id
+                                AND o.state = 'contested'
+                                AND (o.contested_with = l.line_id
+                                     OR (l.page_slug IS NOT NULL AND l.subject_key IS NOT NULL
+                                         AND o.page_slug = l.page_slug
+                                         AND memory.fold(o.subject_key) = memory.fold(l.subject_key)
+                                         AND o.at = l.at))
+                            ORDER BY o.line_id LIMIT 1
+                        )
+                    WHERE l.state = 'contested'
+                        AND (l.line_id = earlier.contested_with OR l.contested_with = earlier.line_id);
                     INSERT INTO memory.line_events (line_id, kind, reason, sources, channel_source, before)
                     VALUES (earlier.line_id, 'ended', 'superseded', write_line.sources, write_line.channel_source,
                             left(earlier.text, 300));
@@ -231,7 +279,7 @@ BEGIN
             WHERE l.page_slug = write_line.page
                 AND l.line_id <> made
                 AND l.agent_id IN ('*', public.lina_current_agent())
-                AND l.state = 'current'
+                AND l.state IN ('current', 'contested')
                 AND l.subject_key IS NOT NULL
                 AND memory.fold(l.subject_key) = memory.fold(norm_subject)
                 AND memory.fold(l.text) <> memory.fold(write_line.text)
@@ -241,13 +289,29 @@ BEGIN
             FOR UPDATE;
             IF FOUND THEN
                 UPDATE memory.lines
-                SET state = 'contested',
-                    contested_with = CASE WHEN line_id = made THEN rival.line_id ELSE made END
-                WHERE line_id IN (made, rival.line_id);
+                SET state = 'contested', contested_with = rival.line_id
+                WHERE line_id = made;
                 INSERT INTO memory.line_events (line_id, kind, sources, channel_source, before)
-                SELECT l.line_id, 'contested', write_line.sources, write_line.channel_source, left(l.text, 300)
-                FROM memory.lines AS l
-                WHERE l.line_id IN (made, rival.line_id);
+                VALUES (made, 'contested', write_line.sources, write_line.channel_source,
+                        left(write_line.text, 300));
+
+                WITH promoted AS (
+                    UPDATE memory.lines AS l
+                    SET state = 'contested', contested_with = made
+                    WHERE l.page_slug = write_line.page
+                        AND l.line_id <> made
+                        AND l.agent_id IN ('*', public.lina_current_agent())
+                        AND l.state = 'current'
+                        AND l.subject_key IS NOT NULL
+                        AND memory.fold(l.subject_key) = memory.fold(norm_subject)
+                        AND memory.fold(l.text) <> memory.fold(write_line.text)
+                        AND l.at = write_line.at
+                    RETURNING l.line_id, l.text
+                )
+                INSERT INTO memory.line_events (line_id, kind, sources, channel_source, before)
+                SELECT p.line_id, 'contested', write_line.sources, write_line.channel_source, left(p.text, 300)
+                FROM promoted AS p;
+
                 PERFORM memory.stale_compiled(write_line.page);
             END IF;
         END IF;

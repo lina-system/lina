@@ -60,7 +60,7 @@ fn wait_sql() -> String {
     )
 }
 
-const LINE: &str = "SELECT memory.add_line(memory.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL, $2::text::date, $3, $4)";
+const LINE: &str = "SELECT memory.add_line(memory.page_for('person', 'owner', ARRAY['person:owner'], $1, true), NULL, $2::text::date, $3, $4, subject_key => $5)";
 const HELD: &str = "SELECT l.text FROM memory.lines AS l
     WHERE l.state IN ('current', 'contested')
         AND EXISTS (SELECT 1 FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))
@@ -90,7 +90,7 @@ nearly everyone. When the person states few facts, give few conclusions or none.
 
 For each conclusion give the numbers of the messages it rests on, and what it is about: \"person\" or \"us\".
 
-Answer with JSON only: {\"conclusions\": [{\"text\": \"...\", \"messages\": [1, 3], \"about\": \"person\"}]}
+Answer with JSON only: {\"conclusions\": [{\"text\": \"...\", \"messages\": [1, 3], \"about\": \"person\", \"subject_key\": \"optional_short_key\"}]}
 
 Write the text of every conclusion in the language of the person's own words, the text inside <person>. These \
 instructions are English, and the agent's reply may be another language. Neither chooses the language of a conclusion.";
@@ -151,6 +151,7 @@ pub struct Conclusion {
     shared: bool,
     sources: Vec<i64>,
     date: String,
+    subject_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +167,8 @@ struct Drawn {
     messages: Vec<i64>,
     #[serde(default)]
     about: Option<String>,
+    #[serde(default)]
+    subject_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -263,8 +266,11 @@ impl Refiner for Person {
             Outcome::Passed => (Vec::new(), Some(TOO_LONG.to_owned())),
         };
         for c in lines {
-            tx.execute(LINE, &[&!c.shared, &c.date, &c.text, &c.sources])
-                .await?;
+            tx.execute(
+                LINE,
+                &[&!c.shared, &c.date, &c.text, &c.sources, &c.subject_key],
+            )
+            .await?;
         }
         refine::set_mark(
             tx,
@@ -473,6 +479,12 @@ fn conclusion(said: &[Said], drawn: Drawn) -> Conclusion {
     } else {
         cited
     };
+    let subject_key = drawn
+        .subject_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.chars().count() <= 80 && !redact::would_mask(s))
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "));
     Conclusion {
         text: drawn.text.trim().to_owned(),
         shared: drawn.about.as_deref() == Some("person"),
@@ -482,5 +494,6 @@ fn conclusion(said: &[Said], drawn: Drawn) -> Conclusion {
             .map(|s| s.date.clone())
             .max()
             .unwrap_or_default(),
+        subject_key,
     }
 }

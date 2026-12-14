@@ -14,6 +14,26 @@ const EVIDENCE: &str =
     "SELECT line_id, grade, at::text, standing, published_on::text, independent_sources
     FROM memory.line_trust_evidence($1)";
 
+const PEERS: &str = "WITH seed AS (
+        SELECT line_id, page_slug, memory.fold(subject_key) AS skey, at
+        FROM memory.lines
+        WHERE line_id = ANY($1) AND state = 'contested'
+    )
+    SELECT l.line_id, l.contested_with, l.page_slug, memory.fold(l.subject_key), l.at::text
+    FROM memory.lines AS l
+    WHERE l.state = 'contested'
+        AND (
+            l.line_id = ANY($1)
+            OR l.contested_with = ANY($1)
+            OR EXISTS (
+                SELECT 1 FROM seed AS s
+                WHERE s.page_slug IS NOT NULL AND s.skey IS NOT NULL
+                    AND l.page_slug = s.page_slug
+                    AND memory.fold(l.subject_key) = s.skey
+                    AND l.at = s.at
+            )
+        )";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Evidence {
     pub line_id: i64,
@@ -186,8 +206,30 @@ pub fn rank(a: &Evidence, b: &Evidence) -> Verdict {
     }
 }
 
-/// Loads trust verdicts for every contested `(line_id, partner_id)` pair in `pairs`.
-/// Returns a map keyed by each requested `line_id`.
+fn compare_evidence(a: &Evidence, b: &Evidence) -> Ordering {
+    grade_rank(&a.grade)
+        .cmp(&grade_rank(&b.grade))
+        .then_with(|| {
+            standing_rank(a.standing.as_deref()).cmp(&standing_rank(b.standing.as_deref()))
+        })
+        .then_with(|| a.at.cmp(&b.at))
+        .then_with(|| a.published_on.cmp(&b.published_on))
+        .then_with(|| a.independent_sources.cmp(&b.independent_sources))
+}
+
+/// Computes which member of a contested group (2 or more lines) is trusted and why.
+pub fn rank_group(members: &[&Evidence]) -> Option<Verdict> {
+    if members.len() < 2 {
+        return None;
+    }
+    let mut ordered: Vec<&Evidence> = members.to_vec();
+    ordered.sort_by(|a, b| compare_evidence(b, a).then_with(|| a.line_id.cmp(&b.line_id)));
+    Some(rank(ordered[0], ordered[1]))
+}
+
+/// Loads trust verdicts for every contested `(line_id, partner_id)` pair in `pairs`,
+/// expanding same-date subject-key groups of 3 or more lines so every member receives
+/// one consistent verdict. Returns a map keyed by each requested `line_id`.
 pub async fn verdicts(
     tx: &Transaction<'_>,
     pairs: &[(i64, i64)],
@@ -195,11 +237,46 @@ pub async fn verdicts(
     if pairs.is_empty() {
         return Ok(HashMap::new());
     }
-    let mut all_ids = HashSet::with_capacity(pairs.len() * 2);
+    let mut seed_ids = HashSet::with_capacity(pairs.len() * 2);
+    let mut requested = HashSet::with_capacity(pairs.len());
+    let mut adj: HashMap<i64, Vec<i64>> = HashMap::new();
     for &(line, partner) in pairs {
-        all_ids.insert(line);
-        all_ids.insert(partner);
+        requested.insert(line);
+        seed_ids.insert(line);
+        seed_ids.insert(partner);
+        adj.entry(line).or_default().push(partner);
+        adj.entry(partner).or_default().push(line);
     }
+
+    let seed_vec: Vec<i64> = seed_ids.iter().copied().collect();
+    let peer_rows = tx.query(PEERS, &[&seed_vec]).await?;
+    let mut by_group: HashMap<(String, String, String), Vec<i64>> = HashMap::new();
+    let mut all_ids = seed_ids;
+    for row in &peer_rows {
+        let id: i64 = row.get(0);
+        let partner: Option<i64> = row.get(1);
+        let page: Option<String> = row.get(2);
+        let skey: Option<String> = row.get(3);
+        let at: String = row.get(4);
+        all_ids.insert(id);
+        if let Some(other) = partner {
+            all_ids.insert(other);
+            adj.entry(id).or_default().push(other);
+            adj.entry(other).or_default().push(id);
+        }
+        if let (Some(page), Some(skey)) = (page, skey) {
+            by_group.entry((page, skey, at)).or_default().push(id);
+        }
+    }
+    for group in by_group.values() {
+        if let Some(&first) = group.first() {
+            for &id in &group[1..] {
+                adj.entry(first).or_default().push(id);
+                adj.entry(id).or_default().push(first);
+            }
+        }
+    }
+
     let ids: Vec<i64> = all_ids.into_iter().collect();
     let evidence: HashMap<i64, Evidence> = tx
         .query(EVIDENCE, &[&ids])
@@ -220,10 +297,32 @@ pub async fn verdicts(
             )
         })
         .collect();
-    let mut out = HashMap::with_capacity(pairs.len());
-    for &(line, partner) in pairs {
-        if let (Some(a), Some(b)) = (evidence.get(&line), evidence.get(&partner)) {
-            out.insert(line, rank(a, b));
+
+    let mut out = HashMap::with_capacity(requested.len());
+    let mut visited = HashSet::new();
+    for &(line, _) in pairs {
+        if !visited.insert(line) {
+            continue;
+        }
+        let mut comp = vec![line];
+        let mut stack = vec![line];
+        while let Some(cur) = stack.pop() {
+            if let Some(neighbors) = adj.get(&cur) {
+                for &next in neighbors {
+                    if visited.insert(next) {
+                        comp.push(next);
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+        let members: Vec<&Evidence> = comp.iter().filter_map(|id| evidence.get(id)).collect();
+        if let Some(verdict) = rank_group(&members) {
+            for id in comp {
+                if requested.contains(&id) {
+                    out.insert(id, verdict.clone());
+                }
+            }
         }
     }
     Ok(out)
@@ -348,5 +447,51 @@ mod tests {
         let verdict = rank(&a, &b);
         assert_eq!(verdict.trusted, None);
         assert!(verdict.reason.contains("tied"));
+    }
+
+    #[test]
+    fn three_way_group_ranks_top_against_runner_up_and_detects_top_ties() {
+        let filing = ev(
+            50,
+            "external",
+            "2026-04-15",
+            Some("official"),
+            Some("2026-04-15"),
+            1,
+        );
+        let article = ev(
+            51,
+            "external",
+            "2026-04-15",
+            Some("secondary"),
+            Some("2026-04-15"),
+            1,
+        );
+        let rumor = ev(
+            52,
+            "external",
+            "2026-04-15",
+            Some("anonymous"),
+            Some("2026-04-15"),
+            1,
+        );
+        let verdict = rank_group(&[&rumor, &article, &filing]).unwrap();
+        assert_eq!(verdict.trusted, Some(50));
+        assert_eq!(
+            verdict.reason,
+            "an official filing or record over secondary reporting"
+        );
+
+        let filing_two = ev(
+            53,
+            "external",
+            "2026-04-15",
+            Some("official"),
+            Some("2026-04-15"),
+            1,
+        );
+        let tied = rank_group(&[&article, &filing, &filing_two]).unwrap();
+        assert_eq!(tied.trusted, None);
+        assert!(tied.reason.contains("tied"));
     }
 }

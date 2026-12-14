@@ -403,6 +403,91 @@ async fn disagreement_opens_no_todo_on_persons_ground_or_elsewhere() {
 }
 
 #[tokio::test]
+async fn three_same_date_values_all_stay_contested_and_later_date_supersedes_contested_group() {
+    let (_db, o) = open_owner("contested_three_way").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let m1 = outside(&o, "m3:1", "conv3:1").await;
+    let m2 = outside(&o, "m3:2", "conv3:2").await;
+    let m3 = outside(&o, "m3:3", "conv3:3").await;
+    let m4 = outside(&o, "m3:4", "conv3:4").await;
+
+    let l1: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m1],
+    )
+    .await;
+    let l2: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m2],
+    )
+    .await;
+    let l3: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 40M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m3],
+    )
+    .await;
+
+    // All three same-date values stay contested (none left current) and preserve valid links.
+    for id in [l1, l2, l3] {
+        let (state, with): (String, Option<i64>) = r2(
+            &o,
+            "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+            &[&id],
+        )
+        .await;
+        assert_eq!(state, "contested", "line {id} must be contested");
+        let partner = with.expect("contested line must have contested_with");
+        assert_ne!(partner, id);
+        assert!([l1, l2, l3].contains(&partner));
+    }
+    let contested_events: i64 = count_of(
+        &o,
+        "SELECT count(*) FROM memory.line_events WHERE line_id IN ($1, $2, $3) AND kind = 'contested'",
+        &[&l1, &l2, &l3],
+    )
+    .await;
+    assert_eq!(contested_events, 3);
+
+    // A later-dated value supersedes the entire earlier contested group.
+    let newer: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-20'::date, 'Harborline Q1 revenue was 45M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m4],
+    )
+    .await;
+    for id in [l1, l2, l3] {
+        let (state, reason, with): (String, Option<String>, Option<i64>) = r3(
+            &o,
+            "SELECT state, end_reason, contested_with FROM memory.lines WHERE line_id = $1",
+            &[&id],
+        )
+        .await;
+        check! {
+            (state, reason, with) => ("ended".into(), Some("superseded".into()), None);
+        }
+    }
+    let (new_state, new_with): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&newer],
+    )
+    .await;
+    check! {
+        (new_state, new_with) => ("current".into(), None);
+    }
+}
+
+#[tokio::test]
 async fn subject_key_rejects_blank_and_write_line_remains_internal() {
     let (_db, o) = open_owner("contested_checks").await;
     let a = agent(&_db, "alpha").await;

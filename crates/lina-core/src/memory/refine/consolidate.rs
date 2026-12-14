@@ -1,6 +1,7 @@
 //! The consolidate refiner (lina#1412, R4): nightly compiled truth for DB-backed memory pages.
 
 use crate::memory::refine::{self, Admit, ModelSpec, Night, Refiner};
+use crate::memory::trust;
 use crate::model::{Magpie, Purpose};
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -63,23 +64,60 @@ impl Refiner for Consolidate {
              ORDER BY p.slug"
         );
         let lines_sql = format!(
-            "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text
+            "SELECT l.line_id, to_char(l.at, 'YYYY-MM-DD'), l.grade, l.text, l.state, l.contested_with
              FROM (SELECT * FROM memory.lines AS l WHERE l.page_slug = $1 AND {SHOWN} ORDER BY l.at DESC, l.line_id DESC LIMIT $2) AS l
              ORDER BY l.at, l.line_id"
         );
         for page in tx.query(&pages_sql, &[]).await? {
             let (slug, title): (String, String) = (page.get(0), page.get(1));
-            let shown: Vec<_> = tx
-                .query(&lines_sql, &[&slug, &LINES])
-                .await?
+            let rows = tx.query(&lines_sql, &[&slug, &LINES]).await?;
+            let contested_pairs: Vec<(i64, i64)> = rows
+                .iter()
+                .filter_map(|r| {
+                    let state: &str = r.get(4);
+                    (state == "contested")
+                        .then(|| {
+                            r.get::<_, Option<i64>>(5)
+                                .map(|partner| (r.get(0), partner))
+                        })
+                        .flatten()
+                })
+                .collect();
+            let verdicts = trust::verdicts(tx, &contested_pairs).await?;
+            let shown: Vec<_> = rows
                 .iter()
                 .map(|r| {
-                    (
-                        format!("line:{}", r.get::<_, i64>(0)),
-                        r.get(1),
-                        format!("{} line", r.get::<_, String>(2)),
-                        r.get(3),
-                    )
+                    let id: i64 = r.get(0);
+                    let date: String = r.get(1);
+                    let grade: String = r.get(2);
+                    let text: String = r.get(3);
+                    let state: &str = r.get(4);
+                    let partner: Option<i64> = r.get(5);
+                    let origin = if state == "contested"
+                        && let Some(other) = partner
+                    {
+                        let mut meta = format!("{grade} line, contested with line:{other}");
+                        if let Some(verdict) = verdicts.get(&id) {
+                            match verdict.trusted_ref() {
+                                Some(trusted) => {
+                                    meta.push_str(&format!(
+                                        ", trusts {trusted}: {}",
+                                        verdict.reason
+                                    ));
+                                }
+                                None => {
+                                    meta.push_str(&format!(
+                                        ", neither side preferred: {}",
+                                        verdict.reason
+                                    ));
+                                }
+                            }
+                        }
+                        meta
+                    } else {
+                        format!("{grade} line")
+                    };
+                    (format!("line:{id}"), date, origin, text)
                 })
                 .collect();
             let input = format!("The page: {title}\n\n{}", refine::quoted_block(&shown));
