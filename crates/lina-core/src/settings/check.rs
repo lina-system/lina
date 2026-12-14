@@ -244,17 +244,20 @@ fn walk(shape: &Shape, value: &Value, path: &str, faults: &mut Vec<(String, Stri
             }
             for (key, v) in entries {
                 let at = child(path, key);
-                if let Some(msg) = kept_out(key) {
-                    faults.push((at, msg.to_owned()));
-                    continue;
-                }
                 match object.fields.iter().find(|(name, _)| name == key) {
                     Some((_, sub)) => walk(sub, v, &at, faults),
-                    None if object.closed => {
-                        let known: Vec<&str> = object.fields.iter().map(|(n, _)| *n).collect();
-                        faults.push((at, format!("unknown key (known: {})", known.join(", "))));
+                    None => {
+                        if let Some(msg) = kept_out(key) {
+                            faults.push((at, msg.to_owned()));
+                            continue;
+                        }
+                        if object.closed {
+                            let known: Vec<&str> = object.fields.iter().map(|(n, _)| *n).collect();
+                            faults.push((at, format!("unknown key (known: {})", known.join(", "))));
+                        } else {
+                            walk(&Shape::Any, v, &at, faults);
+                        }
                     }
-                    None => walk(&Shape::Any, v, &at, faults),
                 }
             }
         }
