@@ -151,7 +151,11 @@ describe("OpenAI-compatible usage attribution", () => {
 							usage: {
 								prompt_tokens: 10,
 								completion_tokens: 1,
-								prompt_cache: { provider: "upstream-a", eligible_prefix_tokens: 8192, new_suffix_write_tokens: 0 },
+								prompt_cache: {
+									provider: "upstream-a",
+									eligible_prefix_tokens: 8192,
+									new_suffix_write_tokens: 0,
+								},
 							},
 						}),
 						chunk({
