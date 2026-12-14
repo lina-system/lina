@@ -178,6 +178,7 @@ mod tests {
         let got = names(&kit);
         for name in [
             "transcribe",
+            "image-generate",
             "image-rent-gpu",
             "image-judge",
             "research-report",
