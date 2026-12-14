@@ -26,6 +26,7 @@ struct Row<'a> {
     write: u64,
     price: u64,
     events: Value,
+    turn: Uuid,
 }
 
 impl<'a> Row<'a> {
@@ -39,7 +40,13 @@ impl<'a> Row<'a> {
             write: 8192,
             price: PRICE,
             events: json!([]),
+            turn: Uuid::new_v4(),
         }
+    }
+
+    fn in_turn(mut self, turn: Uuid) -> Self {
+        self.turn = turn;
+        self
     }
 
     fn with(mut self, events: Value) -> Self {
@@ -71,7 +78,7 @@ impl<'a> Row<'a> {
                  RETURNING call_id",
                 &[
                     &self.agent,
-                    &Uuid::new_v4(),
+                    &self.turn,
                     &usage,
                     &self.at,
                     &self.conversation,
@@ -211,6 +218,56 @@ async fn a_day_is_the_persons_local_day_and_looks_back_for_the_request_before_it
         ])],
         "{after}"
     );
+}
+
+/// One turn that rewrote its prefix on both sides of midnight is one break of the day it first rewrote, with both
+/// rewrites in it, and no break of the next day.
+#[tokio::test]
+async fn a_turn_across_midnight_is_one_break_of_the_day_it_began_breaking() {
+    let db = support::database("engine_local_cache_turn_midnight");
+    agent(&db, "alpha");
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let owner = owner_client(&db).await;
+    owner
+        .execute(
+            "UPDATE world.agents SET timezone = 'Asia/Seoul' WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let conversation = Uuid::new_v4();
+    let turn = Uuid::new_v4();
+    let row = |at| Row::first("alpha", conversation, at);
+    // Midnight in Seoul is 15:00 UTC.
+    row("2026-11-10T14:58:00.000Z").insert(&owner).await;
+    let before = row("2026-11-10T14:59:00.000Z")
+        .in_turn(turn)
+        .insert(&owner)
+        .await;
+    let after = row("2026-11-10T15:01:00.000Z")
+        .in_turn(turn)
+        .insert(&owner)
+        .await;
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+    let first = day(&core, "2026-11-10").await;
+    assert_eq!(
+        found(&first),
+        [json!([
+            "alpha",
+            "2026-11-10T14:59:00.000Z",
+            "other",
+            "unknown",
+            [before, after]
+        ])],
+        "{first}"
+    );
+    assert_eq!(first["breaks"][0]["rewriteTokens"], 16_384, "{first}");
+    assert_eq!(first["breaks"][0]["rewriteMicroUsd"], 61_440, "{first}");
+    let next = day(&core, "2026-11-11").await;
+    assert_eq!(found(&next), Vec::<Value>::new(), "{next}");
+    assert_eq!(next["knownMicroUsd"], 0, "{next}");
 }
 
 #[tokio::test]
