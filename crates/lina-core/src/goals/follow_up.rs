@@ -24,8 +24,8 @@ pub(crate) struct Said<'a> {
 }
 
 /// Opens the goal that follows a done goal when the person's message on its own item, in its conversation, corrects
-/// its result. A question, a message on one of its to-dos or in another conversation, and an agent the core no longer
-/// serves open none.
+/// its result. A question, thanks, a message on one of its to-dos or in another conversation, and an agent the core no
+/// longer serves open none.
 pub(crate) async fn on_correction(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -67,10 +67,144 @@ pub(crate) async fn on_correction(
     Ok(Some(goal))
 }
 
-/// Words that end in a question mark ask about the result; any other words say what is still wanted of it.
-fn corrects(words: &str) -> bool {
-    let words = words.trim_end();
-    !words.is_empty() && !words.ends_with(['?', '？', '؟'])
+/// What one sentence of the person's message does with a done goal's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Says {
+    /// Thanks for it or accepts it.
+    Thanks,
+    /// Asks about it, or asks to be told something about it.
+    Asks,
+    /// Says what is still wanted of it: a statement, an instruction, or a request asked as a question.
+    Wants,
+}
+
+const QUESTION: [char; 3] = ['?', '？', '؟'];
+const ENDS: [char; 8] = ['?', '？', '؟', '.', '!', '。', '！', '\n'];
+
+/// Every word of a sentence that only thanks or accepts.
+const THANKS: &str = "thanks thank you thx ty tysm so very much a lot ok okay k great perfect nice cool awesome amazing \
+    excellent wonderful brilliant good fine looks look got it all sounds job work well done this that that's it's is lgtm \
+    yes yep yeah sure noted understood love cheers \
+    고마워 고마워요 고맙습니다 감사 감사해 감사해요 감사합니다 감사드립니다 땡큐 좋아 좋아요 좋네 좋네요 좋습니다 오케이 ㅇㅋ \
+    알겠어 알겠어요 알겠습니다 알았어 알았어요 확인했어 확인했어요 확인했습니다 넵 네 예 응 굿 완벽해 완벽해요 최고 최고야 \
+    최고예요 수고했어 수고했어요 수고하셨습니다 잘했어 잘했어요 훌륭해 훌륭해요 멋져 멋져요 정말 진짜 너무 아주 완전";
+/// Words before what a sentence asks or says, which change neither.
+const SOFT: &str = "please pls kindly just also so and then ok okay hey oh actually now mind";
+/// Modals that, with `you` or `we` after them, ask for something to be done.
+const MODALS: &str = "could can would will couldn't can't wouldn't won't";
+/// Verbs that ask to be told something rather than for the result to change.
+const TELLS: &str = "tell telling explain explaining show showing describe describing clarify clarifying remind reminding";
+/// First words of a question. `do` and `have` open one only before who does it, since they also open an instruction.
+const OPENS_QUESTION: &str = "what which who whom whose where when why how did does is are was were has had am can \
+    could would will should shall may might didn't doesn't don't isn't aren't wasn't weren't hasn't haven't can't \
+    couldn't wouldn't won't shouldn't";
+const WHO: &str = "you i we they it he she this that these those";
+/// Endings, written without spaces, that ask someone to do what comes before them.
+const KO_ASKS_FOR: &str = "줘 줘요 줘라 주라 주세요 주십시오 줄래 줄래요 주실래요 주시겠어요 주시겠습니까 줄수있어 줄수있어요 \
+    줄수있나요 줄수있을까 줄수있을까요 주실수있나요 주실수있을까요 면안돼 면안돼요 면안될까 면안될까요 면안되나요";
+/// Verb stems that ask to be told something rather than for the result to change.
+const KO_TELLS: &str = "알려 설명해 말해 얘기해 이야기해 보여 가르쳐 공유해";
+/// Question words, which may carry a particle (`뭐가`, `어디서`).
+const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 어떻게";
+/// Endings, written without spaces, of a question.
+const KO_QUESTION_ENDS: &str = "나요 니 냐 까 까요 가요 는지 는지요 습니까";
+
+fn listed(list: &str, word: &str) -> bool {
+    list.split_whitespace().any(|w| w == word)
+}
+
+/// A message corrects the result when one of its sentences says what is still wanted of it. Thanks and questions,
+/// with a question mark or without one, leave it as it is; a request to change it does not, however it is asked.
+fn corrects(typed: &str) -> bool {
+    sentences(typed).any(|(sentence, asked)| says(sentence, asked) == Says::Wants)
+}
+
+/// Each sentence, and whether it ends in a question mark.
+fn sentences(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    text.split_inclusive(ENDS).filter_map(|piece| {
+        let asked = piece.trim_end().ends_with(QUESTION);
+        let sentence = piece.trim_matches(|c: char| c.is_whitespace() || ENDS.contains(&c));
+        (!sentence.is_empty()).then_some((sentence, asked))
+    })
+}
+
+fn says(sentence: &str, asked: bool) -> Says {
+    let words: Vec<String> = sentence
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
+        .map(|w| w.replace('’', "'").trim_matches('\'').to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let laughs = |w: &str| w.chars().all(|c| matches!(c, 'ㅋ' | 'ㅎ'));
+    if words.iter().all(|&w| listed(THANKS, w) || laughs(w)) {
+        return Says::Thanks;
+    }
+    let compact = words.concat();
+    if let Some(says) = request(&words).or_else(|| request_ko(&compact)) {
+        return says;
+    }
+    if asked || question(&words) || question_ko(&words, &compact) {
+        Says::Asks
+    } else {
+        Says::Wants
+    }
+}
+
+fn skip_soft<'a, 'w>(words: &'a [&'w str]) -> &'a [&'w str] {
+    let soft = words.iter().take_while(|w| listed(SOFT, w)).count();
+    &words[soft..]
+}
+
+/// `could you ...`, `can we ...`, and an instruction to tell: asking to be told something asks, asking for anything
+/// else wants it.
+fn request(words: &[&str]) -> Option<Says> {
+    let (modal, verb) = match skip_soft(words) {
+        [modal, "you" | "we", rest @ ..] if listed(MODALS, modal) => (true, skip_soft(rest)),
+        rest => (false, rest),
+    };
+    let tells = match verb {
+        ["let", "me", "know", ..] => true,
+        [verb, ..] => listed(TELLS, verb),
+        [] => false,
+    };
+    match (modal, tells) {
+        (_, true) => Some(Says::Asks),
+        (true, false) => Some(Says::Wants),
+        (false, false) => None,
+    }
+}
+
+/// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something asks, asking for anything else wants it.
+fn request_ko(compact: &str) -> Option<Says> {
+    let rest = KO_ASKS_FOR
+        .split_whitespace()
+        .find_map(|end| compact.strip_suffix(end))?;
+    let verb = rest
+        .strip_suffix("주시")
+        .or_else(|| rest.strip_suffix('주'))
+        .unwrap_or(rest);
+    Some(if KO_TELLS.split_whitespace().any(|t| verb.ends_with(t)) {
+        Says::Asks
+    } else {
+        Says::Wants
+    })
+}
+
+fn question(words: &[&str]) -> bool {
+    match skip_soft(words) {
+        ["do" | "have", who, ..] => listed(WHO, who),
+        [first, ..] => listed(OPENS_QUESTION, first),
+        [] => false,
+    }
+}
+
+fn question_ko(words: &[&str], compact: &str) -> bool {
+    let wh =
+        |w: &&str| !w.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| w.starts_with(q));
+    words.iter().any(wh)
+        || KO_QUESTION_ENDS
+            .split_whitespace()
+            .any(|end| compact.ends_with(end))
 }
 
 #[cfg(test)]
