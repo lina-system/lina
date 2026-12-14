@@ -492,8 +492,17 @@ pub async fn receive_with_model(
                     }
                 }
                 Route::AttachGoal => {
+                    let mut question_item = request.reply_to;
                     target_kind = Some(if decided_by == "rule:explicit_todo_id" {
-                        "todo".to_owned()
+                        question_item = target_id.or(request.reply_to);
+                        if let Some(todo_uuid) = target_id
+                            && let Some(goal_uuid) = store::todo_goal(tx, todo_uuid).await?
+                        {
+                            target_id = Some(goal_uuid);
+                            "goal".to_owned()
+                        } else {
+                            "todo".to_owned()
+                        }
                     } else if decided_by == "rule:reply_target" {
                         ctx.reply_target
                             .map(|(_, kind)| kind)
@@ -525,7 +534,7 @@ pub async fn receive_with_model(
                                     speaker_kind,
                                     &text,
                                     payload,
-                                    request.reply_to,
+                                    question_item,
                                     None,
                                 )
                                 .await?;
@@ -537,7 +546,7 @@ pub async fn receive_with_model(
                                         speaker_kind,
                                         owner_text: text.clone(),
                                         quoted_payload: payload.to_owned(),
-                                        target_item: request.reply_to,
+                                        target_item: question_item,
                                     });
                             }
                         } else {
@@ -551,8 +560,8 @@ pub async fn receive_with_model(
                                 speaker_kind,
                                 &text,
                                 payload,
-                                request.reply_to,
-                                talk::pointing(target_id),
+                                question_item,
+                                talk::pointing(question_item.or(target_id)),
                             )
                             .await?;
                         }
@@ -567,7 +576,7 @@ pub async fn receive_with_model(
                             speaker_kind,
                             &text,
                             payload,
-                            target_id.or(request.reply_to),
+                            target_id.or(question_item),
                             talk::pointing(target_id),
                         )
                         .await?;

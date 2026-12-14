@@ -2014,3 +2014,240 @@ async fn owner_intake_settles_open_clarification_cards_and_notes_went_ahead() {
         serde_json::json!([card2.0.to_string()])
     );
 }
+
+#[tokio::test]
+async fn explicit_todo_id_routes_goal_todo_to_goal_conversation_and_settles_card() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "launch-alerts".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("launch@example.com".into()),
+        contains: Some("launch".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    // Establish alpha's main app conversation.
+    let seed = intake::receive(
+        &store,
+        &owner_req("explicit-goal-todo-seed", "alpha", "hello"),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(seed.route, Route::Pass);
+    let app_conv = seed.target_id.expect("pass must record app conversation");
+
+    // Open a goal and look up its dedicated goal conversation.
+    let opened = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "explicit-goal-todo-open".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "launch@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "launch@example.com".into(),
+                when: "2026-12-14T14:00:00Z".into(),
+                what: "Plan the Q4 launch checklist".into(),
+                source_id: "mail-launch-1".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-launch-1".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let goal_uuid = opened.target_id.expect("new goal must record target_id");
+    let goal_id = GoalId(goal_uuid);
+
+    let alpha = AgentId::new("alpha");
+    let goal_conv: uuid::Uuid = store
+        .scoped(&alpha, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+                    &[&goal_uuid],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_ne!(goal_conv, app_conv);
+
+    // 1. Open a shown clarification card belonging to the goal on goal_conv.
+    let goal_card_key = format!("question:{goal_conv}:clarify:77aa88");
+    let goal_card_options = vec!["Monday".to_owned(), "Friday".to_owned()];
+    let goal_card = store
+        .scoped(&alpha, async |tx| {
+            let id = goals::todo_open(
+                tx,
+                &alpha,
+                NewTodo {
+                    goal: Some(goal_id),
+                    task: None,
+                    what: "Which launch day?",
+                    why: "Need launch date for Q4 plan",
+                    recommend: "Monday",
+                    material: "",
+                    once_key: Some(&goal_card_key),
+                    options: &goal_card_options,
+                    due: None,
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .expect("goal clarification card must open");
+            tx.execute(
+                "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1",
+                &[&id.0],
+            )
+            .await?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+
+    let goal_followup_text = format!("For todo:{} please ship on Friday", goal_card.0);
+    let goal_dec = intake::receive(
+        &store,
+        &owner_req("explicit-goal-todo-reply", "alpha", &goal_followup_text),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(goal_dec.route, Route::AttachGoal);
+    assert_eq!(goal_dec.decided_by, "rule:explicit_todo_id");
+    assert_eq!(goal_dec.target_kind.as_deref(), Some("goal"));
+    assert_eq!(goal_dec.target_id, Some(goal_uuid));
+
+    let msg_count_in = |conv: uuid::Uuid, needle: String| {
+        let store = store.clone();
+        let alpha = alpha.clone();
+        async move {
+            store
+                .scoped(&alpha, async |tx| {
+                    let row = tx
+                        .query_one(
+                            "SELECT count(*) FROM talk.messages
+                             WHERE agent_id = 'alpha' AND conversation_id = $1 AND content LIKE $2",
+                            &[&conv.to_string(), &format!("%{needle}%")],
+                        )
+                        .await?;
+                    Ok(row.get::<_, i64>(0))
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(msg_count_in(goal_conv, goal_followup_text.clone()).await, 1);
+    assert_eq!(msg_count_in(app_conv, goal_followup_text.clone()).await, 0);
+
+    let todo_state = |todo_id: uuid::Uuid| {
+        let store = store.clone();
+        let alpha = alpha.clone();
+        async move {
+            store
+                .scoped(&alpha, async |tx| {
+                    let row = tx
+                        .query_one(
+                            "SELECT state, answer, ended_by FROM goals.todos WHERE todo_id = $1",
+                            &[&todo_id],
+                        )
+                        .await?;
+                    Ok((
+                        row.get::<_, String>(0),
+                        row.get::<_, Option<String>>(1),
+                        row.get::<_, Option<String>>(2),
+                    ))
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    assert_eq!(
+        todo_state(goal_card.0).await,
+        (
+            "done".into(),
+            Some(goal_followup_text),
+            Some("person".into())
+        )
+    );
+
+    // 2. Standalone todo (no owning goal) still falls back to the main app conversation and settles there.
+    let standalone_key = format!("question:{app_conv}:clarify:99bb00");
+    let standalone_options = vec!["Email".to_owned(), "Slack".to_owned()];
+    let standalone_card = store
+        .scoped(&alpha, async |tx| {
+            let id = goals::todo_open(
+                tx,
+                &alpha,
+                NewTodo {
+                    goal: None,
+                    task: None,
+                    what: "Where to send summary?",
+                    why: "Pick channel",
+                    recommend: "Email",
+                    material: "",
+                    once_key: Some(&standalone_key),
+                    options: &standalone_options,
+                    due: None,
+                    judgement: false,
+                    held: false,
+                    opened_by: OpenedBy::Agent,
+                },
+            )
+            .await?
+            .expect("standalone clarification card must open");
+            tx.execute(
+                "UPDATE goals.todos SET shown_at = now() WHERE todo_id = $1",
+                &[&id.0],
+            )
+            .await?;
+            Ok(id)
+        })
+        .await
+        .unwrap();
+
+    let standalone_text = format!("For todo:{} send it on Slack", standalone_card.0);
+    let standalone_dec = intake::receive(
+        &store,
+        &owner_req("explicit-standalone-todo-reply", "alpha", &standalone_text),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(standalone_dec.route, Route::AttachGoal);
+    assert_eq!(standalone_dec.decided_by, "rule:explicit_todo_id");
+    assert_eq!(standalone_dec.target_kind.as_deref(), Some("todo"));
+    assert_eq!(standalone_dec.target_id, Some(standalone_card.0));
+    assert_eq!(msg_count_in(app_conv, standalone_text.clone()).await, 1);
+    assert_eq!(msg_count_in(goal_conv, standalone_text.clone()).await, 0);
+    assert_eq!(
+        todo_state(standalone_card.0).await,
+        ("done".into(), Some(standalone_text), Some("person".into()))
+    );
+}

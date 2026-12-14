@@ -413,6 +413,19 @@ pub(crate) async fn insert_idea(
     Ok(row.get(0))
 }
 
+pub(crate) async fn todo_goal(
+    tx: &Transaction<'_>,
+    todo_id: Uuid,
+) -> Result<Option<Uuid>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT goal_id FROM goals.todos WHERE todo_id = $1",
+            &[&todo_id],
+        )
+        .await?;
+    Ok(row.and_then(|r| r.get(0)))
+}
+
 pub(crate) async fn resolve_reply_target(
     tx: &Transaction<'_>,
     reply_to: Uuid,
