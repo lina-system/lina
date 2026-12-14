@@ -214,10 +214,16 @@ impl Ctx {
     }
 
     async fn code_task(&self, repo: &str, base: Option<&str>) -> TaskId {
+        self.code_with_condition(repo, base, "it is changed").await
+    }
+
+    async fn code_with_condition(&self, repo: &str, base: Option<&str>, condition: &str) -> TaskId {
         let task = NewTask {
             title: "Change it".into(),
             purpose: "Change it".into(),
-            done_when: "it is changed".into(),
+            done_when: condition.into(),
+            proof: Vec::new(),
+            outward: Vec::new(),
             kind: TaskKind::Code {
                 repo: repo.to_owned(),
                 base: base.map(str::to_owned),
@@ -370,6 +376,37 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     assert_eq!(review.note, ACCEPTED);
     assert_eq!((review.run, review.head.as_str()), (run, head.as_str()));
     assert_eq!(c.count("pull_requests").await, 1);
+}
+
+#[tokio::test]
+async fn green_branch_checks_do_not_supply_a_missing_test_result() {
+    let mut c = Ctx::setup("typed_checks").await;
+    for (condition, missing) in [
+        (r#"{"forge_checks":["pushed","changes","merges"]}"#, false),
+        (r#"{"forge_checks":["pushed","tests"]}"#, true),
+    ] {
+        let task = c
+            .code_with_condition(&c.repo_url("album"), None, condition)
+            .await;
+        let branch = format!("lina/{}", task.0);
+        let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
+        let run = c.run_ended(task, &head, Some(RESULT)).await;
+        c.drive().await;
+        let seen = c.seen(run).await;
+        assert_eq!(seen.state, "unverified");
+        assert_eq!(
+            seen.cause.contains("no result for Forge check tests"),
+            missing
+        );
+        let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+        assert_eq!(pr.checks.len(), 3);
+        assert!(
+            pr.checks
+                .iter()
+                .all(|k| k.run == run && k.head == head && k.passed)
+        );
+        assert!(pr.reviews.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -635,7 +672,9 @@ async fn a_run_with_no_result_file_waits_for_a_verdict_and_keeps_the_checks_of_i
 #[tokio::test]
 async fn what_the_run_reported_comes_before_a_red_check_and_the_red_check_is_kept() {
     let mut c = Ctx::setup("unreported").await;
-    let task = c.code_task(&c.repo_url("album"), None).await;
+    let task = c
+        .code_with_condition(&c.repo_url("album"), None, r#"{"forge_checks":["pushed"]}"#)
+        .await;
     c.push_branch("origin/main", &format!("lina/{}", task.0), "b.txt", "two\n");
     let reported = "0123456789abcdef0123456789abcdef01234567";
     let run = c.run_ended(task, reported, None).await;
@@ -950,6 +989,105 @@ async fn a_second_branch_of_one_task_opens_a_second_pull_request_and_leaves_the_
         ("lina/later", other_head.as_str())
     );
     assert_eq!(later.reviews.len(), 1);
+}
+
+#[tokio::test]
+async fn the_run_of_a_hand_back_opens_the_pull_request_of_the_person_s_branch_name() {
+    let mut c = Ctx::setup("handed").await;
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let taken = c
+        .shared(async |tx| goals::branch_take_over(tx, task).await)
+        .await;
+    assert_eq!(taken, goals::Moved::Moved);
+    let mine = format!("lina/{}-2", task.0);
+    let owners = c.push_branch("origin/main", &mine, "b.txt", "two\n");
+    let back = c
+        .shared(async |tx| goals::branch_hand_back(tx, task, &owners).await)
+        .await;
+    assert_eq!(back, goals::Moved::Moved);
+    let machine = c.machine;
+    let claimed = c
+        .shared(async |tx| {
+            let tools = ["claude".to_owned()];
+            Ok(
+                goals::run_claim(tx, machine, &tools, &[], Duration::from_secs(600))
+                    .await?
+                    .unwrap(),
+            )
+        })
+        .await;
+    assert_eq!(claimed.branch.as_deref(), Some(mine.as_str()));
+    let found = c
+        .shared(async |tx| {
+            goals::run_may_push(tx, claimed.run, claimed.claim, Some(owners.as_str()), None).await
+        })
+        .await;
+    assert!(found);
+    let head = c.push_branch(&owners, &mine, "c.txt", "three\n");
+    let end = End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some(RESULT),
+        head: Some(head.as_str()),
+    };
+    let ended = c
+        .shared(async |tx| goals::run_end(tx, claimed.run, claimed.claim, end).await)
+        .await;
+    assert!(ended);
+
+    c.drive().await;
+
+    let seen = c.seen(claimed.run).await;
+    assert_eq!(
+        (seen.state.as_str(), seen.cause.as_str()),
+        ("unverified", REVIEW)
+    );
+    let pr = c.pull_request(&seen.pull_request.unwrap()).await;
+    assert_eq!(
+        (pr.branch.as_str(), pr.head.as_str()),
+        (mine.as_str(), head.as_str())
+    );
+    let checks: Vec<_> = pr
+        .checks
+        .iter()
+        .map(|k| (k.name.as_str(), k.passed))
+        .collect();
+    assert_eq!(
+        checks,
+        [("pushed", true), ("changes", true), ("merges", true)]
+    );
+}
+
+#[tokio::test]
+async fn a_verdict_worked_out_before_the_person_took_the_branch_over_never_lands() {
+    let c = Ctx::setup("taken").await;
+    let task = c.code_task(&c.repo_url("album"), None).await;
+    let branch = format!("lina/{}", task.0);
+    let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
+    let run = c.run_ended(task, &head, Some(RESULT)).await;
+    let opened = Opened {
+        repo: "album",
+        branch: &branch,
+        base: "main",
+    };
+
+    let taken = c
+        .shared(async |tx| goals::branch_take_over(tx, task).await)
+        .await;
+    assert_eq!(taken, goals::Moved::Moved);
+    let recorded = c
+        .shared(async |tx| {
+            goals::pull_request_record(tx, run, &head, opened, &[], Check::Proven).await
+        })
+        .await;
+
+    assert!(!recorded);
+    let seen = c.seen(run).await;
+    assert_eq!(
+        (seen.state.as_str(), seen.pull_request),
+        ("cancelled", None)
+    );
+    assert_eq!(c.count("pull_requests").await, 0);
 }
 
 async fn get(base: &str, path: &str, token: bool) -> (StatusCode, Value) {

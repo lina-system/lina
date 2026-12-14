@@ -1,0 +1,203 @@
+//! A done goal's item carries its finish as data (lina#109): what the core proved apart from what the goal's agent
+//! accepted, the expected line beside the result, and the decisions the agent made rather than the person.
+
+use std::time::Duration;
+
+use lina_core::goals::{
+    self, Check, Content, Decision, End, GoalId, NewTask, Origin, RunId, TaskId, TaskKind, Verdict,
+};
+use lina_core::nodes::{self, MachineId};
+use lina_core::store::{AgentId, Store};
+use serde_json::{Value, json};
+
+use crate::{db_init, new_task, open_goal, plan, queue, queue_with_brief, store};
+
+const LEASE: Duration = Duration::from_secs(600);
+const END: End<'static> = End {
+    cause: "exit",
+    exit_code: Some(0),
+    result: Some("done"),
+    head: None,
+};
+const EXPECTED: &str = "A table of three quotes for 200 chairs, the cheapest under 9,000 dollars";
+const RESULT: &str = "Supplier B is cheapest at 8,400 dollars for 200 chairs";
+
+async fn machine(s: &Store) -> MachineId {
+    let agent = AgentId::new("alpha");
+    sh! { s, |tx| Ok(nodes::machine_invite(tx, "box", &agent, "box", LEASE).await?.unwrap()) }
+}
+
+/// Runs the task's next attempt to its end on `m`; the run then waits in `checking`. A retry after a rejected
+/// run is queued only on changed conditions, so each attempt carries its own brief.
+async fn ended(s: &Store, m: MachineId, task: TaskId, brief: &str) -> RunId {
+    let run = queue_with_brief(s, task, None, brief)
+        .await
+        .expect("a planned task takes a run");
+    let claimed = sh! { s, |tx| goals::run_claim(tx, m, &["codex".to_owned()], &[], LEASE).await }
+        .expect("a queued run");
+    eq! { claimed.run, run };
+    ok! { sh! { s, |tx| goals::run_end(tx, run, claimed.claim, END).await } };
+    run
+}
+
+async fn check(s: &Store, run: RunId, c: Check<'_>) {
+    ok! { sh! { s, |tx| goals::run_check(tx, run, c).await } };
+}
+
+async fn accept(s: &Store, run: RunId) {
+    check(s, run, Check::Unverified("no machine check")).await;
+    ok! { sh! { s, |tx| goals::run_verdict(tx, run, &AgentId::new("alpha"), Verdict::Accepted, "read it").await } };
+}
+
+async fn decide(s: &Store, goal: GoalId, content: Content<'_>, origin: Origin) -> i64 {
+    let d = Decision {
+        content,
+        origin,
+        tier: Some(3),
+        todo: None,
+        message: None,
+        why: Some("what the agent weighed, for its own session"),
+        turn: None,
+    };
+    sh! { s, |tx| goals::decision_add(tx, goal, d).await };
+    sh! { s, |tx| Ok(tx.query_one("SELECT max(decision_id) FROM goals.decisions WHERE goal_id = $1", &[&goal.0]).await?.get(0)) }
+}
+
+async fn finish(s: &Store, goal: GoalId) -> Value {
+    let item =
+        sh! { s, |tx| goals::item(tx, goal.0, Duration::ZERO).await }.expect("the goal's item");
+    let item = serde_json::to_value(item).unwrap();
+    item.pointer("/goal")
+        .and_then(Value::as_object)
+        .and_then(|g| g.get("finish"))
+        .cloned()
+        .expect("the goal part always carries finish")
+}
+
+fn task(id: TaskId, n: i32, title: &str) -> Value {
+    json!({"task": id.0, "n": n, "title": title, "done_when": format!("{title} is done")})
+}
+
+#[tokio::test]
+async fn a_done_goal_s_finish_separates_what_the_core_proved_from_what_its_agent_accepted() {
+    let db = db_init("goal_finish", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = machine(&s).await;
+    let goal = open_goal(&s, "alpha", "Chairs for the hall", None).await;
+    ok! { sh! { &s, |tx| goals::goal_expect(tx, goal, EXPECTED).await } };
+    let ts = plan(
+        &s,
+        goal,
+        &[
+            new_task("collect quotes", &[]),
+            new_task("draft the note", &[]),
+            new_task("call suppliers", &[]),
+        ],
+    )
+    .await;
+    let (quotes, note, call) = (ts[0], ts[1], ts[2]);
+
+    // Each task has a rejected attempt first: the run that finished the task decides its list, once.
+    let first = ended(&s, m, quotes, "collect three quotes").await;
+    check(&s, first, Check::Rejected("no csv")).await;
+    let second = ended(&s, m, quotes, "collect three quotes as a csv").await;
+    check(&s, second, Check::Proven).await;
+    let first = ended(&s, m, note, "draft the note").await;
+    check(&s, first, Check::Rejected("empty note")).await;
+    let second = ended(&s, m, note, "draft the note with the three prices").await;
+    accept(&s, second).await;
+    eq! { queue(&s, note, None).await, None, "a done task takes no further attempt" };
+
+    ok! { sh! { &s, |tx| goals::plan_change(tx, goal, &[], &[(call, "quotes came by mail")]).await }.is_empty() };
+
+    let must = decide(
+        &s,
+        goal,
+        Content::Sentence("Delivery within two weeks is a must"),
+        Origin::Agent,
+    )
+    .await;
+    decide(
+        &s,
+        goal,
+        Content::Sentence("Chairs must stack"),
+        Origin::Person,
+    )
+    .await;
+    let went = decide(
+        &s,
+        goal,
+        Content::Sentence("Use the quotes as sent"),
+        Origin::Default,
+    )
+    .await;
+    // A core write's data carries more than the item's shape; only that shape is read back, and no decision's
+    // reasoning, tier or source message is.
+    let data = json!({"action": "add", "title": "Supplier B portal", "vault": "Work", "fields": ["username"], "item": "internal-id"});
+    let kept = decide(&s, goal, Content::Data(&data), Origin::Agent).await;
+    // The rows the core writes itself, in the shapes goals/grounds.rs and goals/run.rs give them.
+    let grounds = json!({"secret_grounds": {"task": 1, "item": "portal", "verdict": "allowed", "why": "named", "words": [7]}});
+    let grounded = decide(&s, goal, Content::Data(&grounds), Origin::Agent).await;
+    let lost = json!({"choice": "requeue", "kind": "node_quiet", "quiet_seconds": 90, "node_id": "n", "task_id": quotes.0, "run_id": "r", "next_run_id": "r2"});
+    let requeued = decide(&s, goal, Content::Data(&lost), Origin::Default).await;
+
+    eq! { finish(&s, goal).await, Value::Null, "an open goal has no finish" };
+
+    ok! { sh! { &s, |tx| goals::goal_done(tx, goal, Some(RESULT), &[], &[]).await } };
+
+    eq! {
+        finish(&s, goal).await,
+        json!({
+            "proven": [task(quotes, 1, "collect quotes")],
+            "not_proven": [task(note, 2, "draft the note")],
+            "expected": EXPECTED,
+            "result": RESULT,
+            "decisions": [
+                {"decision": must, "sentence": "Delivery within two weeks is a must", "data": null, "origin": "agent"},
+                {"decision": went, "sentence": "Use the quotes as sent", "data": null, "origin": "default"},
+                {"decision": kept, "sentence": null, "data": {"kind": "vault_write", "action": "add", "title": "Supplier B portal", "vault": "Work", "fields": ["username"]}, "origin": "agent"},
+                {"decision": grounded, "sentence": null, "data": {"kind": "secret_grounds", "n": 1, "item": "portal", "verdict": "allowed"}, "origin": "agent"},
+                {"decision": requeued, "sentence": null, "data": {"kind": "node_quiet", "task": quotes.0, "quiet_seconds": 90}, "origin": "default"},
+            ],
+        })
+    };
+}
+
+#[tokio::test]
+async fn a_goal_the_person_ends_has_no_result_and_a_goal_with_no_expected_line_shows_none() {
+    let db = db_init("goal_finish_person", &["alpha"]);
+    let s = store(&db, 2).await;
+    let goal = open_goal(&s, "alpha", "Chairs for the hall", None).await;
+    ok! { sh! { &s, |tx| goals::line_set(tx, goal.0, "comparing the quotes").await } };
+
+    eq! { sh! { &s, |tx| goals::goal_done_by_person(tx, goal).await }, goals::Marked::Done };
+
+    eq! {
+        finish(&s, goal).await,
+        json!({"proven": [], "not_proven": [], "expected": null, "result": null, "decisions": []}),
+        "the line the agent kept while working is not a finish line"
+    };
+}
+
+#[tokio::test]
+async fn a_task_its_sub_goal_ended_is_in_neither_list() {
+    let db = db_init("goal_finish_handed", &["alpha", "beta"]);
+    let s = store(&db, 2).await;
+    let goal = open_goal(&s, "alpha", "Chairs for the hall", None).await;
+    let handed = NewTask {
+        kind: TaskKind::Other {
+            doer: Some(AgentId::new("beta")),
+        },
+        ..new_task("book the van", &[])
+    };
+    let parent = plan(&s, goal, &[handed]).await[0];
+    let sub = open_goal(&s, "beta", "Book the van", None).await;
+    // What the plan tool does when it hands a task to another agent's goal.
+    sh! { &s, |tx| { tx.execute("UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1", &[&sub.0, &parent.0]).await?; Ok(()) } };
+    ok! { sh! { &s, |tx| goals::goal_done(tx, sub, Some("The van is booked"), &[], &[]).await } };
+
+    ok! { sh! { &s, |tx| goals::goal_done(tx, goal, Some(RESULT), &[], &[]).await } };
+
+    let f = finish(&s, goal).await;
+    eq! { (&f["proven"], &f["not_proven"]), (&json!([]), &json!([])), "no run of the goal finished it" };
+}

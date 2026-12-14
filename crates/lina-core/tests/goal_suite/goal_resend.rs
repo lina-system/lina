@@ -19,7 +19,7 @@ const ENDED: &str = "Your turns that ended before they finished";
 const NOTHING: &str = "none of its calls changed anything";
 
 fn task(title: &str, brief: &str) -> Value {
-    json!({"title": title, "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md", "kind": "other", "brief": brief})
+    json!({"title": title, "purpose": "Collect the vendors the person asked for", "done_when": "RESULT.md names notes.md", "proof": [{"kind": "file", "what": "notes.md"}], "kind": "other", "brief": brief})
 }
 fn narrowed() -> Value {
     json!({"drop": [{"task": 1, "why": "The person narrowed it to Berlin."}], "add": [task(BERLIN_TASK, REVISED)]})
@@ -71,7 +71,7 @@ async fn planned(name: &str, later: impl FnOnce(GoalId) -> Vec<(&'static str, Re
     replies.extend(later(goal));
     let m = Magpie::keyed(key, replies);
     let core = driver(&db, &m);
-    let r = Runner::new(&core, &tok);
+    let r = Runner::engine(&core, &tok);
     wait_asked(&m, "goal", 2).await;
     wait_settled(&s, conv).await;
     Planned {

@@ -56,11 +56,12 @@ const SETUP: &str =
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
-        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting')
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting'),
+        conversations.prompt_rules
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
-const OPENING: &str = "SELECT message_id, content, native->'parts' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
+const OPENING: &str = "SELECT message_id, content, native->'parts', native->'digest' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
 /// The first call of a turn that read outside text marks it (lina#575).
 const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $3
@@ -127,6 +128,7 @@ impl Length<'_> {
 
 enum Ended {
     Completed,
+    RoundLimit,
     Failed(Failure),
     Stopped,
 }
@@ -253,6 +255,7 @@ fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Opti
 
 struct Setup {
     kind: Kind,
+    final_record: bool,
     said: Words,
     model: String,
     effort: String,
@@ -262,10 +265,12 @@ struct Setup {
     window: i32,
     role: String,
     prompt: String,
+    prompt_rules: Vec<crate::memory::briefing::RuleReceipt>,
     timezone: String,
     talk: bool,
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
     awaiting: bool,
+    digest: Option<Value>,
     notes: String,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
@@ -289,6 +294,8 @@ struct Stream<'a> {
 /// Where a tool call stands on the stream. The engine asks the core before it runs one of its tools, and a call the core
 /// blocks or turns into a card never runs, so the stream does not show it as started until the core allows it.
 enum Shown {
+    Draft,
+    InterruptedDraft,
     /// Seen on a line of the answer, the verdict not in.
     Held(ToolCall),
     /// Shown as started, and not ended.
@@ -297,6 +304,11 @@ enum Shown {
     Allowed,
     /// Blocked or carded: shows nothing, started or ended.
     Refused,
+}
+
+enum DraftEnd {
+    Discarded,
+    Steered,
 }
 
 struct Answering {
@@ -397,6 +409,66 @@ impl<'a> Stream<'a> {
         self.answer = Some(open);
     }
 
+    fn report_card(&mut self, card: frame::ReportCard, tools: &Tools) {
+        if self.late.is_some() || !tools.hosts("report") {
+            return;
+        }
+        if card
+            .previous_call
+            .as_ref()
+            .is_some_and(|id| matches!(self.calls.get(id), Some(Shown::InterruptedDraft)))
+        {
+            self.calls.insert(card.call, Shown::InterruptedDraft);
+            return;
+        }
+        if matches!(
+            self.calls.entry(card.call.clone()).or_insert(Shown::Draft),
+            Shown::Draft
+        ) {
+            send(self.frames, Frame::ReportCard(card));
+        }
+    }
+
+    fn end_drafts(&mut self, end: DraftEnd) {
+        self.calls.retain(|id, state| {
+            match state {
+                Shown::Draft => {}
+                Shown::InterruptedDraft => return matches!(end, DraftEnd::Steered),
+                _ => return true,
+            }
+            send(
+                self.frames,
+                Frame::ToolEnded {
+                    call: ToolCall {
+                        call_id: id.clone(),
+                        tool_name: "report".into(),
+                        preview: String::new(),
+                        step: Step::Report,
+                    },
+                    failed: true,
+                    found: None,
+                },
+            );
+            match end {
+                DraftEnd::Discarded => false,
+                DraftEnd::Steered => {
+                    *state = Shown::InterruptedDraft;
+                    true
+                }
+            }
+        });
+    }
+
+    fn interrupted_report(&self, call: &frame::Call, course: Course) -> bool {
+        !call.subagent
+            && call.tool == "report"
+            && (course != Course::Running
+                || matches!(
+                    self.calls.get(&call.call),
+                    Some(Shown::InterruptedDraft | Shown::Refused)
+                ))
+    }
+
     fn line(&mut self, line: &str, tools: &Tools) {
         if let Some(late) = &mut self.late {
             late.push(line.to_owned());
@@ -456,13 +528,14 @@ impl<'a> Stream<'a> {
             let call = tool_call(tools, call);
             let id = call.call_id.clone();
             let state = match self.calls.remove(&id) {
-                Some(Shown::Refused) => Shown::Refused,
+                Some(Shown::InterruptedDraft | Shown::Refused) => Shown::Refused,
                 Some(Shown::Allowed) => self.start(call),
                 _ if tools.hosts(&call.tool_name) => self.start(call),
                 _ => Shown::Held(call),
             };
             self.calls.insert(id, state);
         }
+        self.end_drafts(DraftEnd::Discarded);
     }
 
     fn start(&self, call: ToolCall) -> Shown {
@@ -620,6 +693,7 @@ pub async fn run(
             ended
         }
     };
+    stream.end_drafts(DraftEnd::Discarded);
     if !matches!(ended, Ended::Completed) {
         for call in stream.calls.into_values() {
             if let Shown::Open(call) = call {
@@ -635,7 +709,17 @@ pub async fn run(
         }
     }
     match ended {
-        Ended::Completed => completed(services, &turn, &frames, &stream.started, usage).await,
+        Ended::Completed | Ended::RoundLimit => {
+            completed(
+                services,
+                &turn,
+                &frames,
+                &stream.started,
+                usage,
+                matches!(ended, Ended::RoundLimit),
+            )
+            .await
+        }
         Ended::Failed(failure) => {
             carry(services, &turn, said, false).await;
             let tail = if stderr.is_empty() {
@@ -693,11 +777,12 @@ async fn start(
         .map_err(Failure::store)?;
     let mut base = 0;
     if setup.kind == Kind::App {
-        if let Some(prompt) = compact::compact(services, turn)
+        if let Some((prompt, rules)) = compact::compact(services, turn)
             .await
             .map_err(Failure::store)?
         {
             setup.prompt = prompt;
+            setup.prompt_rules = rules;
         }
         let session = turn.session();
         base = turn
@@ -705,15 +790,20 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
-    let tools = Tools::host(&Needs {
-        agent: &turn.agent,
-        conversation: turn.conversation,
-        frames,
-        kind: setup.kind,
-        role: &setup.role,
-        services,
-        turn,
-    });
+    record_prompt_reads(services, turn, &setup).await?;
+    let tools = if setup.final_record {
+        Tools::new(services.home.clone(), services.tool_limit)
+    } else {
+        Tools::host(&Needs {
+            agent: &turn.agent,
+            conversation: turn.conversation,
+            frames,
+            kind: setup.kind,
+            role: &setup.role,
+            services,
+            turn,
+        })
+    };
     let granted = match setup.kind {
         Kind::App => servers::read(&services.home, &setup.mcp),
         Kind::Goal => Granted::default(),
@@ -721,6 +811,25 @@ async fn start(
     setup.servers = granted.servers;
     let (handle, reports) = launch(services, engine, turn, &setup, &tools, base).await?;
     Ok((setup, tools, granted.access, handle, reports, base))
+}
+
+async fn record_prompt_reads(
+    services: &Services,
+    turn: &Turn,
+    setup: &Setup,
+) -> Result<(), Failure> {
+    if setup.final_record {
+        return Ok(());
+    }
+    let line_ids = crate::memory::briefing::prompt_line_ids(&setup.prompt);
+    let rules = &setup.prompt_rules;
+    turn.scoped(&services.store, async |tx| {
+        crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
+        crate::memory::reads::record_rules(tx, crate::memory::reads::Target::Turn(turn.id), rules)
+            .await
+    })
+    .await
+    .map_err(Failure::store)
 }
 
 async fn launch(
@@ -751,8 +860,14 @@ async fn launch(
         session: turn.conversation.to_string(),
         mcp_servers: setup.servers.clone(),
         tool_limit: services.tool_limit.as_secs(),
+        round_limit: match setup.kind {
+            Kind::App => None,
+            Kind::Goal if setup.final_record => std::num::NonZeroU32::new(3),
+            Kind::Goal => Some(crate::goals::ROUND_LIMIT),
+        },
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
+        write: None,
         ended_lines: base,
         subagents: frame::Subagents {
             models: setup.subagent_models.clone(),
@@ -864,8 +979,21 @@ async fn setup(
         notes.extend(crate::permissions::ask::todo::withdrawn(tx, turn.id).await?);
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
+    let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
+    let (prompt, prompt_rules) = if final_record {
+        (
+            "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned(),
+            Vec::new(),
+        )
+    } else {
+        (
+            row.get(5),
+            serde_json::from_value(row.get::<_, Value>(12)).unwrap_or_default(),
+        )
+    };
     Ok(Setup {
         kind,
+        final_record,
         said: Words {
             text: texts.join("\n\n"),
             images: images.concat(),
@@ -876,10 +1004,12 @@ async fn setup(
         folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
-        prompt: row.get(5),
+        prompt,
+        prompt_rules,
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         awaiting: row.get(11),
+        digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         mcp: row.get(10),
         servers: Vec::new(),
@@ -952,6 +1082,7 @@ impl<'a> Conversing<'a, '_> {
                 }
                 Ok(()) = pushes.changed(), if course == Course::Running => match self.steers().await {
                     Ok(said) if said > 0 => {
+                        self.stream.end_drafts(DraftEnd::Steered);
                         pending += said;
                         let refused = matches!(length, Length::Refused { .. });
                         if refused { length = Length::Idle; }
@@ -998,8 +1129,12 @@ impl<'a> Conversing<'a, '_> {
                 report = self.reports.recv() => match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
-                        let gate = if call.subagent { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
+                        let gate = if call.subagent && !self.setup.final_record { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
                         match gate {
+                            Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
+                                let text = "Skipped because the person interrupted the report.".to_owned();
+                                self.deliver(Answer::Result { id: call.id, text, is_error: true, note: None }, &mut length);
+                            }
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let (text, is_error) = host.tool_call(&call).await;
                                 Answer::Result { id: call.id, text, is_error, note }
@@ -1020,7 +1155,7 @@ impl<'a> Conversing<'a, '_> {
                         };
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
-                        let gate = if ask.search { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
+                        let gate = if ask.search && !self.setup.final_record { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
                         match gate {
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
                                 let verdict = match refused {
@@ -1038,6 +1173,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Stopped)) => self.stream.stop(),
+                    Some(Report::Event(Event::ReportCard(card))) => self.stream.report_card(card, &host.tools),
                     Some(Report::Event(Event::Piece { answer, text })) => {
                         retries.piece(&answer, &text);
                         self.stream.piece(answer, &text);
@@ -1053,6 +1189,7 @@ impl<'a> Conversing<'a, '_> {
                         self.record(&usage).await;
                     }
                     Some(Report::Event(Event::Usage(usage))) => {
+                        if usage.failed { self.stream.end_drafts(DraftEnd::Discarded); }
                         retries.usage(&usage);
                         *self.usage = self.record(&usage).await;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
@@ -1066,6 +1203,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
+                        self.stream.end_drafts(DraftEnd::Discarded);
                         pending = pending.saturating_sub(says);
                         if matches!(length, Length::Holding | Length::Long) { length = Length::Idle; }
                         if retries.stripped && matches!(outcome, Outcome::Completed) {
@@ -1142,6 +1280,12 @@ impl<'a> Conversing<'a, '_> {
     /// Counts a call the engine made and says what it may do. The turn ends at the second refusal of a call, but only
     /// when it still runs: a person's stop already ends it.
     fn gate(&mut self, tool: &str, args: &Map<String, Value>, course: Course) -> Gate {
+        if self.setup.final_record {
+            return Gate::Shut {
+                reason: "Only the final record is allowed. Write it in your answer.".into(),
+                ends: false,
+            };
+        }
         match self.repeats.call(tool, &Value::Object(args.clone())) {
             repeats::Step::Run => Gate::Open(None),
             repeats::Step::Warn => Gate::Open(Some(repeats::note(tool))),
@@ -1253,6 +1397,7 @@ impl<'a> Conversing<'a, '_> {
             return Ok(false);
         };
         self.setup.prompt = placed.prompt;
+        self.setup.prompt_rules = placed.rules;
         self.base = placed.base;
         Ok(true)
     }
@@ -1273,6 +1418,7 @@ impl<'a> Conversing<'a, '_> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?;
+        record_prompt_reads(self.services, self.turn, &self.setup).await?;
         (self.handle, self.reports) = launch(
             self.services,
             self.engine,
@@ -1361,7 +1507,11 @@ impl<'a> Conversing<'a, '_> {
         let (agent, turn) = (&self.turn.agent, self.turn.id);
         let purpose = match self.setup.kind {
             Kind::App => Purpose::Turn { agent, turn },
-            Kind::Goal => Purpose::GoalTurn { agent, turn },
+            Kind::Goal => Purpose::GoalTurn {
+                agent,
+                turn,
+                digest: self.setup.digest.as_ref().filter(|_| !usage.subagent),
+            },
         };
         let res = self
             .turn
@@ -1443,6 +1593,7 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     match (course, outcome) {
         (Course::Stopping(_), _) | (Course::Running, Outcome::Stopped) => Ended::Stopped,
         (Course::Running, Outcome::Completed) => Ended::Completed,
+        (Course::Running, Outcome::RoundLimit) => Ended::RoundLimit,
         (Course::Running, Outcome::Failed(f)) => {
             let cause = match f.status {
                 Some(400..=499) => Cause::Refused,
@@ -1486,10 +1637,14 @@ async fn completed(
     frames: &UnboundedSender<Frame>,
     started: &HashSet<String>,
     usage: Option<Value>,
+    rounds_spent: bool,
 ) {
     let committed = turn
         .scoped(&services.store, async |tx| {
             if super::complete(tx, turn, &usage).await? {
+                if rounds_spent {
+                    session::rounds_spent(tx, turn).await?;
+                }
                 events::append(tx, &turn.agent).await?;
             }
             let said: Vec<(String, String)> = tx

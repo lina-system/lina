@@ -13,7 +13,7 @@ import { openGate, settle } from "./test/helpers";
 import { APP_BUILD, APP_VERSION } from "./version";
 
 function recordingFetch(answer: (url: string) => Response) {
-  const calls: { url: string; method: string; headers: Record<string, string>; body: unknown; credentials?: RequestCredentials }[] = [];
+  const calls: { url: string; method: string; headers: Record<string, string>; body: unknown; credentials?: RequestCredentials; signal?: AbortSignal | null }[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     calls.push({
       url,
@@ -21,6 +21,7 @@ function recordingFetch(answer: (url: string) => Response) {
       headers: { ...(init?.headers as Record<string, string>) },
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
       credentials: init?.credentials,
+      signal: init?.signal,
     });
     return answer(url);
   }) as typeof fetch;
@@ -457,9 +458,10 @@ describe("HttpSource, SyntheticSource and Store", () => {
     const created = vi.spyOn(URL, "createObjectURL").mockReturnValueOnce("blob:report-image-1").mockReturnValueOnce("blob:person-picture").mockReturnValueOnce("blob:report-image-2");
     const revoked = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
     try {
-      const r1 = recordingFetch(png);
-      const img = await new HttpSource("web", { fetch: r1.fetchImpl, token: () => "token-a" }).reportImage("rep_5e1f0a7c2b90", 2);
-      expect(r1.calls.map(({ url, headers, credentials }) => ({ url, headers, credentials }))).toEqual([{ url: "/reports/rep_5e1f0a7c2b90/images/2", headers: { Accept: "image/*", "X-Lina-Token": "token-a" }, credentials: "same-origin" }]);
+      const r1 = recordingFetch(png), signal = new AbortController().signal;
+      const img = await new HttpSource("web", { fetch: r1.fetchImpl, token: () => "token-a" }).reportImage("rep_5e1f0a7c2b90", 2, 7, signal);
+      expect(r1.calls.map(({ url, headers, credentials }) => ({ url, headers, credentials }))).toEqual([{ url: "/api/lina/reports/rep_5e1f0a7c2b90/images/2?version=7", headers: { Accept: "image/*", "X-Lina-Token": "token-a" }, credentials: "same-origin" }]);
+      expect(r1.calls[0].signal).toBe(signal);
       expect(img).toMatchObject({ ok: true, url: "blob:report-image-1" });
       if (img.ok) img.release();
       expect(revoked).toHaveBeenCalledWith("blob:report-image-1");
@@ -470,12 +472,12 @@ describe("HttpSource, SyntheticSource and Store", () => {
       expect(r2.calls[0].credentials).toBe("same-origin");
 
       const gated = recordingFetch(png);
-      expect(await new HttpSource("web", { fetch: gated.fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toMatchObject({ ok: true, url: "blob:report-image-2" });
+      expect(await new HttpSource("web", { fetch: gated.fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0, 1)).toMatchObject({ ok: true, url: "blob:report-image-2" });
       expect(gated.calls[0].headers).toEqual({ Accept: "image/*" });
       expect(gated.calls[0].credentials).toBe("same-origin");
-      expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response("<html>sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } })).fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
-      expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 })).fetchImpl, token: () => "stale" }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 401 });
-      expect(await new HttpSource("web", { fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch }).reportImage("rep_5e1f0a7c2b90", 0)).toEqual({ ok: false, status: 0 });
+      expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response("<html>sign in</html>", { status: 200, headers: { "Content-Type": "text/html" } })).fetchImpl }).reportImage("rep_5e1f0a7c2b90", 0, 1)).toEqual({ ok: false, status: 401 });
+      expect(await new HttpSource("web", { fetch: recordingFetch(() => new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 })).fetchImpl, token: () => "stale" }).reportImage("rep_5e1f0a7c2b90", 0, 1)).toEqual({ ok: false, status: 401 });
+      expect(await new HttpSource("web", { fetch: (async () => Promise.reject(new TypeError("network"))) as typeof fetch }).reportImage("rep_5e1f0a7c2b90", 0, 1)).toEqual({ ok: false, status: 0 });
       expect(created).toHaveBeenCalledTimes(3);
     } finally {
       created.mockRestore();

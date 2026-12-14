@@ -12,18 +12,18 @@ This section describes the target. For the current host tools and slot counts, s
 
 | Source | Report |
 | --- | --- |
-| `lina-node` measures at join and refreshes on polls | `os` (`linux` or `macos`), `arch`, logical `cpus`, `memory` in MiB, and each GPU's `index` and `memory` in MiB. Linux in a virtual machine reports Linux. Windows is outside the supported set. |
+| `lina-node` measures at join and refreshes on polls | `os` (`linux` or `macos`), `arch`, logical `cpus`, `memory` in MiB, and each GPU's `index`, `memory` in MiB, and `vendor` (`nvidia`, `amd`, or `apple`). Linux in a virtual machine reports Linux. Windows is outside the supported set. |
 | The person grants rights in the OS | `permissions` lists the grants the daemon actually holds. On a Mac, `screen_recording` and `accessibility` belong to `lina-node` on the work machine. |
 | The person sets marks at join | **Unsteady** sets `facts.steady` to false. **Slow link** sets `facts.fast_link` to false. Both facts default to true. |
-| The node checks tools and capacity | `tools` lists tools that passed proof. `failing` lists failed proofs. The node reports the confirmed mode and layout, free slots, free GPUs and whole-device load as applicable. |
+| The node checks tools and capacity | `tools` lists tools that passed proof. `failing` lists failed proofs. A separate `live` object reports free memory, free CPUs, free GPUs and the pressure level on every poll ([Live capacity and placement](machines.md#live-capacity-and-placement)). |
 
-The **Nodes** screen shows the last report, when it arrived, and the difference between approved and available capacity. A poll replaces the previous facts. A withdrawn grant or missing GPU immediately rules out new claims that need it. The node checks again before launch. An added GPU appears for review and stays outside the allocation until the owner confirms a revised layout.
+The **Nodes** screen shows the last report, when it arrived, the hardware in `facts`, and the free capacity and pressure in `live`. A poll replaces the previous facts. A withdrawn grant or missing GPU immediately rules out new claims that need it. The node checks again before launch. An added GPU appears for review and takes no run until the owner selects it.
 
 ### What a task requires
 
 The planning agent sets the task's `needs`. Each skill can supply `needs` in its front matter, and the tool declares the same fields. For example, a planner can request `{"needs":{"memory":12288,"fast_link":true}}` for a large build with large inputs.
 
-For `memory` (RAM) and `gpu_memory` (one GPU), the core takes the highest minimum in MiB across all sources. It combines all named `permissions`, requires each of `steady` and `fast_link` requested by any source, and rejects conflicting `os` values. A batch GPU tool always requires `steady`. Use `steady` for work that takes hours and `fast_link` for large transfers. These are hard requirements. A short task without them can start on an unsteady machine with a slow link without waiting for a better one.
+For `memory` (RAM) and `gpu_memory` (one GPU), the core takes the highest minimum in MiB across all sources. It combines all named `permissions`, requires each of `steady` and `fast_link` requested by any source, and rejects conflicting `os` or `gpu_vendor` (`nvidia`, `amd`, or `apple`) values. A batch GPU tool always requires `steady`. Use `steady` for work that takes hours and `fast_link` for large transfers. These are hard requirements. A short task without them can start on an unsteady machine with a slow link without waiting for a better one.
 
 If no joined node offers both the proven tool and a matching allocation, the run stays queued. The [item read](../api/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
 
@@ -31,25 +31,23 @@ If no joined node offers both the proven tool and a matching allocation, the run
 
 `lina-node` measures the machine at join. On Linux the initial proposal is **Container slots**. Selecting native builds, screen use, or dedicated hardware as the intended workload changes the proposal to **Whole device**. A Mac always uses **Whole device**.
 
-Count logical CPUs and round RAM down to whole GiB. Reserve capacity for the OS and daemon first. The initial tiers use multiples of a small slot so the owner can trade one large slot for four small ones at join.
+The proposal holds fixed limits only, never a slot count or a slot size.
 
-| Allocation | CPUs | RAM (GiB) | GPU access |
-| --- | ---: | ---: | --- |
-| Host reserve | 2 | 4 | None |
-| small | 2 | 4 | None |
-| large | 8 | 16 | None |
-| GPU | 4 | 8 | One dedicated GPU, up to its reported memory |
+| Limit | Default |
+| --- | --- |
+| Host reserve | 2 CPUs and 4 GiB |
+| Extra reserve (`extra_reserve_mib`) | 0 |
+| Cap on concurrent runs | None |
+| GPUs offered | Every detected GPU, each reserving its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) |
 
-For containers, propose one GPU slot per selected device in index order while both budgets fit. While a large slot fits, allocate one and then a small slot if space permits. Fill any remaining space with small slots. Leave the remainder to the host. For example, 16 CPUs, 32 GiB and one selected GPU leave 14 CPUs and 28 GiB after the reserve. One GPU, one large and one small slot use exactly that budget.
-
-After the join code is accepted (#93), **Nodes** shows the measured totals, marks, proposed mode, reserve and remaining capacity. On Linux the owner can switch between **Container slots** and **Whole device**. Show editable marks and GPU selection in both modes. Show editable tier counts for containers and the load and exclusivity rules for a whole device. Recalculate the remainder after each edit. Show any shortfall and disable **Confirm** if the proposal double-books a GPU, exceeds either budget or cannot fit one run. Until the owner confirms on an authenticated owner device, the node accepts no runs. Changing a confirmed split requires draining the node and confirming again. Idle slots keep their size and count.
+After the join code is accepted (#93), **Nodes** shows the measured totals, marks, proposed mode and limits. On Linux the owner can switch between **Container slots** and **Whole device**. Show editable marks, GPU selection and the limits in both modes, and the load and exclusivity rules for a whole device. Disable **Confirm** if the reserves leave no room for one run. Until the owner confirms on an authenticated owner device, the node accepts no runs. A changed limit applies from the next poll. Runs already going keep their slots.
 
 ### How the core places a run
 
 The core filters by tool proof, needs and allowed mode. The work kit declares whether the task needs a native build, screen use or dedicated host access. Each requires a whole device. Portable work can use either mode. Third-party plugins require containers. Reject incompatible requirements before queueing. The node pulls the assignment on a poll.
 
-- **Containers.** For ordinary work, choose the smallest free CPU slot that covers the RAM minimum, starting at small. A 12 GiB build needs large even on a host with ample free RAM. Never combine free slots. A batch run needs a GPU slot with enough RAM and one GPU meeting `gpu_memory`. Choose the smallest fitting free GPU. Each slot caps CPU time, RAM and device access. An out-of-memory kill ends only that run.
-- **Whole device.** Take eligible runs in queue order. A screen, native build, batch GPU or other heavy run (above small limits) waits for the machine to empty and runs alone. Once it reaches the front, no light run can pass it. For light work, charge one small budget per active run. For an exclusive run, check its full requirements against capacity after the reserve. Admit the next only if both the uncommitted budget and current free CPU and RAM still cover it after the reserve. On unified memory, charge GPU and host memory against the same pool.
+- **Containers.** The core sizes each run from measured runs of its class and places it on a node whose live capacity covers it, warm work tree first, then by balance ([Live capacity and placement](machines.md#live-capacity-and-placement)). A batch run needs one whole free GPU meeting `gpu_memory`. Choose the smallest fitting free GPU. Each slot caps CPU time, RAM and device access. An out-of-memory kill ends only that run.
+- **Whole device.** Take eligible runs in queue order. A screen, native build, batch GPU or other heavy run (above 2 CPUs or 4 GiB) waits for the machine to empty and runs alone. Once it reaches the front, no light run can pass it. For light work, charge 2 CPUs and 4 GiB per active run. For an exclusive run, check its full requirements against capacity after the reserve. Admit the next only if both the uncommitted budget and current free CPU and RAM still cover it after the reserve. On unified memory, charge GPU and host memory against the same pool.
 - **Batch order.** In either mode, the oldest queued batch that fits a free GPU goes first. Hold that GPU for one run until its processes exit. A job too large for that GPU keeps its place for a larger one.
 
 ### Long runs and stops
@@ -81,11 +79,11 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
 
 | Name | Deliverable | Prerequisites |
 | --- | --- | --- |
-| Proposal | Measure resources and propose a supported mode and fixed counts. | Depends on: #127 |
+| Proposal | Measure resources and propose a supported mode and fixed limits. | Depends on: #127 |
 | Confirmation | Extend the join flow from #93 with owner review and save the approved allocation. | Depends on: Proposal |
-| Availability | Report changes to approved capacity and show them on Nodes. | Depends on: Confirmation |
+| Availability | Report live capacity on every poll and show it on Nodes ([#1040](https://github.com/lina-system/lina/issues/1040)). | Depends on: Confirmation |
 | Slots | Enforce container limits and release only the affected slot after overrun. | Depends on: Confirmation, #111 |
-| Placement | Match needs to the smallest free slot and distinguish a busy node from `no_node`. | Depends on: Availability, Slots |
+| Placement | Match measured run size to live capacity and distinguish a busy node from `no_node` ([#1040](https://github.com/lina-system/lina/issues/1040)). | Depends on: Availability, Slots |
 | Queue | Admit light work by load and drain for exclusive whole-device runs. | Depends on: Availability, #111 |
 | Proof | Run the kit fixture per GPU and report eligibility for that version. | Depends on: Slots, Queue, #163 |
 | Batch | Dispatch GPU runs in queue order and hold each device until exit. | Depends on: Placement, Proof |
@@ -93,7 +91,7 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
 
 ## Current implementation
 
-Today `lina-node` runs external tools directly on the host. The node initiates every connection to `lina-core` under [`/api/lina/node`](../api/platform-node.yaml) with `Authorization: Bearer <token>`. The core stores the SHA-256 hash of the node token.
+`lina-node` runs `lina-engine` on the host for new code, research, report and browser tasks. It contacts [`/api/lina/node`](../api/platform-node.yaml) with its node token. The core stores only the SHA-256 hash of that token. The worker receives a separate credential valid for its current claim.
 
 ## Joining and polling
 
@@ -103,44 +101,139 @@ Today `lina-node` runs external tools directly on the host. The node initiates e
      ```sh
      lina-core node invite <name> --keeper <agent> --core <url>
      ```
-   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name that has joined is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
+   Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name in use by a joined node is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
 2. On the work machine, join and start the daemon:
    ```sh
-   lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
-   lina-node run [--folder <path>]
+   lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>]
+   lina-node run [<folder>] [--os-only]
    ```
    `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
 
 Every `POST /api/lina/node/poll` reports:
-- `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (`nvidia-smi` or Apple silicon index 0), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself). Changes update `public.nodes.facts` and emit a `machine` event.
-- `free_gpus`: GPU indexes with no active batch run or lingering process group.
+- `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (Linux NVIDIA via `nvidia-smi` and AMD ROCm via `amd-smi`, `rocm-smi`, or `/sys/class/drm`, or Apple silicon index 0; each entry reports `index`, `memory`, and `vendor`), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself), and optional `os_only` (default `false`; set to `true` by `lina-node join --os-only`, `state.json`, or `lina-node run --os-only`). Changes update `public.nodes.facts` and emit a `machine` event.
+- `free_gpus`: node-wide GPU indexes with no active batch run or lingering process group. On mixed-vendor Linux hosts, each probed GPU gets a unique node-wide `index` while retaining its vendor-local device index so claimed runs inject `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES` for NVIDIA GPUs and `ROCR_VISIBLE_DEVICES=<device_index>` with `HIP_VISIBLE_DEVICES=0` (relative to the single ROCR-filtered device) for AMD GPUs.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
+
+## Changing a node's name, keeper, or OS-only policy
+
+Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>] [--os-only true|false]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with any non-empty subset of `{"name":"desk","keeper":"alpha","os_only":true}`. Both interfaces return the final `name`, `keeper`, and `os_only` (default `false`). In the app, the node's page (`#/settings/device/<name>`, opened from the nodes screen) edits name and keeper and moves to the new name's address. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.
+
+When `os_only` is `true` on `public.nodes` or `facts.os_only` is `true` from `lina-node --os-only`, the node accepts only tasks whose joined `needs.os` explicitly matches the node's OS. Generic tasks without `needs.os` skip the node and never fall back to it; if no unrestricted node can take them, they stay queued and report `no_node`. Node heartbeats update `facts` without overwriting the server-side `public.nodes.os_only` column, so a server-side `os_only: true` stays active across reconnects until cleared via `node set` or `PATCH /api/lina/nodes/{name}`. `GET /api/lina/nodes` exposes the effective policy as `osOnly`.
+
+The core trims the new name and accepts 1 to 64 characters. The keeper must be an existing agent. The route returns `400 invalid_keeper` for an unknown agent, `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_exists` for a name another active node uses. A pending invite also reserves its name.
+
+## Removing a node or replacing its token
+
+Run `lina-core node remove <name>` on the server or send `POST /api/lina/nodes/{name}/remove` with `{}` from the owner's device. This clears the token and any unused join code. The node leaves `GET /nodes`. Its name stays on past runs. Both the command and the route return JSON with `action` set to `removed` and `recovered_runs` set to the number of active runs the core marked as lost.
+
+After removal, invite the same name again with `lina-core node invite <name> --keeper <agent> --core <url>` or `POST /api/lina/nodes/invites`. The new node gets a fresh `node_id`. Past runs and write grants stay with the removed node and its original name. The migration strips temporary `~removed-` suffixes from removed names with a nonempty prefix.
+
+To replace an exposed token, run `lina-core node renew <name>` or send `{"renew":true}` to the same route. The response has `action` set to `renewed`, `recovered_runs`, and an `invite` with `name`, `code`, and `expires_in` in seconds. The code works once for ten minutes. Run `lina-node join <url> <code>` on the work machine. Until then, `GET /nodes` shows `joined: false`. Rejoining sets `joined: true` on the same node and keeps its keeper, last poll time and run history.
+
+Both actions reject the old token on its next request with `401`. The core cancels each running claim with cause `lost` and queues one replacement under the same rules as for a silent node, without waiting for the lease to expire. It records a `node_revoked` decision for each replacement and publishes the `goals` change event of kind `machine`. The route returns `403 not_owner_device` for other devices and `404 node_not_found` for an unknown or removed node.
+
+In the app, the node's page offers both actions. Each asks for the node's name before it sends. A renewal shows the new join command in the join sheet.
+
+## Proving a node
+
+A probe shows that one joined node can take work, use its working folder and report back, without a goal, a conversation or a model ([Proof of a capability](machines.md#proof-of-a-capability)). Run `lina-core node probe <name>` on the server or send `POST /api/lina/nodes/{name}/probe` from the owner's device.
+
+1. The core opens one probe for the node and pins the tools the node last reported as working. Asking again while a probe is open waits for the same probe.
+2. On its next poll the node receives `probe` with the probe ID and the pinned tools. The core gives each probe once and to that node only. The probe takes no slot and does not touch runs.
+3. The node checks the version of each pinned tool. Then it writes a file under `probes/<probe>/` in its folder, reads the file back and removes the folder. It reports `passed`, a `reason` code when the probe failed and `elapsed_ms` to `POST /api/lina/node/probes/{probe}/end`.
+4. A pass sets the node's `provenAt` in `GET /nodes`. A failed or timed-out probe sets `provenAt` to null. Neither changes the node's runs or token.
+
+The command waits 90 seconds and the route waits one lease. Both return JSON with `result` set to `passed` (with `elapsed_ms` and `proven_at` in Unix seconds), `failed` (with `reason` and `elapsed_ms`) or `timed_out`. The command exits with an error unless the probe passed. A report after the deadline gets `409 stale_probe` and does not count. A probe nobody waits for still ends at its deadline: from then on `GET /nodes` shows `provenAt` as null, and the node's next poll records the probe as timed out.
+
+| Reason | Meaning |
+| --- | --- |
+| `missing:<tool>` | The node does not have a pinned tool configured. |
+| `version:<tool>` | The tool's version command failed. |
+| `scratch_write`, `scratch_read`, `scratch_cleanup` | The node could not write the file, read the same bytes back, or remove the folder. |
+| `timeout` | The node's checks did not finish within 30 seconds. |
+
+The route returns `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_not_joined` for a node that has not joined.
+
+## Sending run activity
+
+The [node API](../api/platform-node.yaml) accepts `POST /api/lina/node/runs/{run}/activity` with the node token, the run's `claim` and an array of `lines`. Start at `activity_after + 1` in the poll response. A new run starts at 1. On resume, start each model's count at its last `activity_usage` total. Count each token once, including any cached tokens already in the input total. Keep the same sequence numbers when resending a batch. The core accepts a repeated prefix and appends the rest in order.
+
+| Response | Node action |
+| --- | --- |
+| 204 | Remove the sent rows from the queue. |
+| 400 `invalid_activity` | Check the row shape and the sequence numbers. The batch added no rows. |
+| 409 `stale_claim` | Stop sending rows for this claim. |
+
+Mask sensitive values before sending rows. Omit raw frames. Send `null` for the pull request in an `end` row. The core discards any address the sender supplies and looks up its own record. The [app reads the stored activity](goals.md#run-activity) with its own token.
 
 ## A tool that breaks after an update
 
 A tool that fails its proof (after a vendor update or any other change) moves from `tools` to `failing` on the poll that reports it. The node takes no new run on that tool, and the tool stays out of `tools` until a later proof passes. Runs already going on the tool end as they would, and runs that need other tools go on. The failure shows in `GET /nodes` under the node's `runners` (`state: failing`, with `kind`, `exitCode`, `tail` and `since`), which is what the nodes screen shows. It opens no to-do and no card, and the core asks the person nothing; the only word to the person is one line in the notices when a tool that worked stops working. The core does not roll the tool back: the vendor's updater owns the version.
 
+## Worker package
+
+For a `lina-engine` run, the poll reply includes `worker`. The core selects one version of the kit by task kind. The brief gives the purpose, completion conditions, evidence, permitted outward steps, repository and base. The worker chooses its method. The prompt asks it to name every check it skipped.
+
+For a non-code task the core adds `technical-writing` and `principle-prove-it-works` when installed. An explicitly requested skill must be present.
+
+The node places the kit next to `work/` under `skills-<version>/`. It keeps sibling links valid and refuses a skill that would conflict with `skills/<name>` in the checkout. The prompt lists full paths to `SKILL.md` and includes the working folder, UTC date and the checkout's root `AGENTS.md` when present. The machine user's home supplies no instructions or tools.
+
+`POST /runs/{run}/read` takes the claim, tool name and arguments. `lina_recall` searches records available to the goal's agent. `lina_open` reads a hit by reference. The lead and its subagents get these tools and the same skill list. The core checks the node and claim before and after each read. The node must stop the run on `409 stale_claim`.
+
 ## Placement, skills, and secrets
 
-- **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` runs, requiring at least one free slot and deducting `gpu_slots`).
+- **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`, `gpu_vendor` matching, and `os_only` filtering so restricted nodes take only tasks whose joined `needs.os` matches the node's OS) and `free_gpus` (smallest fitting GPU matching `gpu_memory` and `gpu_vendor`, requiring at least one free slot and deducting `gpu_slots`).
 - **Work-kit skills.** Missing skills or a changed `LINA_HOME/skills` digest re-sync on poll. Skills render into `.lina-node`-marked `lina-<name>` folders inside the tool's skills directory; conflicts with tracked directories abort setup.
-- **The code kit.** `goals::kit::code` gives a `code` run every skill in `LINA_HOME/skills` except the lists in `library/kits/code/manifest.yaml`, whatever the goal agent's role and whether or not a skill carries `disable-model-invocation`. `arena`, `swarm` and `interrogate` come only when the task names them; a skill meant for a machine's human user is refused even when named. The worker prompt carries `follow-playbook` and then the kit's adapter page (`library/kits/code/adapter.md`), which wins where they differ: a question ends the run as `blocked`, an outward step runs only when the brief allows it, and the run ends with the `RESULT.md` memo.
+- **The code kit.** `goals::kit::code` gives a `code` run every skill in `LINA_HOME/skills` except the lists in `library/kits/code/manifest.yaml` and the entry skills of the other kits in `library/kits`, whatever the goal agent's role and whether or not a skill carries `disable-model-invocation`. `arena`, `swarm` and `interrogate` come only when the task names them; a skill meant for a machine's human user is refused even when named. The worker prompt carries `follow-playbook` and then the kit's adapter page (`library/kits/code/adapter.md`), which wins where they differ: a question ends the run as `blocked`, an outward step runs only when the brief allows it, and the run ends with the `RESULT.md` memo.
 - **Upstream artifacts.** `after` task files mount read-only under `work/after/<task>/<name>`.
 - **Secrets and pre-egress scan.** Task `secrets` resolve at claim (20s timeout outside DB lock), write `permissions.secret_uses`, arrive base64-encoded in `Given.secrets`, and inject as env vars only: a task that asks for a value as a file does not start, and no value is written to a file ([secrets.md](secrets.md#worker-runs-and-current-limits)). `tasks/<id>/secrets/` folders left by older nodes are removed on startup. `lina-node` masks `log.txt` as `[secret <ENV>]` and scans outgoing `git rev-list` commits/trees/blobs (`core.hooksPath=/dev/null`, `GIT_NO_REPLACE_OBJECTS=1`), `RESULT.md`, and staged uploads before transfer. Any match aborts the run as `unverified` (`cause: secrets: ...`) with zero data sent ([secrets.md](secrets.md#worker-runs-and-current-limits)).
+
+## Decision points of a run
+
+The decision points of a worker run are rows of the judge's switch table ([goals.md](goals.md#the-judge-and-its-switch-table)). `routing` and `escalation` are off: the lead names the kind of worker in the part's brief and reads the result itself, and that pick is what stands whenever the judge is off, late or answers a kind the case does not list. `stall`, `retry`, `injection` and `refusal` are on. A `refusal` is reported: the work is not run again on another model to get round it, and only a model that cannot be reached is replaced. A ruling is a record of its own and adds no retry or subagent event to a run's activity.
 
 ## Current worker tools, confinement, leases, and files
 
 - **Supported tools** (`crates/lina-core/src/goals/node_tools.rs`):
-  - `claude` (binary `claude`, supports live stdin `notes` via stream-json)
+  - `lina-engine` runs new worker sessions. Previously queued tasks can still name an external coding tool.
+  - `claude` (binary `claude`, supports live stdin `notes` via stream-json; a note that carries a person's answer gives its receipt (`answer`) back in the end report's `read` once it is written into the tool's input before its result, see [goals.md](goals.md#the-persons-answers-and-the-runs-they-reach))
   - `codex` (binary `codex`)
   - `cursor` (binary `cursor-agent`)
   - `antigravity` (binary `agy`)
   - `transcribe` (binary `transcribe`, requires `gpu_memory: 8000` and `steady`)
 - **Installing `transcribe`.** The transcription kit holds the tool's contract and its checker ([tool.md](../../library/skills/transcribe/references/tool.md)). A node's keeper puts a program that keeps the contract on the node's `PATH` as `transcribe`, then runs `node library/skills/transcribe/scripts/check.mjs --cases <folder> --gpu <index> transcribe` from a checkout of this repository on the node, with recordings whose words are known. The node offers the tool once its own proof passes on a free GPU. The version the node records is the line `transcribe --version` prints, which names the program, the engine it wraps and the model it loads. When the node sees the line change, it offers the tool again only after the new version's proof passes.
 - **Confinement (`--unconfined`).** By default, coding tools run under their own built-in sandbox. On nodes started with `--unconfined`, when a tool's own sandbox cannot start (such as `cursor` or `antigravity`), `lina-node` runs the tool without its internal sandbox and instead confines its writes via Linux Landlock or macOS `sandbox-exec` to the run folders, the temp folders (`$TMPDIR` and `/tmp`) and the tool's own state folders under the home (such as `~/.cursor`).
+- **Linux container slots (#1039).** When `lina-node join` or `lina-node run` is configured with `--container-image <image>` (and optional `--container-runtime`, `--slot-memory <MiB>` defaulting to `4096`, and `--slot-cpus <n>` defaulting to `2`), each worker run (`lina-engine` or external tool), its spawned tools, preview server, and any detached descendants run inside a single container (`lina-slot-<run>`). Before creating the container, the node verifies runtime `--label` support, records `ObjectKind::Container` to `ledger.jsonl`, attaches `lina.run`, `lina.goal`, and `lina.expires` labels (#1035), applies `--init`, `--memory`, and `--cpus`, mounts only the task folder, per-run temp folder, empty per-run home, read-only large-file cache, and any granted write path, passes secret values only via environment inheritance (`-e KEY`), and publishes no host ports. When a run claims a GPU, NVIDIA slots pass `--gpus device=<device_index>` with `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES=0`, while AMD ROCm slots pass `--device /dev/kfd`, the assigned GPU's `/dev/dri/card*` and `/dev/dri/renderD*` nodes with `ROCR_VISIBLE_DEVICES=0` (or `--device /dev/dri` fallback with `ROCR_VISIBLE_DEVICES=<device_index>` when sysfs DRM mapping is unavailable), `HIP_VISIBLE_DEVICES=0`, and non-root device-access group IDs via `--group-add <gid>` (#1108). The node sweeps at startup, after every run, and on every poll (`slot::sweep_once`), unioning `ledger.jsonl`, live labelled runtime objects, and `runs/<run>` folders so containers, volumes, networks, detached processes, test databases, and listeners left by normal exit, `stop`, or node kill are reclaimed in one sweep.
+- **macOS per-run account slots (#1039).** When `lina-node join` or `lina-node run` is configured with `--mac-account-slots` (and optional `--mac-account-helper <path>` and `--mac-account-home-root <path>`, defaulting to `/Users`), each worker run (`lina-engine` or external tool) runs under a dedicated hidden ephemeral macOS user account (`lina_<node8>_<run12>`) with a private `0700` home directory. Before creating the account, the node writes `ObjectKind::Account` to `ledger.jsonl` and records `runs/<run>/mac_account.json` with `#1035` owner metadata (`lina.run`, `lina.goal`, `lina.expires`, `lina.node`, also stored in the `dscl` user `Comment` attribute). Secret values are passed only by environment inheritance (`sudo -n --preserve-env=...`) or engine stdin frames, never in argv.
+  - **What the Mac guarantee is:** when a run exits normally, is stopped, or is reclaimed after a node kill, one sweep (`mac_slot::sweep_once`) terminates every process owned by that run's account (`pkill -KILL -u <account>` verified down to zero surviving processes via `pgrep -u`), including double-forked or `setsid` detached processes and background servers, deletes the directory account (`dscl . -delete /Users/<account>`), and removes its home directory and `runs/<run>` folder. Sweeps scope strictly to the node's own `lina.node` prefix and active run set, so other nodes and live runs on the same Mac are never touched.
+  - **What the Mac guarantee is not:** unlike Linux container slots, macOS account slots do not isolate the host kernel, do not provide a private network namespace or loopback isolation, do not hide world-readable host paths outside the private home, and do not enforce cgroup CPU or memory hard limits. The host is shared by design so Apple platform tools (Xcode, simulators, signing toolchains) remain accessible; write confinement still relies on macOS `sandbox-exec` or the tool's own sandbox, and native account mode requires root or preconfigured passwordless `sudoers` rules for `dscl`, `pkill`, `pgrep`, `chown`, `chmod`, `rm`, and `sudo -n -u`.
+- **A write the person allowed (lina#403).** `Given.write` names one absolute path outside those folders that the person allowed on a card for the next run of the task on this node ([permissions.md](permissions.md#a-write-outside-a-task-folder)). The node adds that path, and nothing above it, to the folders it holds the run to. It makes nothing for it: the path must be there, and a path a link leads elsewhere is refused, which fails the set-up. A tool that runs under its own sandbox writes only where that sandbox lets it, and the log says so.
 - **Leases and holds.** After startup the core allows one lease for nodes to reconnect. The goal driver checks for [silent nodes](#long-runs-and-stops) every 10 seconds. Once both the last poll and lease expiry are older than `--hold`, the core cancels the run as `lost` and queues one replacement, even if no node has requested work. The lost run does not count toward the task's attempt limit. One `node_quiet` decision records the node, task, both run IDs, and seconds since the last poll. The move opens no to-do. If the node keeps polling but drops a claim, the takeover delay after lease expiry remains `min(max(--hold, lease_until - state_at), 12h)`.
 - **Outward acts.** When a run leaves `running`, the core marks its unreported [outward acts](goals.md#outward-acts-goalsacts) as `outcome_unknown`. A replacement run cannot repeat them while the outcome is unknown. The host tool `lina_act` is tracked in #165.
-- **Run end and quota backoff.** `POST /api/lina/node/runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or a subscription usage-limit `limit_until` timestamp (which re-queues the same run with `not_before` instead of failing).
+- **Pushes.** A code task's run works on the branch the core names in `branch` (`lina/<task id>`, or `lina/<task id>-<n>` after the person took the task over), a plain branch. `lina-node` pushes it every `--push-every` (default `600s`) and at the end, and pushes exactly the commit it asked for: before each push it asks `POST /api/lina/node/runs/{run}/push` with its claim, the commit origin's branch is at (`head`) and the commit it pushes (`pushing`), and after it tells the new `head`. The core keeps them as the run's `head` and `pushing` and answers `204`; it answers `409` once the claim no longer holds the running run or the person holds the branch, and while it cannot be asked the node does not push. A folder that holds another branch of the task starts from a new clone. With `branch_pushed` the run starts only from its branch on origin, and its set-up fails when the branch is not there. With `branch_at`, the run of a hand-back always clones anew and starts only when origin's branch is at exactly that commit; it then asks `/push` with that `head`, which gives the branch back to runs, and starts its tool only after the `204`, asking again every second while no answer comes; otherwise it ends with `cause: not_handed` ([goals.md](goals.md#a-runs-branch-on-the-persons-mac)).
+- **Run end and quota backoff.** `POST /api/lina/node/runs/{run}/end` submits `RESULT.md` (`<= 64 KiB`), `line`, or a subscription usage-limit `limit_until` timestamp (which re-queues the same run with `not_before` instead of failing; see [Runs at a usage limit](goals.md#runs-at-a-usage-limit)).
 - **Large files and disk cap.** Files above 8 MiB (up to 5 GiB) upload via `POST /api/lina/node/runs/{run}/large-artifacts/{name}` (`202` signed `PUT` -> `204`) and download via `GET /api/lina/node/large-files/{sha256}`. With the built-in store the signed address is a path on the core, and `lina-node` sends the bytes to the core it polls ([storage.md](storage.md#built-in-transfers)). `lina-node fetch` caches files under `files/<sha256>` (`0444`, symlinked into `work/large/`), bounding `tasks/` and `files/` to `--disk` (default `50 GiB`, 30-day TTL).
+
+## Worker engine protocol
+
+Install the matching `lina-engine` on the node's `PATH`. The node checks its version, starts it in a private home, checks the protocol version in `hello` and closes the input. The engine must exit successfully without a model call. A failed proof keeps the node from taking engine runs.
+
+The poll reply supplies the worker package and model choices. The node sends them in `open` with the run ID, command environment and any one-run write grant. The engine sends chat requests to `/runs/{run}/model/chat/completions` using the claim as its bearer token. The core checks the lease and model, forwards the request with its gateway key and stops the stream if the claim expires. The node masks secret values in worker read results and stops the session on a stale claim.
+
+On Linux the node requires Landlock. It restricts the engine to writes in the work folder, private home, temporary folder and any single granted path. Shell commands also inherit a narrower rule for the work folder and grant. On macOS the node applies a `sandbox-exec` profile to the engine. A missing sandbox or an invalid grant prevents startup.
+
+The node sends activity to `/runs/{run}/activity` in sequence and usage to `/runs/{run}/usage`. It flushes pending rows and final evidence before reporting the result. A rate limit pauses the session without an end row. The next claim continues the sequence and token totals.
+
+The worker engine opens in the task's `work` folder. A run gets its own home and temporary folder beside the checkout. The process starts with a fixed search path. A new run sends the brief once. A resumed run sends the stored lines before `open`, then sends `retry` without the original brief. A completed session cannot reopen. The node must check the current claim and permissions before it resumes work.
+
+The run journal records session lines and replacements, with the same lifetime as the task folder. A line that contains a known secret fails before the write. The journal also keeps the request ID of each unacknowledged usage report. Delivery retries keep the same ID, even after a restart. Two separate calls with the same time and token counts get different IDs.
+
+When the node receives a stop, it sends a `stop` frame. It waits for the engine to settle or reach its deadline and reaps the process group before it reports the end.
+
+## Parts of a worker run, by kind of work
+
+A lead can assign a part to a worker by naming its kind in a task item. The code kit supplies the `code` agent. `goals::assign::agents` supplies `research` and `browser` from `library/workers/`. Given a set of routes, `assign::bind` adds each kind's model and optional fallback and appends the shared result format once. `assign::models` lists the model IDs the session must offer.
+
+The lead checks the result and proof against the task's acceptance criteria. A failed check or low confidence allows one more attempt on the lead's model. See [Parts](engine.md#parts) for the separate rule for an unavailable model. Connecting the model selection table, receiving activity in the core (#111), and adding code cell guidance (#163) remain part of #166.

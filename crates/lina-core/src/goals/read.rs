@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{GoalId, TodoId, query_col, query_map, query_opt_col};
+use super::{GoalId, TodoId, branch, query_col, query_map, query_opt_col};
 use crate::goals::run_result::RunResult;
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -20,8 +20,14 @@ const STAND: &str = "SELECT reading, detail, since FROM goals.goal_stand WHERE g
 /// Shared between the item read and goal digest so card and session agree on `no_node`.
 pub(crate) fn no_node() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
-        let fit =
-            super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
+        let fit = super::run::machine_can_take(
+            "able.tools",
+            "able.facts",
+            "able.os_only",
+            "r.tool",
+            "t.needs->'joined'",
+        );
+        let pin = super::run::pin_allows_claim("r", "able.node_id");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
@@ -32,11 +38,27 @@ pub(crate) fn no_node() -> &'static str {
                       SELECT count(*) FROM goals.runs taken
                       WHERE taken.node_id = able.node_id AND taken.state = 'running')
                   AND {fit}
-                  AND (r.pin IS NULL OR r.pin = able.node_id
-                       OR r.state_at < now() - interval '5 minutes'))"
+                  AND {pin})"
         )
     });
     SQL.as_str()
+}
+
+/// What a decision's data row records, by kind, read back without ids or reasoning (lina#109, lina#1094); null for a
+/// sentence and for an area correction, whose sentence is the line it applied.
+macro_rules! decision_data {
+    () => {
+        "CASE
+            WHEN d.data ? 'action' THEN jsonb_strip_nulls(jsonb_build_object(
+                'kind', 'vault_write', 'action', d.data -> 'action', 'title', d.data -> 'title',
+                'vault', d.data -> 'vault', 'fields', d.data -> 'fields', 'restorable', d.data -> 'restorable'))
+            WHEN d.data ? 'secret_grounds' THEN jsonb_build_object(
+                'kind', 'secret_grounds', 'n', d.data #> '{secret_grounds,task}',
+                'item', d.data #> '{secret_grounds,item}', 'verdict', d.data #> '{secret_grounds,verdict}')
+            WHEN d.data ->> 'kind' IN ('node_quiet', 'node_revoked') THEN jsonb_strip_nulls(jsonb_build_object(
+                'kind', d.data -> 'kind', 'task', d.data -> 'task_id', 'quiet_seconds', d.data -> 'quiet_seconds'))
+        END"
+    };
 }
 
 macro_rules! item_select {
@@ -50,10 +72,11 @@ macro_rules! item_select {
             i.kind, CASE i.kind
                 WHEN 'goal' THEN (SELECT json_build_object(
                         'purpose', g.purpose, 'area', g.area, 'direction', g.direction,
+                        'expected', g.expected,
                         'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
                             WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(jsonb_build_object(
-                                    'sentence', ", super::drift::history_sentence!(), ", 'data', CASE WHEN d.data -> 'area_correction' IS NULL THEN d.data END, 'origin', d.origin, 'tier', d.tier)
+                                    'sentence', ", super::drift::history_sentence!(), ", 'data', ", decision_data!(), ", 'origin', d.origin, 'tier', d.tier)
                                 || CASE WHEN held.todo_id IS NULL THEN '{}'::jsonb
                                         ELSE jsonb_build_object('held_todo', held.todo_id) END
                                 ORDER BY d.decision_id)
@@ -69,9 +92,31 @@ macro_rules! item_select {
                             'reserved', trim_scale(reserved / 1000000)::text,
                             'left', trim_scale((budget - used - reserved) / 1000000)::text,
                             'results', results) FROM goals.goal_spend WHERE goal_id = g.goal_id),
+                        -- What the core proved and what the goal's agent accepted are kept apart (lina#109): a done
+                        -- task is in the list of the one run that finished it; a task its sub-goal ended has no such run.
+                        -- The person's own end writes no line, so the line it keeps is a working one, not a result.
+                        'finish', CASE WHEN g.state = 'done' THEN json_build_object(
+                            'proven', coalesce((SELECT json_agg(json_build_object(
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
+                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done' AND EXISTS (
+                                    SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'proven')), '[]'),
+                            'not_proven', coalesce((SELECT json_agg(json_build_object(
+                                        'task', t.task_id, 'n', t.n, 'title', t.title, 'done_when', t.done_when) ORDER BY t.n)
+                                FROM goals.tasks t WHERE t.goal_id = g.goal_id AND t.state = 'done' AND EXISTS (
+                                    SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state = 'accepted')), '[]'),
+                            'expected', g.expected,
+                            'result', CASE WHEN g.state_why = 'person' THEN NULL ELSE g.line END,
+                            'decisions', coalesce((SELECT json_agg(json_build_object(
+                                        'decision', d.decision_id, 'sentence', ", super::drift::history_sentence!(), ",
+                                        'data', ", decision_data!(), ",
+                                        'origin', d.origin)
+                                    ORDER BY d.decision_id)
+                                FROM goals.decisions d WHERE d.goal_id = g.goal_id AND d.origin <> 'person'), '[]')) END,
                         'tasks_verified', CASE WHEN n.planned = 0 THEN NULL ELSE n.verified END,
                         'tasks_planned', CASE WHEN n.planned = 0 THEN NULL ELSE n.planned END,
-                        'waits', i.waits,
+                        'waits', i.waits, 'follows', g.follows,
+                        'followed_by', ARRAY(SELECT f.goal_id FROM goals.goals f
+                            WHERE f.follows = g.goal_id ORDER BY f.created_at, f.goal_id),
                         GOAL_PROGRESS)
                     FROM goals.goals g
                     CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state = 'done') AS verified,
@@ -79,6 +124,8 @@ macro_rules! item_select {
                         FROM goals.tasks WHERE goal_id = g.goal_id) n
                     WHERE g.goal_id = i.item_id)
                 WHEN 'task' THEN (SELECT json_build_object('n', t.n, 'purpose', t.purpose, 'done_when', t.done_when, 'after', t.after,
+                    'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
+                    'branch_pushing', t.branch_pushing,
                     'runs', coalesce((SELECT json_agg(json_build_object(
                                 'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name,
@@ -88,7 +135,9 @@ macro_rules! item_select {
             ")
                                     THEN floor(extract(epoch FROM m.seen_at))::bigint END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
-                                'pull_request', r.pull_request,
+                                'limit_until', CASE WHEN r.limit_spent OR (r.state = 'queued' AND r.limit_until > now())
+                                    THEN floor(extract(epoch FROM r.limit_until))::bigint END,
+                                'pull_request', r.pull_request, 'branch_n', r.branch_n, 'head', r.head,
                                 'artifacts', ",
             super::artifact::output_names!($desk),
             ") ORDER BY r.attempt)
@@ -144,7 +193,8 @@ macro_rules! item_filter {
     () => {
         " WHERE ($1::boolean = false OR i.on_person)
             AND ($2::text IS NULL OR (NOT i.on_person AND coalesce(i.doer, i.agent) = $2::text))
-            AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)"
+            AND ($3::uuid IS NULL OR i.conversation_id = $3::uuid)
+            AND ($4::text IS NULL OR i.kind = $4::text)"
     };
 }
 
@@ -208,7 +258,7 @@ fn filled(sql: &str) -> String {
 
 static ITEMS: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
-        item_select!("$4", "$5"),
+        item_select!("$5", "$6"),
         item_filter!(),
         " AND ($3::uuid IS NOT NULL OR i.state NOT IN ('done', 'dropped'))
     ORDER BY NOT i.on_person, coalesce(i.doer, i.agent), i.due NULLS LAST, i.born, i.n, i.item_id"
@@ -218,7 +268,7 @@ static FINISHED: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
         item_select!("$5", "$6"),
         item_filter!(),
-        " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $4"
+        " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
 static ITEM: LazyLock<String> =
@@ -334,6 +384,13 @@ impl Item {
                 node.and_then(|n| names.get(&n)).cloned().into(),
             );
         }
+        let id = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok());
+        if let (Some(task), Some(id)) = (row.get_mut("task"), id) {
+            Self::branches(task, id);
+        }
         for run in row
             .pointer_mut("/task/runs")
             .and_then(Value::as_array_mut)
@@ -393,12 +450,63 @@ async fn read_rows(tx: &Transaction<'_>, rows: Vec<Value>) -> Result<Vec<Item>, 
         .collect())
 }
 
+impl Item {
+    /// Each run keeps the branch of the generation it was queued with; `owner_branch` is the person's while they hold
+    /// it (lina#600).
+    fn branches(task: &mut Value, id: Uuid) {
+        let repo = take_str(task, "repo");
+        let (start, unconfirmed) = (
+            take_str(task, "branch_start"),
+            take_str(task, "branch_pushing"),
+        );
+        let n = take_n(task, "branch_n");
+        for run in task
+            .get_mut("runs")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let (run_n, head) = (take_n(run, "branch_n"), take_str(run, "head"));
+            run["branch"] = branch::of(id, run_n, repo.as_deref(), head.as_deref()).into();
+        }
+        let held = task.get("branch_holder").and_then(Value::as_str) == Some("owner");
+        task["owner_branch"] = held
+            .then(|| {
+                branch::owner(
+                    id,
+                    n,
+                    repo.as_deref(),
+                    start.as_deref(),
+                    unconfirmed.as_deref(),
+                )
+            })
+            .into();
+    }
+}
+
+fn take_n(object: &mut Value, key: &str) -> i32 {
+    object
+        .as_object_mut()
+        .and_then(|o| o.remove(key))
+        .and_then(|v| v.as_i64())
+        .and_then(|n| i32::try_from(n).ok())
+        .unwrap_or(1)
+}
+
+fn take_str(object: &mut Value, key: &str) -> Option<String> {
+    match object.as_object_mut()?.remove(key)? {
+        Value::String(s) => Some(s),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Filter<'a> {
     pub on_person: bool,
     pub desk: bool,
     pub agent: Option<&'a AgentId>,
     pub conversation: Option<Uuid>,
+    pub kind: Option<&'a str>,
     pub finished: Option<i64>,
     pub hold: Duration,
 }
@@ -478,9 +586,10 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.on_person,
                     &agent,
                     &filter.conversation,
-                    &limit,
+                    &filter.kind,
                     &hold,
                     &filter.desk,
+                    &limit,
                 ],
             )
             .await?
@@ -492,6 +601,7 @@ pub async fn items(tx: &Transaction<'_>, filter: &Filter<'_>) -> Result<Vec<Item
                     &filter.on_person,
                     &agent,
                     &filter.conversation,
+                    &filter.kind,
                     &hold,
                     &filter.desk,
                 ],

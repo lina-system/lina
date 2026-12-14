@@ -15,6 +15,7 @@ export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "re
     if (event.source === "goals") {
       if (event.kind === "preview") routes.push(["previews"]);
       else if (event.kind === "notice") routes.push(["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const));
+      else if (event.kind === "routine") routes.push(...store.readIds("automations").map((agent) => ["automations", agent] as const));
       else routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id], ...(event.kind === "machine" ? ([["devices"]] as const) : []));
     } else if (event.source === "settings") routes.push(...SETTINGS_REVISED);
     else if (event.source === "talk" || event.source === "agents") routes.push(["agents"]);

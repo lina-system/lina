@@ -383,3 +383,157 @@ async fn a_routine_set_in_a_conversation_fires_there_at_its_due_time() {
         &(turn.id, "queued".into())
     );
 }
+
+#[tokio::test]
+async fn routine_limits_check_the_whole_schedule_and_the_last_free_place() {
+    let (_db, s) = store_agents("tick_limits", &["alpha", "beta"]).await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let agent = alpha();
+    let create = async |name: &str, cron: &'static str| {
+        cron::set(&s, &agent, name, new(cron, "UTC"), now)
+            .await
+            .unwrap()
+    };
+    for cron in ["* * * * *", "0,30,31 * * * *", "1,59 * * * *"] {
+        let error = create("too often", cron).await.unwrap_err();
+        assert!(error.to_string().contains("15 minutes"));
+    }
+    for n in 1..20 {
+        create(&format!("check {n}"), "*/15 * * * *").await.unwrap();
+    }
+    let (a, b) = tokio::join!(create("left", "0 * * * *"), create("right", "0 * * * *"));
+    assert_ne!(a.is_ok(), b.is_ok());
+    assert!(a.err().or(b.err()).unwrap().to_string().contains("20"));
+    let pause = RoutineChange {
+        on: Some(false),
+        ..Default::default()
+    };
+    let id = set(&s, "check 1", pause, now).await;
+    assert!(create("extra", "0 * * * *").await.is_err());
+    let beta = AgentId::new("beta");
+    cron::set(&s, &beta, "extra", new("0 * * * *", "UTC"), now)
+        .await
+        .unwrap()
+        .unwrap();
+    use lina_core::scheduler::{Move, routine_move};
+    assert!(
+        shared(&s, async |tx| routine_move(
+            tx,
+            &agent,
+            id,
+            Move::Remove,
+            now
+        )
+        .await)
+        .await
+    );
+    create("extra", "0 * * * *").await.unwrap();
+}
+
+#[tokio::test]
+async fn routine_limits_count_actual_starts_after_downtime() {
+    let (_db, s) = store("tick_spacing").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let id = set(&s, "check", new("*/15 * * * *", "UTC"), now).await;
+    let late = now + TimeDelta::minutes(29);
+    assert_eq!(race(&s, late).await, 1);
+    assert_eq!(race(&s, now + TimeDelta::minutes(30)).await, 0);
+    assert_eq!(race(&s, now + TimeDelta::minutes(45)).await, 1);
+    assert_eq!(fires(&s).await[&id.0].len(), 2);
+}
+
+#[tokio::test]
+async fn routine_limits_keep_one_decision_that_stops_the_original_routine() {
+    use lina_core::permissions::decision;
+    let (_db, s) = store("tick_decision").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let id = set(&s, "check", new("0 * * * *", "UTC"), now).await;
+    assert_eq!(set(&s, "check", new("0 9 * * *", "UTC"), now).await, id);
+    let rows = query(
+        &s,
+        "SELECT decision_id, evidence FROM permissions.decisions WHERE kind = 'routine'",
+        &[],
+    )
+    .await;
+    assert_eq!(rows.len(), 1);
+    let evidence: Value = rows[0].get(1);
+    assert_eq!(evidence["cron"], "0 * * * *");
+    assert_eq!(evidence["zone"], "UTC");
+    assert_eq!(evidence["prompt"], PROMPT);
+    let decision = rows[0].get(0);
+    let kept = std::env::temp_dir();
+    decision::undo(&s, &kept, decision).await.unwrap().unwrap();
+    assert!(decision::undo(&s, &kept, decision).await.unwrap().is_err());
+    assert!(tick(&s, now + TimeDelta::days(1)).await.is_empty());
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state FROM public.routines WHERE routine_id = $1",
+            &[&id.0]
+        )
+        .await,
+        "off"
+    );
+}
+
+#[tokio::test]
+async fn a_routine_asks_before_an_outward_act_but_not_when_scheduled() {
+    let frames = json!([{"type":"ask", "id":"gate", "call":"gate", "tool":"bash", "tier":"exec", "arguments":{"command":"git push --force origin main"}}]);
+    let (db, s, _) = due_routine("tick_floor", &format!("await:{frames}")).await;
+    let count = async || {
+        q1::<i64>(
+            &s,
+            "SELECT count(*) FROM goals.todos WHERE state = 'open'",
+            &[],
+        )
+        .await
+    };
+    assert_eq!(count().await, 0);
+    let dir = temp_dir("tick-floor");
+    let engine = stand_in_engine(&dir);
+    let m = Magpie::start(Vec::new());
+    let _core = Core::start_with_args(&db, &m, &["--engine", engine.to_str().unwrap()]);
+    until("the routine asks at the act", async || count().await == 1).await;
+    until("the engine receives the refusal", async || {
+        fs::read_to_string(dir.join("record.sent"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .any(|f| f["id"] == "gate" && f["verdict"] == "block")
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_saved_minute_schedule_keeps_its_id_and_can_still_pause_and_resume() {
+    let (_db, s) = store("tick_saved").await;
+    let now = instant("2030-01-01T00:00:00Z");
+    let id = set(&s, "saved", new("0 * * * *", "UTC"), now).await;
+    exec(
+        &s,
+        "UPDATE public.routines SET cron = '* * * * *' WHERE routine_id = $1",
+        &[&id.0],
+    )
+    .await;
+    for on in [false, true] {
+        let change = RoutineChange {
+            on: Some(on),
+            ..Default::default()
+        };
+        assert_eq!(set(&s, "saved", change, now).await, id);
+    }
+    let minute = TimeDelta::minutes(1);
+    assert_eq!(race(&s, now + minute).await, 1);
+    assert_eq!(race(&s, now + minute * 15).await, 0);
+    assert_eq!(race(&s, now + minute * 16).await, 1);
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT cron FROM public.routines WHERE routine_id = $1",
+            &[&id.0]
+        )
+        .await,
+        "* * * * *"
+    );
+    assert_eq!(fires(&s).await[&id.0].len(), 2);
+}

@@ -13,7 +13,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -47,7 +47,15 @@ const AVATAR_CACHE: &str = "private, max-age=3600";
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/nodes", get(machines))
-        .route("/nodes/invites", post(node_invite))
+        .route(
+            "/nodes/invites",
+            post(node_invite).patch(|state, device, body| {
+                node_update(state, device, Path("invites".to_owned()), body)
+            }),
+        )
+        .route("/nodes/{name}", patch(node_update))
+        .route("/nodes/{name}/remove", post(node_remove))
+        .route("/nodes/{name}/probe", post(node_probe))
         .route("/nodes/{name}/restart", post(restart))
         .route("/nodes/{name}/sign-in", post(sign_in))
         .route("/pairings", get(pairings).post(pair_start))
@@ -89,9 +97,104 @@ async fn node_invite(
         }))
     })
     .await??;
-    Ok(Json(
-        json!({"name": name, "code": code, "expires_in": nodes::INVITE_LIFE.as_secs()}),
-    ))
+    Ok(Json(json!(nodes::NodeInvite {
+        name: &name,
+        code,
+        expires_in: nodes::INVITE_LIFE.as_secs(),
+    })))
+}
+
+async fn node_update(
+    State(app): AppState,
+    _d: Device,
+    Path(name): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> JsonRes {
+    use nodes::UpdateError;
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_request",
+            "send name or keeper as strings, os_only as a boolean, or a combination",
+        )
+    };
+    let mut fields: Map<String, Value> = json_body(body).ok_or_else(invalid)?;
+    let new_name = match fields.remove("name") {
+        None => None,
+        Some(Value::String(s)) => Some(s),
+        Some(_) => return Err(invalid()),
+    };
+    let keeper = match fields.remove("keeper") {
+        None => None,
+        Some(Value::String(s)) => Some(AgentId::new(s)),
+        Some(_) => return Err(invalid()),
+    };
+    let os_only = match fields.remove("os_only") {
+        None => None,
+        Some(Value::Bool(b)) => Some(b),
+        Some(_) => return Err(invalid()),
+    };
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    let updated = app
+        .shared(async |tx| {
+            nodes::machine_update(tx, &name, new_name.as_deref(), keeper.as_ref(), os_only).await
+        })
+        .await?
+        .map_err(|error| {
+            let message = error.to_string();
+            match error {
+                UpdateError::Empty => invalid(),
+                UpdateError::InvalidName => Refusal::bad_request("invalid_name", message),
+                UpdateError::InvalidKeeper => Refusal::bad_request("invalid_keeper", message),
+                UpdateError::NotFound => Refusal::not_found("node_not_found", message),
+                UpdateError::NameExists => Refusal::conflict("node_exists", message),
+            }
+        })?;
+    Ok(Json(json!(updated)))
+}
+
+async fn node_remove(
+    State(app): AppState,
+    _d: Device,
+    Path(name): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> JsonRes {
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_request",
+            "send an object with an optional boolean renew field",
+        )
+    };
+    let mut fields: Map<String, Value> = json_body(body).ok_or_else(invalid)?;
+    let renew = match fields.remove("renew") {
+        None => false,
+        Some(Value::Bool(renew)) => renew,
+        _ => return Err(invalid()),
+    };
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    let change = app
+        .shared(async |tx| nodes::machine_remove(tx, &name, renew).await)
+        .await?
+        .ok_or_else(|| Refusal::not_found("node_not_found", "no node has this name"))?;
+    Ok(Json(json!(change)))
+}
+
+/// Waits one lease for the node's report: a polling node asks at least twice in that time.
+async fn node_probe(State(app): AppState, _d: Device, Path(name): Path<String>) -> JsonRes {
+    let outcome = nodes::probe(&app.services.store, &name, app.lease)
+        .await
+        .map_err(Refusal::store)?
+        .map_err(|error| {
+            let message = error.to_string();
+            match error {
+                nodes::ProbeError::NotFound => Refusal::not_found("node_not_found", message),
+                nodes::ProbeError::NotJoined => Refusal::conflict("node_not_joined", message),
+            }
+        })?;
+    Ok(Json(json!(outcome)))
 }
 
 async fn restart(

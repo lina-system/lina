@@ -54,6 +54,47 @@ async fn open_key(s: &Store, what: &str, key: Option<&str>, by: Option<EndedBy>)
     }
     todo
 }
+
+#[tokio::test]
+async fn finished_goals_survive_fifty_newer_todos_for_the_same_agent() {
+    let db = db_init("finished_kind", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Plan the trip", None).await;
+    ex! { &s, "UPDATE goals.goals SET state = 'done' WHERE goal_id = $1", goal.0 };
+    for i in 0..50 {
+        let title = format!("Check ticket {i}");
+        open_key(&s, &title, None, Some(EndedBy::Person)).await;
+    }
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "finished-kind");
+    let path = "/goals/items?agent=alpha&final=true";
+    let (status, all) = api_json(&core, Method::GET, path, None, None).await;
+    assert_eq!(status, 200);
+    let recent = all["items"].as_array().unwrap();
+    assert_eq!(recent.len(), 50);
+    assert!(recent.iter().all(|item| item["kind"] == "todo"));
+
+    let goals = format!("{path}&kind=goal");
+    let (status, body) = api_json(&core, Method::GET, &goals, None, None).await;
+    assert_eq!(status, 200);
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], json!(goal.0));
+    assert_eq!(items[0]["state"], "done");
+
+    let todos = format!("{path}&kind=todo&limit=1");
+    let (status, body) = api_json(&core, Method::GET, &todos, None, None).await;
+    assert_eq!(status, 200);
+    let items = body["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], recent[0]["id"]);
+
+    let invalid = "/goals/items?kind=unknown";
+    let (status, error) = api_json(&core, Method::GET, invalid, None, None).await;
+    assert_eq!(status, 400);
+    assert_eq!(error["error"]["code"], "invalid_filter");
+}
+
 async fn todo_row(s: &Store, todo: TodoId) -> (String, Option<String>, Option<String>) {
     sh! { s, |tx| { let r = tx.query_one("SELECT state, answer, ended_by FROM goals.todos WHERE todo_id = $1", &[&todo.0]).await?; Ok((r.get(0), r.get(1), r.get(2))) } }
 }

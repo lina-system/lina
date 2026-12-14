@@ -5,7 +5,7 @@ import { KoreanInput } from "../korean-input";
 import {
   ACCESS, agentLine, BUILTIN_RUNNER, capField, capOf, CAP_MAX, CAP_MIN, connectionWord, defaultRunner, devicesOf, EFFORTS, effortOf, effortWord,
   findModel, historyLine, machineToolLine, modelGroups, modelLabel, modelName, modelValue, newRule, parseModel, pickModel,
-  quotaWord, RULE_SIZES, ruleLabel, rulesOf, runnerLine, runnerName, runnerOn, runnerTable, warningLines, type DeviceRow, type RuleSize,
+  quotaWord, RULE_SIZES, ruleLabel, rulesOf, runnerName, runnerOn, runnerTable, warningLines, workKinds, type DeviceRow, type RuleSize,
 } from "../model/settings";
 import { back, href, type Route } from "../router";
 import { clock, until } from "../time";
@@ -13,20 +13,24 @@ import { CheckIcon } from "../ui/icons";
 import { Disclosure, ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
 import { APP_VERSION } from "../version";
-import { SEP, W } from "../words";
+import { KIND_TITLE, SEP, W } from "../words";
+import { NodeActions } from "./nodes";
 import { writeError } from "./write-error";
 
 const WARNINGS_SHOWN = 3, pageHref = (page: string) => href({ name: "setting", page });
 const SETTING_TITLE: Record<string, string> = { "default-runner": W.defaultRunner, fallback: W.fallbackModel, "rule-new": W.ruleAdd, models: W.models, history: W.allHistory };
 const RUNNER_FIELD_TITLE: Record<string, string> = { model: W.model, effort: W.effort, access: W.access, fallback: W.fallbackModel };
 
+// A node's name may hold a slash, so everything after `device/` is the name.
+const pageParts = (page: string): string[] => (page.startsWith("device/") ? ["device", page.slice("device/".length)] : page.split("/"));
+
 export function settingTitle(page: string, settings?: Settings): string {
-  const [kind, name, field] = page.split("/");
+  const [kind, name, field] = pageParts(page);
   if (kind === "runner") return (field && RUNNER_FIELD_TITLE[field]) || (name && settings ? runnerName(name, settings) : W.workModels);
   return kind === "device" ? (name ?? W.machine) : (SETTING_TITLE[kind] ?? W.settings);
 }
 export function settingParent(page: string): Route {
-  const parts = page.split("/");
+  const parts = pageParts(page);
   return parts.length > 2 ? { name: "setting", page: parts.slice(0, 2).join("/") } : { name: "settings" };
 }
 function useSettings() {
@@ -69,7 +73,7 @@ function Switch({ label, on, disabled, onChange }: { label: string; on: boolean;
 const SwitchRow = ({ title, label, on, disabled, onChange, error, to, sub }: { title: string; label?: string; on: boolean; disabled: boolean; onChange: (on: boolean) => void; error?: string; to?: string; sub?: string }) => (
   <SettingRow to={to} title={title} sub={sub} disclosure={false} error={error} control={<Switch label={label ?? title} on={on} disabled={disabled} onChange={onChange} />} />
 );
-function ChoiceRow({ title, detail, tone = "", chosen, disabled, onChoose }: { title: string; detail?: string; tone?: string; chosen: boolean; disabled: boolean; onChoose: () => void }) {
+export function ChoiceRow({ title, detail, tone = "", chosen, disabled, onChoose }: { title: string; detail?: string; tone?: string; chosen: boolean; disabled: boolean; onChoose: () => void }) {
   return (
     <li class="row settings-row" data-testid="choice">
       <button type="button" role="radio" class="row-button settings-choice" aria-checked={chosen} aria-label={[title, detail].filter(Boolean).join(SEP)} disabled={disabled} onClick={() => (chosen ? undefined : onChoose())}>
@@ -174,11 +178,7 @@ export function SettingsScreen() {
         <SettingRow to={pageHref("default-runner")} title={W.defaultRunner} value={runnerName(defaultRunner(settings), settings)} error={edits.error("default-runner")} locked={locked} />
         <SettingRow to={pageHref("fallback")} title={W.fallbackModel} value={fallback ? modelLabel(fallback, settings, models) : W.empty} error={edits.error("fallback")} locked={locked} />
       </Group>
-      <Group title={W.workModels} testid="settings-runners">
-        {runnerTable(settings).map(([name, runner]) => (
-          <SwitchRow key={name} to={pageHref(`runner/${name}`)} title={runnerName(name, settings)} label={`${runnerName(name, settings)} ${W.turnOn}`} sub={runnerLine(runner, settings, models)} on={runnerOn(runner)} disabled={locked} onChange={(on) => edits.change(`runner:${name}:on`, runnerPatch(settings, name, { on }))} error={edits.error(`runner:${name}:on`)} />
-        ))}
-      </Group>
+      <Group title={W.tabWork} testid="settings-work">{workKinds(settings).map(([kind, runner]) => <SettingRow key={kind} title={KIND_TITLE[kind]} value={runner === BUILTIN_RUNNER ? W.wordmark : runnerName(runner, settings)} />)}</Group>
       <Group title={W.agents} testid="settings-agents">{agents.length ? agents.map((a) => <SettingRow key={a.id} title={a.name} sub={agentLine(a, settings, models)} />) : <SettingRow title={W.empty} />}</Group>
       <RulesGroup /><DevicesGroup />
       <Group title={W.models} testid="settings-models"><SettingRow to={pageHref("models")} title={W.modelsOn(models.length)} /></Group>
@@ -245,9 +245,15 @@ function MachineToolRow({ machine, tool }: { machine: string; tool: MachineTool 
 }
 
 function DevicePage({ name }: { name: string }) {
-  const { edits, settings, store, locked } = useSettings(), row = devicesOf(settings, store.get("devices")).find((e) => e.name === name);
-  if (!row) return <p class="empty">{W.notFound}</p>;
-  if (row.role === "person") return <Group label={name}><SettingRow title={name} sub={W.statusOnly} /></Group>;
+  const { settings, store, locked } = useSettings(), devices = store.get("devices"), row = devicesOf(settings, devices).find((e) => e.name === name), node = devices?.nodes.find((e) => e.name === name);
+  if (row?.role === "person") return <Group label={name}><SettingRow title={name} sub={W.statusOnly} /></Group>;
+  if (!row && !node) return <p class="empty">{W.notFound}</p>;
+  // A renewed node turns pending: the actions keep their place so the new code's sheet stays open.
+  return <>{row ? <MachineSettings row={row} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}{node ? <NodeActions node={node} locked={locked} /> : null}</>;
+}
+
+function MachineSettings({ row }: { row: DeviceRow }) {
+  const { edits, locked } = useSettings(), name = row.name;
   const key = (f: string) => `device:${name}:${f}`, save = (f: string, fields: SettingsPatch) => edits.change(key(f), { devices: { nodes: { [name]: fields } } }), device = row.device;
   const sw = (f: "off" | "no_repo" | "fast", title: string, on: boolean, patch: (next: boolean) => SettingsPatch, label?: string) => <SwitchRow title={title} label={label} on={on} disabled={locked} onChange={(next) => save(f, patch(next))} error={edits.error(key(f))} />;
   const cap = capOf(row), capK = capField(row.role);
@@ -281,7 +287,7 @@ function RuleNewPage() {
 }
 
 function SettingPageBody({ page }: { page: string }) {
-  const { edits, settings, store, locked } = useSettings(), [kind, name, field] = page.split("/");
+  const { edits, settings, store, locked } = useSettings(), [kind, name, field] = pageParts(page);
   if (kind === "default-runner") {
     const chosen = defaultRunner(settings);
     return <PickerBody label={W.defaultRunner} error={edits.error("default-runner")}>{runnerTable(settings).filter(([, r]) => runnerOn(r)).map(([n]) => <ChoiceRow key={n} title={runnerName(n, settings)} chosen={n === chosen} disabled={locked} onChoose={() => edits.change("default-runner", { worker: { default_runner: n } })} />)}</PickerBody>;

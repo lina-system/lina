@@ -73,12 +73,12 @@ export function makeGoal(fields: Partial<Omit<GoalItem, "goal">> & { goal?: Part
     id, kind: "goal", title: "목표", state: "running", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
     goal_id: null, task_id: null, conversation_id: `conv-${id}`, due: null,
     ...rest,
-    goal: { area: null, purpose: null, direction: "", decided: [], decisions: [], tasks_verified: null, tasks_planned: null, waits: [], since: 0, nowLine: null, workers: [], flag: null, ...goal },
+    goal: { area: null, purpose: null, direction: "", expected: null, decided: [], decisions: [], finish: null, tasks_verified: null, tasks_planned: null, waits: [], since: 0, nowLine: null, workers: [], flag: null, follows: null, followed_by: [], ...goal },
   };
 }
 
 export function makeRun(fields: Partial<Run> = {}): Run {
-  return { run: "r1", attempt: 1, state: "accepted", no_node: false, artifacts: [], node: null, silent_since: null, at: 0, pull_request: null, line: null, ...fields };
+  return { run: "r1", attempt: 1, state: "accepted", no_node: false, artifacts: [], node: null, silent_since: null, at: 0, pull_request: null, branch: null, line: null, ...fields };
 }
 
 export function makeTask(fields: Partial<Omit<TaskItem, "task">> & { task?: Partial<TaskItem["task"]> } = {}): TaskItem {
@@ -87,7 +87,7 @@ export function makeTask(fields: Partial<Omit<TaskItem, "task">> & { task?: Part
     id: "k1", kind: "task", title: "작업", state: "running", detail: [], since: 0, line: "", agent: "ag", doer: null, on_person: false,
     goal_id: "g1", task_id: null, conversation_id: null, due: null,
     ...rest,
-    task: { n: 1, purpose: null, done_when: "끝남", after: [], runs: [], ...task },
+    task: { n: 1, purpose: null, done_when: "끝남", after: [], branch_holder: "run", owner_branch: null, runs: [], ...task },
   };
 }
 

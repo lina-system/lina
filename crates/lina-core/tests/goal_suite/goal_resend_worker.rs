@@ -1,9 +1,4 @@
-// A real worker (`lina-node` with the stand-in tool) runs a review twice around a retried instruction (lina#827): the
-// first run writes the whole list; the person asks to leave one vendor out, the goal's turn saves that change and
-// fails, the linked retry asks for it again; one new task runs, and its file leaves the vendor out. Each run calls a
-// local stand-in for an outside service once. The agent's second goal, its open question and the approvals stay as
-// they were.
-
+// lina#827
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18,22 +13,29 @@ const AGAIN: &str = "Again: leave Beta out of the review.";
 const REVIEW: &str = "Write the review";
 const WITHOUT: &str = "Write the review without Beta";
 
-/// The brief the stand-in tool runs: the list less `out`, one call to the outside stand-in, and the run's result.
 fn brief(out: &str, port: u16) -> String {
     format!(
         "printf 'Alpha\\nBeta\\nGamma\\n' | grep -vx -e '{out}' > review.md\n\
          curl -fsS -X POST http://127.0.0.1:{port}/sent > /dev/null\n\
-         printf 'result: done\\nstands: The review is written.\\nnext: Read the review.\\nartifacts: review.md\\n\\nSee the review.\\n' > RESULT.md\n"
+         printf 'result: done\\nstands: The review is written.\\nnext: Read the review.\\nartifacts: review.md\\nproof 1: review.md\\n\\nSee the review.\\n' > RESULT.md\n"
     )
 }
 /// The run is proven when it uploads review.md and the file is not empty.
 const DONE_WHEN: &str = r#"{"nonempty_files":["review.md"]}"#;
 fn review(title: &str, brief: String) -> Value {
-    json!({"title": title, "purpose": "A review of the vendors", "done_when": DONE_WHEN, "kind": "other", "brief": brief})
+    json!({"title": title, "purpose": "A review of the vendors", "done_when": DONE_WHEN, "proof": [{"kind": "file", "what": "review.md"}], "kind": "other", "brief": brief})
 }
 /// The last message a request reads that is not a tool's result: the person's words for a turn they opened, the
 /// core's digest for a wake.
 fn key(req: &Request) -> &'static str {
+    if req.body["tools"].as_array().is_some_and(|tools| {
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "lina_recall")
+    }) && session(req) != "goal"
+    {
+        return "worker";
+    }
     let last = messages(req)
         .into_iter()
         .rev()
@@ -143,10 +145,23 @@ async fn a_real_worker_runs_the_review_with_the_vendor_left_out_once_after_a_fai
         ("retry", text("The next review leaves Beta out.")),
     ];
     replies.extend((0..8).map(|_| ("goal", text("Noted."))));
+    for omit in ["", "Beta"] {
+        replies.push((
+            "worker",
+            call("bash", json!({"command": brief(omit, port)})),
+        ));
+        replies.push(("worker", text("The review is written.")));
+    }
     let m = Magpie::keyed(key, replies);
     let core = driver(&db, &m);
     let scratch = lina_node::Scratch::new("resend-worker");
-    let bin = lina_node::stand_in(&scratch.0);
+    let bin = scratch.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(
+        std::fs::canonicalize(crate::server::engine()).unwrap(),
+        bin.join("lina-engine"),
+    )
+    .unwrap();
     let node = scratch.0.join("node");
     let _worker = lina_node::Runner::start(&node, &core, &token, 1, &bin, &[]);
     let (approvals_before, other_turns) = (
@@ -206,6 +221,29 @@ async fn a_real_worker_runs_the_review_with_the_vendor_left_out_once_after_a_fai
         kept_file(&s, runs[1].2, &node).await,
         "Alpha\nGamma\n",
         "the second review leaves Beta out"
+    );
+    // The worker's replies are scripted, so the file alone cannot show which brief reached it: each run's first
+    // model request must carry the brief of that run, and the second must not carry the first run's.
+    let openings: Vec<String> = m
+        .requests()
+        .iter()
+        .filter(|r| key(r) == "worker" && messages(r).iter().all(|msg| msg["role"] != "tool"))
+        .map(joined)
+        .collect();
+    let (whole, without) = (
+        "grep -vx -e '' > review.md",
+        "grep -vx -e 'Beta' > review.md",
+    );
+    assert_eq!(openings.len(), 2, "{openings:?}");
+    assert!(
+        openings[0].contains(whole) && !openings[0].contains(without),
+        "{}",
+        openings[0]
+    );
+    assert!(
+        openings[1].contains(without) && !openings[1].contains(whole),
+        "{}",
+        openings[1]
     );
     assert_eq!(
         calls.load(Ordering::SeqCst),

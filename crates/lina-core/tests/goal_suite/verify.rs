@@ -18,6 +18,9 @@ async fn queued_with(s: &Store, done_when: &str) -> (GoalId, TaskId, RunId) {
     spec.done_when = done_when.into();
     spec.brief = "ship".into();
     spec.tool = None;
+    queue_spec(s, spec).await
+}
+async fn queue_spec(s: &Store, spec: NewTask) -> (GoalId, TaskId, RunId) {
     let (goal, _, tasks) = open_goal(s, "alpha", "ship", "do it", &[spec]).await;
     let nr = NewRun {
         brief: "ship",
@@ -283,6 +286,48 @@ async fn evidence_requires_every_file_in_the_stored_condition() {
             expected,
             "{condition}, {files}, {prices}"
         );
+    }
+}
+
+#[tokio::test]
+async fn a_claimed_test_pass_cannot_prove_a_task_or_allow_acceptance() {
+    let (_db, s) = store("typed_proof").await;
+    let home = temp_dir("typed-proof");
+    let (machine, _) = invite_join(&s, "box").await;
+    for condition in [
+        r#"{"nonempty_files":["notes.md"]}"#,
+        r#"{"command":{"argv":["make","test"],"timeout_secs":30}}"#,
+    ] {
+        let mut spec = new_task("Check totals", other());
+        spec.done_when = condition.into();
+        spec.proof.push(goals::Proof {
+            kind: goals::ProofKind::Test,
+            what: "the totals test passes".into(),
+        });
+        let (_, _, run) = queue_spec(&s, spec).await;
+        let cl = claim(&s, machine).await;
+        assert_eq!(cl.run, run);
+        assert!(
+            artifacts::keep(&s, &home, run, cl.claim, "notes.md", "totals".into())
+                .await
+                .unwrap()
+        );
+        end(
+            &s,
+            &cl,
+            &format!(
+                "artifacts: notes.md\nproof 1: passed 1, failed 0, by make test\n{RUN_RESULT}"
+            ),
+        )
+        .await;
+        verify::one(&s, run, None).await.unwrap();
+        assert_eq!(
+            states(&s, run).await,
+            ("unverified".into(), "planned".into())
+        );
+        let missing = shared(&s, async |tx| goals::proof_missing(tx, run).await).await;
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].contains("no matching command"));
     }
 }
 

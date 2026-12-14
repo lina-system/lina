@@ -45,7 +45,7 @@ ARROWS = {
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
 PLATFORM = {
     "scheduler": {("public", "routines"), ("public", "fires")},
-    "nodes": {("public", "nodes"), ("public", "node_asks")},
+    "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes")},
 }
 SRC = "crates/lina-core/src"
 MIGRATIONS = "services/store/migrations"

@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-_APP, _ENGINE = "app/", "engine/"
+_APP, _ENGINE, _BROWSER = "app/", "engine/", "tests/browser/"
 _COMPARE_CAP, _PULL_FILES_CAP = 300, 3000
 _WIDE_PATHS = (".github/workflows/ci.yml", ".github/actions/")
 _CI_SCRIPT_PATHS = ("tests/ci/", "scripts/ci/", ".github/")
@@ -43,22 +43,24 @@ def classify(files: list[str]) -> dict[str, bool]:
         "macos": wide,
         "ci_scripts": every or any(f.startswith(_CI_SCRIPT_PATHS) for f in files),
         "core": every or any(
-            not f.startswith((_APP, _ENGINE)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
+            not f.startswith((_APP, _ENGINE, _BROWSER)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
             for f in files
         ),
         "app": every or any(f.startswith((_APP, *_WIDE_PATHS)) or (f.startswith("docs/api/") and f.endswith(".yaml")) for f in files),
         "contract": every or any(
-            not f.startswith(_APP) and not _is_plain_doc(f) and not _is_non_wide_github(f)
+            not f.startswith((_APP, _BROWSER)) and not _is_plain_doc(f) and not _is_non_wide_github(f)
             for f in files
         ),
         "engine": every or any(f.startswith(_ENGINE_PATHS) for f in files),
         "library": every or any(f.startswith(_LIBRARY_PATHS) for f in files),
+        # The browser task suite is a Node package of its own that no Rust or engine test reads.
+        "browser": every or any(f.startswith((_BROWSER, *_WIDE_PATHS)) for f in files),
     }
 
 def macos_lane(files: list[str], *, red_fix: bool = False) -> bool:
     files = [f.strip() for f in files if f.strip()]
     return red_fix or not files or any(
-        not f.startswith((_APP, _ENGINE)) and (f.startswith(_MACOS_PREFIXES) or any(t in f.lower() for t in _MACOS_NAME_TOKENS))
+        not f.startswith((_APP, _ENGINE, _BROWSER)) and (f.startswith(_MACOS_PREFIXES) or any(t in f.lower() for t in _MACOS_NAME_TOKENS))
         for f in files
     )
 

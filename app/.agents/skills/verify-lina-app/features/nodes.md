@@ -16,6 +16,10 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 - When the machine runs the command, the core says so and the sheet turns to the joined state: the node's name, `참여함`, and what the node measured: the operating system, the architecture, the processors, the memory and the GPUs. The node's row now reads as a connected node. No reload is needed.
 - A refusal is shown in words under the name and the sheet stays on the name: `이름이 올바르지 않음` (400), `이미 참여한 이름` (409, a node of that name has joined), `맡을 에이전트 없음` (409, no agent can keep the node), and `이 기기에서는 볼 수만 있습니다` (403, not the owner's device).
 - The sheet closes with `취소` or `닫기`, with Escape, and with a tap on the dimmed screen. Closing it leaves an invited node listed as `참여 대기`.
+- A waiting node's row also opens its page. A node's page holds its owner's changes: `노드 이름` and `맡은 에이전트`, each with `편집`, then `토큰 교체` and `노드 제거`. They are off on a device that may not change the settings.
+- `노드 이름` `편집` opens a sheet with the name; `저장` saves the trimmed name and the address becomes `#/settings/device/<new name>`. `맡은 에이전트` `편집` lists the agents; a tap saves.
+- `토큰 교체` and `노드 제거` open a sheet that reads `<name> · 토큰 교체` or `<name> · 노드 제거` and turns its button on only when the node's name is typed. A new token turns the sheet into the join sheet with the new command; the node reads `참여 대기` until it joins again. Removal goes back to `#/nodes` without the node.
+- A refused change is shown in words in the sheet and the page stays: `이 기기에서는 볼 수만 있습니다` (403), `찾을 수 없음` (404), `이미 있는 이름` (409), `이름이 올바르지 않음` and `없는 에이전트` (400).
 - The sidebar's footer holds the nodes row between the Desk and the settings (sidebar.md). The work-only install has no nodes screen.
 
 ## Sub-features
@@ -25,6 +29,7 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 - `nodes-join` the sheet: name, command with code and time, copy
 - `nodes-joined` the joined state with what the node measured
 - `nodes-refused` the route's refusals in words
+- `nodes-change` a node's page: name, keeper, new token, removal, and their refusals
 
 ## How to get to it (user POV)
 
@@ -42,6 +47,8 @@ Preconditions:
 - **Open.** The first row's link opens `#/settings/device/<name>`; the browser's back returns to `#/nodes`.
 - **Refused.** `노드 추가`, a name a node already has, `코드 받기`: `write-error` reads `이미 참여한 이름`, `node-sheet` keeps `data-step` `naming` and draws no `node-command`.
 - **Join.** `노드 추가`, the name `새 노드`, `코드 받기`: `node-command` reads `lina-node join http://127.0.0.1:<port> k7m2-p9x4`, `node-waiting` reads `참여 대기 · 10분 동안 유효`, and a `node-row` `새 노드` reads `참여 대기`. Within 10 seconds `node-sheet` turns to `data-step` `joined`; `node-measured` reads `리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개` and the row reads `연결됨`. `window.__linaScene.devices.nodes` holds `새 노드` with `joined` true.
+- **Change.** `닫기`, the `새 노드` row, `node-rename`, the name `다른 노드`, `node-save`: the address is `#/settings/device/<다른 노드>`. `node-renew`: `node-confirm-text` reads `다른 노드 · 토큰 교체` and `node-confirm` is off until the name is typed; then `node-command` reads the join command.
+- **Remove.** `닫기`, `node-remove`, the name typed, `node-confirm`: the address is `#/nodes` and no row reads `다른 노드`.
 - **Footer.** The sidebar feature's footer step opens the screen from the sidebar's footer.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/nodes/nodes-1280.{png,aria.yml,json}` and `nodes-390.{png,aria.yml,json}`; the last screenshot shows the joined sheet.
 
@@ -55,5 +62,5 @@ Preconditions:
 ## Not goals
 
 - No step in the sheet for how the node shares its machine; a later issue adds it.
-- No removing, renaming or turning off a node here; the node's page holds its settings.
+- No removing, renaming or turning off a node on the list itself; the node's page holds those.
 - No file machines or the person's own devices on this screen; the settings screen lists them.

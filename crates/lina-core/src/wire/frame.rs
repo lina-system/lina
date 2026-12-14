@@ -36,7 +36,7 @@ impl<T: Into<String>> From<T> for Words {
 }
 
 /// Whether a tool's schema is in every model request (`Essential`) or the model finds it by search first (`Discoverable`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[rustfmt::skip]
 pub enum ToolLoadMode { Essential, Discoverable }
@@ -68,7 +68,7 @@ impl ToolPackage {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub name: String,
     pub description: String,
@@ -76,10 +76,11 @@ pub struct Tool {
     pub load_mode: ToolLoadMode,
 }
 
-#[derive(Clone, PartialEq, Serialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
     pub id: String,
     pub api: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub base_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api_key: Option<String>,
@@ -101,7 +102,7 @@ impl fmt::Debug for Model {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[rustfmt::skip]
 pub enum Effort { None, Minimal, Low, Medium, High, Xhigh, Max }
@@ -177,11 +178,15 @@ pub struct Open {
     pub mcp_servers: Vec<McpServer>,
     /// Command timeout in seconds (`--tool-limit`); 0 sets none.
     pub tool_limit: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_limit: Option<std::num::NonZeroU32>,
     /// The most UTF-8 bytes one tool result may take; the engine turns a larger one into the core's block of a preview and a path.
     pub result_max: usize,
     /// Skill variables passed on top of the cleared command environment.
     #[serde(skip_serializing_if = "CommandEnv::is_empty")]
     pub env: CommandEnv,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write: Option<String>,
     /// Prefix count of stored lines belonging to ended turns (deterministically truncated).
     #[serde(skip_serializing_if = "is_zero")]
     pub ended_lines: usize,
@@ -192,9 +197,9 @@ pub struct Open {
 }
 
 /// The engine holds each as a hard stop.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subagents {
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub models: BTreeMap<String, crate::settings::ModelChoice>,
     /// How deep subagents nest: a subagent at this depth starts no subagent.
     pub depth: u32,
@@ -207,11 +212,68 @@ pub struct Subagents {
 }
 
 /// An agent `task` offers by name; its prompt is the role text of the subagent's block.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub name: String,
     pub description: String,
     pub prompt: String,
+    /// Without a route, the usual size and session defaults apply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
+}
+
+/// The model an agent's subagents ask, and the one a subagent starts over on when the first is not served
+/// (lina#166). Both are ids of `Open::models`; the engine refuses an `open` that names another.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawRoute")]
+pub struct Route {
+    model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawRoute {
+    model: String,
+    #[serde(default)]
+    fallback: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RouteError {
+    #[error("a route names no model")]
+    NoModel,
+    #[error("the fallback of a route is its own model, {0}")]
+    SameFallback(String),
+}
+
+impl Route {
+    pub fn new(model: impl Into<String>, fallback: Option<String>) -> Result<Self, RouteError> {
+        let model = model.into();
+        if model.is_empty() || fallback.as_deref() == Some("") {
+            return Err(RouteError::NoModel);
+        }
+        if fallback.as_deref() == Some(model.as_str()) {
+            return Err(RouteError::SameFallback(model));
+        }
+        Ok(Self { model, fallback })
+    }
+
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    pub fn fallback(&self) -> Option<&str> {
+        self.fallback.as_deref()
+    }
+}
+
+impl TryFrom<RawRoute> for Route {
+    type Error = RouteError;
+
+    fn try_from(raw: RawRoute) -> Result<Self, Self::Error> {
+        Self::new(raw.model, raw.fallback)
+    }
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -245,7 +307,7 @@ pub enum Verdict { Allow, Block { reason: String } }
 #[rustfmt::skip]
 pub enum ToEngine {
     Line { line: String },
-    Open { version: u32, #[serde(flatten)] open: Open },
+    Open { version: u32, #[serde(flatten)] open: Box<Open> },
     Say {
         text: String,
         #[serde(skip_serializing_if = "Vec::is_empty")] images: Vec<String>,
@@ -321,9 +383,24 @@ pub struct Unasked {
     pub id: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenField {
+    Input,
+    Output,
+    CacheRead,
+    CacheWrite,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub model: String,
+    #[serde(default)]
+    pub measured: bool,
+    #[serde(default)]
+    pub provided: Vec<TokenField>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
     pub input: u64,
     pub output: u64,
     pub cache_read: u64,
@@ -333,7 +410,9 @@ pub struct Usage {
     pub duration_ms: u64,
     pub first_token_ms: Option<u64>,
     pub failed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
     #[serde(default)]
     pub subagent: bool,
@@ -375,6 +454,7 @@ pub struct Failed {
 #[rustfmt::skip]
 pub enum Outcome {
     Completed,
+    RoundLimit,
     Stopped,
     Failed(Failed),
     RateLimited { message: String, retry_after: Option<Duration>, model_call: bool },
@@ -383,7 +463,7 @@ pub enum Outcome {
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[rustfmt::skip]
-enum Kind { Completed, Stopped, Failed }
+enum Kind { Completed, Stopped, Failed, RoundLimit }
 
 #[derive(Deserialize)]
 struct Cause {
@@ -414,6 +494,7 @@ impl TryFrom<RawSettled> for Settled {
     fn try_from(s: RawSettled) -> Result<Self, Self::Error> {
         let outcome = match (s.outcome, s.error) {
             (Kind::Completed, _) => Outcome::Completed,
+            (Kind::RoundLimit, _) => Outcome::RoundLimit,
             (Kind::Stopped, _) => Outcome::Stopped,
             (Kind::Failed, None) => return Err("a failed outcome has no error"),
             (Kind::Failed, Some(c)) => {
@@ -446,6 +527,14 @@ impl TryFrom<RawSettled> for Settled {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ReportCard {
+    pub call: String,
+    pub previous_call: Option<String>,
+    pub title: String,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[rustfmt::skip]
 pub enum FromEngine {
@@ -468,6 +557,7 @@ pub enum FromEngine {
         held: redact::Held,
     },
     Piece { answer: String, text: String },
+    ReportCard(ReportCard),
     Usage(Usage),
     Read(Read),
     Settled(Settled),
@@ -488,9 +578,9 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 14] = [
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "usage", "read", "settled", "held", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);
