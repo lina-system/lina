@@ -187,3 +187,80 @@ async fn each_rewrite_of_a_conversations_cached_prefix_is_found_with_its_cause()
     assert_eq!(report["unpricedBreaks"], 0, "{report}");
     assert_eq!(report["insufficientCalls"], 1, "{report}");
 }
+
+/// A turn that compacts and then fails leaves no successful request to carry the compaction, and a restart may follow;
+/// the next turn starts on the placed prefix without compacting again, and its rewrite still names the compaction.
+#[tokio::test]
+async fn a_compaction_of_a_failed_turn_still_explains_the_next_turns_rewrite() {
+    let db = alpha_db("talk_cache_failed_compaction");
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let day: String = q1(
+        &db,
+        "UPDATE world.agents SET timezone = 'Etc/GMT' || to_char(
+             extract(hour FROM now() AT TIME ZONE 'UTC')::int - 12, 'FMSG990')
+         WHERE agent_id = 'alpha'
+         RETURNING to_char(now() AT TIME ZONE timezone, 'YYYY-MM-DD')",
+        &[],
+    )
+    .await;
+    let refused = || Reply::Status(400, "the request is refused".into());
+    let mut replies = VecDeque::from([
+        reply(0, 8192, Some(0), "provider-one", NEVER),
+        refused(),
+        rewritten("provider-one", NEVER),
+        refused(),
+        rewritten("provider-one", NEVER),
+    ]);
+    let m = Magpie::answering(move |req| {
+        if req.body["tools"].is_array() {
+            replies.pop_front().expect("one request for each turn")
+        } else {
+            says("The person sent short notes and the agent noted them.")
+        }
+    });
+    let h = home("talk_cache_failed_compaction");
+    let stale = "UPDATE talk.conversations SET stale = true WHERE kind = 'app'";
+
+    let core = core_at(&db, &m, &h);
+    say_ok(&core, "First note.").await;
+    db_batch(&db, stale).await;
+    say(&core, "A note whose turn fails.").await;
+    say_ok(&core, "After the failed turn.").await;
+    db_batch(&db, stale).await;
+    say(&core, "Another note whose turn fails.").await;
+    drop(core);
+    let core = core_at(&db, &m, &h);
+    say_ok(&core, "After the failed turn and a restart.").await;
+
+    let states: Vec<String> = db_rows(&db, "SELECT state FROM talk.turns ORDER BY seq")
+        .await
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(
+        states,
+        ["complete", "failed", "complete", "failed", "complete"]
+    );
+    let rewrites: Vec<i64> = db_rows(
+        &db,
+        "SELECT call_id FROM public.model_calls WHERE purpose = 'turn' AND NOT failed ORDER BY started_at, call_id",
+    )
+    .await
+    .iter()
+    .skip(1)
+    .map(|r| r.get(0))
+    .collect();
+    let report = get_json(&core, &format!("/usage/cache-breaks?date={day}")).await;
+    let found: Vec<Value> = arr(&report["breaks"])
+        .iter()
+        .map(|b| json!([b["calls"], b["cause"], b["detail"]]))
+        .collect();
+    assert_eq!(
+        found,
+        rewrites
+            .iter()
+            .map(|id| json!([[id], "compaction", null]))
+            .collect::<Vec<_>>(),
+        "{report}"
+    );
+}
