@@ -162,17 +162,18 @@ describe("push notifications and bell notices", () => {
     const dev = browser();
     const src2 = new SyntheticSource();
     await openBell(src2, dev.host, "#/todos");
-    const chatOf = (id: string) => { const r = src2.scene.rows.find((e) => e.id === id)!; return `#/talk/${r.kind === "todo" ? r.agent : (r.doer ?? r.agent)}`; };
+    const chatOf = (id: string) => { const r = src2.scene.rows.find((e) => e.id === id)!; return `#/talk/${r.kind === "todo" ? r.agent : (r.doer ?? r.agent)}?card=${id}`; };
+    // The worker hands over the address of the item's card (lina#33); an item nobody holds opens the front chat.
     for (const [req, hash] of [
-      [{ kind: "ask", target: "T2", hash: "#/todos", tag: "ask:T2:1" }, chatOf("T2")],
-      [{ kind: "reply", target: "T11", hash: "#/items/T11", tag: "reply:T11:n1" }, chatOf("T11")],
-      [{ kind: "reply", target: "G2", hash: "#/items/G2", tag: "reply:G2:n1" }, chatOf("G2")],
-      [{ kind: "blocked", target: "k-101", hash: "#/items/k-101", tag: "blocked:k-101" }, chatOf("k-101")],
-      [{ kind: "question", target: "k-102-ask", hash: "#/items/k-102-ask", tag: "question:k-102-ask:7" }, chatOf("k-102-ask")],
-      [{ kind: "ask", target: "gone", hash: "#/todos", tag: "ask:gone:1" }, `#/talk/${src2.scene.agents.agents[0].id}`],
+      [{ kind: "ask", target: "T2", hash: "#/talk?card=T2", tag: "ask:T2:1" }, chatOf("T2")],
+      [{ kind: "reply", target: "T11", hash: "#/talk?card=T11", tag: "reply:T11:n1" }, chatOf("T11")],
+      [{ kind: "reply", target: "G2", hash: "#/talk?card=G2", tag: "reply:G2:n1" }, chatOf("G2")],
+      [{ kind: "blocked", target: "k-101", hash: "#/talk?card=k-101", tag: "blocked:k-101" }, chatOf("k-101")],
+      [{ kind: "question", target: "k-102-ask", hash: "#/talk?card=k-102-ask", tag: "question:k-102-ask:7" }, chatOf("k-102-ask")],
+      [{ kind: "ask", target: "gone", hash: "#/talk?card=gone", tag: "ask:gone:1" }, `#/talk/${src2.scene.agents.agents[0].id}`],
     ] as const) {
       await act(async () => dev.open(req));
-      expect(window.location.hash).toBe(hash);
+      await waitFor(() => expect(window.location.hash).toBe(hash));
     }
   });
 
@@ -265,13 +266,13 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(devPush.shown).toHaveLength(1));
     const firstLine = within(vMany.getByTestId("notices")).getAllByTestId("notice-line")[0];
     await waitFor(() => expect(firstLine.textContent).toBe("비밀 정보 변경 · 배포 토큰"));
-    expect(devPush.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: firstLine.textContent, kind: "notice", target: "G2" });
+    expect(devPush.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: firstLine.textContent, kind: "notice", target: "G2", navigate: "#/talk?card=G2" });
   });
 });
 
 describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
-  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly data: { kind: string; target: string }; close(): void; }
+  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
 
   function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE) {
     const listeners = new Map<string, (ev: object) => void>();
@@ -282,9 +283,9 @@ describe("service worker & PWA manifest", () => {
     let shows = 0;
     const registration = {
       scope,
-      async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; data: SwShown["data"] }) {
+      async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; navigate?: string; data: SwShown["data"] }) {
         shows += 1;
-        const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
+        const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, navigate: opts.navigate, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
         shown = [...shown.filter((e) => e.tag !== opts.tag), note];
       },
       async getNotifications(f?: { tag?: string }) { return shown.filter((n) => !f?.tag || n.tag === f.tag); },
@@ -299,7 +300,7 @@ describe("service worker & PWA manifest", () => {
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
     return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
   }
-  const show = (o: Partial<PushShowMessage> = {}): PushShowMessage => ({ v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", ...o });
+  const show = (o: Partial<PushShowMessage> = {}): PushShowMessage => ({ v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", navigate: "#/talk/ag-1?card=T2", ...o });
 
   test("sw.js network fetch, push deduplication, close, readable filter, client close & focus", async () => {
     const listeners = new Map<string, (e: object) => void>();
@@ -351,17 +352,16 @@ describe("service worker & PWA manifest", () => {
     await swClose.message({ type: "lina-close", tags: ["blocked:k-102"], prefixes: ["question:k-102:"] });
     expect(swClose.shown().map((n) => n.tag)).toEqual(["ask:T2:1"]);
 
-    const openedAt = (tag: string, hash: string, sc = SCOPE) => `${sc}${sc.includes("?") ? "&" : "?"}open=${encodeURIComponent(tag)}${hash}`;
     const swOpen = worker([], `${SCOPE}?source=synthetic`);
-    await swOpen.push(show({ kind: "reply", tag: "reply:T4:n1", target: "T4" }));
+    await swOpen.push(show({ kind: "reply", tag: "reply:T4:n1", target: "T4", navigate: "#/talk/ag-2?card=T4" }));
     await swOpen.click(swOpen.shown()[0]);
-    expect(swOpen.opened).toEqual([openedAt("reply:T4:n1", "#/items/T4", `${SCOPE}?source=synthetic`)]);
+    expect(swOpen.opened).toEqual([`${SCOPE}?source=synthetic#/talk/ag-2?card=T4`]);
 
     const swWin = worker([{ url: "https://hub.example/other/", focused: true }, { url: `${SCOPE}#/due`, focused: false }, { url: `${SCOPE}?source=synthetic#/running`, focused: true }]);
-    await swWin.push(show({ kind: "blocked", tag: "blocked:k-101", target: "k-101" }));
+    await swWin.push(show({ kind: "blocked", tag: "blocked:k-101", target: "k-101", navigate: "#/talk/ag-1?card=k-101" }));
     await swWin.click(swWin.shown()[0]);
     expect(swWin.focused).toEqual([`${SCOPE}?source=synthetic#/running`]);
-    expect(swWin.posted).toEqual([{ type: "lina-open", kind: "blocked", target: "k-101", hash: "#/cards/k-101", tag: "blocked:k-101" }]);
+    expect(swWin.posted).toEqual([{ type: "lina-open", kind: "blocked", target: "k-101", hash: "#/talk/ag-1?card=k-101", tag: "blocked:k-101" }]);
 
     // Passive interruptionLevel (later digests and DND summaries) sets silent: true; urgent notifications stay audible.
     const swSilent = worker();
@@ -399,6 +399,29 @@ describe("service worker & PWA manifest", () => {
       ["Waiting items", `${PUSH_LINE.ask}\n${mixedDigestBody}`, true],
       ["While quiet", `${PUSH_LINE.ask}\n${summaryBody}`, true],
     ]);
+  });
+
+  // lina#33: every notification carries the absolute address of what it is about, so a browser that navigates the
+  // notification itself (no `notificationclick`, as iOS Safari is listed) opens the same card the worker would.
+  test("each notification carries its absolute address: the item's card in its chat, or the first row of what waits", async () => {
+    const sw = worker([], `${SCOPE}?source=synthetic`);
+    await sw.push(show({ tag: "todo:T5", kind: "ask", target: "T5", navigate: "#/talk/ag-3?card=T5" }));
+    await sw.push(show({ tag: "later-digest:1", target: "", navigate: "#/todos?at=first", interruptionLevel: "passive" }));
+    await sw.push(show({ tag: "outgoing:9", target: "9", navigate: "#/talk/ag-1/reports/rep-1" }));
+    // A message from a core that sends no address yet: its item's card in whichever chat holds it, or the list.
+    const { navigate: _drop, ...bare } = show({ tag: "todo:T6", target: "T6" });
+    await sw.push(bare as PushShowMessage);
+    await sw.push({ ...bare, tag: "dnd-summary:1", target: "" } as PushShowMessage);
+    const at = (hash: string) => `${SCOPE}?source=synthetic${hash}`;
+    const want = [at("#/talk/ag-3?card=T5"), at("#/todos?at=first"), at("#/talk/ag-1/reports/rep-1"), at("#/talk?card=T6"), at("#/todos?at=first")];
+    expect(sw.shown().map((n) => [n.navigate, n.data.navigate])).toEqual(want.map((w) => [w, w]));
+    for (const note of sw.shown()) await sw.click(note);
+    expect(sw.opened).toEqual(want);
+
+    // A notification the page showed itself (a notice) carries the same kind of address.
+    const page = worker([{ url: `${SCOPE}#/talk/ag-1`, focused: true }]);
+    await page.click({ title: "LINA", tag: "notice:G2:n1", body: "", navigate: `${SCOPE}#/talk?card=G2`, data: { kind: "notice", target: "G2", navigate: `${SCOPE}#/talk?card=G2` }, close() {} });
+    expect(page.posted).toEqual([{ type: "lina-open", kind: "notice", target: "G2", hash: "#/talk?card=G2", tag: "notice:G2:n1" }]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

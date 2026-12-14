@@ -32,6 +32,8 @@ mod briefing;
 mod calculate;
 #[path = "talk/call_records.rs"]
 mod call_records;
+#[path = "talk/channel_search.rs"]
+mod channel_search;
 #[path = "talk/channels.rs"]
 mod channels;
 #[path = "talk/cold.rs"]

@@ -203,6 +203,18 @@ export function createTurnBudgetExtension(spent: () => boolean, turnRequests: nu
 	};
 }
 
+/**
+ * Only the session's own running turn compacts. A held or stopped turn makes no further request, a summary's included, and
+ * a subagent's length stays under the core's limits on it.
+ */
+export function createCompactionGateExtension(paused: () => boolean): ExtensionFactory {
+	return pi => {
+		pi.on("session_before_compact", (_event, ctx) =>
+			ctx.agent.kind === "sub" || paused() ? { cancel: true } : undefined,
+		);
+	};
+}
+
 /** Refuses a `task` call of a subagent at the core's depth. After the ask extension, so the core answers the ask first. */
 export function createDepthExtension(depth: number): ExtensionFactory {
 	const reason = prompt.render(subagentDepth, { depth }).trim();

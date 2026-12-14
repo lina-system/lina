@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use lina_core::goals::{RunId, TaskId, TaskKind};
@@ -984,6 +985,172 @@ async fn a_resumed_worker_keeps_the_result_it_wrote_before_the_limit() {
         fs::read_to_string(work.join("report.md")).unwrap(),
         "Lemons: 3\n"
     );
+}
+
+/// What the scripted provider saw of one chat request of a worker run: its size, whether it was the run's own request or
+/// a summary of the engine's compaction, and whether the provider refused it as too long.
+#[derive(Clone, Copy, Debug)]
+struct Seen {
+    tokens: usize,
+    summary: bool,
+    refused: bool,
+}
+
+/// A provider's count, near enough to the engine's: a quarter of the characters of the messages and tools it is sent.
+fn tokens_of(body: &Value) -> usize {
+    json!([body["messages"], body["tools"]]).to_string().len() / 4
+}
+
+/// How many notes the task reads: each is about [`NOTE_TOKENS`], so together they are longer than [`PROVIDER_WINDOW`].
+const NOTES: u32 = 24;
+const NOTE_TOKENS: usize = 5_000;
+
+/// A provider that refuses a request longer than `window` as a provider does, and a worker that runs one command per
+/// request, each printing one of [`NOTES`] long notes, and then writes its report.
+fn windowed(window: usize, seen: Arc<Mutex<Vec<Seen>>>) -> Magpie {
+    let (mut notes, mut reported) = (0, false);
+    Magpie::answering(move |req| {
+        if !req.path.ends_with("/chat/completions") {
+            return Reply::Status(500, "unscripted request".into());
+        }
+        let (tokens, summary) = (tokens_of(&req.body), !is_worker_ask(req));
+        let refused = tokens > window;
+        seen.lock().unwrap().push(Seen {
+            tokens,
+            summary,
+            refused,
+        });
+        if refused {
+            let message = format!(
+                "This model's maximum context length is {window} tokens. However, your messages resulted in {tokens} tokens."
+            );
+            let error = json!({"error": {"message": message, "type": "invalid_request_error", "code": "context_length_exceeded"}});
+            return Reply::Status(400, error.to_string());
+        }
+        let usage = usage(tokens as u64, 10);
+        if summary {
+            return Reply::Stream(
+                vec!["The worker is reading the build notes one by one.".into()],
+                Some(usage),
+            );
+        }
+        match notes {
+            NOTES if reported => Reply::Stream(vec!["Report written.".into()], Some(usage)),
+            NOTES => {
+                reported = true;
+                Reply::Asked(
+                    vec![call("report", "bash", json!({"command": WRITE_REPORT}))],
+                    usage,
+                )
+            }
+            _ => {
+                notes += 1;
+                let command = format!(
+                    "echo {notes} >> notes; printf 'note {notes}: '; yes 'the build log line.' | head -n 1000"
+                );
+                Reply::Asked(
+                    vec![call(
+                        &format!("note-{notes}"),
+                        "bash",
+                        json!({"command": command}),
+                    )],
+                    usage,
+                )
+            }
+        }
+    })
+}
+
+/// Runs the note-reading task on a worker whose agent has `agent_window` tokens, against a provider that refuses a
+/// request over `provider_window`. Returns what the provider saw, the run's ledger rows (purpose, request id, turn id),
+/// and the numbers of the notes its commands wrote, in order.
+async fn compacting_run(
+    name: &str,
+    agent_window: i32,
+    provider_window: usize,
+) -> (Vec<Seen>, Vec<(String, Option<Uuid>, Option<Uuid>)>, String) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (h, _gate) = start_on(name, windowed(provider_window, Arc::clone(&seen))).await;
+    let owner = owner(&h).await;
+    owner
+        .execute(
+            "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+            &[&agent_window],
+        )
+        .await
+        .unwrap();
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Read every build note, then write the report.",
+            done_when: r#"{"nonempty_files":["report.md"]}"#,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    h.reaches(run, "proven").await;
+    let rows = owner
+        .query(
+            "SELECT purpose, request_id, turn_id FROM public.model_calls WHERE run_id = $1 ORDER BY call_id",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let notes = fs::read_to_string(h.task_dir("machine", task).join("work/notes")).unwrap();
+    let seen = seen.lock().unwrap().clone();
+    (seen, rows, notes)
+}
+
+/// Each request the provider saw is one ledger row of the run, a summary's with the purpose `summary` and the run's own
+/// with `worker`, and each note's command ran once.
+fn ledgered_once(seen: &[Seen], rows: &[(String, Option<Uuid>, Option<Uuid>)], notes: &str) {
+    let summaries = seen.iter().filter(|s| s.summary).count();
+    assert!(summaries > 0, "the run never compacted: {seen:?}");
+    let count = |purpose: &str| rows.iter().filter(|r| r.0 == purpose).count();
+    assert_eq!(
+        (count("worker"), count("summary"), rows.len()),
+        (seen.len() - summaries, summaries, seen.len()),
+        "{rows:?} {seen:?}"
+    );
+    let mut ids: Vec<Uuid> = rows.iter().map(|r| r.1.unwrap()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), rows.len());
+    assert!(rows.iter().all(|r| r.2.is_none()), "{rows:?}");
+    let ran: Vec<u32> = notes.lines().map(|n| n.parse().unwrap()).collect();
+    assert_eq!(ran, (1..=NOTES).collect::<Vec<_>>());
+}
+
+const PROVIDER_WINDOW: usize = 100_000;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_on_a_task_longer_than_its_window_compacts_and_finishes_with_no_request_over_it() {
+    let (seen, rows, notes) = compacting_run("live_compacts", 100_000, PROVIDER_WINDOW).await;
+    assert!(seen.iter().all(|s| s.tokens <= PROVIDER_WINDOW), "{seen:?}");
+    assert!(
+        seen[0].tokens + NOTES as usize * NOTE_TOKENS > PROVIDER_WINDOW,
+        "the task fit the window: {seen:?}"
+    );
+    ledgered_once(&seen, &rows, &notes);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_whose_request_the_provider_refuses_as_too_long_compacts_and_sends_it_again() {
+    let (seen, rows, notes) = compacting_run("live_refused", 200_000, PROVIDER_WINDOW).await;
+    let refused: Vec<usize> = (0..seen.len()).filter(|i| seen[*i].refused).collect();
+    assert!(!refused.is_empty(), "{seen:?}");
+    for i in refused {
+        assert!(
+            !seen[i].summary && seen.get(i + 1).is_some_and(|next| next.summary),
+            "{seen:?}"
+        );
+    }
+    ledgered_once(&seen, &rows, &notes);
 }
 
 #[path = "code_kit.rs"]

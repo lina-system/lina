@@ -111,12 +111,51 @@ const CHANNEL_READERS: Object = obj!(true, [], [
     "mail" => Shape::Fields(&MAIL_READER),
     "slack" => Shape::Fields(&CHANNEL_READER),
 ]);
+const INTAKE_OUTSIDE_RULE: Object = obj!(true, ["name", "version", "route"], [
+    "name" => Shape::Filled,
+    "version" => Shape::Filled,
+    "channel" => Shape::Filled,
+    "sender" => Shape::Filled,
+    "contains" => Shape::Filled,
+    "route" => Shape::Word(&["new_goal", "attach_goal", "owner_todo", "idea", "aside", "pass", "observe", "routine_proposal"]),
+    "strength" => Shape::Word(&["explicit", "inferred"]),
+    "kind" => Shape::Filled,
+    "size" => Shape::Word(&["S", "M", "L"]),
+    "enabled" => Shape::Bool,
+]);
+const INTAKE_KIT_RULE: Object = obj!(true, ["name", "work_kit"], [
+    "name" => Shape::Filled,
+    "kind" => Shape::Filled,
+    "keyword" => Shape::Filled,
+    "work_kit" => Shape::Filled,
+    "size" => Shape::Word(&["S", "M", "L"]),
+]);
+const INTAKE_TODO_RULE: Object = obj!(true, ["domain", "agent", "keywords"], [
+    "domain" => Shape::Filled,
+    "agent" => Shape::Filled,
+    "keywords" => Shape::List(&Shape::Filled, Some(64)),
+]);
+const INTAKE_ACCEPT_MODE: Object = obj!(true, [], [
+    "owner" => Shape::Word(&["off", "observe", "auto"]),
+    "agent" => Shape::Word(&["off", "observe", "auto"]),
+    "outside" => Shape::Word(&["off", "observe", "auto"]),
+]);
+const INTAKE: Object = obj!(true, [], [
+    "accept_mode" => Shape::Fields(&INTAKE_ACCEPT_MODE),
+    "outside_rules" => Shape::List(&Shape::Fields(&INTAKE_OUTSIDE_RULE), Some(128)),
+    "kit_rules" => Shape::List(&Shape::Fields(&INTAKE_KIT_RULE), Some(128)),
+    "todo_domain_rules" => Shape::List(&Shape::Fields(&INTAKE_TODO_RULE), Some(64)),
+    "model_enabled" => Shape::Bool,
+    "model" => Shape::Filled,
+    "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
+]);
 const SETTINGS: Object = obj!(true, [], [
     "model_uses" => Shape::Fields(&MODEL_USES),
     "channels" => Shape::Names(&Shape::Bool, None),
     "channel_readers" => Shape::Fields(&CHANNEL_READERS),
     "devices" => Shape::Fields(&DEVICES),
     "dnd" => Shape::Fields(&DND),
+    "intake" => Shape::Fields(&INTAKE),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),
 ]);
 
@@ -205,17 +244,20 @@ fn walk(shape: &Shape, value: &Value, path: &str, faults: &mut Vec<(String, Stri
             }
             for (key, v) in entries {
                 let at = child(path, key);
-                if let Some(msg) = kept_out(key) {
-                    faults.push((at, msg.to_owned()));
-                    continue;
-                }
                 match object.fields.iter().find(|(name, _)| name == key) {
                     Some((_, sub)) => walk(sub, v, &at, faults),
-                    None if object.closed => {
-                        let known: Vec<&str> = object.fields.iter().map(|(n, _)| *n).collect();
-                        faults.push((at, format!("unknown key (known: {})", known.join(", "))));
+                    None => {
+                        if let Some(msg) = kept_out(key) {
+                            faults.push((at, msg.to_owned()));
+                            continue;
+                        }
+                        if object.closed {
+                            let known: Vec<&str> = object.fields.iter().map(|(n, _)| *n).collect();
+                            faults.push((at, format!("unknown key (known: {})", known.join(", "))));
+                        } else {
+                            walk(&Shape::Any, v, &at, faults);
+                        }
                     }
-                    None => walk(&Shape::Any, v, &at, faults),
                 }
             }
         }

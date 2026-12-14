@@ -748,7 +748,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -776,7 +776,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

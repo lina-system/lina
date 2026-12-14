@@ -53,6 +53,7 @@ fn open() -> Open {
         write: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
+        compaction: false,
     }
 }
 
@@ -174,6 +175,37 @@ esac
         fs::read_to_string(task.0.join("work/receipts")).unwrap(),
         "sent\n"
     );
+}
+
+/// A summary request the node has not yet reported is still a summary when a restarted node reads the journal.
+#[tokio::test]
+async fn a_summary_request_stays_a_summary_in_the_journal_a_restarted_node_reads() {
+    let task = Task::new();
+    let program = task.script(
+        r#"
+IFS= read -r open
+case "$open" in *'"compaction":true'*) ;; *) exit 11 ;; esac
+IFS= read -r say
+echo '{"type":"usage","model":"scripted","measured":true,"provided":["input"],"input":900,"output":40,"cache_read":0,"cache_write":0,"started_at":1000,"duration_ms":3,"failed":false,"compaction":true}'
+echo '{"type":"usage","model":"scripted","measured":true,"provided":["input"],"input":90,"output":4,"cache_read":0,"cache_write":0,"started_at":1001,"duration_ms":3,"failed":false}'
+echo '{"type":"settled","says":1,"outcome":"completed"}'
+IFS= read -r closing || exit 0
+"#,
+    );
+    let spec = Open {
+        compaction: true,
+        ..open()
+    };
+    let mut worker = Worker::start(&program, &task.0, spec.clone(), Start::First("Check")).unwrap();
+    while next(&mut worker).await != Report::End(End::Closed) {}
+    drop(worker);
+    let mut journal = Journal::recover_usage(&task.0, spec.session.parse().unwrap()).unwrap();
+    let mut kinds = Vec::new();
+    while let Some(request) = journal.pending().cloned() {
+        kinds.push((request.usage.input, request.usage.compaction));
+        journal.recorded(request.request_id).unwrap();
+    }
+    assert_eq!(kinds, [(900, true), (90, false)]);
 }
 
 #[test]

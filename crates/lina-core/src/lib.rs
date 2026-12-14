@@ -7,6 +7,7 @@ pub mod forge;
 pub mod goals;
 pub mod grade;
 mod host;
+pub mod intake;
 pub mod judge;
 pub mod kits;
 pub mod large_files;

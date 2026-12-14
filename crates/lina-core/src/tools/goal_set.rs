@@ -148,6 +148,15 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
             answer["goal"] = json!("stopped");
         }
         Some(State::Open) => {
+            let intake_cfg = crate::intake::load_config(tx).await?;
+            if let crate::intake::GroundsCheck::Invalid { reason, .. } =
+                crate::intake::check_resume_grounds(tx, goal.id, &intake_cfg).await?
+            {
+                return refuse(format!(
+                    "cannot resume goal {}: outside grounds no longer hold ({reason})",
+                    goal.id.0
+                ));
+            }
             if !goals::goal_resume(tx, goal.id).await? {
                 return state_refusal(&goal);
             }
