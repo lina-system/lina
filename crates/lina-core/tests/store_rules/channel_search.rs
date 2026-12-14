@@ -57,14 +57,14 @@ async fn channel_search_functions_keep_tables_private_and_enforce_scope_and_link
 
     // Unlinked accounts cannot be cited together; empty source list is rejected.
     errs! {
-        a.query_one("SELECT memory.add_channel_line($1, NULL, current_date, 'Cross claim', $2)", &[&priv_page, &vec![m1, s1]]).await => SqlState::INSUFFICIENT_PRIVILEGE;
-        a.query_one("SELECT memory.add_channel_line($1, NULL, current_date, 'Empty claim', $2)", &[&priv_page, &Vec::<i64>::new()]).await => SqlState::CHECK_VIOLATION;
+        a.query_one("SELECT memory.add_channel_line_sources($1, NULL, current_date, 'Cross claim', $2)", &[&priv_page, &vec![m1, s1]]).await => SqlState::INSUFFICIENT_PRIVILEGE;
+        a.query_one("SELECT memory.add_channel_line_sources($1, NULL, current_date, 'Empty claim', $2)", &[&priv_page, &Vec::<i64>::new()]).await => SqlState::CHECK_VIOLATION;
     }
 
     // Single-source private line refs stay hidden from another agent.
     let priv_line: i64 = one(
         &a,
-        "SELECT memory.add_channel_line($1, NULL, current_date, 'Warm jacket note', $2)",
+        "SELECT memory.add_channel_line_sources($1, NULL, current_date, 'Warm jacket note', $2)",
         &[&priv_page, &vec![m1]],
     )
     .await;

@@ -89,7 +89,7 @@ async fn channel_search_is_quoted_apart_links_on_confirm_and_drops_on_split() {
                 .get(0);
             Ok(tx
                 .query_one(
-                    "SELECT memory.add_channel_line($1, NULL, '2026-11-15', 'Mira suggested a warm jacket and met at the station.', $2)",
+                    "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-15', 'Mira suggested a warm jacket and met at the station.', $2)",
                     &[&page, &vec![m3, s1]],
                 )
                 .await?

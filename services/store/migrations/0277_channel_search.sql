@@ -1,7 +1,7 @@
 -- Channel branch of search, channel message open, and multi-channel conclusion sources (lina#135).
 -- lina_app keeps no direct table access to channel or roster tables; every read and write goes through
 -- SECURITY DEFINER functions in memory.
--- Rollback: DROP FUNCTION memory.add_channel_line(text, text, date, text, bigint[]),
+-- Rollback: DROP FUNCTION memory.add_channel_line_sources(text, text, date, text, bigint[]),
 --   memory.line_channel_refs(bigint), memory.open_channel_message(bigint, integer, integer),
 --   memory.search_channels(text[], text, text, integer); DROP INDEX memory.channel_messages_grams;
 
@@ -150,7 +150,7 @@ END;
 
 -- One external line drawn from one or more channel messages. Multiple distinct non-owner senders
 -- may be cited together only when they are linked to the same confirmed person in memory.person_links.
-CREATE FUNCTION memory.add_channel_line(page text, who text, at date, text text, sources bigint[]) RETURNS bigint
+CREATE FUNCTION memory.add_channel_line_sources(page text, who text, at date, text text, sources bigint[]) RETURNS bigint
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     distinct_sources bigint[];
@@ -161,7 +161,7 @@ DECLARE
     res record;
 BEGIN
     SELECT array_agg(DISTINCT id ORDER BY id) INTO distinct_sources
-    FROM unnest(coalesce(add_channel_line.sources, '{}'::bigint[])) AS id
+    FROM unnest(coalesce(add_channel_line_sources.sources, '{}'::bigint[])) AS id
     WHERE id IS NOT NULL;
     IF distinct_sources IS NULL OR cardinality(distinct_sources) = 0 THEN
         RAISE EXCEPTION 'channel line requires at least one channel message'
@@ -190,8 +190,8 @@ BEGIN
     END IF;
 
     SELECT outcome, line_id INTO res
-    FROM memory.write_line(add_channel_line.page, add_channel_line.who, add_channel_line.at,
-                           add_channel_line.text, '{}', distinct_sources[1], '{}', 'read', NULL, NULL);
+    FROM memory.write_line(add_channel_line_sources.page, add_channel_line_sources.who, add_channel_line_sources.at,
+                           add_channel_line_sources.text, '{}', distinct_sources[1], '{}', 'read', NULL, NULL);
     IF res.outcome = 'added' THEN
         INSERT INTO memory.line_channel_sources (line_id, message_id)
         SELECT res.line_id, id
@@ -206,11 +206,11 @@ REVOKE ALL ON FUNCTION
     memory.search_channels(text[], text, text, integer),
     memory.open_channel_message(bigint, integer, integer),
     memory.line_channel_refs(bigint),
-    memory.add_channel_line(text, text, date, text, bigint[])
+    memory.add_channel_line_sources(text, text, date, text, bigint[])
     FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION
     memory.search_channels(text[], text, text, integer),
     memory.open_channel_message(bigint, integer, integer),
     memory.line_channel_refs(bigint),
-    memory.add_channel_line(text, text, date, text, bigint[])
+    memory.add_channel_line_sources(text, text, date, text, bigint[])
     TO lina_app;

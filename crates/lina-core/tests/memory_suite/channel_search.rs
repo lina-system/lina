@@ -112,7 +112,7 @@ async fn confirm_links_person_search_and_split_separates_search_and_drops_cross_
     let refused = s
         .scoped(&lina_core::store::AgentId::new("alpha"), async |tx| {
             tx.query_one(
-                "SELECT memory.add_channel_line($1, NULL, '2026-11-15', 'Mira met at the station after suggesting a warm jacket.', $2)",
+                "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-15', 'Mira met at the station after suggesting a warm jacket.', $2)",
                 &[&page, &vec![m3, s1]],
             )
             .await?;
@@ -146,7 +146,7 @@ async fn confirm_links_person_search_and_split_separates_search_and_drops_cross_
     let both_line: i64 = sc! {
         &s, "alpha",
         |tx| Ok(tx.query_one(
-            "SELECT memory.add_channel_line($1, NULL, '2026-11-15', 'Mira met at the station after suggesting a warm jacket.', $2)",
+            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-15', 'Mira met at the station after suggesting a warm jacket.', $2)",
             &[&page, &vec![m3, s1]],
         ).await?.get(0))
     };
@@ -160,14 +160,14 @@ async fn confirm_links_person_search_and_split_separates_search_and_drops_cross_
     let single_line: i64 = sc! {
         &s, "alpha",
         |tx| Ok(tx.query_one(
-            "SELECT memory.add_channel_line($1, NULL, '2026-11-14', 'Mira recommended a warm jacket.', $2)",
+            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-14', 'Mira recommended a warm jacket.', $2)",
             &[&page, &vec![m3]],
         ).await?.get(0))
     };
     let cross_confirmed: i64 = sc! {
         &s, "alpha",
         |tx| Ok(tx.query_one(
-            "SELECT memory.add_channel_line($1, NULL, '2026-11-14', 'Mira planned the weekend station meetup.', $2)",
+            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-14', 'Mira planned the weekend station meetup.', $2)",
             &[&page, &vec![m3]],
         ).await?.get(0))
     };
