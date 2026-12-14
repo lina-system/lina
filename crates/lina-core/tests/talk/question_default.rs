@@ -113,7 +113,7 @@ async fn a_chat_shows_one_question_card_at_a_time() {
         "clarify",
         json!({"question": "Which room?", "choices": ["A", "B"], "recommend": "A"}),
     );
-    let (db, _m, core) = start_alpha(
+    let (db, m, core) = start_alpha(
         "question_default_one_card",
         rs! { asks_day("call_ask"), second, says("I asked."), says("Noted."), says("Room B.") },
     );
@@ -135,6 +135,7 @@ async fn a_chat_shows_one_question_card_at_a_time() {
     );
 
     ans_ok(&core, &first[0], json!({"option": "Monday"})).await;
+    settled(&db, &m, 4).await;
     let shown = cards(&hist(&core).await);
     assert_eq!(
         shown.len(),
