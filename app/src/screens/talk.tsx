@@ -1,4 +1,5 @@
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, RefObject } from "preact";
+import { createPortal } from "preact/compat";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
@@ -219,7 +220,7 @@ function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
   return { parts, docked, itemOf, approval };
 }
 
-function Thread({ lines, layout, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; layout: ReturnType<typeof threadLayout>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
+function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
   const { model, wide } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
@@ -262,7 +263,8 @@ function Thread({ lines, layout, agent, after, mark, message, inPage = false, on
   }, []);
   useResize(() => {
     const scroller = list.current && scrollerOf(list.current);
-    return scroller ? [scroller, list.current, list.current?.closest(".agent-talk")?.querySelector(".agent-talk-form")] : [];
+    const chat = list.current?.closest(".agent-talk");
+    return scroller ? [scroller, list.current, wide ? chat?.querySelector(".agent-talk-form") : chat] : [];
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !seen.current.lines.length) return;
@@ -311,6 +313,7 @@ function Thread({ lines, layout, agent, after, mark, message, inPage = false, on
     atEnd.current = atBottom(scroller); setAway(!atEnd.current); noteTop();
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
   }, [mark, message, lines.length, markDrawn, again]);
+  const jump = away ? <button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button> : null;
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
@@ -349,7 +352,7 @@ function Thread({ lines, layout, agent, after, mark, message, inPage = false, on
         })}
       </ol>
       {wide && layout.approval}
-      {away ? <div class="talk-jump-bar"><button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button></div> : null}
+      {jump && (jumpSlot.current ? createPortal(jump, jumpSlot.current) : <div class="talk-jump-bar">{jump}</div>)}
     </>
   );
 }
@@ -897,6 +900,7 @@ export function hasMessage(history: AgentTalkHistory, agent: string, message: Me
 }
 
 export function AgentTalk({ agent, card, message, suspended }: { agent: string; card?: string; message?: MessageTarget; suspended?: boolean }) {
+  const jumpSlot = useRef<HTMLDivElement>(null);
   const [checked, setChecked] = useState<MessageTarget>();
   const { model, store, wide, now: clockNow } = useApp(), drew = useContext(SeenCtx);
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null), [flight, setFlight] = useState(NO_FLIGHT);
@@ -1098,9 +1102,9 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         <WaitingBar key={agent} agent={agent} lines={shown} />
         {loading ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
-          : layout ? <Thread lines={shown} layout={layout} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
+          : layout ? <Thread lines={shown} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
-      {wide ? composer : <div class="talk-controls">{layout?.approval}{composer}</div>}
+      {wide ? composer : <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout?.approval}{composer}</div>}
     </section>
   );
 }

@@ -167,6 +167,34 @@ function scrollBox(el: HTMLElement, height: number, view: number) {
 }
 
 describe("talk chat window, scroll, markdown and pointing bubbles", () => {
+  test("phone chat follows a taller control area only while reading the latest message", async () => {
+    const observers = new Map<Element, Set<() => void>>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly resize: () => void) {}
+      observe(el: Element) {
+        if (!observers.has(el)) observers.set(el, new Set());
+        observers.get(el)!.add(this.resize);
+      }
+      disconnect() { for (const callbacks of observers.values()) callbacks.delete(this.resize); }
+    });
+    const view = await openApp("#/talk/ag-1/me", { wide: false });
+    const chat = view.getByTestId("agent-talk"), pane = chat.closest<HTMLElement>(".phone-main")!;
+    const box = scrollBox(pane, 2000, 400);
+    await within(chat).findByTestId("talk-reply");
+    const grow = () => {
+      box.grow(49);
+      for (const resize of observers.get(chat) ?? []) resize();
+    };
+    box.to(1600);
+    grow();
+    expect(box.top).toBe(1649);
+    box.to(300);
+    grow();
+    expect(box.top).toBe(300);
+    fireEvent.click(await within(chat).findByTestId("talk-jump"));
+    expect(box.top).toBe(1698);
+  });
+
   test("groups bubbles under dates, renders markdown for agent only, and keeps pointing bubbles plain", async () => {
     const at = new Date();
     at.setHours(23, 59, 30, 0);

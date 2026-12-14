@@ -48,7 +48,11 @@ function measure(scrolled: boolean): Measured {
   for (const el of document.querySelectorAll(".talk-dock, .talk-dock > *, .agent-talk-form, .talk-jump")) {
     if (!drawn(el)) continue;
     const b = rect(el);
-    if (el.matches(".talk-jump") && b.top < view.top - 0.5) fails.push(`jump above chat by ${(view.top - b.top).toFixed(1)} px`);
+    if (el.matches(".talk-jump")) {
+      if (b.top < view.top - 0.5) fails.push(`jump above chat by ${(view.top - b.top).toFixed(1)} px`);
+      const controls = document.querySelector(".talk-dock") ?? composer;
+      if (phone && Math.abs(rect(controls).top - b.bottom - 8) > 0.5) fails.push(`gap: jump to controls ${(rect(controls).top - b.bottom).toFixed(1)}`);
+    }
     for (const fx of [0.25, 0.5, 0.75]) for (const fy of [0.25, 0.5, 0.75]) {
       const x = b.left + b.width * fx, y = b.top + b.height * fy, at = document.elementFromPoint(x, y);
       if (y >= 0 && y < innerHeight && !at?.closest(layer)) fails.push(`layer: ${label(el)} shows ${at ? label(at) : "nothing"} at ${x.toFixed(0)},${y.toFixed(0)}`);
