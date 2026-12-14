@@ -1,5 +1,8 @@
-//! Magpie reads (`/models/state`, `/quota`, `/usage`, `/settings/models`) and agent token usage (`/usage/agents`).
+//! Magpie reads (`/models/state`, `/quota`, `/usage`, `/settings/models`), agent token usage (`/usage/agents`) and the
+//! prompt-cache breaks of a day (`/usage/cache-breaks`).
 //! A magpie that cannot be read answers 200 with null values and `errors` naming it: unknown is never 0 or empty.
+
+pub(super) mod cache_breaks;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -89,6 +92,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/quota", get(quota))
         .route("/usage", get(usage))
         .route("/usage/agents", get(agent_usage))
+        .route("/usage/cache-breaks", get(cache_breaks::cache_breaks))
         .route("/settings/models", get(models))
 }
 
