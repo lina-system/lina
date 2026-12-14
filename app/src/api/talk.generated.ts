@@ -157,7 +157,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The core never takes the bytes. */
+        /** @description The first of two steps to send a file of more than 8 MiB. Ask with the file's sha256 and size. The answer is 202 with a signed address to PUT the bytes to, or 204 when the large-file store already holds the file. Then name the file in a talk message by its sha256 and size. The bytes go to the signed address and never in a message. */
         post: operations["askTalkFileUpload"];
         delete?: never;
         options?: never;
@@ -177,7 +177,7 @@ export interface components {
                 /** @enum {string} */
                 cause?: "refused" | "unreachable" | "limit" | "ended_early" | "repeated" | "store";
                 /** @enum {string} */
-                code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share";
+                code?: "delete_in_root" | "recursive_delete" | "world_writable" | "chown_root" | "format_filesystem" | "disk_copy" | "block_device" | "sql_drop" | "sql_delete" | "sql_truncate" | "system_config" | "system_service" | "kill_all" | "force_kill" | "kill_by_regex" | "fork_bomb" | "pipe_to_shell" | "process_substitution" | "command_substitution" | "cloud_metadata" | "obfuscated_shell" | "secret_upload" | "hidden_unicode" | "overwrite_system_file" | "overwrite_project_config" | "xargs_rm" | "find_exec_rm" | "find_dynamic" | "find_delete" | "dynamic_exec" | "kill_expansion" | "copy_system_config" | "sensitive_path" | "edit_sensitive" | "edit_system_config" | "shell_heredoc" | "git_reset_hard" | "git_force_push" | "git_remote_delete" | "repo_delete" | "cloud_delete" | "data_send" | "package_publish" | "remote_copy" | "git_clean" | "git_branch_force" | "chmod_execute" | "sudo_privilege" | "package_uninstall" | "mail_send" | "secret_delete" | "secret_share" | "message_send" | "post_publish" | "comment_post" | "order_place" | "payment" | "delete_for_good";
                 content: string;
                 data?: {
                     [key: string]: unknown;
@@ -190,6 +190,7 @@ export interface components {
                 }[];
                 id: string;
                 kind_label?: components["schemas"]["KindLabel"];
+                outcome?: components["schemas"]["GoalOutcome"];
                 /** @description On the owner's message only: its pictures, files and references in the order they were sent. Its text is text and its forwarded text is on its own row. Absent on a message stored before the core kept them. */
                 parts?: components["schemas"]["MessagePart"][];
                 question?: {
@@ -212,6 +213,8 @@ export interface components {
                 /** @description On the owner's message only: what the person typed, masked, without the first line and without anything the core added to it. Absent on a message stored before the core kept it. */
                 text?: string;
                 timestamp: number | null;
+                /** @description On the person's message to one of the agent's goals only (lina#793): it is stored in that goal's conversation, so it opens no turn of the chat and ends no reply of one. */
+                to_goal?: boolean;
                 tools?: components["schemas"]["UsedTool"][];
                 words?: components["schemas"]["ApprovalWords"];
             }[];
@@ -288,6 +291,47 @@ export interface components {
             seq: number;
             session_id: string;
             ts: number;
+        };
+        /** @description On the owner's message a goal's turn read: what came of its instruction in that goal (lina#827), with the attempts of the messages that retry it or that it retries. Read from what the store holds, never from the words. Saved is not done: a task is in results only once its newest run was verified and its files are kept. No tool, argument or result of a call is shown. */
+        GoalOutcome: {
+            /** @description Each goal turn that read the instruction, in order, and how it ended: a failed or interrupted attempt is not one that finished. */
+            attempts: {
+                /** @enum {string} */
+                state: "queued" | "running" | "complete" | "failed" | "interrupted";
+            }[];
+            /** Format: uuid */
+            goal: string;
+            /** @description The tasks among those added whose newest run was proven or accepted and keeps files, with the names of those files. */
+            results: {
+                files: string[];
+                n: number;
+                title: string;
+            }[];
+            /** @description The plan changes those turns saved in the goal. */
+            saved: {
+                added: {
+                    n: number;
+                    title: string;
+                }[];
+                /** @description How many decisions they recorded. */
+                decided: number;
+                dropped: number[];
+            };
+            /** @description Some call of an attempt may or may not have run: neither saved nor not saved can be said of it. */
+            uncertain: boolean;
+        };
+        /** @description Only on a new, explicitly addressed goal message with id from an owner device. The file is saved UTF-8 text up to 16 KiB. The core verifies its current Desk access identity and blob, and pins the commit. Reuse the same id on transport retry. */
+        GoalSourceSelection: {
+            file: {
+                path: string;
+                repo: string;
+            };
+            /** Format: uuid */
+            goal: string;
+            /** @description file from the Desk access read */
+            identity: string;
+            /** @description Desk file ETag without quotes */
+            version: string;
         };
         KindLabel: string;
         MessageFile: {
@@ -404,7 +448,7 @@ export interface components {
         };
         /** @description The id the history gives the message. A message sent with a client-made id has the message id agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, and that is the id of its history entry, so a client that made the id knows the entry without asking. A message sent without an id gets a message id the client learns from talk.started. */
         SentMessageId: string;
-        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded, and a core with no large-file store refuses it with 503 large_files_off. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
+        /** @description A file has one of two bodies, never both and never neither (400 invalid_file). An inline file above 8 MiB is refused with 413 file_too_large. A stored file the large-file store does not hold is refused with 422 file_not_uploaded. The core never reads a stored file: the model is told its name, media type and size, and the row keeps the pointer. A message that holds a stored file is never steered into a running turn: it is queued, and its talk.started frame says delivery queued. */
         TalkFile: components["schemas"]["TalkFileInline"] | components["schemas"]["TalkFileStored"];
         TalkFileAsk: {
             sha256: string;
@@ -481,6 +525,7 @@ export interface components {
         TalkRequest: {
             /** @default false */
             after_this: boolean;
+            goal_source?: components["schemas"]["GoalSourceSelection"];
             /**
              * Format: uuid
              * @description A UUID the client makes for this message, once, and sends again unchanged when it retries after no answer. A request whose id the core already took for this agent posts nothing: it answers 200 with talk.started carrying the first request's message_id and delivery duplicate, then done, and the client reads the outcome from the history. The message id of a message sent with an id is agent:<agent>:<the id as 32 lowercase hex digits, no hyphens>, also for a message steered into a running turn. A request with no id is a new message each time. An id that is not a UUID is refused with 400 invalid_talk_body. An id that already names a turn or a message of something else is refused with 409 id_in_use, and nothing is stored.
@@ -488,6 +533,11 @@ export interface components {
             id?: string;
             /** @description At least one part has content. The text parts, the file names and media types and the reference targets together hold at most 4000 characters, and the images and files together at most 20 MiB as sent. */
             parts: components["schemas"]["TalkPart"][];
+            /**
+             * Format: uuid
+             * @description The id of an earlier message of the person's in the same conversation, which this new message tries again (lina#827): one instruction with it. A goal's turn that reads the new message is told what every earlier attempt at that instruction saved, and its plan does not add again a task an attempt saved under the same title, nor a decision of the same words. Without retry_of a message is a new instruction, whatever its words. A message with retry_of is never steered into a running turn. A retry_of that names no message of the person's in this conversation is refused with 409 retry_of_unknown, and nothing is stored.
+             */
+            retry_of?: string;
         };
         TalkScreenCapture: {
             /**
@@ -513,7 +563,7 @@ export interface components {
             headers: {
                 [key: string]: string;
             };
-            /** @description PUT the bytes here. */
+            /** @description PUT the bytes here. An address of the external store, or a path on this core under /api/lina/large-files/ when the built-in store takes the file. Send no session token to either. */
             url: string;
         };
         ToolEvent: {
@@ -899,15 +949,6 @@ export interface operations {
             };
             /** @description Code large_files_error: the large-file store cannot be reached. */
             502: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Error"];
-                };
-            };
-            /** @description Code large_files_off: the core runs with no large-file store. */
-            503: {
                 headers: {
                     [name: string]: unknown;
                 };

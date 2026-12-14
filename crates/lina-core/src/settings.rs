@@ -2,9 +2,10 @@
 
 mod check;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -13,6 +14,9 @@ use crate::events;
 use crate::goals::{Person, person};
 use crate::store::{StoreError, Transaction};
 use check::check;
+
+pub(crate) const BUILT_IN_RUNNER: &str = crate::goals::node_tools::ENGINE;
+pub(crate) const PRIOR_RUNNER: &str = "claude";
 
 const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings WHERE rev = $1";
 const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings ORDER BY rev DESC LIMIT 1";
@@ -78,9 +82,33 @@ impl SettingsRevision {
     }
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelChoice {
+    pub(crate) model: String,
+    pub(crate) reasoning_effort: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ChannelReaderConfig {
+    pub item: String,
+    pub field: Option<String>,
+    pub account: Option<String>,
+    #[serde(default)]
+    pub shared_mailboxes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ChannelReadersConfig {
+    pub discord: Option<ChannelReaderConfig>,
+    pub mail: Option<ChannelReaderConfig>,
+    pub slack: Option<ChannelReaderConfig>,
+}
+
 #[derive(Clone, Copy)]
 pub enum SettingsEdit<'a> {
     Patch(&'a Value),
+    ModelUses(&'a Value),
     Rollback,
 }
 
@@ -120,6 +148,30 @@ async fn newest(tx: &Transaction<'_>) -> Result<SettingsRevision, StoreError> {
         .map_or_else(SettingsRevision::start, SettingsRevision::from_row))
 }
 
+pub(crate) async fn goal_model(tx: &Transaction<'_>) -> Result<Option<ModelChoice>, StoreError> {
+    let current = newest(tx).await?;
+    let goal = &current.settings["model_uses"]["goal"];
+    Ok(serde_json::from_value(goal.clone()).ok())
+}
+
+pub(crate) async fn subagent_models(
+    tx: &Transaction<'_>,
+) -> Result<BTreeMap<String, ModelChoice>, StoreError> {
+    let current = newest(tx).await?;
+    let sizes = &current.settings["model_uses"]["subagent"];
+    Ok(serde_json::from_value(sizes.clone()).unwrap_or_default())
+}
+
+pub async fn channel_readers(
+    tx: &Transaction<'_>,
+) -> Result<(BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {
+    let current = newest(tx).await?;
+    let channels = serde_json::from_value(current.settings["channels"].clone()).unwrap_or_default();
+    let readers =
+        serde_json::from_value(current.settings["channel_readers"].clone()).unwrap_or_default();
+    Ok((channels, readers))
+}
+
 pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Value>, StoreError> {
     Ok(tx
         .query(HISTORY, &[&limit])
@@ -149,8 +201,26 @@ pub async fn settings_write(
     let mut by = by.clone();
     let (settings, rollback_of, kind) = match edit {
         SettingsEdit::Patch(patch) => {
+            if patch.get("model_uses").is_some() {
+                return Ok(SettingsWrite::Invalid(vec![(
+                    "model_uses".into(),
+                    "use PATCH /settings/models/uses to change model choices".into(),
+                )]));
+            }
             let mut settings = newest.settings.clone();
             merge(&mut settings, patch);
+            (settings, None, "revised")
+        }
+        SettingsEdit::ModelUses(patch) => {
+            let mut settings = newest.settings.clone();
+            let uses = &mut settings["model_uses"];
+            merge(uses, patch);
+            if uses["subagent"].as_object().is_some_and(Map::is_empty) {
+                uses.as_object_mut().unwrap().shift_remove("subagent");
+            }
+            if uses.as_object().is_some_and(Map::is_empty) {
+                settings.as_object_mut().unwrap().shift_remove("model_uses");
+            }
             (settings, None, "revised")
         }
         SettingsEdit::Rollback if newest.rev == 0 => {

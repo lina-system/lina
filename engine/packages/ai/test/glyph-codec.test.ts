@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { clearCustomApis } from "@oh-my-pi/pi-ai/api-registry";
-import { createMockModel, registerMockApi } from "@oh-my-pi/pi-ai/providers/mock";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { Context, CursorExecHandlers, ToolCall, ToolResultMessage } from "@oh-my-pi/pi-ai/types";
-import { getStreamingPartialJson, setStreamingPartialJson } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { applyGlyphCodec, decodeGlyphText, encodeGlyphText } from "@oh-my-pi/pi-ai/utils/glyph-codec";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { PiEditExecArgsSchema, PiEditReplacementSchema } from "@oh-my-pi/pi-catalog/discovery/cursor-proto";
-import { create } from "@oh-my-pi/pi-catalog/discovery/protobuf";
+import { clearCustomApis } from "@lina-engine/ai/api-registry";
+import { createMockModel, registerMockApi } from "@lina-engine/ai/providers/mock";
+import { streamSimple } from "@lina-engine/ai/stream";
+import type { Context, CursorExecHandlers, ToolCall, ToolResultMessage } from "@lina-engine/ai/types";
+import { getStreamingPartialJson, setStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { applyGlyphCodec, decodeGlyphText, encodeGlyphText } from "@lina-engine/ai/utils/glyph-codec";
+import { buildModel } from "@lina-engine/catalog/build";
+import { PiEditExecArgsSchema, PiEditReplacementSchema } from "@lina-engine/catalog/discovery/cursor-proto";
+import { create } from "@lina-engine/catalog/discovery/protobuf";
 
 import { assistant } from "./helpers/uai5";
 

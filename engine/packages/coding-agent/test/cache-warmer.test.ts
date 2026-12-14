@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "bun:test";
-import type { AssistantMessage, AssistantMessageEvent, SimpleStreamOptions, Usage } from "@oh-my-pi/pi-ai";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import type { Api, Model, ModelSpec } from "@oh-my-pi/pi-catalog/types";
+import type { AssistantMessage, AssistantMessageEvent, SimpleStreamOptions, Usage } from "@lina-engine/ai";
+import { buildModel } from "@lina-engine/catalog/build";
+import { Effort } from "@lina-engine/catalog/effort";
+import type { Api, Model, ModelSpec } from "@lina-engine/catalog/types";
 import { factoryModel } from "../../ai/test/helpers/factory-droid";
 import {
 	type CacheBridgeCompactor,

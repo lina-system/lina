@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Entry, Needs, Step, Tools, arg_str, err};
+use super::{Entry, Needs, Step, Tools, arg_str, err, store_err};
+use crate::memory::reads;
 use crate::permissions::ask::Question;
 use crate::skills::{self, Found, Skill};
-use crate::store::AgentId;
+use crate::store::{AgentId, Store};
 use crate::talk::shells::Shells;
 
 const SKIP: &str = "Skip";
@@ -25,6 +26,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         role: needs.role.to_owned(),
         shells: needs.services.shells.clone(),
     };
+    let store = needs.services.store.clone();
+    let turn = needs.turn.id;
     let asker = view.clone();
     tools.register(
         "skill_view",
@@ -49,7 +52,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ask: Box::new(move |args| asker.question(args)),
             body: Box::new(move |args, _| {
                 let view = view.clone();
-                Box::pin(async move { view.view(&args).unwrap_or_else(|e| e) })
+                let store = store.clone();
+                Box::pin(async move {
+                    view.run(&store, turn, &args)
+                        .await
+                        .unwrap_or_else(|e| e)
+                })
             }),
         },
     );
@@ -119,10 +127,29 @@ impl View {
         })
     }
 
+    async fn run(&self, store: &Store, turn: Uuid, args: &Value) -> Result<Value, Value> {
+        let skill = self.skill(arg_str(args, "name").trim())?;
+        let version = skills::version(&skill.dir);
+        let name = skill.name.clone();
+        let result = self.render(&skill, args)?;
+        store
+            .scoped(&self.agent, async |tx| {
+                reads::record_skill(tx, reads::Target::Turn(turn), &name, &version).await
+            })
+            .await
+            .map_err(store_err)?;
+        Ok(result)
+    }
+
+    #[cfg(test)]
     fn view(&self, args: &Value) -> Result<Value, Value> {
         let skill = self.skill(arg_str(args, "name").trim())?;
+        self.render(&skill, args)
+    }
+
+    fn render(&self, skill: &Skill, args: &Value) -> Result<Value, Value> {
         if let Some(fp) = args["file_path"].as_str() {
-            return linked(&skill, fp);
+            return linked(skill, fp);
         }
         let (path, sid) = (
             skill.dir.display().to_string(),

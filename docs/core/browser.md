@@ -1,0 +1,227 @@
+# Browser host and task suite
+
+`services/browser` is LINA's browser host: a Playwright (Chromium) daemon that serves browser tools to an agent, one isolated run at a time ([Browser host](#browser-host-servicesbrowser)). `tests/browser` is a fixed task suite and scorer for it (#1070, #1078). Each task starts from local fixture pages, gives an agent one instruction, and checks the end state by machine. A capability counts only when its tasks pass. The suite needs no outside site and no real account.
+
+The suite is a Node package of its own: TypeScript that Node 24 runs directly, and `playwright-core` 1.64.1, the Playwright version of the slot image (`services/slot/Dockerfile`). It is not part of `lina-core` or `lina-engine`.
+
+## Capability groups
+
+Each group has at least five tasks. Run `node src/cli.ts --list` in `tests/browser` for every task id and title.
+
+| Group | Key | What its tasks prove | Gap issues |
+| --- | --- | --- | --- |
+| 1 | `structure` | Read a page as an accessibility snapshot: stable element references, a diff since the last snapshot, an interactive-only view, a view of one element, iframe and off-screen content, and long text that is cut and readable in full on request. | #1078 |
+| 2 | `act` | Click, fill, select, press and upload by reference or by role and accessible name. Each action waits for the page to settle, and a fresh snapshot shows whether it took. | #1078 |
+| 3 | `tabs` | Open background tabs, list, switch and close them, handle popups, and keep the tabs a person still needs after the run ends. | #1078 |
+| 4 | `visual` | Page and element screenshots, a screenshot annotated with element references, and coordinate clicks for canvas and custom widgets. | #1078 |
+| 5 | `signin` | Persistent profiles per account, vault sign-in and one-time codes that the model never reads, and two accounts of one site signed in at once. | #168, #169 |
+| 6 | `handoff` | A CAPTCHA, a phone code, a passkey or a payment goes to the person and comes back to the same page. Sensitive actions ask first. | #170, #678 |
+| 7 | `files` | Downloads land in a per-run staging folder with their SHA-256, uploads come only from it, and paths that leave it are refused. | #1078 |
+| 8 | `http` | HTTP requests that carry the profile's session, with no cookie shown to the model, `401` for an empty profile, and cross-origin redirects refused. | #1078 |
+| 9 | `desktop` | A desktop app read through its accessibility tree and driven by input, on a mock desktop that implements the host's desktop contract. | #1079 |
+| 10 | `recovery` | A blocking modal, a cookie banner, a stale reference, a page that is still loading, a failed action, and a response lost after a submit, each recovered without a person and without a duplicate write. A handoff fails the task. | #1078 |
+
+## How a task is built
+
+A task (`src/model.ts`) has a fixture, an instruction, a reference solution and a check.
+
+- **Fixture.** The start state, built only from the run seed: the routes of two loopback origins (`a` on `127.0.0.1` and `b` on `localhost`, so they are different sites), vault items, upload files, and a desktop. Values that the answer depends on come from the seed, so a solution that hard-codes them fails under another seed.
+- **World.** The runner builds a new world for every task (`src/world.ts`): new servers on new ports, a new run folder, a new browser profile, and a new desktop. It removes all of them after the check. No task can see the state of another task.
+- **Mock LINA services.** The control server of the world stands in for the parts of LINA that sit outside the browser. `GET /vault/<item>` serves a vault item, `POST /handoff` hands a step to a mock person, `POST /approval` asks a mock approver, and `POST /desktop/<call>` drives the mock desktop. Fixture pages cannot reach the control server.
+- **Check.** The check reads the world: the fixture state that the route handlers changed, the requests each origin received, the handoffs and approvals, the files in the staging folder, when each fixture tab opened and closed, the tabs still open after the run, and the desktop state. It also reads the agent's answer and the texts the tools returned to the agent, to enforce observation budgets and to find leaked secrets. It never trusts what the target says it did.
+
+## Targets
+
+A target is the agent browser under test (`Target` in `src/model.ts`).
+
+- **`fixture-reference`** replays each task's scripted reference solution through `ReferenceTools` (`src/reference/`), built directly on Playwright's Chromium. It calls no model, so its tokens are `null`. It proves that every task is solvable through a tool surface and that every check can pass.
+- **`lina-host`** sends each task to LINA's browser host, which runs it with its own agent and model. The host serves two endpoints.
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `POST <host>/v1/tasks` | `{"id", "group", "prompt", "start"}`, where `start` is `Start` from `src/model.ts` | A `TaskRun`: `answer` (string or `null`), `steps`, `modelTokens` (`null` when no model was called, otherwise `{"input", "output"}`), `observations` (every text the tools returned to the model as `{"kind", "text"}`, or `null` when the host cannot report them), and an optional `error` |
+| `POST <host>/v1/release` | `{"id"}` | Any `2xx` within 10 seconds, after the host closed what the run left. Any other answer fails the task, because the next task could see the state. |
+
+Each observation names its `kind`: `snapshot` for a full accessibility snapshot of a page or a region, `diff` for the lines that changed since the previous snapshot of the same tab and scope, and `result` for every other tool result, errors included. Checks on what the model read use the kind, never the wording of a target.
+
+Screenshot sizes and coordinates are in CSS pixels, as Playwright reports element boxes. A host that captures at a device scale above 1 scales its images to CSS pixels.
+
+The suite checks the end state from the world, as it does for every target. A host that is not reachable fails every task with the reason.
+
+- **`lina-host-tools`** replays each task's reference solution through the browser host's tool API (`POST /v1/runs`, `/v1/runs/<id>/call`, `/v1/runs/<id>/end`, `/v1/release`), with no model. It proves that the host's tools reach every capability of the ten groups, and that the host reports its steps and observations. Group 9 runs on the suite's mock desktop, which the host reaches through the control server.
+- **`manual`** prints each task's instruction and start for a person who drives another agent browser by hand, then reads its final answer, steps, and tokens. See [Record a reference score for another agent browser](#record-a-reference-score-for-another-agent-browser).
+
+## Run the suite
+
+Install the package once, in `tests/browser`.
+
+```sh
+npm ci
+npx playwright-core install chromium
+```
+
+Run every task against a target and write the report.
+
+```sh
+node src/cli.ts --target fixture-reference --out result.json
+node src/cli.ts --target lina-host --host http://127.0.0.1:7300 --out result.json
+node src/cli.ts --target lina-host-tools --host http://127.0.0.1:7300 --group http --out result.json
+```
+
+Use these options to select tasks and change the start state.
+
+| Option | Effect |
+| --- | --- |
+| `--group <key>` | Run only this group. Repeat it for more groups. |
+| `--task <id>` | Run only this task. Repeat it for more tasks. |
+| `--seed <text>` | Derive every start state from this seed. The default is `lina-browser-suite`. |
+| `--shuffle <text>` | Run the tasks in an order shuffled by this seed. |
+| `--timeout <seconds>` | Replace every task's time limit. The default limit is 30 seconds per task. |
+
+The command prints one line per task and per group, and exits `0` when every selected task passed, `1` when a task failed, and `2` on a bad argument.
+
+## Read the report
+
+The report file is JSON (`Report` in `src/model.ts`).
+
+- `total` has `status` (`pass` or `fail`), `tasks`, `passed`, `failed`, `steps`, and `modelTokens`.
+- `groups` has the same fields per group. A failing group lists its gap issues in `gapIssues`.
+- `tasks` lists every task in suite order with `status`, `reason`, `unverified`, `steps`, `modelTokens`, and `wallMs`, whatever order the tasks ran in.
+- `unverified` names the conditions of a passing task that the target gave no evidence for. A condition on what the model saw, such as a byte budget or a secret that must not be shown, is unverified when the target reports `observations` as `null`.
+- `order` lists the task ids in the order they ran.
+
+`modelTokens` is `null` when no model was called. It is `{"input": 0, "output": 0}` when a model was called and reported no usage.
+
+## Record a reference score for another agent browser
+
+The repository keeps no score of another agent browser. To compare LINA with an agent browser that you already use, run the suite by hand with the `manual` target and keep the report outside the repository.
+
+1. Run `node src/cli.ts --target manual --timeout 900 --out <folder outside every Git checkout>/<browser>-<date>.json` on the machine where that browser runs. The fixture servers listen on loopback only.
+2. For each task, the command prints the instruction and the task's start while its fixtures are live. The start names the two origins, the run folder (upload files are in `staging/uploads`, downloads go to `staging/downloads`), and the control server.
+3. Open a new, empty browser profile for each task. Cookies are shared across ports of one host, so a profile from an earlier task can carry its session into the next one.
+4. Give the instruction to the other browser's agent and let it finish. Tasks that need a LINA service outside the browser use the control server: put the item from `GET <control>/vault/<item>` in that browser's password manager, call `POST <control>/handoff` with `{"reason", "url"}` when its agent hands a step to you, and drive desktop tasks through `POST <control>/desktop/<call>`.
+5. Type the agent's final answer, its number of steps, and its input and output tokens when the browser shows them. Leave the tokens empty when it does not show them, and the report records `null`.
+6. Keep the report with the browser name, its version, its model, and the date. Do not commit it.
+
+The `manual` target cannot see what the other browser showed its model, so it reports `observations` as `null`. The report lists the conditions on observations as `unverified` for each passing task. Compare those tasks by their end state only.
+
+## Browser host (`services/browser`)
+
+The host is a Node package with `playwright-core` 1.64.1, the version of the slot image. One daemon runs one Chromium. Each run gets its own browser context, its own tabs, and its own staging folder, so no run sees another run's cookies, pages, or files. The host serves all ten capability groups. Group 9 drives a desktop: the suite's mock desktop, or a Linux shared desktop of the run's own ([Desktop](#desktop)).
+
+### Isolation
+
+- Chromium always runs with its own sandbox (`chromiumSandbox: true`). The host has no switch that turns the sandbox off, and the daemon refuses to start as root.
+- `services/browser/Dockerfile` builds the image on Playwright's `v1.64.1-noble` image and runs as the unprivileged `pwuser`. The image holds no secret, and the run command mounts none. Run it with `--cap-drop=ALL --cap-add=SYS_CHROOT`, Playwright's seccomp profile, `--read-only` with a tmpfs for `/tmp`, and memory and process limits. The comment at the top of the Dockerfile gives the full command.
+- The engine of `POST /v1/tasks` starts with a cleared environment: no variable of the host reaches it, and its `PATH` is `/usr/bin:/bin`. The model's address and key reach it only in the `open` frame. Its scratch folder lives under the host's own temporary folder, never in the run folder, and the host removes it when the engine exits. Each task opens its session under an id with a random suffix, so two tasks never share an engine session folder. The host answers the engine's `mask` frames as the core does for outside text: the first `quote.count` texts come back inside the `<external-data>` block.
+
+### Endpoints
+
+`services/browser/src/protocol.ts` holds the contract. A run id travels percent-encoded as one path segment, because task ids hold `/`.
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `POST /v1/runs` | `{"id", "start"}` | `201 {"id"}`: a new run with an empty browser context. `start.desktop`, when present, is `{"apps": [<name>, ...]}`: the desktop apps the run's own Linux desktop starts, each a name of lowercase letters, digits and hyphens. |
+| `POST /v1/runs/<id>/call` | One tool call, `{"action", ...}` | `200 {"kind", "text", "value"?, "image"?}`, or `422 {"error"}` when the tool failed |
+| `POST /v1/runs/<id>/end` | `{}` | `200 {"steps", "observations"}`, after the host served the calls it had accepted and closed every tab that is not kept. A call that arrives once the end began is refused with `422`. |
+| `POST /v1/release` | `{"id"}` | `200 {}`, after the host served the calls it had accepted and closed the run's contexts. The run stays registered until then. An unknown id is already released. |
+| `POST /v1/tasks` | `{"id", "group", "prompt", "start"}` | `200` `TaskRun`, from the host's own agent. `501` when no agent is configured. |
+
+Every call counts as a step and adds one observation, an error or a malformed call included, because the model made it. `text` is all that the model reads of a result. `value` is the same result as data, for scripted drivers. `image` is a PNG in CSS pixels.
+
+### Tools
+
+The engine offers one `browser` tool to a session whose `open` frame names a browser host ([engine.md](engine.md#frames-the-core-sends)). Each call of the tool is one `POST /v1/runs/<id>/call` with the JSON that the model wrote. The engine asks the core before each call, as for every tool, and returns the result to the model as outside text, like a web page.
+
+| Action | Fields | What it does |
+| --- | --- | --- |
+| `open` | `url`, `background?` | Opens a tab. A background tab does not become the active tab. |
+| `goto`, `tabs`, `use`, `close`, `keep` | `url` or `tab` | Navigates, lists tabs (with `origin`: `run`, `popup`, or `borrowed`), switches, closes, or marks a tab to stay open after the run. |
+| `snapshot` | `tab?`, `scope?`, `interactive?`, `diff?` | The accessibility tree of the page or of one element, only its controls, or only what changed since the previous snapshot of the same tab and scope. Text over 200 characters is cut and names the ref for `read_text`. |
+| `read_text`, `wait_for_text` | `ref`, or `text` and `timeout_ms?` | The full text of an element, or a wait until a text shows. `timeout_ms` is a whole number from 1 to 60000. |
+| `click`, `fill`, `select`, `press`, `upload` | `ref`, or `role` and `name` | Acts on one element, then waits until the page settles. |
+| `screenshot`, `click_at` | `ref?`, `full_page?`, `annotate?`, `save?`; `x`, `y` | A page or element screenshot, optionally with the visible refs drawn over it, and a click at a point inside the viewport. |
+| `downloads` | none | Files downloaded in this run, with their size and SHA-256. |
+| `request` | `url`, `method?`, `body?` | An HTTP request with the session of the active profile. |
+| `sign_in` | `item` | Fills the sign-in form of the active tab from a vault item, and the one-time code when the item has a TOTP secret ([Vault sign-in and containment](#vault-sign-in-and-containment)). |
+| `profile` | `name`, `persistent?` | Makes a named profile active for the tabs and requests that follow: a new, empty one the first time, or the open one of that name. A persistent profile keeps its cookies and storage in its own folder of `<runDir>/profiles` across `close_profile`. |
+| `close_profile` | `name` | Closes a profile and its tabs. A persistent one keeps its saved state for the next `profile` call with the same name. The default profile stays open. |
+| `approve` | `act`, `detail` | Asks the person to approve an action through `POST <control>/approval {"action", "detail"}` and returns `{"granted"}`. On a denial the agent does not do it. |
+| `desktop_tree` | none | Every window of the desktop, front window first, with its controls: role, name, id `d<n>`, the states that matter, the actions in braces, text, and screen bounds. The window that has the input focus is `active`. |
+| `desktop_do`, `desktop_set_text` | `node` and `do`, or `node` and `text` | Runs an AT-SPI2 action of a control, or replaces the text of an editable control, whichever window is in front. |
+| `desktop_focus` | `window` | Raises and focuses a window through the window manager. No application receives input. |
+| `desktop_key`, `desktop_type`, `desktop_click` | `key` (such as `ctrl+shift+p`), `text`, or `x` and `y` | XTEST input: a key combination or text to the active window, or a pointer click at screen coordinates. |
+| `hand_off` | `reason` | Hands the desktop and the active tab to the person and waits until they give them back. The result carries the desktop tree as the person left it. Until a hand-over returns, the host refuses every call on that tab. |
+
+### Rules the host enforces
+
+- **Refs.** The host prints its own refs, `e<n>`, unique within the run and never reused: Playwright's own refs repeat across tabs and restart in a new document. A ref names one element of the snapshot that printed it, on the tab it was printed for. The host refuses a ref of another tab and names that tab. A navigation of any frame of the tab, or a replaced frame, makes the refs of that tab invalid and the host refuses them, even after a new snapshot mints refs in the new document. A ref that no longer resolves in the same document is used only when its role and name were unique in the snapshot that printed it and match exactly one element now, and the result says so. A role and name must match exactly one element. The host never acts on another element that shares a name.
+- **Dialogs.** The host dismisses each JavaScript dialog and never accepts one. The result of the call during which the dialog showed names it.
+- **Files.** Downloads land in `<runDir>/staging/downloads` under a plain file name. Uploads take only files under `staging/uploads` or `staging/downloads`, resolved through symbolic links. An absolute path, a `..` segment, a link that leads out, and a file that is not regular are refused.
+- **HTTP.** `request` uses the run's `context.request`, so it carries the profile's cookies. The host follows redirects itself and only within the origin of the request: a redirect to another origin is refused before the second request. Only 301, 302, 303, 307, and 308 with a `Location` are redirects. A 303 becomes a GET without a body, a 301 or 302 becomes a GET only for a POST, and any other method is kept. The model sees only `status`, `url`, `contentType`, and `body`, never a cookie or a `Set-Cookie` header, and the host replaces each current cookie value of 8 or more characters in the body with `[cookie]`. The host disposes each response as soon as it read the body.
+- **Profiles.** Each profile is a browser context of its own, so no cookie crosses between two profiles. A persistent profile is a Chromium persistent context (`launchPersistentContext`, with its sandbox) on a folder named after it in `<runDir>/profiles`, of mode `0700`. Its name is letters, digits, `-` and `_`, up to 64 characters, and a `profiles` folder or profile folder that is a symbolic link is refused. A name stays the same kind while it is open: reopen it as the other kind only after `close_profile`.
+- **Always ask.** Some actions need the person's approval every time, whatever else the run may do, and the host asks `POST <control>/approval` itself before it acts, with the tab, its origin and the profile in the request. An approval covers that one call, never a later one. A denial ends the call with nothing done.
+  - `fill`, `select` or `press` into a `type=password` field or a field whose `autocomplete` holds a `cc-` token, and keys sent to the focus when it is in such a field, in a frame of any origin.
+  - Typing into a field the host cannot inspect: a custom element that is not itself editable and has no open shadow root keeps its field in a closed shadow root.
+  - `open`, `goto`, `click` or `click_at` that follows an OAuth authorization, an `authorize` path with a `client_id`: by address, by a link, or by a form that submits by GET.
+  - A download that starts within 30 seconds after a call of the agent on its tab, or on the tab that opened its popup. A denied download is dropped and the next result says so.
+- **Hand-over of a tab.** When the host starts a `hand_off`, the active tab is the person's. A call on that tab, a `use` of it, or a `close_profile` of its profile is refused at once, also while the hand-over still waits, and only a hand-over of that tab that answers `{"returned": true}` gives it back. The person can hold several tabs this way. Other tabs, `open`, `tabs`, and `approve` go on.
+
+### Vault sign-in and containment
+
+`sign_in` reads the item from the run's LINA services (`<control>/vault/<item>`, `{"username", "password", "totp"?}`), fills the username and password fields, and submits. When the item has a TOTP secret and the site shows a one-time code field, the host computes the current 6-digit code (RFC 6238, HMAC-SHA-1, 30-second steps), waiting for the next step when fewer than 3 seconds are left, and submits it. The call succeeds when the password field is gone. The containment contract is in [secrets.md](secrets.md#browser-sign-in-containment).
+
+- The tab is protected from the start of the call, before the vault is read, and every value is registered before it is typed. The password, the TOTP secret, and each code are masked in every later result with `[secret]`; a code counts only as a whole run of digits.
+- After the form is gone, fields that still hold a value are emptied, and the page is scanned through the DevTools protocol: title, the URL of every frame, text nodes one by one and joined in document order, attributes, and field values, through open and closed shadow roots and frames of every origin. A page that cannot be read in full counts as showing a value. A clean scan releases the tab. Otherwise the result says that the page shows a vault value, and a snapshot, screenshot, `read_text`, or `wait_for_text` of the tab is refused, `tabs`, `goto` and `hand_off` show its address and title as `[protected]`, and its dialogs are named without their text.
+- A tab a sign-in reached, and a popup it opens, stays watched for the rest of the run: every capture of it scans the page again first. So a page that prints a value later is refused from then on, and a protected tab is released as soon as it shows nothing, for example after a `goto` or a returned `hand_off`.
+- From the first sign-in on, the host routes the navigations of every profile of the run. A navigation or a popup whose address carries a value is aborted before it is sent, and the result says that a navigation was blocked without naming the address. The host requests each navigation itself without following redirects: a redirect to an address that carries a value is blocked, and any other redirect becomes a navigation of its own to its target, so every hop is checked. Only a 307 or 308 of a request with a body, and a popup's first navigation, are left to the browser to follow. When a navigation was blocked, the frame goes on to the same address without the query parameters and fragment that carried the value, when the rest carries none.
+
+### Desktop
+
+A run's desktop starts at its first desktop call, never before. A run whose `start` names no desktop apps reaches the desktop through its LINA services, `POST <control>/desktop/<call>`: the suite's mock desktop implements that contract (`tests/browser/src/desktop/protocol.ts`). A run whose `start` names desktop apps gets a Linux shared desktop of its own, on a daemon started with `--desktop-apps <dir>`; each app is the executable of that name in `<dir>`, and a daemon without the flag refuses the run's first desktop call. A browser-only run starts no display, window manager, or bus.
+
+- **Ids.** The model sees host ids, `d<n>`, unique within the run and never reused. A tree read gives a control that it saw before in the same epoch the same id. The backend's own id of a Linux control is its AT-SPI2 bus name and object path, which stay the same while the object lives.
+- **Single writer.** One holder sends input at a time, the agent or the person. When the host accepts a `hand_off` call it starts a new epoch and the person holds the desktop. A desktop input call (`desktop_do`, `desktop_set_text`, `desktop_focus`, `desktop_key`, `desktop_type`, `desktop_click`) that arrives while the person holds it is refused at once, and one that was queued before is refused when its turn comes, so no automated input reaches an application during a hand-over. Ids of an earlier epoch are refused too, and so is a tree read that was accepted before the hand-over: it mints no id.
+- **Hand-over.** `hand_off` calls `POST <control>/handoff {"reason", "url", "desktop"?}` and waits for `{"returned"}`. `url` is the active tab's address, or empty. `desktop`, for a local desktop, is `{"display", "xauthority"}`: where a live view attaches. Only an answer of `{"returned": true}` gives the desktop back. Then the host reads the tree again under new ids and records the active window, and only then takes input from the agent again. A hand-over that fails or ends with `false` leaves the desktop with the person, and desktop input stays refused until a later `hand_off` returns.
+- **Focus before XTEST.** Before `desktop_key` and `desktop_type` the host reads the active window and refuses the call when it is not the window the agent last read, focused, or clicked. XTEST sends keys to the focused window, so a key never reaches a window the agent did not mean.
+- **Secrets.** The text of a `password text` control is never shown. Text over 200 characters is cut.
+
+The Linux shared desktop runs inside the host's container, as the host's unprivileged user, and needs no other container flag: no host X11 socket, no `/dev/uinput`, no extra capability.
+
+- A private `XDG_RUNTIME_DIR` (mode `0700`) under the host's temporary folder holds the X authority file with a random cookie and the apps' home.
+- `Xvfb` chooses its own display (`-displayfd`) and listens on neither TCP nor an abstract socket (`-nolisten tcp -nolisten local`), because the container can share the host's network namespace. `openbox` manages windows, so focus and raise work.
+- `dbus-run-session` gives the desktop a private session bus with the AT-SPI2 bus (`org.a11y.Bus`, `at-spi2-core`). A helper reads the tree and runs actions through `libatspi` (`src/linux/atspi-bridge.py`). Apps start with `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1` and `ACCESSIBILITY_ENABLED=1`, and the helper turns on the bus's `IsEnabled` status, so GTK, Qt, and Chromium-based apps export their trees. An Electron app needs `--force-renderer-accessibility=complete` on its own command line.
+- Keys, text, and clicks go through XTEST (`xdotool`). A character with no key on the keyboard, such as a Hangul syllable, is bound to a spare keycode for the life of the desktop, so an application never reads a keycode whose binding changed under it.
+- The desktop is ready when `xdpyinfo` answers, the window manager is up, a window has the input focus, and AT-SPI2 lists a window with a named control for every app. The host polls for these with a deadline and never sleeps for a fixed time.
+- Action names come from the toolkit. GTK buttons offer `click`, Electron menu items offer `doDefault`, and an Electron menu bar button offers `open`. The model reads them from the tree.
+- When the run is released, the host stops every process of the desktop, finds any process that left its group by the private folder in its environment, and removes the folder with the authority file. Run the container with `--init`, so that processes an app leaves behind are reaped.
+
+### Run the host
+
+Install the package once, in `services/browser`.
+
+```sh
+npm ci
+node src/main.ts --port 7300
+```
+
+To serve `POST /v1/tasks`, name the engine and a model: `--engine <lina-engine> --model <id> --model-url <OpenAI-compatible base URL>`, with `--model-images` when the model takes images. Put the model's key, when it needs one, in `BROWSER_HOST_MODEL_KEY`. The engine unpacks its native add-on into `--engine-home` (default `/tmp/lina-engine-home`) and loads it from there, so that folder must allow execution. In the hardened container, `/tmp` is a `noexec` tmpfs: give the engine a tmpfs of its own, such as `--tmpfs /engine:rw,exec,size=768m,uid=1000,gid=1000` with `--engine-home /engine`, and mount the engine binary read-only.
+
+`npm run suite` starts the daemon on a free port, runs all ten groups against it with the `lina-host-tools` target, and stops it. Extra arguments go to the suite, such as `--shuffle s1`. Chromium's sandbox needs a container started with the flags above, so the suite cannot run in a container that forbids it.
+
+`npm test` in `services/browser` runs the host's unit tests: upload confinement, cookie stripping and redirect refusal, refs, dialogs, the end of a run and a release that races its creation, vault sign-in with one-time codes, capture protection on a clean single-page app and on pages that echo the password, blocked secret URLs, persistent profiles, the always-ask actions, the held tab of a hand-over, the task agent against a scripted engine, and the desktop's ids and single-writer lock against a scripted desktop.
+
+`scripts/desktop-node.sh run scripts/desktop-real.ts /opt/desktop-apps/bin`, run from the repository root on a Linux machine with Docker, builds the host image and a test image with fixture apps (`test/desktop-apps`: GTK, Qt, and Electron), starts the hardened container, and runs five desktop tasks on real apps through the host's tool API: a GTK toggle button set by a policy, Korean text typed into a Qt editor and saved with Ctrl+S, an Electron menu item, a shortcut sent to the right one of two windows, and a hand-over with no automated input while the person holds the desktop and exactly one after. Each check reads the state files the apps write, and each release is checked for leftover processes and files.
+
+## Self-tests
+
+`npm test` in `tests/browser` proves that the scorer is correct.
+
+- The `fixture-reference` target passes every task.
+- It gives every task the same result when the tasks run in a shuffled order.
+- It passes with another seed.
+- A broken task fails itself, its group and the total, and no other task.
+- A target that does nothing fails every task.
+- An unreachable host fails every task with the reason, and the report still holds every task.
+
+CI runs the type check and the self-tests in the `Browser task suite` job when `tests/browser/` changes ([ci.md](../ci.md)).

@@ -1,0 +1,138 @@
+//! The probe: the owner's check that this node can run a pinned set of tools and use its folder, with no
+//! model and no conversation.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use lina_core::goals::node_tools::ENGINE;
+use tokio::fs;
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use crate::protocol::ProbeReport;
+use crate::upkeep;
+
+const LIMIT: Duration = Duration::from_secs(30);
+/// Not `tasks/`: secrets.rs and the disk sweep read every folder there.
+const SCRATCH: &str = "probes";
+
+/// Reason codes are fixed ASCII (`^[a-z0-9_:.-]{1,64}$`); the first failure wins, tools before scratch steps.
+pub async fn run(folder: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)]) -> ProbeReport {
+    let started = Instant::now();
+    let dir = folder.join(SCRATCH).join(probe.to_string());
+    let reason = match timeout(LIMIT, check(&dir, probe, pinned)).await {
+        Ok(reason) => reason,
+        Err(_) => {
+            // The cut-off step may have left the scratch folder behind.
+            let _ = cleanup(&dir).await;
+            Some("timeout".to_owned())
+        }
+    };
+    ProbeReport {
+        passed: reason.is_none(),
+        reason,
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    }
+}
+
+async fn check(dir: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)]) -> Option<String> {
+    for (name, binary) in pinned {
+        let Some(binary) = binary else {
+            return Some(format!("missing:{name}"));
+        };
+        // The engine gets a home of its own inside the scratch folder, which cleanup removes.
+        let home = (name == ENGINE).then(|| dir.join("home"));
+        if upkeep::version(binary, home.as_deref()).await.is_err() {
+            let _ = cleanup(dir).await;
+            return Some(format!("version:{name}"));
+        }
+    }
+    let used = scratch(dir, probe).await;
+    // Cleanup runs even when a step failed, so a failed probe leaves no files behind.
+    let cleaned = cleanup(dir).await;
+    used.and(cleaned).err().map(str::to_owned)
+}
+
+async fn scratch(dir: &Path, probe: Uuid) -> Result<(), &'static str> {
+    let (file, known) = (dir.join("probe"), probe.to_string());
+    fs::create_dir_all(dir).await.map_err(|_| "scratch_write")?;
+    fs::write(&file, &known)
+        .await
+        .map_err(|_| "scratch_write")?;
+    match fs::read_to_string(&file).await {
+        Ok(read) if read == known => Ok(()),
+        _ => Err("scratch_read"),
+    }
+}
+
+async fn cleanup(dir: &Path) -> Result<(), &'static str> {
+    match fs::remove_dir_all(dir).await {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err("scratch_cleanup"),
+    }
+    if fs::try_exists(dir).await.unwrap_or(true) {
+        return Err("scratch_cleanup");
+    }
+    if let Some(parent) = dir.parent() {
+        // Another probe may hold the folder; the first one to finish removes it.
+        let _ = fs::remove_dir(parent).await;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    // System programs, not scripts written by the test: exec of a file just written races other tests' forks.
+    const WORKS: &str = "/usr/bin/true";
+    const FAILS: &str = "/usr/bin/false";
+
+    fn pinned(tools: &[(&str, Option<&str>)]) -> Vec<(String, Option<PathBuf>)> {
+        tools
+            .iter()
+            .map(|(name, binary)| ((*name).to_owned(), binary.map(PathBuf::from)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_probe_of_working_tools_passes_and_leaves_no_scratch_behind() {
+        let node = TempDir::new("probe-pass");
+        let report = run(
+            node.path(),
+            Uuid::new_v4(),
+            &pinned(&[("claude", Some(WORKS))]),
+        )
+        .await;
+        assert!(report.passed, "{:?}", report.reason);
+        assert_eq!(report.reason, None);
+        assert!(!node.path().join("probes").exists());
+    }
+
+    #[tokio::test]
+    async fn a_probe_pinning_a_tool_the_node_lacks_fails_as_missing_and_leaves_nothing() {
+        let node = TempDir::new("probe-missing");
+        let tools = pinned(&[("claude", Some(WORKS)), ("codex", None)]);
+        let report = run(node.path(), Uuid::new_v4(), &tools).await;
+        assert!(!report.passed);
+        assert_eq!(report.reason.as_deref(), Some("missing:codex"));
+        assert!(!node.path().join("probes").exists());
+    }
+
+    #[tokio::test]
+    async fn a_probe_of_a_tool_whose_version_command_fails_fails_as_version() {
+        let node = TempDir::new("probe-version");
+        let report = run(
+            node.path(),
+            Uuid::new_v4(),
+            &pinned(&[("codex", Some(FAILS))]),
+        )
+        .await;
+        assert!(!report.passed);
+        assert_eq!(report.reason.as_deref(), Some("version:codex"));
+        assert!(!node.path().join("probes").exists());
+    }
+}

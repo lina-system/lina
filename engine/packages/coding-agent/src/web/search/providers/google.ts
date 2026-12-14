@@ -1,5 +1,5 @@
-import type { AuthStorage } from "@oh-my-pi/pi-ai";
-import { type Element, parseHTML } from "@oh-my-pi/pi-utils/dom";
+import type { AuthStorage } from "@lina-engine/ai";
+import { type Element, parseHTML } from "@lina-engine/utils/dom";
 import type { SearchResponse } from "../types";
 import { SearchProviderError } from "../../../web/search/types";
 import { formatScraperQuery } from "../query";

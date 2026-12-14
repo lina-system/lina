@@ -10,9 +10,9 @@ import type {
 	AgentToolExecFn,
 	AgentToolResult,
 	AgentToolUpdateCallback,
-} from "@oh-my-pi/pi-agent-core";
-import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/agent-core";
+import type { ImageContent, TextContent } from "@lina-engine/ai";
+import { isRecord, logger } from "@lina-engine/utils";
 import type { Setting } from "../config/registry";
 import type { Settings } from "../config/settings";
 
@@ -570,11 +570,13 @@ async function spillLargeResultToArtifact(
 	// `enforceInlineByteCap`: always truncate past the threshold, and only
 	// attach the `local://N.log` recovery link when the save actually succeeded.
 	let artifactId: string | undefined;
+	let notKept = false;
 	// A failed stream capture only left a preview here. Saving that preview
 	// would invent a misleading full-output recovery link, not recover the log.
 	if (!existingMeta?.artifactError) {
 		try {
 			artifactId = await sessionManager.saveArtifact(fullText);
+			notKept = artifactId === undefined && !sessionManager.getArtifactManager().streams;
 		} catch (error) {
 			logger.warn("Failed to spill large tool result to artifact", {
 				tool: toolName,
@@ -654,7 +656,11 @@ async function spillLargeResultToArtifact(
 		};
 	}
 
-	const newMeta: OutputMeta = { ...existingMeta, truncation: truncationMeta };
+	const newMeta: OutputMeta = {
+		...existingMeta,
+		truncation: truncationMeta,
+		...(notKept && { artifactError: "not-kept" }),
+	};
 	const newDetails = { ...result.details, meta: newMeta };
 
 	// Prune the raw payload only MCP results duplicate into `details.rawContent`.

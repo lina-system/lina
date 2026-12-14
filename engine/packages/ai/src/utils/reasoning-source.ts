@@ -11,8 +11,8 @@
  * The replay data covers the whole turn, so rewriting its thinking or tool
  * arguments invalidates the envelope; see {@link dropReasoningDetailsEnvelopes}.
  */
-import type { OpenAICompat } from "@oh-my-pi/pi-catalog/types";
-import { isRecord, tryParseJson } from "@oh-my-pi/pi-utils";
+import type { OpenAICompat } from "@lina-engine/catalog/types";
+import { isRecord, tryParseJson } from "@lina-engine/utils";
 import type { AssistantMessage } from "../types";
 
 /** `thinkingSignature` marking thinking decoded from Mistral typed content parts. */

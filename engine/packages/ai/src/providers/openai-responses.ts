@@ -1,7 +1,7 @@
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { resolveResponsesWebSocketPreference } from "@oh-my-pi/pi-catalog/compat/responses-websocket";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { $flag, cloneJsonTree, isUnexpectedSocketCloseMessage, logger, structuredCloneJSON } from "@oh-my-pi/pi-utils";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { resolveResponsesWebSocketPreference } from "@lina-engine/catalog/compat/responses-websocket";
+import type { Effort } from "@lina-engine/catalog/effort";
+import { $flag, cloneJsonTree, isUnexpectedSocketCloseMessage, logger, structuredCloneJSON } from "@lina-engine/utils";
 import * as AIError from "../error";
 import { getEnvApiKey } from "../env-api-key";
 import type {

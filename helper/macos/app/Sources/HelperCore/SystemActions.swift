@@ -2,15 +2,34 @@ import Foundation
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 
 public enum SystemActions {
     public static let version = "0.1.0"
+
+    /// Probes read-only access to the Mac's Messages store without reading any bytes.
+    public static func fullDiskAccessGranted(
+        probePath: String = FileManager.default.homeDirectoryForCurrentUser.path + "/Library/Messages/chat.db"
+    ) -> Bool {
+        let fd = open(probePath, O_RDONLY | O_CLOEXEC)
+        if fd >= 0 {
+            close(fd)
+            return true
+        }
+        return false
+    }
+
     public static func registry(
         home: String,
         outbox: Outbox? = nil,
         cua: CuaDriverSupervisor? = nil,
+        channels: ChannelReaderScheduler? = nil,
         probe: @escaping @Sendable () -> [String: JSONValue] = {
-            ["accessibility": .bool(AXIsProcessTrusted()), "screen_recording": .bool(CGPreflightScreenCaptureAccess())]
+            [
+                "accessibility": .bool(AXIsProcessTrusted()),
+                "screen_recording": .bool(CGPreflightScreenCaptureAccess()),
+                "full_disk_access": .bool(SystemActions.fullDiskAccessGranted()),
+            ]
         },
         openPane: @escaping @MainActor @Sendable (URL) -> Bool = { NSWorkspace.shared.open($0) }
     ) -> [String: Action] {
@@ -47,6 +66,40 @@ public enum SystemActions {
                 try cua.lease.release(holder: holder)
                 return [:]
             },
+            "channels.read": Action(timeout: 60) { context in
+                guard context.args.isEmpty else { throw HelperError(.badRequest, "channels.read takes no arguments") }
+                guard let channels else {
+                    return ["configured": .bool(false), "passes": .array([])]
+                }
+                try context.checkDeadline()
+                let done = DispatchSemaphore(value: 0)
+                let result = Locked<[ChannelPassReport]>([])
+                Task {
+                    let reports = await channels.runPass()
+                    result.withLock { $0 = reports }
+                    done.signal()
+                }
+                let remaining = max(0, context.deadline - ProcessInfo.processInfo.systemUptime)
+                guard done.wait(timeout: .now() + remaining) == .success else {
+                    throw HelperError(.timeout, "channel read pass timed out")
+                }
+                let summaries: [JSONValue] = result.withLock { $0 }.map { report in
+                    var entry: [String: JSONValue] = [
+                        "channel": .string(report.channel),
+                        "machine": .string(report.machine),
+                        "status": .string(report.status),
+                        "at": .string(report.at),
+                    ]
+                    if let messages = report.messages {
+                        entry["messages"] = .number(Double(messages.count))
+                    }
+                    if let code = report.code {
+                        entry["code"] = .string(code)
+                    }
+                    return .object(entry)
+                }
+                return ["configured": .bool(true), "passes": .array(summaries)]
+            },
             "screenshot": ScreenshotAction.make(outbox: outbox, probe: probe),
             "ax.tree": AXTreeAction.make(probe: probe),
             "status": Action { context in
@@ -65,7 +118,8 @@ public enum SystemActions {
                     switch pane.string {
                     case "accessibility": target = "Privacy_Accessibility"
                     case "screen_recording": target = "Privacy_ScreenCapture"
-                    default: throw HelperError(.badRequest, "open must be accessibility or screen_recording")
+                    case "full_disk_access": target = "Privacy_AllFiles"
+                    default: throw HelperError(.badRequest, "open must be accessibility, screen_recording, or full_disk_access")
                     }
                     let done = DispatchSemaphore(value: 0)
                     let opened = Locked(false)

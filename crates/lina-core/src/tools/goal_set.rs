@@ -8,15 +8,10 @@ use super::goal_open::unknown_area;
 use super::{Ctx, Needs, Step, ToolErr, Tools, conv_goal, parse_args, refuse};
 use crate::goals;
 use crate::goals::session::{self, Goal};
-use crate::permissions::ask::todo::{CHANGE, KEEP};
 use crate::store::Transaction;
-use crate::talk::point;
 
 const BUDGET: usize = 4_000;
 const NOW: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
-const GROUND: &str = "SELECT decision_id, sentence, coalesce(why, '') FROM goals.decisions
-    WHERE goal_id = $1 AND origin = 'agent' AND tier = 3 AND sentence IS NOT NULL
-    ORDER BY decision_id";
 const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
     FROM goals.tasks WHERE goal_id = $1 AND state = 'planned'
     UNION ALL
@@ -165,31 +160,6 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
             if !goals::goal_done(tx, goal.id, Some(&line), w, f).await? {
                 check_end(tx, &goal).await?;
                 return state_refusal(&goal);
-            }
-            let chat = session::chat(tx, &goal.agent).await?;
-            let options = [KEEP.to_owned(), CHANGE.to_owned()];
-            for row in tx.query(GROUND, &[&goal.id.0]).await? {
-                let (id, what, why): (i64, String, String) = (row.get(0), row.get(1), row.get(2));
-                let once = format!("decision:{id}");
-                let new = goals::NewTodo {
-                    goal: Some(goal.id),
-                    task: None,
-                    what: &what,
-                    why: &why,
-                    recommend: KEEP,
-                    material: "",
-                    once_key: Some(&once),
-                    options: &options,
-                    due: None,
-                    judgement: true,
-                    held: false,
-                    opened_by: goals::OpenedBy::Agent,
-                };
-                if let Some(todo) = goals::todo_open(tx, &goal.agent, new).await?
-                    && let Some(c) = chat
-                {
-                    point::card(tx, c, todo.0).await?;
-                }
             }
             answer["goal"] = json!("done");
         }

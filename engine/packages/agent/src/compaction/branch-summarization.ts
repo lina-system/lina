@@ -5,11 +5,11 @@
  * a summary of the branch being left so context isn't lost.
  */
 
-import type { Api, ApiKey, AssistantMessage, Context, Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai";
-import { joinTextContent } from "@oh-my-pi/pi-ai/utils/text-content";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { preferredDialect } from "@oh-my-pi/pi-catalog/identity";
-import { prompt } from "@oh-my-pi/pi-utils";
+import type { Api, ApiKey, AssistantMessage, Context, Model, SimpleStreamOptions } from "@lina-engine/ai";
+import { joinTextContent } from "@lina-engine/ai/utils/text-content";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { preferredDialect } from "@lina-engine/catalog/identity";
+import { prompt } from "@lina-engine/utils";
 import { type AgentTelemetry, instrumentedCompleteSimple } from "../telemetry";
 import { Tokenizer } from "../tokenizer";
 import type { AgentMessage } from "../types";

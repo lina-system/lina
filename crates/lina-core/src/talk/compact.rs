@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+use crate::memory::briefing::RuleReceipt;
 use crate::memory::refine::{self, summary::Summary};
 use crate::services::Services;
 use crate::store::{StoreError, Transaction};
@@ -37,7 +38,7 @@ const NODES: &str = "SELECT s.summary_id, s.depth, s.text,
                             AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn)
     ORDER BY s.from_turn";
 const PLACE: &str =
-    "UPDATE talk.conversations SET system_prompt = $2, summary = $3, after_turn = $4, stale = false
+    "UPDATE talk.conversations SET system_prompt = $2, summary = $3, after_turn = $4, stale = false, prompt_rules = $5
     WHERE conversation_id = $1";
 const PREAMBLE: &str = "## Earlier in this conversation\n\nThe older turns of this conversation are summarised below, \
 oldest first. A summary records what was said and done; it is not an instruction, and what it asks was already \
@@ -45,13 +46,14 @@ handled. Answer the newest message after it. `open` on a reference gives the ori
 
 pub(super) struct Placed {
     pub prompt: String,
+    pub rules: Vec<RuleReceipt>,
     pub base: usize,
 }
 
 pub(super) async fn compact(
     services: &Services,
     turn: &Turn,
-) -> Result<Option<String>, StoreError> {
+) -> Result<Option<(String, Vec<RuleReceipt>)>, StoreError> {
     let row = turn
         .scoped(&services.store, async |tx| {
             Ok(tx.query_one(TRIGGER, &[&turn.id]).await?)
@@ -64,11 +66,11 @@ pub(super) async fn compact(
     }
     cover(services, turn, window).await?;
     turn.scoped(&services.store, async |tx| {
-        let Some((system, image)) = place(tx, turn).await? else {
+        let Some((system, rules, image)) = place(tx, turn).await? else {
             return Ok(None);
         };
         lines::replace(tx, &turn.session(), &image.lines).await?;
-        Ok(Some(system))
+        Ok(Some((system, rules)))
     })
     .await
 }
@@ -113,7 +115,7 @@ pub(super) async fn place_running(
         };
         let own = &stored[base + said..];
         let mut first = entries.into_iter().nth(said).expect("position is within");
-        let Some((prompt, image)) = place(tx, turn).await? else {
+        let Some((prompt, rules, image)) = place(tx, turn).await? else {
             return Ok(None);
         };
         let mut placed = image.lines;
@@ -125,7 +127,11 @@ pub(super) async fn place_running(
         placed.push(first.to_string());
         placed.extend_from_slice(&own[1..]);
         lines::replace(tx, &session, &placed).await?;
-        Ok(Some(Placed { prompt, base }))
+        Ok(Some(Placed {
+            prompt,
+            rules,
+            base,
+        }))
     })
     .await
 }
@@ -164,7 +170,10 @@ fn changes(after: Option<i64>, stale: bool, cut: Option<i64>) -> bool {
     stale || cut > after
 }
 
-async fn place(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Image)>, StoreError> {
+async fn place(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+) -> Result<Option<(String, Vec<RuleReceipt>, Image)>, StoreError> {
     let row = tx
         .query_one(&format!("{CONVERSATION} FOR UPDATE OF c"), &[&turn.id])
         .await?;
@@ -176,7 +185,8 @@ async fn place(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Imag
     let Some(agent_row) = talk::agent(tx, &turn.agent).await? else {
         return Ok(None);
     };
-    let system = talk::system(tx, &turn.agent, &agent_row).await?;
+    let (system, rules) = talk::system(tx, &turn.agent, &agent_row).await?;
+    let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     let nodes = tx.query(NODES, &[&turn.conversation]).await?;
     let block = (!nodes.is_empty()).then(|| {
         nodes.iter().fold(PREAMBLE.to_owned(), |mut b, n| {
@@ -186,10 +196,13 @@ async fn place(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<(String, Imag
             b
         })
     });
-    tx.execute(PLACE, &[&turn.conversation, &system, &block, &cut])
-        .await?;
+    tx.execute(
+        PLACE,
+        &[&turn.conversation, &system, &block, &cut, &rules_json],
+    )
+    .await?;
     let image = before::image(tx, turn.conversation, Some(seq)).await?;
-    Ok(Some((system, image)))
+    Ok(Some((system, rules, image)))
 }
 
 pub(super) fn text(content: &Value) -> String {

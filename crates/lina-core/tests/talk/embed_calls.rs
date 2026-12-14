@@ -117,14 +117,25 @@ async fn an_index_batch_a_search_and_the_startup_check_each_leave_a_row_with_the
     m.embeddings(vector);
     m.embedding_usage(USAGE());
     let core = Core::start(&db, &m);
-    say(&core, FACT).await;
-    say(&core, "질문").await;
-    let (rows, _) = one_row_each(&db, &m, |rows| {
+    // The refiner can run between a question and its answer. These two rows commit together.
+    let note = "The cat has a blue collar.";
+    let message = json!({"parts": [
+        {"type": "text", "text": FACT},
+        {"type": "forwarded", "from": "Shelter", "text": note}
+    ]});
+    let response = talk(&core, "alpha", message).await;
+    done(&frames(&whole(response).await));
+    let question = "Find my note.";
+    say_ok(&core, question).await;
+    let (rows, sent) = one_row_each(&db, &m, |rows| {
         rows.iter().any(|r| r.purpose == "search")
             && rows.iter().any(|r| r.purpose == "index" && r.texts >= 2)
     })
     .await;
-    let asked = turn_of(&db, "질문").await;
+    assert!(sent.iter().any(|batch| {
+        batch.iter().any(|text| text.contains(FACT)) && batch.iter().any(|text| text.contains(note))
+    }));
+    let asked = turn_of(&db, question).await;
     for r in &rows {
         assert!(
             r.usage == Some(USAGE()) && !r.failed,

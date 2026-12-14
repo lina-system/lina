@@ -17,7 +17,6 @@ use crate::talk::shells::Shells;
 pub const APPROVE: &str = "approve";
 pub const REJECT: &str = "reject";
 pub const KEEP: &str = "keep";
-pub const CHANGE: &str = "change";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -515,7 +514,7 @@ pub async fn withdrawn(tx: &Transaction<'_>, turn: Uuid) -> Result<Option<String
     Ok(Some(note))
 }
 
-fn sorted(value: &Value) -> Value {
+pub(crate) fn sorted(value: &Value) -> Value {
     match value {
         Value::Object(map) => {
             let mut keys: Vec<&String> = map.keys().collect();

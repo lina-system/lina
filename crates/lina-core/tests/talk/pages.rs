@@ -145,7 +145,7 @@ async fn backdate(db: &Database, agent: &str, iv: &str) {
 
 #[tokio::test]
 async fn shared_page_discovery_and_indexed_file_search() {
-    // 1. Fact told to agent a lands on shared page, found by agent b, message unreadable, forge untouched.
+    // 1. Agent b can find the shared conclusion. The source stays private and the owner file stays intact.
     {
         const FACT: &str = "제가 제일 좋아하는 간식은 복숭아통조림이에요.";
         const CONC: &str = "주인이 제일 좋아하는 간식은 복숭아통조림이다";
@@ -201,7 +201,34 @@ async fn shared_page_discovery_and_indexed_file_search() {
                 && opened["sources"] == json!([])
         );
         has! { vs(msg, "error"); "not readable" };
-        assert!(commits(&fg) == before);
+        let after = until("shared refinement in the Forge", || async {
+            let log = commits(&fg);
+            (log != before).then_some(log)
+        })
+        .await;
+        let (added, prior) = after.split_once('\n').unwrap();
+        assert_eq!(prior, before);
+        let base = before.trim();
+        let repo = fg.join("brain.git");
+        let owner = git(&repo, &["ls-tree", "-z", "--name-only", base]);
+        let owner = owner.strip_suffix('\0').unwrap();
+        let blob =
+            |rev: &str, path: &str| git(&repo, &["cat-file", "blob", &format!("{rev}:{path}")]);
+        assert_eq!(blob(added, owner).as_bytes(), blob(base, owner).as_bytes());
+        let page_id = db_one::<i64>(
+            &db,
+            "SELECT page_id FROM memory.pages WHERE slug = 'person:owner'",
+        )
+        .await;
+        let path = format!("Refinements/{page_id}.md");
+        let diff = git(
+            &repo,
+            &["diff", "--name-status", "--no-renames", base, added],
+        );
+        assert_eq!(diff, format!("A\t{path}\n"));
+        let shared = blob(added, &path);
+        assert!(shared.contains(CONC));
+        assert!(!shared.contains(FACT));
     }
     // 2. Indexed page file in brain repo found with search, no empty prompt slots.
     {

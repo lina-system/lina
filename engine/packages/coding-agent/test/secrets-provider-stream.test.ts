@@ -1,19 +1,19 @@
 import { describe, expect, it } from "bun:test";
-import { type AssistantMessage, type AssistantMessageEvent, type TextContent, type ToolCall } from "@oh-my-pi/pi-ai";
-import { parseStreamingJson } from "@oh-my-pi/pi-utils";
-import { AssistantMessageEventStream } from "@oh-my-pi/pi-ai/utils/event-stream";
-import { ProviderHttpError } from "@oh-my-pi/pi-ai/error";
+import { type AssistantMessage, type AssistantMessageEvent, type TextContent, type ToolCall } from "@lina-engine/ai";
+import { parseStreamingJson } from "@lina-engine/utils";
+import { AssistantMessageEventStream } from "@lina-engine/ai/utils/event-stream";
+import { ProviderHttpError } from "@lina-engine/ai/error";
 import {
 	getStreamingPartialJson,
 	isCursorExecResolved,
 	kCursorExecResolved,
 	setStreamingPartialJson,
-} from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { builtinCredentialSecretEntries } from "@oh-my-pi/pi-coding-agent/secrets";
-import { deobfuscateToolArguments } from "@oh-my-pi/pi-coding-agent/secrets/message-transform";
-import { SecretObfuscator } from "@oh-my-pi/pi-coding-agent/secrets/obfuscator";
-import { obfuscateProviderError, obfuscateProviderStream } from "@oh-my-pi/pi-coding-agent/secrets/provider-stream";
-import { CostCapError } from "@oh-my-pi/pi-coding-agent/session/cost-gate";
+} from "@lina-engine/ai/utils/block-symbols";
+import { builtinCredentialSecretEntries } from "@lina-engine/coding-agent/secrets";
+import { deobfuscateToolArguments } from "@lina-engine/coding-agent/secrets/message-transform";
+import { SecretObfuscator } from "@lina-engine/coding-agent/secrets/obfuscator";
+import { obfuscateProviderError, obfuscateProviderStream } from "@lina-engine/coding-agent/secrets/provider-stream";
+import { CostCapError } from "@lina-engine/coding-agent/session/cost-gate";
 
 const LITERAL = 'synthetic-stream-"credential"';
 const REGEX_VALUE = "FGHJKLMN";

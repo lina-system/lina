@@ -1,8 +1,9 @@
 import { expect, it } from "bun:test";
-import { ArtifactManager } from "@oh-my-pi/pi-coding-agent/session/artifacts";
-import { spillFileName, TempDir } from "@oh-my-pi/pi-utils";
+import { ArtifactManager } from "@lina-engine/coding-agent/session/artifacts";
+import { spillFileName, TempDir } from "@lina-engine/utils";
 
-async function read(manager: ArtifactManager, id: string): Promise<string> {
+async function read(manager: ArtifactManager, id: string | undefined): Promise<string> {
+	if (id === undefined) throw new Error("The spill was not saved");
 	const file = await manager.getPath(id);
 	if (!file) throw new Error(`Missing spill ${id}`);
 	return Bun.file(file).text();

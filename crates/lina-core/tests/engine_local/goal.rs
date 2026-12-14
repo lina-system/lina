@@ -16,7 +16,7 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 12] = [
+const GOAL_TOOLS: [&str; 13] = [
     "goal_set",
     "notice",
     "open",
@@ -27,6 +27,7 @@ const GOAL_TOOLS: [&str; 12] = [
     "secrets",
     "todo_close",
     "todo_open",
+    "todo_prepare",
     "verify",
     "work_list",
 ];
@@ -125,7 +126,7 @@ fn arguments(tool: &str) -> Value {
         "notice" => json!({"line": "The goal is planned."}),
         "open" => json!({"ref": "no-such-ref"}),
         "plan" => {
-            json!({"add": [{"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": "RESULT.md names vendors.md", "kind": "other", "brief": "Collect vendors."}]})
+            json!({"add": [{"title": "Collect vendors", "purpose": "Vendors to choose from", "done_when": "RESULT.md names vendors.md", "proof": [{"kind": "file", "what": "the file the result names"}], "kind": "other", "brief": "Collect vendors."}]})
         }
         "report" => {
             json!({"title": "Vendors", "summary": "None yet", "body": "No vendor yet.", "line": "No vendor yet"})
@@ -135,6 +136,7 @@ fn arguments(tool: &str) -> Value {
         "secrets" => json!({"action": "list"}),
         "todo_close" => json!({"todo": "no-such-todo", "answer": "done", "source": "the notes"}),
         "todo_open" => json!({"what": "Name a budget", "why": "The vendors differ by price."}),
+        "todo_prepare" => json!({"todo": "no-such-todo", "line": "The vendors are listed."}),
         "verify" => json!({"task": 1, "verdict": "accept", "note": "Read the result."}),
         "work_list" => json!({}),
         other => panic!("no arguments for the goal tool {other}"),

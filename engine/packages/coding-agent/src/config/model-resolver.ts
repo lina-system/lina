@@ -24,29 +24,29 @@ import type { ModelSpeed } from "./service-tier";
  *   CLI flags, scope globs — onto that pipeline.
  */
 
-import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
+import { ThinkingLevel } from "@lina-engine/agent-core";
 import type { ModelRoleLookup } from "./model-roles";
-import type { Api, Model, ModelSpec } from "@oh-my-pi/pi-ai";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { roleDefaultModels } from "@oh-my-pi/pi-catalog/compat/behavior";
-import { resolveBareVariantSelector, resolveVariantSelector } from "@oh-my-pi/pi-catalog/compat/collapse";
-import { cascadeRulesRevision, catalogAxisProviders } from "@oh-my-pi/pi-catalog/compat/cascade";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
-import { providerEntry } from "@oh-my-pi/pi-catalog/compat/providers";
-import { collapseVariantId, stripThinkingVariantSuffix } from "@oh-my-pi/pi-catalog/compat/taxonomy";
-import { modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
-import { buildModelProviderPriorityRank } from "@oh-my-pi/pi-catalog/identity";
+import type { Api, Model, ModelSpec } from "@lina-engine/ai";
+import { buildModel } from "@lina-engine/catalog/build";
+import { roleDefaultModels } from "@lina-engine/catalog/compat/behavior";
+import { resolveBareVariantSelector, resolveVariantSelector } from "@lina-engine/catalog/compat/collapse";
+import { cascadeRulesRevision, catalogAxisProviders } from "@lina-engine/catalog/compat/cascade";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
+import { providerEntry } from "@lina-engine/catalog/compat/providers";
+import { collapseVariantId, stripThinkingVariantSuffix } from "@lina-engine/catalog/compat/taxonomy";
+import { modelMatchesHost } from "@lina-engine/catalog/hosts";
+import { buildModelProviderPriorityRank } from "@lina-engine/catalog/identity";
 import {
 	type GeneratedProvider,
 	getBundledModels,
 	getUpstreamPin,
 	modelsAreEqual,
 	routedModelsAreEqual,
-} from "@oh-my-pi/pi-catalog/models";
-import { modelKind } from "@oh-my-pi/pi-catalog/types";
-import { DEFAULT_MODEL_PER_PROVIDER } from "@oh-my-pi/pi-catalog/provider-models";
+} from "@lina-engine/catalog/models";
+import { modelKind } from "@lina-engine/catalog/types";
+import { DEFAULT_MODEL_PER_PROVIDER } from "@lina-engine/catalog/provider-models";
 import { fuzzyMatch } from "../utils/fuzzy";
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger } from "@lina-engine/utils";
 import {
 	AUTO_THINKING,
 	concreteThinkingLevel,

@@ -12,9 +12,12 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::magpie::Magpie;
-use crate::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
+use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support::Database;
 use crate::{api_get, api_req, db_init, git_cmd, new_task, open_goal, plan, queue, store, tmp_dir};
+
+#[path = "goal_sources.rs"]
+mod goal_sources;
 
 const SOMEONE: (&str, &str) = ("Someone", "someone@example.com");
 const CORE: (&str, &str) = ("LINA", "lina@localhost");
@@ -863,5 +866,41 @@ async fn work_search_uses_the_owner_gate_and_matches_only_visible_text() {
             ok_json(request(q, Some(TOKEN)).await).await,
             json!({"matches": [{"kind": "card", "id": todo.0, "agent": "alpha", "title": "Which wood?"}]})
         );
+    }
+}
+
+#[tokio::test]
+async fn a_device_that_is_not_the_owner_s_cannot_save_or_restore_a_desk_file() {
+    let d = Desk::open("desk_stranger", &["album", "inbox", "brain"], Some("album")).await;
+    let refused = (StatusCode::FORBIDDEN, json!("not_owner_device"), None);
+    for repo in ["inbox", "brain"] {
+        let first = d.s1(repo, "draft.md", b"first\n", "Start");
+        d.s1(repo, "draft.md", b"second\n", "Change");
+        let file = furl(repo, "draft.md", None);
+        let (k, v) = d.read_first(&file).await;
+        let before = (d.log(repo, "%H"), d.blob(repo, "draft.md"));
+
+        let put = api_req(
+            Method::PUT,
+            &d.core,
+            &file,
+            Some(TOKEN),
+            Some(OTHER_ADDRESS),
+        );
+        let put = put.header(k, &v).body("theirs\n").send().await.unwrap();
+        eq! { refusal(put).await, refused, "{repo} save" };
+        let body = json!({"repo": repo, "path": "draft.md", "commit": first});
+        let restore = api_req(
+            Method::POST,
+            &d.core,
+            "/desk/restore",
+            Some(TOKEN),
+            Some(OTHER_ADDRESS),
+        );
+        let restore = restore.header(k, &v).json(&body).send().await.unwrap();
+        eq! { refusal(restore).await, refused, "{repo} restore" };
+
+        eq! { (d.log(repo, "%H"), d.blob(repo, "draft.md")), before, "{repo}" };
+        eq! { d.bytes(&file).await.0, b"second\n", "{repo}" };
     }
 }

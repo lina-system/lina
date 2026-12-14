@@ -47,7 +47,10 @@ case " $* " in
     fi
     ;;
 esac
-script=${brief%%Rules of this run:*}
+nl='
+'
+script=${brief#*"$nl$nl"}
+script=${script%%Rules of this run:*}
 if [ -n "$events" ]; then
   exec 3<&0
   perl -MJSON::PP -e '
@@ -204,6 +207,8 @@ struct Passage {
     client: reqwest::Client,
     open: watch::Sender<bool>,
     waiting: watch::Sender<bool>,
+    /// `/push` asks answered 502 before they reach the core, then ones the core answered whose answer is lost.
+    lost: std::sync::Mutex<(u32, u32)>,
 }
 
 impl Gate {
@@ -213,6 +218,7 @@ impl Gate {
             client: reqwest::Client::new(),
             open: watch::Sender::new(false),
             waiting: watch::Sender::new(false),
+            lost: std::sync::Mutex::new((0, 0)),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -234,6 +240,26 @@ impl Gate {
     pub fn open(&self) {
         self.passage.open.send_replace(true);
     }
+    /// The next `before` `/push` asks never reach the core, and the answers to the `after` ones after them are lost.
+    pub fn lose_pushes(&self, before: u32, after: u32) {
+        *self.passage.lost.lock().unwrap() = (before, after);
+    }
+}
+
+/// Which of a `/push` ask and its answer the gate loses: 0 none, 1 the ask, 2 the answer.
+fn lose(p: &Passage, path: &str) -> u8 {
+    let mut lost = p.lost.lock().unwrap();
+    match (path.ends_with("/push"), *lost) {
+        (true, (b, a)) if b > 0 => {
+            *lost = (b - 1, a);
+            1
+        }
+        (true, (0, a)) if a > 0 => {
+            *lost = (0, a - 1);
+            2
+        }
+        _ => 0,
+    }
 }
 
 async fn pass(
@@ -246,6 +272,10 @@ async fn pass(
         p.waiting.send_replace(true);
         p.open.subscribe().wait_for(|o| *o).await.unwrap();
     }
+    let lost = lose(&p, uri.path());
+    if lost == 1 {
+        return (StatusCode::BAD_GATEWAY, Bytes::new());
+    }
     let resp = p
         .client
         .post(format!("{}{}", p.core, uri.path()))
@@ -255,6 +285,9 @@ async fn pass(
         .send()
         .await
         .unwrap();
+    if lost == 2 {
+        return (StatusCode::BAD_GATEWAY, Bytes::new());
+    }
     (resp.status(), resp.bytes().await.unwrap())
 }
 
@@ -290,6 +323,7 @@ impl Runner {
             &serde_json::json!({"core": base, "token": token, "room": room}),
             bin,
             flags,
+            &[],
         )
     }
     pub fn start_unconfined(folder: &Path, core: &Core, token: &str, bin: &Path) -> Self {
@@ -298,9 +332,40 @@ impl Runner {
             &serde_json::json!({"core": base(core), "token": token, "room": 1, "unconfined": true}),
             bin,
             &[],
+            &[],
         )
     }
-    fn start_with(folder: &Path, state: &serde_json::Value, bin: &Path, flags: &[&str]) -> Self {
+    pub fn start_with_env(
+        folder: &Path,
+        base: &str,
+        token: &str,
+        room: u32,
+        bin: &Path,
+        flags: &[&str],
+        env_vars: &[(&str, &str)],
+    ) -> Self {
+        Self::start_with(
+            folder,
+            &serde_json::json!({"core": base, "token": token, "room": room}),
+            bin,
+            flags,
+            env_vars,
+        )
+    }
+    pub fn wait(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+    fn start_with(
+        folder: &Path,
+        state: &serde_json::Value,
+        bin: &Path,
+        flags: &[&str],
+        env_vars: &[(&str, &str)],
+    ) -> Self {
         fs::create_dir_all(folder).unwrap();
         fs::write(folder.join("state.json"), state.to_string()).unwrap();
         let path = env::join_paths([bin, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
@@ -313,6 +378,7 @@ impl Runner {
             .env("PATH", path)
             .env("HOME", home)
             .envs(GIT)
+            .envs(env_vars.iter().copied())
             .spawn()
             .unwrap();
         Self { child }
