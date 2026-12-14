@@ -94,13 +94,19 @@ const LAST: &str = "SELECT uid FROM talk.messages
 const SEEN: &str = "SELECT (SELECT speaker FROM talk.messages WHERE uid = $1),
          EXISTS (SELECT FROM talk.turns WHERE turn_id = $2)";
 const KIND: &str = "SELECT kind FROM talk.conversations WHERE conversation_id = $1";
-const OPENING_IMAGES: &str = "SELECT p.part #>> '{image_url,url}' FROM talk.messages m
-    CROSS JOIN LATERAL jsonb_array_elements(m.native -> 'parts') WITH ORDINALITY AS p (part, n)
-    WHERE m.message_id = (SELECT message_id FROM talk.messages WHERE agent_id = $1 AND role = 'user'
-            AND speaker = 'owner' AND native -> 'opened' ? $2 ORDER BY message_id DESC LIMIT 1)
-        AND jsonb_typeof(m.native -> 'parts') = 'array' AND p.part ->> 'type' = 'image_url'
+/// The owner's message that opened goal `$2`, while no turn of conversation `$3` has completed.
+const OPENED_BY: &str = "SELECT message_id, turn_id FROM talk.messages
+    WHERE agent_id = $1 AND role = 'user' AND speaker = 'owner' AND native -> 'opened' ? $2
         AND NOT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $3 AND state = 'complete')
+    ORDER BY message_id DESC LIMIT 1";
+const OPENED_IMAGES: &str = "SELECT p.part #>> '{image_url,url}' FROM talk.messages m
+    CROSS JOIN LATERAL jsonb_array_elements(m.native -> 'parts') WITH ORDINALITY AS p (part, n)
+    WHERE m.message_id = $1 AND jsonb_typeof(m.native -> 'parts') = 'array' AND p.part ->> 'type' = 'image_url'
     ORDER BY p.n";
+/// The forwarded text of the owner's message `$1`: the `outside` row right after it in its turn.
+const OPENED_OUTSIDE: &str = "SELECT o.content, o.native -> 'forwarded' FROM talk.messages o
+    WHERE o.speaker = 'outside' AND o.native ? 'forwarded' AND o.message_id = (
+        SELECT min(n.message_id) FROM talk.messages n WHERE n.turn_id = $2 AND n.message_id > $1)";
 
 /// What the store holds under a message id a client made.
 pub(crate) enum Seen {
@@ -506,21 +512,50 @@ pub(crate) async fn insert_note(
     .await
 }
 
-/// The pictures of the owner's message that opened `goal` (its `native.opened`), while no turn of `conversation` has
-/// completed: a goal opened by a correction reads them until a turn of its own has read them (lina#55).
-pub(crate) async fn opening_images(
+/// What the model read of an owner's message besides its words: its pictures and its forwarded text, kept as the
+/// quoted outside block with where each piece came from.
+#[derive(Default)]
+pub(crate) struct Carried {
+    pub(crate) images: Vec<String>,
+    outside: Option<(String, Value)>,
+}
+
+/// What the owner's message that opened `goal` (its `native.opened`) carried besides its words, while no turn of
+/// `conversation` has completed: a goal opened by a correction reads it until a turn of its own has read it (lina#55).
+pub(crate) async fn carried(
     tx: &Transaction<'_>,
     agent: &AgentId,
     goal: Uuid,
     conversation: Uuid,
-) -> Result<Vec<String>, StoreError> {
-    let rows = tx
-        .query(
-            OPENING_IMAGES,
-            &[&agent.as_str(), &goal.to_string(), &conversation],
-        )
+) -> Result<Carried, StoreError> {
+    let goal = goal.to_string();
+    let opened = tx
+        .query_opt(OPENED_BY, &[&agent.as_str(), &goal, &conversation])
         .await?;
-    Ok(rows.iter().map(|r| r.get(0)).collect())
+    let Some(opened) = opened else {
+        return Ok(Carried::default());
+    };
+    let (message, turn): (i64, Uuid) = (opened.get(0), opened.get(1));
+    let images = tx.query(OPENED_IMAGES, &[&message]).await?;
+    let outside = tx.query_opt(OPENED_OUTSIDE, &[&message, &turn]).await?;
+    Ok(Carried {
+        images: images.iter().map(|r| r.get(0)).collect(),
+        outside: outside.map(|r| (r.get(0), r.get(1))),
+    })
+}
+
+/// Writes the forwarded text `carried` holds into `turn` as an `outside` row, as the owner's message had it. The row is
+/// a note, so the history of `turn`'s conversation shows only what was said there.
+pub(crate) async fn insert_carried(
+    tx: &Transaction<'_>,
+    turn: &Turn,
+    carried: &Carried,
+) -> Result<(), StoreError> {
+    let Some((block, forwarded)) = &carried.outside else {
+        return Ok(());
+    };
+    let native = Some(json!({"forwarded": forwarded, "note": {}}));
+    add_user_msg(tx, &uid(&turn.agent), turn, "outside", block, &native).await
 }
 
 /// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,

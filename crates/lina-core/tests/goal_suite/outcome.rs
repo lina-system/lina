@@ -10,6 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 const GREEN: &str = "The shed should be green.";
+const WHEN: &str = "2026-12-01T09:00:00Z";
 const PICTURE: &str = "data:image/png;base64,aGVsbG8=";
 
 /// A goal its agent ends after its check, holding the kind of decision that opened an owner to-do at the end before
@@ -215,17 +216,44 @@ async fn a_correction_with_a_picture_hands_the_picture_to_the_goal_it_opens() {
     settle(&s, goal).await;
     let after = followed_by(&core, goal).await;
     assert_eq!(after.len(), 1, "{after:?}");
-    // Only the follow-up's own digest holds its direction, which names the goal it follows.
-    let woken = async || {
-        let asked = asked(&m, "goal").into_iter();
-        asked
-            .map(|r| r.body.to_string())
-            .find(|b| b.contains("This goal follows goal"))
+    let request = follow_up_woken(&m).await.body.to_string();
+    assert!(request.contains(PICTURE), "{request}");
+}
+
+#[tokio::test]
+async fn a_correction_with_forwarded_text_hands_it_to_the_goal_it_opens_as_outside_data() {
+    let (_db, s, m, core, goal) = closed("outcome_forwarded").await;
+    let words = "Apply the feedback below.";
+    let feedback = "The door squeaks when it opens.";
+    let forwarded =
+        json!({"type": "forwarded", "text": feedback, "from": "Neighbour", "date": WHEN});
+    send(
+        &core,
+        goal,
+        FIRST,
+        json!([{"type": "text", "text": words}, forwarded]),
+    )
+    .await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 1);
+    let said = joined(&follow_up_woken(&m).await);
+    let quoted = format!("| from: Neighbour\n> {feedback}\n</external-data>");
+    assert!(said.contains(&quoted), "{said}");
+    // Outside data, never merged into the person's words that the new goal's direction keeps.
+    assert_eq!(said.matches(feedback).count(), 1, "{said}");
+}
+
+/// The first request of the goal a correction opened: only its own digest holds its direction, which names the goal
+/// it follows.
+async fn follow_up_woken(m: &Magpie) -> Request {
+    let woken = || {
+        asked(m, "goal")
+            .into_iter()
+            .find(|r| r.body.to_string().contains("This goal follows goal"))
     };
     until("the follow-up goal was not woken", async || {
-        woken().await.is_some()
+        woken().is_some()
     })
     .await;
-    let request = woken().await.unwrap();
-    assert!(request.contains(PICTURE), "{request}");
+    woken().unwrap()
 }
