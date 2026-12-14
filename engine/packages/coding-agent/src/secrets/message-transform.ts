@@ -7,6 +7,7 @@ import type {
 	Message,
 	ProviderPayload,
 	TextContent,
+	ToolCall,
 } from "@lina-engine/ai";
 import { clearStreamingPartialJson } from "@lina-engine/ai/utils/block-symbols";
 import { dropReasoningDetailsEnvelopes } from "@lina-engine/ai/utils/reasoning-source";
@@ -438,7 +439,7 @@ export function toolCallStrings(message: AssistantMessage): string[] {
  * Replace tool-call strings in place wherever a later request replays them: each
  * call's arguments and intent, and the native replay items sent verbatim. Keys,
  * numbers, booleans, and nulls stay as they are. A call whose strings change
- * drops its owned syntax and streamed JSON, and a payload that copies the turn
+ * drops its owned syntax and every streamed copy of its JSON, and a payload that copies the turn
  * byte for byte is dropped, since they still hold the old text.
  */
 export function replaceToolCallStrings(message: AssistantMessage, replaced: ReadonlyMap<string, string>): void {
@@ -450,7 +451,13 @@ export function replaceToolCallStrings(message: AssistantMessage, replaced: Read
 		const intent = block.intent === undefined ? undefined : replace(block.intent);
 		if (args === block.arguments && intent === block.intent) return block;
 		changed = true;
-		const { rawBlock: _stale, ...rest } = block;
+		// A provider's streaming fields hold the arguments' JSON as it arrived.
+		const {
+			rawBlock: _syntax,
+			partialArgs: _json,
+			streamIndex: _index,
+			...rest
+		} = block as ToolCall & { partialArgs?: unknown; streamIndex?: unknown };
 		const next = { ...rest, arguments: args, ...(intent !== undefined && { intent }) };
 		clearStreamingPartialJson(next);
 		return next;

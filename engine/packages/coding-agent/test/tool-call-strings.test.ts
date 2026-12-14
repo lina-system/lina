@@ -51,7 +51,15 @@ describe("tool-call strings", () => {
 		const message = assistant(
 			[
 				{ type: "text", text: "RAW in the answer" },
-				{ type: "toolCall", id: "call-1", name: "probe", arguments: written, rawBlock: "probe(print RAW-1)" },
+				{
+					type: "toolCall",
+					id: "call-1",
+					name: "probe",
+					arguments: written,
+					rawBlock: "probe(print RAW-1)",
+					// What a provider may leave of the streamed JSON.
+					...{ partialArgs: JSON.stringify(written), streamIndex: 0 },
+				},
 			],
 			{ providerPayload: { type: "openaiResponsesHistory", provider: "openai", items } },
 		);

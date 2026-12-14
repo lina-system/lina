@@ -2895,7 +2895,7 @@ describe("agentLoop redactToolCalls", () => {
 		const executed: string[] = [];
 		const { events } = await runLoop({
 			tools: [echoTool(executed)],
-			responses: [{ content: [call("echo", { value: "RAW-cut" }, "tool-1")], stopReason: "length" }],
+			responses: [{ content: [call("echo", { value: "RAW-cut" }, "tool-1")], stopReason: "length" }, DONE],
 			redactToolCalls,
 		});
 
