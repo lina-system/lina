@@ -59,7 +59,7 @@ impl ToolPackage {
                 "todo_open",
             ],
             Self::Goal => &["goal_set", "open", "plan", "search", "todo_open", "verify"],
-            Self::Worker => &["lina_recall", "lina_open"],
+            Self::Worker => &["lina_recall", "lina_open", "lina_act"],
         };
         if essential.contains(&name) {
             ToolLoadMode::Essential
@@ -698,6 +698,6 @@ mod tests {
         let essential = |package: ToolPackage, names: &[&str]| names.iter().filter(|n| package.load_mode(n) == ToolLoadMode::Essential).count();
         assert_eq!(essential(ToolPackage::Conversation, &["clarify", "goal_open", "open", "remember", "search", "todo_open", "plan", "lina_open", "bash"]), 6);
         assert_eq!(essential(ToolPackage::Goal, &["goal_set", "open", "plan", "search", "todo_open", "verify", "clarify", "remember", "lina_recall"]), 6);
-        assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "open", "search", "bash"]), 2);
+        assert_eq!(essential(ToolPackage::Worker, &["lina_recall", "lina_open", "lina_act", "open", "search", "bash"]), 3);
     }
 }

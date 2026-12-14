@@ -7,7 +7,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use super::cron::{MAX_ROUTINES, MINUTES, RoutineError, checked_slot, next_slot};
-use super::{RoutineId, event, exec, exec_hit, lock, query_col, query_map};
+use super::{Outcome, RoutineId, event, exec, exec_hit, lock, query_col, query_map};
 use crate::permissions::{decision, redact};
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -52,7 +52,7 @@ const AUTOMATIONS: &str = "SELECT routine_id, name, cron || ' ' || zone, state,
     ORDER BY name, routine_id";
 const AUTOMATION_FIRES: &str =
     "SELECT routine_id, extract(epoch FROM slot)::bigint, missed, turn_id,
-        extract(epoch FROM fired_at)::bigint
+        extract(epoch FROM fired_at)::bigint, outcome, reason
     FROM (SELECT *, row_number() OVER (PARTITION BY routine_id ORDER BY slot DESC) AS n
           FROM public.fires WHERE routine_id = ANY($1)) AS ranked
     WHERE n <= 10 ORDER BY routine_id, n";
@@ -114,6 +114,8 @@ pub struct Fired {
     pub missed: i32,
     pub turn: Uuid,
     pub at: i64,
+    #[serde(flatten)]
+    pub outcome: Option<Outcome>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -387,6 +389,11 @@ async fn read(
                 missed: row.get(2),
                 turn: row.get(3),
                 at: row.get(4),
+                outcome: row.get::<_, Option<&str>>(5).map(|value| match value {
+                    "quiet" => Outcome::Quiet,
+                    "failed" => Outcome::Failed { reason: row.get(6) },
+                    _ => unreachable!("fire_outcome constrains reported outcomes"),
+                }),
             });
         }
     }

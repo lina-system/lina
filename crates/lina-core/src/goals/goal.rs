@@ -59,7 +59,9 @@ const AREA: &str = "UPDATE goals.goals SET area = $2, changed_at = now(), wake_t
     WHERE goal_id = $1 AND state = 'open' AND area IS DISTINCT FROM $2";
 const RETRO: &str = "INSERT INTO goals.retros (goal_id, worked, failed) VALUES ($1, $2, $3)";
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
-const GOAL_META: &str = "SELECT agent, title, line FROM goals.goals WHERE goal_id = $1";
+/// A linked goal (`task_id` set) reports to the goal that handed it the part, never to the person, whatever its task's state.
+const GOAL_META: &str =
+    "SELECT agent, title, line FROM goals.goals WHERE goal_id = $1 AND task_id IS NULL";
 const GOAL_DONE_AND_VERIFIED: &str = "SELECT EXISTS (
         SELECT 1 FROM goals.goals g
         WHERE g.goal_id = $1 AND g.state = 'done'

@@ -207,6 +207,7 @@ mod tests {
             id,
             message: opening(agent, id),
             content: "Hello.".to_owned(),
+            routine: false,
         }
     }
 

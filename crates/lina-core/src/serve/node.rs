@@ -1,6 +1,7 @@
 //! The node protocol (docs/api/platform-node.yaml): a node joins with its join code, polls for a run (renewing
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
+mod act;
 mod check;
 mod model;
 mod probe;
@@ -296,11 +297,19 @@ async fn give(
         } else {
             format!("\n\n{rules_section}")
         };
-        let brief = handoff
+        // Only a worker engine run keeps and sends a progress file and declares its acts, so only it reads them back.
+        let resumed = if engine {
+            goals::progress::resume_note(tx, claimed.task, claimed.run).await?
+        } else {
+            None
+        };
+        let resumed = resumed.map(|note| note + "\n\n").unwrap_or_default();
+        let brief = resumed
+            + &handoff
             + "\n\n"
             + &claimed.brief
             + &rules_block
-            + &guidance::rules(task)
+            + &guidance::rules(task, engine)
             + &after_note(&after_rows);
         (brief, rule_receipts)
     };
@@ -686,6 +695,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/activity", post(append_activity))
         .merge(check::routes())
         .route("/runs/{run}/read", post(worker_read))
+        .route("/runs/{run}/act", post(act::act))
         .route("/runs/{run}/usage", post(usage::record))
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/sends", post(send))

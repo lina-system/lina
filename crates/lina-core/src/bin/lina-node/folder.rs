@@ -589,7 +589,7 @@ impl Checkout {
             .create(true)
             .append(true)
             .open(info.join("exclude"))?
-            .write_all(b"RESULT.md\nout/\n")?;
+            .write_all(b"RESULT.md\nPROGRESS.md\nout/\n")?;
         Ok(())
     }
 
