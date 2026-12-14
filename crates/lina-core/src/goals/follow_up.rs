@@ -158,6 +158,7 @@ fn sentences(text: &str) -> Vec<(&str, bool)> {
         let next = text[after..].chars().next();
         let ends = match c {
             '。' | '！' | '？' => true,
+            '.' if is_number(text[start..at].trim()) => false,
             '?' | '!' | '.' | '؟' => next.is_none_or(|n| n.is_whitespace() || ENDS.contains(&n)),
             '\n' => {
                 text[after..]
@@ -199,7 +200,7 @@ fn thanks(words: &[String]) -> bool {
 }
 
 fn says(sentence: &str, asked: bool) -> Says {
-    let words = words(past_thanks(sentence));
+    let words = words(past_thanks(past_number(sentence)));
     if thanks(&words) {
         return Says::Thanks;
     }
@@ -212,6 +213,30 @@ fn says(sentence: &str, asked: bool) -> Says {
         Says::Asks
     } else {
         Says::Wants
+    }
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The sentence after the number that marks it as an item of a list: `1. `, `2) `, `(3) `.
+fn past_number(sentence: &str) -> &str {
+    let after = match sentence.strip_prefix('(') {
+        Some(rest) => past_digits(rest).and_then(|rest| rest.strip_prefix(')')),
+        None => past_digits(sentence).and_then(|rest| rest.strip_prefix(['.', ')'])),
+    };
+    after
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .unwrap_or(sentence)
+}
+
+fn past_digits(text: &str) -> Option<&str> {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == text.len() {
+        None
+    } else {
+        Some(rest)
     }
 }
 
