@@ -715,7 +715,14 @@ pub(crate) async fn admit_owner_turn(
     input: &Input,
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
-    let went = todo::heard(tx, conversation, item, input.words()).await?;
+    let reply = item.and_then(|_| input.view_reply());
+    let went = todo::heard(
+        tx,
+        conversation,
+        item,
+        reply.as_deref().unwrap_or_else(|| input.words()),
+    )
+    .await?;
     let turn = match goal::of_conversation(tx, conversation).await? {
         Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
         None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,

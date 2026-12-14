@@ -284,10 +284,13 @@ async fn said(
     })?;
     // A goal's session has no tool for views: a view is named to the agent it belongs to, in its own conversation.
     let names_view = |part: &Sent| matches!(part, Sent::Reference { kind, .. } if *kind == references::Kind::View);
-    if target.item.is_some() && request.parts.iter().any(names_view) {
+    if target.item.is_some()
+        && (!target.clarification || target.conversation.is_some())
+        && request.parts.iter().any(names_view)
+    {
         return Err(Refusal::bad_request(
             "view_in_item_talk",
-            "a view is named in its agent's own conversation, not in an item's",
+            "a view is named in its agent's own conversation",
         ));
     }
     if let Some(selection) = &request.goal_source
