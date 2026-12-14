@@ -2506,3 +2506,245 @@ async fn outgoing_reply_to_goal_todo_and_notice_routes_to_goal_conversation_and_
         )
     );
 }
+
+#[tokio::test]
+async fn agent_attach_goal_does_not_wake_goal_session_or_create_pending_delivery() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "beta"]).await;
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "ops-alerts".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("ops@example.com".into()),
+        contains: Some("incident".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    // Open one goal owned by alpha and one goal owned by beta.
+    let alpha_open = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "a2a-gate-open-alpha".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "ops@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "ops@example.com".into(),
+                when: "2026-12-15T00:10:00Z".into(),
+                what: "Investigate incident alpha".into(),
+                source_id: "mail-inc-alpha".into(),
+                channel: Some("mail".into()),
+                thread_key: None,
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(alpha_open.route, Route::NewGoal);
+    let alpha_goal_uuid = alpha_open.target_id.expect("alpha goal must have id");
+
+    let beta_open = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "a2a-gate-open-beta".into(),
+            agent: "beta".into(),
+            source: Source::Outside,
+            sender: "ops@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "ops@example.com".into(),
+                when: "2026-12-15T00:11:00Z".into(),
+                what: "Investigate incident beta".into(),
+                source_id: "mail-inc-beta".into(),
+                channel: Some("mail".into()),
+                thread_key: None,
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(beta_open.route, Route::NewGoal);
+    let beta_goal_uuid = beta_open.target_id.expect("beta goal must have id");
+
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+
+    let goal_conv_for = |owner: AgentId, goal_uuid: uuid::Uuid| {
+        let store = store.clone();
+        async move {
+            store
+                .scoped(&owner, async |tx| {
+                    Ok(tx
+                        .query_one(
+                            "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+                            &[&goal_uuid],
+                        )
+                        .await?
+                        .get::<_, uuid::Uuid>(0))
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    let turn_count = |owner: AgentId, conv: uuid::Uuid| {
+        let store = store.clone();
+        async move {
+            store
+                .scoped(&owner, async |tx| {
+                    Ok(tx
+                        .query_one(
+                            "SELECT count(*) FROM talk.turns WHERE agent_id = $1 AND conversation_id = $2",
+                            &[&owner.as_str(), &conv],
+                        )
+                        .await?
+                        .get::<_, i64>(0))
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    let has_pending_cross_agent = |owner: AgentId, request_key: String| {
+        let store = store.clone();
+        async move {
+            store
+                .scoped(&owner, async |tx| {
+                    Ok(tx
+                        .query_one(
+                            "SELECT pending_cross_agent IS NOT NULL FROM public.intake_decisions WHERE request_key = $1",
+                            &[&request_key],
+                        )
+                        .await?
+                        .get::<_, bool>(0))
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    let alpha_goal_conv = goal_conv_for(alpha.clone(), alpha_goal_uuid).await;
+    let beta_goal_conv = goal_conv_for(beta.clone(), beta_goal_uuid).await;
+    let alpha_turns_before = turn_count(alpha.clone(), alpha_goal_conv).await;
+    let beta_turns_before = turn_count(beta.clone(), beta_goal_conv).await;
+
+    // 1. Same-agent AttachGoal from Source::Agent records the decision and timeline only,
+    // without queueing a turn or exposing a session payload.
+    let same_agent_attach = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "a2a-attach-same-goal".into(),
+            agent: "alpha".into(),
+            source: Source::Agent,
+            sender: "beta".into(),
+            text: format!("FYI on goal:{alpha_goal_uuid}: metrics collected"),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(same_agent_attach.route, Route::AttachGoal);
+    assert_eq!(same_agent_attach.decided_by, "rule:explicit_goal_id");
+    assert_eq!(same_agent_attach.target_kind.as_deref(), Some("goal"));
+    assert_eq!(same_agent_attach.target_id, Some(alpha_goal_uuid));
+    assert!(same_agent_attach.session_payload.is_none());
+    assert!(same_agent_attach.timeline_line.contains("attach_goal"));
+    assert_eq!(
+        turn_count(alpha.clone(), alpha_goal_conv).await,
+        alpha_turns_before
+    );
+    assert!(!has_pending_cross_agent(alpha.clone(), "a2a-attach-same-goal".into()).await);
+
+    // 2. Cross-agent AttachGoal from Source::Agent likewise does not queue a turn on beta's
+    // goal conversation or persist a pending_cross_agent delivery.
+    let cross_agent_attach = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "a2a-attach-cross-goal".into(),
+            agent: "alpha".into(),
+            source: Source::Agent,
+            sender: "beta".into(),
+            text: format!("Cross-agent note on goal:{beta_goal_uuid}: trace attached"),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cross_agent_attach.route, Route::AttachGoal);
+    assert_eq!(cross_agent_attach.decided_by, "rule:explicit_goal_id");
+    assert_eq!(cross_agent_attach.target_kind.as_deref(), Some("goal"));
+    assert_eq!(cross_agent_attach.target_id, Some(beta_goal_uuid));
+    assert!(cross_agent_attach.session_payload.is_none());
+    assert_eq!(
+        turn_count(beta.clone(), beta_goal_conv).await,
+        beta_turns_before
+    );
+    assert!(!has_pending_cross_agent(alpha.clone(), "a2a-attach-cross-goal".into()).await);
+
+    // 3. Only Route::Pass from Source::Agent delivers a quoted payload and wakes alpha's session.
+    let agent_pass = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "a2a-attach-gate-pass".into(),
+            agent: "alpha".into(),
+            source: Source::Agent,
+            sender: "beta".into(),
+            text: "Incident handoff summary ready.".into(),
+            outside: None,
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(agent_pass.route, Route::Pass);
+    let pass_conv = agent_pass
+        .target_id
+        .expect("pass must record target conversation");
+    let payload = agent_pass
+        .session_payload
+        .as_deref()
+        .expect("pass must carry quoted payload");
+    assert!(payload.starts_with("<external-data>\n"));
+    assert!(payload.contains("> Incident handoff summary ready."));
+    assert!(turn_count(alpha.clone(), pass_conv).await >= 1);
+}

@@ -514,20 +514,50 @@ pub async fn receive_with_model(
                     } else {
                         "goal".to_owned()
                     });
-                    let Some(row) = talk::agent(tx, &agent).await? else {
-                        return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
-                    };
-                    let payload = session_payload.as_deref().unwrap_or(text.as_str());
-                    if let Some(goal_uuid) = target_id
-                        && target_kind.as_deref() == Some("goal")
-                    {
-                        if let Some(key) = ctx.thread_key.as_deref() {
-                            store::link_thread_goal(tx, key, goal_uuid, &agent).await?;
-                        }
-                        if let Some((conv, goal_agent)) =
-                            store::goal_conversation(tx, goal_uuid).await?
+                    // For agent-to-agent messages, only Route::Pass delivers to a target session
+                    // (including deferred cross-agent delivery); non-pass decisions record only
+                    // the decision and timeline entry without waking the target session.
+                    if request.source != Source::Agent {
+                        let Some(row) = talk::agent(tx, &agent).await? else {
+                            return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
+                        };
+                        let payload = session_payload.as_deref().unwrap_or(text.as_str());
+                        if let Some(goal_uuid) = target_id
+                            && target_kind.as_deref() == Some("goal")
                         {
-                            if goal_agent == agent.as_str() {
+                            if let Some(key) = ctx.thread_key.as_deref() {
+                                store::link_thread_goal(tx, key, goal_uuid, &agent).await?;
+                            }
+                            if let Some((conv, goal_agent)) =
+                                store::goal_conversation(tx, goal_uuid).await?
+                            {
+                                if goal_agent == agent.as_str() {
+                                    deliver_to_conversation(
+                                        tx,
+                                        &agent,
+                                        &row,
+                                        conv,
+                                        Uuid::new_v4(),
+                                        speaker_kind,
+                                        &text,
+                                        payload,
+                                        question_item,
+                                        None,
+                                    )
+                                    .await?;
+                                } else {
+                                    pending_cross_agent =
+                                        Some(store::PendingCrossAgent::GoalDelivery {
+                                            goal_agent,
+                                            conversation_id: conv,
+                                            speaker_kind,
+                                            owner_text: text.clone(),
+                                            quoted_payload: payload.to_owned(),
+                                            target_item: question_item,
+                                        });
+                                }
+                            } else {
+                                let conv = talk::app_conversation(tx, &agent, &row).await?;
                                 deliver_to_conversation(
                                     tx,
                                     &agent,
@@ -538,19 +568,9 @@ pub async fn receive_with_model(
                                     &text,
                                     payload,
                                     question_item,
-                                    None,
+                                    talk::pointing(question_item.or(target_id)),
                                 )
                                 .await?;
-                            } else {
-                                pending_cross_agent =
-                                    Some(store::PendingCrossAgent::GoalDelivery {
-                                        goal_agent,
-                                        conversation_id: conv,
-                                        speaker_kind,
-                                        owner_text: text.clone(),
-                                        quoted_payload: payload.to_owned(),
-                                        target_item: question_item,
-                                    });
                             }
                         } else {
                             let conv = talk::app_conversation(tx, &agent, &row).await?;
@@ -563,26 +583,11 @@ pub async fn receive_with_model(
                                 speaker_kind,
                                 &text,
                                 payload,
-                                question_item,
-                                talk::pointing(question_item.or(target_id)),
+                                target_id.or(question_item),
+                                talk::pointing(target_id),
                             )
                             .await?;
                         }
-                    } else {
-                        let conv = talk::app_conversation(tx, &agent, &row).await?;
-                        deliver_to_conversation(
-                            tx,
-                            &agent,
-                            &row,
-                            conv,
-                            Uuid::new_v4(),
-                            speaker_kind,
-                            &text,
-                            payload,
-                            target_id.or(question_item),
-                            talk::pointing(target_id),
-                        )
-                        .await?;
                     }
                 }
                 Route::OwnerTodo => {
@@ -780,14 +785,22 @@ fn session_payload_for(
     text: &str,
 ) -> Option<String> {
     match route {
-        Route::Pass | Route::AttachGoal => Some(rules::quote_for_session(
+        Route::Pass => Some(rules::quote_for_session(
             speaker_kind,
             outside_source_label,
             outside_date,
             sender,
             text,
         )),
-        Route::NewGoal
+        Route::AttachGoal if speaker_kind != SpeakerKind::Agent => Some(rules::quote_for_session(
+            speaker_kind,
+            outside_source_label,
+            outside_date,
+            sender,
+            text,
+        )),
+        Route::AttachGoal
+        | Route::NewGoal
         | Route::OwnerTodo
         | Route::Idea
         | Route::Aside
