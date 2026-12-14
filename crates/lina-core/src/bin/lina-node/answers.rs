@@ -124,7 +124,12 @@ mod tests {
         assert!(answers.brief_note().ends_with(&path.display().to_string()));
         let mounted = mount(&run);
         assert!(mounted.readonly && mounted.source == mounted.target);
-        assert_eq!(mounted.source, path.parent().unwrap());
+        // write() stores the path before the folder exists, so it stays lexical.
+        // mount() canonicalizes after creation. On macOS /var is /private/var.
+        assert_eq!(
+            fs::canonicalize(&mounted.source).unwrap(),
+            fs::canonicalize(path.parent().unwrap()).unwrap()
+        );
         fs::remove_dir_all(&run).unwrap();
     }
 }
