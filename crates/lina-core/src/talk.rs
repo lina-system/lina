@@ -78,6 +78,12 @@ const PAUSED: &str = "SELECT system_prompt, prompt_rules FROM talk.conversations
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
 const WARM_EMPTY_RULES: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1 AND prompt_rules = '[]'::jsonb";
 const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
+/// Each placement of a summary in one of the conversations' prefixes in `($2, $3]`, kept by the store as the placement
+/// is written.
+const COMPACTED: &str =
+    "SELECT c.agent_id, c.conversation_id, (extract(epoch FROM t.at) * 1000)::bigint
+     FROM talk.conversations AS c CROSS JOIN LATERAL unnest(c.compacted_at) AS t(at)
+     WHERE c.conversation_id = ANY($1) AND t.at > $2 AND t.at <= $3";
 const SET_PROMPT_RULES: &str =
     "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
 const UNKNOWN: &str =
@@ -252,6 +258,23 @@ pub(crate) async fn agent(
     agent: &AgentId,
 ) -> Result<Option<Row>, StoreError> {
     Ok(tx.query_opt(AGENT, &[&agent.as_str()]).await?)
+}
+
+/// When a compaction placed a summary in each of `conversations` between `after` and `until`: its agent, its
+/// conversation and the epoch milliseconds of the placement (lina#20).
+pub(crate) async fn compacted(
+    tx: &Transaction<'_>,
+    conversations: &[Uuid],
+    after: std::time::SystemTime,
+    until: std::time::SystemTime,
+) -> Result<Vec<(String, Uuid, i64)>, StoreError> {
+    let rows = tx
+        .query(COMPACTED, &[&conversations, &after, &until])
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect())
 }
 
 pub(crate) async fn app_conversation(

@@ -99,6 +99,14 @@ paths:
     get: {operationId: getStatusChecks, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/StatusChecks'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
   /usage/agents:
     get: {operationId: getAgentUsage, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/AgentUsageView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
+  /usage/cache-breaks:
+    get:
+      operationId: getCacheBreaks
+      description: The prompt-cache breaks of one local day of the person, every agent's read in that agent's own scope. A break is proven only from gateway-reported cache counts and prefix attribution; a request without them counts in insufficientCalls, never as a break or a zero.
+      parameters:
+        - {$ref: '#/components/parameters/IfNoneMatch'}
+        - {name: date, in: query, description: 'The local day, YYYY-MM-DD, in the person''s time zone. Defaults to today.', schema: {type: string, format: date}}
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/CacheBreaksView'}}}}, '304': {}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /settings:
     get:
       operationId: getWorkSettings
@@ -435,6 +443,34 @@ components:
       required: [name, ok, line, at, staleAfter, stale, state, file]
       properties: {name: {type: string}, ok: {type: boolean}, line: {type: string}, at: {type: number}, staleAfter: {type: number, minimum: 0, nullable: true}, stale: {type: boolean}, state: {type: string, enum: [ok, failing, stale, error]}, file: {type: string}}
     StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
+    CacheBreaksView:
+      type: object
+      additionalProperties: false
+      required: [version, at, date, zone, breaks, knownMicroUsd, unpricedBreaks, insufficientCalls]
+      properties:
+        version: {type: integer}
+        at: {type: number}
+        date: {type: string, format: date}
+        zone: {type: string}
+        breaks: {type: array, description: In time order., items: {$ref: '#/components/schemas/CacheBreak'}}
+        knownMicroUsd: {type: number, description: The summed rewrite cost of the breaks with a reported write price, in millionths of a US dollar.}
+        unpricedBreaks: {type: integer, description: Breaks whose rewrite has no reported write price.}
+        insufficientCalls: {type: integer, description: Requests of the day whose reported usage could not decide whether the prefix was rewritten.}
+    CacheBreak:
+      type: object
+      additionalProperties: false
+      required: [agent, conversation, turn, purpose, at, cause, detail, calls, rewriteTokens, rewriteMicroUsd]
+      properties:
+        agent: {type: string}
+        conversation: {type: string, format: uuid}
+        turn: {type: string, format: uuid}
+        purpose: {type: string, enum: [turn, goal_turn]}
+        at: {type: string, format: date-time, description: When the turn's first rewriting request was sent.}
+        cause: {type: string, enum: [compaction, memory_reinjection, restart, expiry_after_gap, model_switch, provider_switch, other]}
+        detail: {type: string, nullable: true, enum: [frozen_plugin_section_restore_failed, unknown, null], description: Set only when cause is other.}
+        calls: {type: array, items: {type: integer}, description: The model call rows of the turn that rewrote the prefix.}
+        rewriteTokens: {type: integer}
+        rewriteMicroUsd: {type: number, nullable: true, description: Rewritten tokens times the reported write price. Null when a request reported no price.}
     AgentUsageView:
       type: object
       additionalProperties: false
@@ -526,6 +562,13 @@ components:
           properties:
             goal: {$ref: '#/components/schemas/ModelChoice'}
             subagent: {$ref: '#/components/schemas/SubagentModels'}
+        cache_break_alert:
+          type: object
+          description: One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set.
+          additionalProperties: false
+          properties:
+            enabled: {type: boolean, default: false}
+            threshold_micro_usd: {type: integer, minimum: 0, default: 16000}
         channels: {type: object, additionalProperties: {type: boolean}}
         channel_readers:
           type: object

@@ -230,6 +230,7 @@ fn every_other_kind_is_due_within_300_ms_and_usage_batches_in_that_window() {
         selection: None,
         subagent: false,
         compaction: false,
+        cache: None,
     };
     r.event(&Event::Usage(usage(5)), at(base, 1_000));
     r.event(&Event::Usage(usage(7)), at(base, 1_100));
@@ -664,6 +665,7 @@ fn resume_keeps_usage_and_counts_each_normalized_token_once() {
                     selection: None,
                     subagent: false,
                     compaction: false,
+                    cache: None,
                 }),
                 at(base, 400),
             );
