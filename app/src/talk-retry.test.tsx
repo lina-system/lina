@@ -258,7 +258,18 @@ describe("the card a message starts", () => {
     expect(threadOf(kept, 200).map((part) => part.kind).filter((kind) => kind !== "day")).toEqual(["group", "card", "group"]);
   });
 
-  test("routed intake delivery settles cleanly without an empty bubble or failure state", async () => {
+  test("routed intake delivery settles cleanly and stays anchored above subsequent reloaded history", async () => {
+    class ReloadableSource extends SyntheticSource {
+      appendTurn(id: string, userText: string, replyText: string) {
+        const at = Date.now() / 1000;
+        this.agentTalks.get("ag-1")?.push(
+          { id: `u-${id}`, role: "user", content: `[LINA app]\n${userText}`, text: userText, timestamp: at },
+          { id: `a-${id}`, role: "assistant", content: replyText, timestamp: at + 1 },
+        );
+        this.talked("ag-1");
+      }
+    }
+    const source = new ReloadableSource();
     const routed = streamOf(async function* () {
       yield talkFrame("talk.started", {
         agent: "ag-1",
@@ -268,7 +279,8 @@ describe("the card a message starts", () => {
       });
       yield talkFrame("done", session);
     });
-    const { root, box, flush, mine, mineTexts } = await open([routed]);
+    const { root, box, flush, mine, mineTexts } = await open([routed, answered("next", "Regular reply")], source);
+    const mineBefore = mineTexts();
     const repliesBefore = box.queryAllByTestId("talk-reply").length;
 
     sendTalk(root, "Remind me to renew the office parking pass");
@@ -283,5 +295,24 @@ describe("the card a message starts", () => {
       box.queryByTestId("talk-live"),
       box.queryByTestId("write-error"),
     ]).toEqual([null, null, null, null]);
+
+    // Send a subsequent ordinary chat message and reload history containing only the ordinary turn.
+    sendTalk(root, "How is the rollout going?");
+    await flush(3_000);
+    source.appendTurn("next", "How is the rollout going?", "Regular reply");
+    await flush(3_000);
+
+    expect(mineTexts()).toEqual([
+      ...mineBefore,
+      "Remind me to renew the office parking pass",
+      "How is the rollout going?",
+    ]);
+    const rows = [...root.querySelectorAll("ol.talk > li")];
+    const routedRow = rows.findIndex((row) => row.textContent?.includes("Remind me to renew the office parking pass"));
+    const nextRow = rows.findIndex((row) => row.textContent?.includes("How is the rollout going?"));
+    const replyRow = rows.findIndex((row) => row.textContent?.includes("Regular reply"));
+    expect(routedRow).toBeGreaterThanOrEqual(0);
+    expect(nextRow).toBeGreaterThan(routedRow);
+    expect(replyRow).toBeGreaterThan(nextRow);
   });
 });

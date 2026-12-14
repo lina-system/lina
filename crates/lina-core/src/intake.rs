@@ -173,6 +173,58 @@ pub(crate) async fn has_completed_non_pass_decision(
         .await
 }
 
+/// Result of preparing an intake item (validation, pre-check, rules, and optional model call)
+/// before acquiring the server's turn-scheduling lock for DB admission.
+pub(crate) enum PreparedIntake {
+    /// Already decided with no pending cross-agent work and no turn to schedule.
+    Done(IntakeDecision),
+    /// Ready to commit (or complete pending cross-agent delivery) under the caller's scheduling lock.
+    PendingCommit(Box<PendingCommit>),
+}
+
+/// Opaque prepared intake work ready for `commit_prepared`.
+pub(crate) struct PendingCommit(PendingCommitKind);
+
+enum PendingCommitKind {
+    RetryCrossAgent {
+        agent: AgentId,
+        stored: store::StoredDecision,
+        speaker_kind: SpeakerKind,
+        outside_source_label: String,
+        outside_date: String,
+        sender: String,
+        text: String,
+    },
+    Write {
+        request_key: String,
+        agent: AgentId,
+        source: Source,
+        reply_to: Option<Uuid>,
+        speaker_kind: SpeakerKind,
+        accept_mode: AcceptMode,
+        pass_delivery: PassDelivery,
+        thread_key: Option<String>,
+        reply_target: Option<store::ResolvedReplyTarget>,
+        sender: String,
+        text: String,
+        outside_source_label: String,
+        outside_date: String,
+        source_id: Option<String>,
+        route: Route,
+        decided_by: String,
+        target_id: Option<Uuid>,
+        reason: String,
+        matched_outside_rule: Option<(String, GroundStrength, String)>,
+        would_route: Option<Route>,
+        title: String,
+        work_kind: String,
+        work_size: WorkSize,
+        work_kit: String,
+        todo_agent: Option<String>,
+        session_payload: Option<String>,
+    },
+}
+
 /// Receive one item through the unified intake pipeline, optionally calling `model` for
 /// pre-filtered items that no deterministic rule placed.
 pub async fn receive_with_model(
@@ -181,39 +233,43 @@ pub async fn receive_with_model(
     config: &IntakeConfig,
     model: Option<&Magpie>,
 ) -> Result<IntakeDecision, IntakeError> {
-    receive_inner(store, request, config, model, PassDelivery::Deliver)
-        .await
-        .map(|received| received.decision)
+    match prepare_inner(store, request, config, model, PassDelivery::Deliver).await? {
+        PreparedIntake::Done(decision) => Ok(decision),
+        PreparedIntake::PendingCommit(pending) => commit_prepared(store, *pending)
+            .await
+            .map(|received| received.decision),
+    }
 }
 
-/// Receive one item through HTTP intake (`POST /api/lina/intake`), returning any queued turn.
-pub(crate) async fn receive_for_http(
+/// Prepare one item for HTTP intake (`POST /api/lina/intake`), running rules and any model
+/// classification before the caller acquires its scheduling lock for `commit_prepared`.
+pub(crate) async fn prepare_for_http(
     store: &Store,
     request: &IntakeRequest,
     config: &IntakeConfig,
     model: Option<&Magpie>,
-) -> Result<Received, IntakeError> {
-    receive_inner(store, request, config, model, PassDelivery::Deliver).await
+) -> Result<PreparedIntake, IntakeError> {
+    prepare_inner(store, request, config, model, PassDelivery::Deliver).await
 }
 
-/// Receive one item from ordinary owner chat (`POST /agents/{agent}/talk`), leaving `pass`
+/// Prepare one item from ordinary owner chat (`POST /agents/{agent}/talk`), leaving `pass`
 /// delivery to the chat handler so the turn is admitted once with full client input and SSE stream.
-pub(crate) async fn receive_for_owner_chat(
+pub(crate) async fn prepare_for_owner_chat(
     store: &Store,
     request: &IntakeRequest,
     config: &IntakeConfig,
     model: Option<&Magpie>,
-) -> Result<Received, IntakeError> {
-    receive_inner(store, request, config, model, PassDelivery::CallerDelivers).await
+) -> Result<PreparedIntake, IntakeError> {
+    prepare_inner(store, request, config, model, PassDelivery::CallerDelivers).await
 }
 
-async fn receive_inner(
+async fn prepare_inner(
     store: &Store,
     request: &IntakeRequest,
     config: &IntakeConfig,
     model: Option<&Magpie>,
     pass_delivery: PassDelivery,
-) -> Result<Received, IntakeError> {
+) -> Result<PreparedIntake, IntakeError> {
     validate_request(request)?;
     let agent = AgentId::new(request.agent.trim());
     let speaker_kind = request.source.speaker_kind();
@@ -291,29 +347,20 @@ async fn receive_inner(
                 &effective_sender(request),
                 &text,
             );
-            return Ok(Received {
-                decision: *existing,
-                queued_turn: None,
-            });
+            return Ok(PreparedIntake::Done(*existing));
         }
-        PreCheck::Pending(mut stored) => {
-            let queued_turn = if let Some(pending) = stored.pending.take() {
-                complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
-            } else {
-                None
-            };
-            stored.decision.session_payload = session_payload_for(
-                stored.decision.route,
-                speaker_kind,
-                &outside_source_label,
-                outside_date,
-                &effective_sender(request),
-                &text,
-            );
-            return Ok(Received {
-                decision: stored.decision,
-                queued_turn,
-            });
+        PreCheck::Pending(stored) => {
+            return Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
+                PendingCommitKind::RetryCrossAgent {
+                    agent,
+                    stored: *stored,
+                    speaker_kind,
+                    outside_source_label,
+                    outside_date: outside_date.to_owned(),
+                    sender: effective_sender(request),
+                    text,
+                },
+            ))));
         }
         PreCheck::UnknownAgent => return Err(IntakeError::UnknownAgent(agent.as_str().to_owned())),
         PreCheck::Ready(ctx) => ctx,
@@ -485,16 +532,11 @@ async fn receive_inner(
 
     let (work_kind, work_size, work_kit) =
         rules::select_work_plan(&text, kind_hint.as_deref(), size_hint, config);
-    let mut assigned_agent: Option<String> = None;
-    let mut target_kind: Option<String> = None;
-    let mut linked_goal_id: Option<Uuid> = None;
-
-    // 5. Commit side effects and the intake decision record.
+    let todo_agent = (route == Route::OwnerTodo).then(|| rules::select_todo_agent(&text, config));
     let source_id = request
         .outside
         .as_ref()
         .map(|n| n.source_id.trim().to_owned());
-
     let session_payload = session_payload_for(
         route,
         speaker_kind,
@@ -504,9 +546,112 @@ async fn receive_inner(
         &text,
     );
 
+    Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
+        PendingCommitKind::Write {
+            request_key: request.request_key.trim().to_owned(),
+            agent,
+            source: request.source,
+            reply_to: request.reply_to,
+            speaker_kind,
+            accept_mode,
+            pass_delivery,
+            thread_key: ctx.thread_key,
+            reply_target: ctx.reply_target,
+            sender: ctx.sender,
+            text,
+            outside_source_label,
+            outside_date: outside_date.to_owned(),
+            source_id,
+            route,
+            decided_by,
+            target_id,
+            reason,
+            matched_outside_rule,
+            would_route,
+            title,
+            work_kind,
+            work_size,
+            work_kit,
+            todo_agent,
+            session_payload,
+        },
+    ))))
+}
+
+/// Commit a prepared intake decision (or recover pending cross-agent delivery) and return any
+/// newly admitted turn for the caller to schedule.
+pub(crate) async fn commit_prepared(
+    store: &Store,
+    pending: PendingCommit,
+) -> Result<Received, IntakeError> {
+    let PendingCommitKind::Write {
+        request_key,
+        agent,
+        source,
+        reply_to,
+        speaker_kind,
+        accept_mode,
+        pass_delivery,
+        thread_key,
+        reply_target,
+        sender,
+        text,
+        outside_source_label,
+        outside_date,
+        source_id,
+        route,
+        decided_by,
+        mut target_id,
+        reason,
+        matched_outside_rule,
+        would_route,
+        title,
+        work_kind,
+        work_size,
+        work_kit,
+        todo_agent,
+        session_payload,
+    } = pending.0
+    else {
+        let PendingCommitKind::RetryCrossAgent {
+            agent,
+            mut stored,
+            speaker_kind,
+            outside_source_label,
+            outside_date,
+            sender,
+            text,
+        } = pending.0
+        else {
+            unreachable!();
+        };
+        let queued_turn = if let Some(pending) = stored.pending.take() {
+            complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
+        } else {
+            None
+        };
+        stored.decision.session_payload = session_payload_for(
+            stored.decision.route,
+            speaker_kind,
+            &outside_source_label,
+            &outside_date,
+            &sender,
+            &text,
+        );
+        return Ok(Received {
+            decision: stored.decision,
+            queued_turn,
+        });
+    };
+
+    // 5. Commit side effects and the intake decision record.
+    let mut assigned_agent: Option<String> = None;
+    let mut target_kind: Option<String> = None;
+    let mut linked_goal_id: Option<Uuid> = None;
+
     let (mut stored, mut queued_turn) = store
         .scoped(&agent, async |tx| {
-            let key = request.request_key.trim();
+            let key = request_key.as_str();
             store::lock_request_key(tx, key).await?;
             // Re-check idempotency inside the serialized write transaction.
             if let Some(mut existing) = store::find_by_request_key(tx, key).await? {
@@ -535,8 +680,8 @@ async fn receive_inner(
                         rules::quote_for_session(
                             speaker_kind,
                             &outside_source_label,
-                            outside_date,
-                            &ctx.sender,
+                            &outside_date,
+                            &sender,
                             &text,
                         )
                     };
@@ -558,10 +703,10 @@ async fn receive_inner(
                     .await?;
                     target_id = Some(goal.0);
                     target_kind = Some("goal".to_owned());
-                    if let Some(key) = ctx.thread_key.as_deref() {
+                    if let Some(key) = thread_key.as_deref() {
                         store::link_thread_goal(tx, key, goal.0, &agent).await?;
                     }
-                    if request.source == Source::Outside
+                    if source == Source::Outside
                         && let Some((rule_name, strength, rule_version)) =
                             matched_outside_rule.as_ref()
                     {
@@ -570,21 +715,20 @@ async fn receive_inner(
                             &GoalGrounds {
                                 goal_id: goal.0,
                                 source: outside_source_label.clone(),
-                                sender: ctx.sender.clone(),
+                                sender: sender.clone(),
                                 matched_rule: rule_name.clone(),
                                 strength: *strength,
                                 rule_version: rule_version.clone(),
-                                thread_key: ctx.thread_key.clone(),
+                                thread_key: thread_key.clone(),
                             },
                         )
                         .await?;
                     }
                 }
                 Route::AttachGoal => {
-                    let mut question_item = ctx
-                        .reply_target
+                    let mut question_item = reply_target
                         .map(|r| r.question_item)
-                        .unwrap_or(request.reply_to);
+                        .unwrap_or(reply_to);
                     target_kind = Some(if decided_by == "rule:explicit_todo_id" {
                         question_item = target_id.or(question_item);
                         if let Some(todo_uuid) = target_id
@@ -596,7 +740,7 @@ async fn receive_inner(
                             "todo".to_owned()
                         }
                     } else if decided_by == "rule:reply_target" {
-                        ctx.reply_target
+                        reply_target
                             .map(|r| r.target_kind)
                             .unwrap_or("goal")
                             .to_owned()
@@ -606,7 +750,7 @@ async fn receive_inner(
                     // For agent-to-agent messages, only Route::Pass delivers to a target session
                     // (including deferred cross-agent delivery); non-pass decisions record only
                     // the decision and timeline entry without waking the target session.
-                    if request.source != Source::Agent {
+                    if source != Source::Agent {
                         let Some(row) = talk::agent(tx, &agent).await? else {
                             return Ok(Err(IntakeError::UnknownAgent(agent.as_str().to_owned())));
                         };
@@ -614,7 +758,7 @@ async fn receive_inner(
                         if let Some(goal_uuid) = target_id
                             && target_kind.as_deref() == Some("goal")
                         {
-                            if let Some(key) = ctx.thread_key.as_deref() {
+                            if let Some(key) = thread_key.as_deref() {
                                 store::link_thread_goal(tx, key, goal_uuid, &agent).await?;
                             }
                             if let Some((conv, goal_agent)) =
@@ -686,7 +830,10 @@ async fn receive_inner(
                     }
                 }
                 Route::OwnerTodo => {
-                    let desired = rules::select_todo_agent(&text, config);
+                    let desired = todo_agent
+                        .as_deref()
+                        .unwrap_or(DEFAULT_OWNER_TODO_AGENT)
+                        .to_owned();
                     let resolved_agent = if store::agent_on_roster(tx, &desired).await? {
                         desired
                     } else if store::agent_on_roster(tx, DEFAULT_OWNER_TODO_AGENT).await? {
@@ -694,7 +841,7 @@ async fn receive_inner(
                     } else {
                         agent.as_str().to_owned()
                     };
-                    let once_key = format!("intake:todo:{}", request.request_key.trim());
+                    let once_key = format!("intake:todo:{key}");
                     let new_todo = NewTodo {
                         goal: None,
                         task: None,
@@ -721,17 +868,17 @@ async fn receive_inner(
                              Needs the owner before any send, spend, delete, or publish action.",
                             todo_id.0
                         );
-                        let outside_grounds = (request.source == Source::Outside)
+                        let outside_grounds = (source == Source::Outside)
                             .then(|| {
                                 matched_outside_rule.as_ref().map(
                                     |(rule_name, strength, rule_version)| {
                                         store::PendingOutsideGrounds {
                                             source: outside_source_label.clone(),
-                                            sender: ctx.sender.clone(),
+                                            sender: sender.clone(),
                                             matched_rule: rule_name.clone(),
                                             strength: *strength,
                                             rule_version: rule_version.clone(),
-                                            thread_key: ctx.thread_key.clone(),
+                                            thread_key: thread_key.clone(),
                                         }
                                     },
                                 )
@@ -779,8 +926,8 @@ async fn receive_inner(
                         "idea",
                         &title,
                         &text,
-                        request.source,
-                        request.request_key.trim(),
+                        source,
+                        key,
                     )
                     .await?;
                     target_id = Some(idea_id);
@@ -793,8 +940,8 @@ async fn receive_inner(
                         "routine_proposal",
                         &title,
                         &text,
-                        request.source,
-                        request.request_key.trim(),
+                        source,
+                        key,
                     )
                     .await?;
                     target_id = Some(idea_id);
@@ -817,7 +964,7 @@ async fn receive_inner(
                                 speaker_kind,
                                 &text,
                                 payload,
-                                request.reply_to,
+                                reply_to,
                                 None,
                             )
                             .await?,
@@ -830,7 +977,7 @@ async fn receive_inner(
             }
 
             let timeline_line = rules::format_timeline_line(
-                request.source,
+                source,
                 route,
                 &decided_by,
                 target_id,
@@ -841,11 +988,11 @@ async fn receive_inner(
             let new = store::NewDecision {
                 request_key: key,
                 agent: &agent,
-                source: request.source,
+                source,
                 speaker_kind,
-                sender: &ctx.sender,
+                sender: &sender,
                 source_id: source_id.as_deref(),
-                thread_key: ctx.thread_key.as_deref(),
+                thread_key: thread_key.as_deref(),
                 route,
                 decided_by: &decided_by,
                 target_kind: target_kind.as_deref(),
@@ -884,8 +1031,8 @@ async fn receive_inner(
         stored.decision.route,
         speaker_kind,
         &outside_source_label,
-        outside_date,
-        &ctx.sender,
+        &outside_date,
+        &sender,
         &text,
     );
 

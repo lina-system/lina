@@ -513,7 +513,7 @@ export interface Sent {
   readonly key: string; readonly message: string; readonly attached?: Attached; error?: string; bubbles: readonly TalkBubble[];
   state: "sending" | "unsent" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
   readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null; readonly quote?: Quoted; readonly overPrior?: true;
-  readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean;
+  readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean; routed?: boolean;
   tools?: readonly { readonly call: string; readonly step: string }[]; restored?: boolean;
   /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
   request?: TalkRequest;
@@ -594,7 +594,7 @@ function holdOf(kept: readonly ThreadLine[], read: number, turn: Sent, used: Rea
 const unsure = (kept: readonly ThreadLine[], read: number, turn: Sent) => turn.base === null && turn.from !== null && read < turn.from && kept.some((l) => l.mine && !toGoal(l) && l.text === turn.message);
 function placeOf(kept: readonly ThreadLine[], turn: Sent, held: readonly number[] | undefined): number | null {
   if (held) return turn.id !== null ? held[0] : null;
-  if ((turn.state !== "failed" && turn.state !== "unsent") || turn.base === null) return null;
+  if ((turn.state !== "failed" && turn.state !== "unsent" && !turn.routed) || turn.base === null) return null;
   const anchor = turn.after === null ? (turn.base === 0 ? 0 : null) : kept.findIndex((l) => l.id === turn.after) + 1 || null, prior = turn.prior === null ? -1 : kept.findIndex((l) => l.id === turn.prior);
   if (prior < 0) return anchor;
   let end = prior + 1;
@@ -659,6 +659,7 @@ function applyStreamEvent(
         // Duplicate: the first attempt had arrived and nothing was posted again.
         // Routed: unified intake placed the message outside this chat session; no assistant bubble is expected here.
         turn.state = "done"; turn.bubbles = []; turn.replyTaken = true;
+        if (state.delivery === "routed") turn.routed = true;
         box.window?.redraw(); box.window?.reread(); break;
       }
       if (state.delivery === "steered" && turn.id !== null) keepSteers(agent, [...keptSteers(agent), { id: turn.id, message, at: turn.at }]);
