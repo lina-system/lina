@@ -17,7 +17,12 @@ import { resolveToolTier } from "../packages/coding-agent/src/tools/approval";
 import { isReadableUrlPath, type ReadToolDetails } from "../packages/coding-agent/src/tools/details/read";
 import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { readDetailsLinkPath } from "../packages/coding-agent/src/tools/read";
-import { earlierCalls, isFileTouching, OBSERVED_BY } from "../packages/coding-agent/src/tools/earlier-calls";
+import {
+	earlierCalls,
+	isFileTouching,
+	OBSERVED_BY,
+	touchesArtifactsDir,
+} from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
 import { isToolSearch } from "./tool-search";
@@ -539,9 +544,7 @@ function touchesFolder(agent: string, toolName: string, input: unknown, folder: 
 	const session = AgentRegistry.global().get(agent)?.session;
 	const tool = session && isAgentViewSession(session) ? session.getToolByName(toolName) : undefined;
 	const touched = isFileTouching(tool) ? tool.touchedFiles(input) : undefined;
-	return (touched ?? []).some(
-		file => file.startsWith("local://") || file === folder || file.startsWith(`${folder}${path.sep}`),
-	);
+	return touchesArtifactsDir(touched, folder);
 }
 
 /** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */

@@ -42,7 +42,7 @@ import { unwrapHashlineHeaderPath } from "../tools/hashline-header-path";
 import { isRemoteTextWritable, remoteMirrorPath, remoteMirrorUrl, writeRemoteMirror } from "./remote-mirror";
 import type { ToolSession } from "../tools";
 import { type EditMode } from "../tools/details/edit";
-import { earlierCalls, type FileTouchingTool, fileWriteOrder } from "../tools/earlier-calls";
+import { earlierCalls, type FileTouchingTool, fileWriteOrder, touchesArtifactsDir } from "../tools/earlier-calls";
 import { approvalTargetKey } from "../tools/approval-targets";
 import { strictestApproval, truncateForPrompt } from "../tools/approval";
 import {
@@ -711,13 +711,7 @@ export class EditTool implements AgentTool<TInput>, FileTouchingTool {
 		if (earlier) await earlier;
 		const artifactsDir = this.session.getArtifactsDir?.() ?? null;
 		const artifacts = this.session.getArtifactManager?.() ?? null;
-		const touchesSession =
-			artifactsDir !== null &&
-			artifacts !== null &&
-			(touched ?? []).some(
-				file =>
-					file.startsWith("local://") || file === artifactsDir || file.startsWith(`${artifactsDir}${path.sep}`),
-			);
+		const touchesSession = artifacts !== null && touchesArtifactsDir(touched, artifactsDir);
 		const run = () => {
 			if (this.#magic && "input" in params) {
 				return runMagicEdit({

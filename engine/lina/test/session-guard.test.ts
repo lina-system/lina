@@ -323,6 +323,35 @@ describe("external command writes without OS sandboxing", () => {
 		await guard.close();
 	});
 
+	test("guards a session folder addressed through a symlinked parent directory", async () => {
+		const linkedHome = path.join(root, "engine-link");
+		await fs.symlink(engineHome, linkedHome);
+		const linkedFolder = path.join(linkedHome, "sessions", "conversation-symlink");
+		const realFolder = path.join(engineHome, "sessions", "conversation-symlink");
+		const guard = new SessionFolderGuard(linkedFolder, { osConfined: false });
+
+		await guard.withWrite(async () => {
+			await fs.mkdir(path.join(linkedFolder, "local"), { recursive: true });
+			await Bun.write(path.join(linkedFolder, "local", "seed.md"), MASKED);
+		});
+
+		const lease = await guard.enterCommand();
+		try {
+			const viaLink = await runShell(`printf '${RAW}\\n' > '${linkedFolder}/local/leak-link.txt'`);
+			const viaReal = await runShell(`printf '${RAW}\\n' > '${realFolder}/local/leak-real.txt'`);
+			expect(viaLink.exitCode).not.toBe(0);
+			expect(viaReal.exitCode).not.toBe(0);
+		} finally {
+			lease.release();
+		}
+
+		await guard.withWrite(async () => {
+			await Bun.write(path.join(realFolder, "local", "after.md"), `${MASKED} after`);
+		});
+		expect(await listFiles(realFolder)).toEqual(["local/after.md", "local/seed.md"]);
+		await guard.close();
+	});
+
 	test("is a no-op when OS scratch confinement is already active", async () => {
 		const sessionFolder = path.join(engineHome, "sessions", "conversation-landlock");
 		const guard = new SessionFolderGuard(sessionFolder, { osConfined: true });

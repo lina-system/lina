@@ -38,7 +38,7 @@ import { shortenPath } from "../utils/render-utils";
 import { truncateForPrompt } from "./approval";
 import { readSnapshot } from "./file-changes";
 import { type WritethroughCallback, writethroughNoop } from "./file-write-fallback";
-import { earlierCalls, type FileTouchingTool, fileWriteOrder } from "./earlier-calls";
+import { earlierCalls, type FileTouchingTool, fileWriteOrder, touchesArtifactsDir } from "./earlier-calls";
 import { approvalTargetKey } from "./approval-targets";
 import { assertEditableFile } from "./auto-generated-guard";
 import { recoverConflictUriPrefix } from "./conflict-detect";
@@ -370,13 +370,6 @@ function writeSqliteRow(db: Database, table: string, key: string | undefined, co
 	return updated > 0 ? `Updated row '${key}' in ${table}` : `No row updated in ${table} for key '${key}'`;
 }
 
-function touchesSessionFolder(touched: readonly string[] | undefined, artifactsDir: string | null): boolean {
-	if (artifactsDir === null || !touched) return false;
-	return touched.some(
-		file => file.startsWith("local://") || file === artifactsDir || file.startsWith(`${artifactsDir}${path.sep}`),
-	);
-}
-
 /** Creates or overwrites files (and archive members / SQLite rows) with optional LSP formatting and diagnostics. */
 export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails>, FileTouchingTool {
 	readonly name = "write";
@@ -579,7 +572,7 @@ export class WriteTool implements AgentTool<typeof writeSchema, WriteToolDetails
 		if (earlier) await earlier;
 		const artifactsDir = this.session.getArtifactsDir?.() ?? null;
 		const artifacts = this.session.getArtifactManager?.() ?? null;
-		const touchesSession = artifacts !== null && touchesSessionFolder(touched, artifactsDir);
+		const touchesSession = artifacts !== null && touchesArtifactsDir(touched, artifactsDir);
 		const runWithGuard = <T>(fn: () => Promise<T>): Promise<T> => (touchesSession ? artifacts.withWrite(fn) : fn());
 		// Downstream decisions must see one target: unwrap a pasted `[path#TAG]` header, peel a read selector,
 		// and normalize `<file>:conflict://N` to its URL.

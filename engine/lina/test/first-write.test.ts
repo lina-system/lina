@@ -169,11 +169,18 @@ describe("a file a tool writes in the session's folder", () => {
 		await fs.symlink(layout.engineHome, linked.engineHome);
 		const engine = await h.open(linked);
 		maskRaw(engine);
-		h.recorder.script(call("write", { path: "local://bundle.tar.gz:note.txt", content: `first ${RAW}` }), { text: "Done." });
-		engine.send(say("Write a note."));
+		const directFile = path.join(folderOf(layout), "local", "direct.md");
+		h.recorder.script(
+			call("write", { path: "local://bundle.tar.gz:note.txt", content: `first ${RAW}` }),
+			call("bash", { command: "echo lock" }),
+			call("write", { path: directFile, content: `direct ${RAW}` }),
+			{ text: "Done." },
+		);
+		engine.send(say("Write a note, run a command, and write directly."));
 		await engine.driveTurn();
 		const entries = await readArchiveEntries(path.join(folderOf(layout), "local", "bundle.tar.gz"));
 		expect(new TextDecoder().decode(entries.get("note.txt"))).toBe(`first ${MASKED}`);
+		expect(await Bun.file(directFile).text()).toBe(`direct ${MASKED}`);
 	}, 60_000);
 
 	test("a masked SQLite row remains readable in the original database", async () => {
