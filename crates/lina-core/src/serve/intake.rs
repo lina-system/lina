@@ -8,6 +8,7 @@ use axum::http::{StatusCode, Uri};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{App, AppState, JsonRes, Refusal, query};
 use crate::intake::{self, IntakeConfig, IntakeDecision, IntakeError, IntakeRequest};
@@ -37,15 +38,23 @@ async fn receive_and_schedule(
     app: &Arc<App>,
     request: IntakeRequest,
     config: IntakeConfig,
-    for_owner_chat: bool,
+    owner_turn_id: Option<Uuid>,
 ) -> Result<IntakeDecision, Refusal> {
     let app = Arc::clone(app);
     tokio::spawn(async move {
         let model = config.model_enabled.then_some(&app.services.model);
-        let prepared = if for_owner_chat {
-            intake::prepare_for_owner_chat(&app.services.store, &request, &config, model).await
-        } else {
-            intake::prepare_for_http(&app.services.store, &request, &config, model).await
+        let prepared = match owner_turn_id {
+            Some(turn_id) => {
+                intake::prepare_for_owner_chat(
+                    &app.services.store,
+                    &request,
+                    &config,
+                    model,
+                    turn_id,
+                )
+                .await
+            }
+            None => intake::prepare_for_http(&app.services.store, &request, &config, model).await,
         }
         .map_err(refusal)?;
         match prepared {
@@ -77,8 +86,9 @@ pub(super) async fn receive_for_owner_chat(
     app: &Arc<App>,
     request: IntakeRequest,
     config: IntakeConfig,
+    owner_turn_id: Uuid,
 ) -> Result<IntakeDecision, Refusal> {
-    receive_and_schedule(app, request, config, true).await
+    receive_and_schedule(app, request, config, Some(owner_turn_id)).await
 }
 
 async fn submit(
@@ -89,7 +99,7 @@ async fn submit(
         Refusal::bad_request("invalid_intake_body", "intake request body is invalid")
     })?;
     let config = app.shared(async |tx| intake::load_config(tx).await).await?;
-    let decision = receive_and_schedule(&app, request, config, false).await?;
+    let decision = receive_and_schedule(&app, request, config, None).await?;
     Ok(Json(decision))
 }
 

@@ -205,6 +205,7 @@ struct PreparedWrite {
     agent: AgentId,
     source: Source,
     reply_to: Option<Uuid>,
+    owner_turn_id: Option<Uuid>,
     speaker_kind: SpeakerKind,
     accept_mode: AcceptMode,
     pass_delivery: PassDelivery,
@@ -237,7 +238,7 @@ pub async fn receive_with_model(
     config: &IntakeConfig,
     model: Option<&Magpie>,
 ) -> Result<IntakeDecision, IntakeError> {
-    match prepare_inner(store, request, config, model, PassDelivery::Deliver).await? {
+    match prepare_inner(store, request, config, model, PassDelivery::Deliver, None).await? {
         PreparedIntake::Done(decision) => Ok(*decision),
         PreparedIntake::PendingCommit(pending) => commit_prepared(store, *pending)
             .await
@@ -253,18 +254,29 @@ pub(crate) async fn prepare_for_http(
     config: &IntakeConfig,
     model: Option<&Magpie>,
 ) -> Result<PreparedIntake, IntakeError> {
-    prepare_inner(store, request, config, model, PassDelivery::Deliver).await
+    prepare_inner(store, request, config, model, PassDelivery::Deliver, None).await
 }
 
 /// Prepare one item from ordinary owner chat (`POST /agents/{agent}/talk`), leaving `pass`
 /// delivery to the chat handler so the turn is admitted once with full client input and SSE stream.
+/// Any non-`pass` route that admits a turn uses `owner_turn_id` so the stored message id matches
+/// the `talk.started` frame returned to the chat client.
 pub(crate) async fn prepare_for_owner_chat(
     store: &Store,
     request: &IntakeRequest,
     config: &IntakeConfig,
     model: Option<&Magpie>,
+    owner_turn_id: Uuid,
 ) -> Result<PreparedIntake, IntakeError> {
-    prepare_inner(store, request, config, model, PassDelivery::CallerDelivers).await
+    prepare_inner(
+        store,
+        request,
+        config,
+        model,
+        PassDelivery::CallerDelivers,
+        Some(owner_turn_id),
+    )
+    .await
 }
 
 async fn prepare_inner(
@@ -273,6 +285,7 @@ async fn prepare_inner(
     config: &IntakeConfig,
     model: Option<&Magpie>,
     pass_delivery: PassDelivery,
+    owner_turn_id: Option<Uuid>,
 ) -> Result<PreparedIntake, IntakeError> {
     validate_request(request)?;
     let agent = AgentId::new(request.agent.trim());
@@ -556,6 +569,7 @@ async fn prepare_inner(
             agent,
             source: request.source,
             reply_to: request.reply_to,
+            owner_turn_id,
             speaker_kind,
             accept_mode,
             pass_delivery,
@@ -624,6 +638,7 @@ pub(crate) async fn commit_prepared(
         agent,
         source,
         reply_to,
+        owner_turn_id,
         speaker_kind,
         accept_mode,
         pass_delivery,
@@ -775,7 +790,7 @@ pub(crate) async fn commit_prepared(
                                             &agent,
                                             &row,
                                             conv,
-                                            Uuid::new_v4(),
+                                            owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                             speaker_kind,
                                             &text,
                                             payload,
@@ -803,7 +818,7 @@ pub(crate) async fn commit_prepared(
                                         &agent,
                                         &row,
                                         conv,
-                                        Uuid::new_v4(),
+                                        owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                         speaker_kind,
                                         &text,
                                         payload,
@@ -821,7 +836,7 @@ pub(crate) async fn commit_prepared(
                                     &agent,
                                     &row,
                                     conv,
-                                    Uuid::new_v4(),
+                                    owner_turn_id.unwrap_or_else(Uuid::new_v4),
                                     speaker_kind,
                                     &text,
                                     payload,

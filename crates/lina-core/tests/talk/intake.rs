@@ -11,6 +11,7 @@ const ATTACHMENT_ID: &str = "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const PASS_RECOVERY_ID: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const ATTACH_ID: &str = "3f2e1d0c-4b5a-4987-8654-3210fedcba98";
 const CONCURRENT_ATTACH_ID: &str = "6e5d4c3b-2a19-4876-8543-210fedcba987";
+const STANDALONE_TODO_ID: &str = "7f6e5d4c-3b2a-4987-9654-3210fedcba77";
 
 fn with_id(mut body: Value, id: &str) -> Value {
     body["id"] = json!(id);
@@ -310,4 +311,52 @@ async fn concurrent_attach_goal_and_goal_talk_run_in_persisted_seq_order() {
     assert!(req0.contains(first_marker));
     assert!(!req0.contains(second_marker));
     assert!(req1.contains(second_marker));
+}
+
+#[tokio::test]
+async fn ordinary_owner_chat_standalone_todo_returns_stored_message_id_in_history() {
+    let (db, m, core) = start_alpha(
+        "talk_intake_standalone_todo_id",
+        rs! { says("Checked the standalone todo.") },
+    );
+    let todo_id = open_todo(&db, "alpha", "Renew office badge", None, &[]).await;
+
+    let body = with_id(
+        typed(&format!("Please check todo:{todo_id} right now")),
+        STANDALONE_TODO_ID,
+    );
+    let first = sent(&core, &body).await;
+    ev_is(&first, "talk.started done");
+    assert_eq!(first[0].data["delivery"], "routed");
+    let expected_message_id = first[0].data["message_id"].as_str().unwrap().to_owned();
+
+    ended_turns(&db, 1).await;
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
+
+    let history = hist(&core).await;
+    let user_messages: Vec<&Value> = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|msg| msg["role"] == "user")
+        .collect();
+    assert_eq!(user_messages.len(), 1);
+    assert_eq!(
+        user_messages[0]["id"].as_str().unwrap(),
+        expected_message_id
+    );
+    assert!(
+        said(&history)
+            .iter()
+            .any(|(_, content)| content.contains("Checked the standalone todo."))
+    );
+
+    // Retrying with the same client id must deduplicate with the identical message_id.
+    let retry = sent(&core, &body).await;
+    ev_is(&retry, "talk.started done");
+    assert_eq!(retry[0].data["delivery"], "duplicate");
+    assert_eq!(retry[0].data["message_id"], first[0].data["message_id"]);
+    assert_eq!(db_cnt(&db, "talk.turns").await, 1);
+    assert_eq!(m.requests().len(), 1);
 }

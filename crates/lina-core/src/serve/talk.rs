@@ -387,7 +387,8 @@ async fn said(
                     };
                     let config = app.shared(async |tx| intake::load_config(tx).await).await?;
                     let decision =
-                        super::intake::receive_for_owner_chat(app, intake_req, config).await?;
+                        super::intake::receive_for_owner_chat(app, intake_req, config, intake_id)
+                            .await?;
                     if decision.route == Route::Pass {
                         None
                     } else if decision.deduplicated {
