@@ -262,7 +262,7 @@ export class Run {
     if (isDesktopInput(call)) return this.#desktop.input(call, epoch);
     switch (call.action) {
       case "desktop_tree":
-        return this.#desktop.tree();
+        return this.#desktop.tree(epoch);
       case "hand_off":
         return this.#handOff(call.reason);
       case "open": {
@@ -367,7 +367,7 @@ export class Run {
     const tab = this.#active ? this.#tabs.get(this.#active) : undefined;
     const url = tab?.page.url() ?? "";
     let tree;
-    let returned: boolean;
+    let returned = false;
     try {
       const desktop = this.#desktop.view;
       const response = await fetch(`${this.start.control}/handoff`, {
@@ -379,12 +379,12 @@ export class Run {
       if (!response.ok || typeof body.returned !== "boolean") throw new ToolError(body.error ?? `the hand-off answered ${response.status}`);
       returned = body.returned;
     } finally {
-      tree = await this.#desktop.takeBack();
+      tree = await this.#desktop.handOffEnded(returned);
     }
     if (tab && !tab.page.isClosed()) await settle(tab.page);
     const after = tab && !tab.page.isClosed() ? tab.page.url() : "";
     const text = [
-      returned ? "The person gave the desktop back." : "The person did not give the desktop back.",
+      returned ? "The person gave the desktop back." : "The person did not give the desktop back: it stays theirs, and desktop input is refused until a hand_off returns.",
       ...(after ? [`Active tab ${tab!.id} is at ${after}.`] : []),
       ...(tree ? ["Desktop tree now:", tree.text] : []),
     ].join("\n");

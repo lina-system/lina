@@ -76,6 +76,8 @@ describe("a run's desktop", () => {
   let giveBack: () => void;
   let handoffs: unknown[];
   let handoffReturned: Promise<void>;
+  /** What the person answers when they end a hand-over, one per hand-over; `true` once the list is empty. */
+  let returns: boolean[];
 
   before(async () => {
     server = http.createServer(async (req, res) => {
@@ -83,7 +85,7 @@ describe("a run's desktop", () => {
       for await (const chunk of req) chunks.push(chunk as Buffer);
       handoffs.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
       await handoffReturned;
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ returned: true }));
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ returned: returns.shift() ?? true }));
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     control = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -99,6 +101,7 @@ describe("a run's desktop", () => {
     desktop = new FakeDesktop();
     launches = 0;
     handoffs = [];
+    returns = [];
     const { promise, resolve } = Promise.withResolvers<void>();
     handoffReturned = promise;
     giveBack = resolve;
@@ -134,7 +137,7 @@ describe("a run's desktop", () => {
     const queued = run.call({ action: "desktop_key", key: "ctrl+s" });
     const away = run.call({ action: "hand_off", reason: "unlock" });
     release();
-    await slowRead;
+    await assert.rejects(slowRead, /handed to a person while it was read/);
     await assert.rejects(queued, /handed to a person while this call waited/);
     assert.deepEqual(desktop.calls, []);
     giveBack();
@@ -153,6 +156,40 @@ describe("a run's desktop", () => {
     assert.deepEqual(desktop.calls, []);
     const fresh = idOf(returned.text, "push button", "OK");
     assert.notEqual(fresh, before);
+    await run.call({ action: "desktop_do", node: fresh, do: "click" });
+    assert.deepEqual(desktop.calls, ["do ok click"]);
+  });
+
+  it("keeps refusing input when a hand-over ends without the person giving the desktop back", async () => {
+    await open();
+    await run.call({ action: "desktop_tree" });
+    returns = [false];
+    giveBack();
+    const kept = await run.call({ action: "hand_off", reason: "unlock" });
+    assert.match(kept.text, /did not give the desktop back/);
+    await assert.rejects(run.call({ action: "desktop_key", key: "ctrl+s" }), /person holds the desktop/);
+    await assert.rejects(run.call({ action: "desktop_focus", window: "d1" }), /person holds the desktop/);
+    assert.deepEqual(desktop.calls, []);
+    const back = await run.call({ action: "hand_off", reason: "unlock again" });
+    assert.match(back.text, /gave the desktop back/);
+    await run.call({ action: "desktop_key", key: "ctrl+s" });
+    assert.deepEqual(desktop.calls, ["key ctrl+s"]);
+  });
+
+  it("accepts no id from a tree read that a hand-over overtook", async () => {
+    await open();
+    let release!: () => void;
+    desktop.gate = new Promise<void>((resolve) => (release = resolve));
+    const slowRead = run.call({ action: "desktop_tree" });
+    const away = run.call({ action: "hand_off", reason: "unlock" });
+    release();
+    const stale = await slowRead.then((r) => idOf(r.text, "push button", "OK"), () => null);
+    giveBack();
+    const returned = await away;
+    if (stale !== null) await assert.rejects(run.call({ action: "desktop_do", node: stale, do: "click" }), /read the tree again|no node/);
+    assert.deepEqual(desktop.calls, []);
+    const fresh = idOf(returned.text, "push button", "OK");
+    assert.notEqual(fresh, stale);
     await run.call({ action: "desktop_do", node: fresh, do: "click" });
     assert.deepEqual(desktop.calls, ["do ok click"]);
   });

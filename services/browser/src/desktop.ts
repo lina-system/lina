@@ -115,6 +115,12 @@ export interface TreeRead {
   value: AccessibleNode[];
 }
 
+class StaleRead extends ToolError {
+  constructor() {
+    super("the desktop was handed to a person while it was read; read it again after hand_off returns");
+  }
+}
+
 const activeWindow = (windows: AccessibleNode[]) => windows.find((w) => w.states.includes("active"));
 
 /** One run's desktop: the backend (made on the first desktop call), the ids the model sees, and the single-writer
@@ -128,6 +134,8 @@ export class Desktop {
   #epoch = 0;
   /** Hand-overs in progress. */
   #away = 0;
+  /** The last hand-over ended without the person giving the desktop back: it stays theirs until one does. */
+  #kept = false;
   #nextId = 1;
   readonly #ids = new Map<string, Minted>();
   /** Host ids of the current epoch by backend id, so a second read of a control keeps its id. */
@@ -141,7 +149,7 @@ export class Desktop {
   }
 
   get holder(): "agent" | "person" {
-    return this.#away > 0 ? "person" : "agent";
+    return this.#away > 0 || this.#kept ? "person" : "agent";
   }
 
   get epoch(): number {
@@ -175,25 +183,35 @@ export class Desktop {
     this.#current.clear();
   }
 
-  /** The person gave the desktop back, or the hand-over failed. With a backend, reads the tree again under fresh
-   * ids and records its active window; only then does the agent hold the desktop again. */
-  async takeBack(): Promise<TreeRead | null> {
+  /** A hand-over ended. Only an explicit return gives the desktop back: then, with a backend and no other hand-over
+   * waiting, the host reads the tree again under fresh ids and records its active window before the agent holds the
+   * desktop again. A hand-over that failed or ended without a return leaves the desktop with the person. */
+  async handOffEnded(returned: boolean): Promise<TreeRead | null> {
     try {
-      if (!this.#opened) return null;
+      this.#kept = !returned;
+      // Another accepted hand-over still waits: the desktop goes back to the person, so no id is minted for the agent.
+      if (!returned || this.#away > 1 || !this.#opened) return null;
       this.#expected = null;
-      return await this.#read(this.#opened);
+      return await this.#read(this.#opened, this.#epoch);
+    } catch (error) {
+      if (error instanceof StaleRead) return null;
+      throw error;
     } finally {
       this.#away--;
     }
   }
 
-  async tree(): Promise<Result> {
-    const read = await this.#read(await this.#open());
+  /** Reads the tree for a call accepted in epoch `arrival`. */
+  async tree(arrival: number): Promise<Result> {
+    const read = await this.#read(await this.#open(), arrival);
     return { kind: "snapshot", text: read.text, value: read.value };
   }
 
-  async #read(backend: DesktopBackend): Promise<TreeRead> {
+  /** Reads the tree for `epoch`. A hand-over accepted while the backend answered makes the read stale: nothing of it
+   * is minted, so no id of the desktop before the hand-over reaches the epoch after it. */
+  async #read(backend: DesktopBackend, epoch: number): Promise<TreeRead> {
     const windows = await backend.tree();
+    if (this.#epoch !== epoch) throw new StaleRead();
     const active = activeWindow(windows);
     this.#expected = active ? { id: active.id, name: active.name } : null;
     const value = windows.map((w) => this.#mint(w));
