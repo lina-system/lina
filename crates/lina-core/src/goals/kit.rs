@@ -1,6 +1,8 @@
 //! The code kit (#538): every library skill a worker may hold but the ones another kit enters through, chosen by the
 //! task's kind of work and never by the goal agent's role, so `disable-model-invocation` does not keep a skill out.
 
+pub mod image;
+
 use std::sync::LazyLock;
 
 use serde::Deserialize;
