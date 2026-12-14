@@ -1,5 +1,6 @@
-//! A task's handoff contract (lina#167): the proof its result must bring, the outward steps it
-//! allows, the brief header built from them, and what `verify` checks before it accepts a run.
+//! Handing work to an agent. Each handed item opens a goal of its own (lina#67), and a task carries
+//! one handoff contract (lina#167): the proof its result must bring, the outward steps it allows,
+//! the brief header built from them, and what `verify` checks before it accepts a run.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -11,7 +12,8 @@ use url::Url;
 
 use super::check::record::{self, Evidence};
 use super::check::{Condition, Observation, Outcome, evaluate, parse_condition};
-use super::{RunId, TaskId, TaskKind};
+pub use super::session::{Taker, taker};
+use super::{GoalId, GoalTitle, RunId, TaskId, TaskKind, lock, session};
 use crate::goals::run_result::RunResult;
 use crate::store::{StoreError, Transaction};
 
@@ -21,6 +23,56 @@ const HELD: &str = "SELECT t.proof, r.result,
         ARRAY(SELECT a.bytes FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name), t.done_when
     FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
 const PICTURES: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+const PART: &str = "SELECT FROM goals.tasks t JOIN goals.goals g USING (goal_id)
+    WHERE t.task_id = $1 AND t.doer = $2 AND t.state = 'planned' AND g.state = 'open'
+      AND NOT EXISTS (SELECT FROM goals.goals l WHERE l.task_id = t.task_id)";
+
+/// One item of work handed to an agent that is no part of another goal.
+#[derive(Clone, Copy, Debug)]
+pub struct Handed<'a> {
+    pub title: GoalTitle<'a>,
+    pub direction: &'a str,
+    pub purpose: Option<&'a str>,
+    pub area: Option<&'a str>,
+}
+
+pub async fn hand(
+    tx: &Transaction<'_>,
+    to: &Taker,
+    item: Handed<'_>,
+) -> Result<GoalId, StoreError> {
+    let title = item.title.as_str();
+    let (agent, row) = (&to.agent, &to.row);
+    session::open(
+        tx,
+        agent,
+        row,
+        title,
+        item.direction,
+        None,
+        item.purpose,
+        item.area,
+    )
+    .await
+}
+
+/// A part's goal ends its task when it ends, so a part links only to a planned task that was handed to this taker
+/// and has no goal yet. Any other task is a broken record, not a refusal: the missing row is a store error, which
+/// takes the caller's transaction back with whatever it planned. The writers' lock keeps a drop of the task or a stop
+/// of its goal from landing between the read and the link.
+pub async fn hand_part(
+    tx: &Transaction<'_>,
+    to: &Taker,
+    part: TaskId,
+    title: GoalTitle<'_>,
+    direction: &str,
+) -> Result<GoalId, StoreError> {
+    let (agent, row) = (&to.agent, &to.row);
+    lock(tx).await?;
+    tx.query_one(PART, &[&part.0, &agent.as_str()]).await?;
+    let title = title.as_str();
+    session::open(tx, agent, row, title, direction, Some(part), None, None).await
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

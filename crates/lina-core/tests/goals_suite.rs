@@ -60,6 +60,8 @@ mod finish;
 mod follows;
 #[path = "goals_suite/goals.rs"]
 mod goals;
+#[path = "goals_suite/handoff.rs"]
+mod handoff;
 #[path = "goals_suite/home.rs"]
 mod home;
 #[path = "goals_suite/judge_calls.rs"]
