@@ -94,6 +94,13 @@ const LAST: &str = "SELECT uid FROM talk.messages
 const SEEN: &str = "SELECT (SELECT speaker FROM talk.messages WHERE uid = $1),
          EXISTS (SELECT FROM talk.turns WHERE turn_id = $2)";
 const KIND: &str = "SELECT kind FROM talk.conversations WHERE conversation_id = $1";
+const OPENING_IMAGES: &str = "SELECT p.part #>> '{image_url,url}' FROM talk.messages m
+    CROSS JOIN LATERAL jsonb_array_elements(m.native -> 'parts') WITH ORDINALITY AS p (part, n)
+    WHERE m.message_id = (SELECT message_id FROM talk.messages WHERE agent_id = $1 AND role = 'user'
+            AND speaker = 'owner' AND native -> 'opened' ? $2 ORDER BY message_id DESC LIMIT 1)
+        AND jsonb_typeof(m.native -> 'parts') = 'array' AND p.part ->> 'type' = 'image_url'
+        AND NOT EXISTS (SELECT FROM talk.turns WHERE conversation_id = $3 AND state = 'complete')
+    ORDER BY p.n";
 
 /// What the store holds under a message id a client made.
 pub(crate) enum Seen {
@@ -272,6 +279,8 @@ pub(crate) async fn system(
 pub(crate) enum Said<'a> {
     Owner(&'a Input),
     Core(Opener, &'a str),
+    /// The core's words with the pictures of an owner's message it passes on, read back from that message's row.
+    Relayed(Opener, &'a str, &'a [String]),
 }
 
 #[derive(Clone, Copy)]
@@ -295,21 +304,21 @@ impl<'a> Said<'a> {
     fn label(self) -> &'static str {
         match self {
             Self::Owner(_) => "[LINA app]",
-            Self::Core(opener, _) => opener.label(),
+            Self::Core(opener, _) | Self::Relayed(opener, ..) => opener.label(),
         }
     }
 
     fn speaker(self) -> &'static str {
         match self {
             Self::Owner(_) => "owner",
-            Self::Core(..) => "gateway",
+            Self::Core(..) | Self::Relayed(..) => "gateway",
         }
     }
 
     fn words(self) -> &'a str {
         match self {
             Self::Owner(input) => input.words(),
-            Self::Core(_, words) => words,
+            Self::Core(_, words) | Self::Relayed(_, words, _) => words,
         }
     }
 
@@ -317,6 +326,7 @@ impl<'a> Said<'a> {
         match self {
             Self::Owner(input) => input.images(),
             Self::Core(..) => &[],
+            Self::Relayed(_, _, images) => images,
         }
     }
 }
@@ -437,7 +447,7 @@ pub(crate) async fn insert_message(
             let next = follow_up::on_correction(tx, &turn.agent, turn.conversation, said).await?;
             (Some(input.native()), next)
         }
-        Said::Core(..) => (None, None),
+        Said::Core(..) | Said::Relayed(..) => (None, None),
     };
     let opened = next.map(|id| json!({"opened": [id.0.to_string()]}));
     let mut members = Map::new();
@@ -494,6 +504,23 @@ pub(crate) async fn insert_note(
         &Some(native),
     )
     .await
+}
+
+/// The pictures of the owner's message that opened `goal` (its `native.opened`), while no turn of `conversation` has
+/// completed: a goal opened by a correction reads them until a turn of its own has read them (lina#55).
+pub(crate) async fn opening_images(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: Uuid,
+    conversation: Uuid,
+) -> Result<Vec<String>, StoreError> {
+    let rows = tx
+        .query(
+            OPENING_IMAGES,
+            &[&agent.as_str(), &goal.to_string(), &conversation],
+        )
+        .await?;
+    Ok(rows.iter().map(|r| r.get(0)).collect())
 }
 
 /// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,

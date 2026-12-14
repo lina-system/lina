@@ -10,6 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 const GREEN: &str = "The shed should be green.";
+const PICTURE: &str = "data:image/png;base64,aGVsbG8=";
 
 /// A goal its agent ends after its check, holding the kind of decision that opened an owner to-do at the end before
 /// #615. Its one task's run was accepted by the agent, not proven by the core.
@@ -63,7 +64,11 @@ async fn ended_notices(s: &Store, goal: GoalId) -> i64 {
 
 /// The owner writes `words` on the closed goal's item, with `id` the client made for the message.
 async fn correct(core: &Core, goal: GoalId, id: &str, words: &str) {
-    let body = json!({"parts": [{"type": "text", "text": words}], "id": id});
+    send(core, goal, id, json!([{"type": "text", "text": words}])).await;
+}
+
+async fn send(core: &Core, goal: GoalId, id: &str, parts: Value) {
+    let body = json!({"parts": parts, "id": id});
     let r = http()
         .post(format!("{}/goals/items/{}/talk", api(core), goal.0))
         .header("x-lina-token", TOKEN)
@@ -199,4 +204,28 @@ async fn one_correction_sent_twice_at_once_opens_one_linked_goal() {
     let after = followed_by(&core, goal).await;
     assert_eq!(after.len(), 1, "{after:?}");
     assert_eq!(goal_count(&s).await, before + 1);
+}
+
+#[tokio::test]
+async fn a_correction_with_a_picture_hands_the_picture_to_the_goal_it_opens() {
+    let (_db, s, m, core, goal) = closed("outcome_picture").await;
+    let words = "Paint it like this picture.";
+    let parts = json!([{"type": "text", "text": words}, {"type": "image", "url": PICTURE}]);
+    send(&core, goal, FIRST, parts).await;
+    settle(&s, goal).await;
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1, "{after:?}");
+    // Only the follow-up's own digest holds its direction, which names the goal it follows.
+    let woken = async || {
+        let asked = asked(&m, "goal").into_iter();
+        asked
+            .map(|r| r.body.to_string())
+            .find(|b| b.contains("This goal follows goal"))
+    };
+    until("the follow-up goal was not woken", async || {
+        woken().await.is_some()
+    })
+    .await;
+    let request = woken().await.unwrap();
+    assert!(request.contains(PICTURE), "{request}");
 }
