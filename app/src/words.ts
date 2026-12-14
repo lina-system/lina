@@ -68,6 +68,16 @@ export const W = {
   talkPicturesTooLarge: "사진은 20MB까지", talkAttachPicture: "사진 붙이기", talkAttached: "붙인 것", talkReferenceList: "파일과 주소",
   talkPictureNo: (n: number) => `사진 ${n}`, talkRemovePicture: (n: number) => `사진 ${n} 빼기`, talkRemoveReference: (target: string) => `${target} 빼기`, talkViewReference: "도구",
   talkSentPicture: (n: number) => `보낸 사진 ${n}`, talkPictureFailed: "사진을 불러오지 못함",
+  talkQuoteOpen: "저장한 글 인용",
+  talkQuotePick: "저장한 글",
+  talkQuoteNone: "저장한 글 없음",
+  talkQuoteFailed: "저장한 글을 불러오지 못함",
+  talkQuoteTo: (name: string) => `${name}에게 보낼 인용`,
+  talkQuoteQuestion: "내 질문",
+  talkQuoteRemove: "인용 빼기",
+  talkQuoteCancel: "인용 취소",
+  talkQuoteGone: "저장한 글을 쓸 수 없음",
+  talkQuoteOption: (title: string, origin: string) => `${title}${SEP}${origin}`,
   talkFailedCause: {
     refused: "모델이 요청을 거절함", unreachable: "모델에 연결 안 됨", limit: "사용 한도 도달",
     ended_early: "답이 중간에 끊김", repeated: "같은 호출이 되풀이됨", store: "대화를 저장하지 못함",
@@ -76,6 +86,7 @@ export const W = {
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",
   tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", close: "닫기",
   todoLater: "나중", kept: (name: string) => `${name} 챙김`,
+  evidenceKind: { approval_mail: "결재 메일", sent_mail: "보낸 메일", approval_notice: "결재 알림" }, checkEvidence: (count: number) => `근거 있는 ${count}건 확인`, checkWith: (title: string) => `${title} 함께 확인`,
   talkTo: (name: string) => {
     const last = name.charCodeAt(name.length - 1) - 0xac00;
     return `${name}${last >= 0 && last < 11172 && last % 28 ? "과" : "와"} 대화 ›`;

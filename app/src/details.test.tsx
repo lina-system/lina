@@ -239,6 +239,127 @@ describe("item and goal details, runs, purpose and rename", () => {
 });
 
 describe("goal card live updates, todo detail, pane chrome and status reading", () => {
+  test.each(["G9", "c-ask-1"])("image navigation survives opening an older task via %s", async (id) => {
+    vi.stubGlobal("IntersectionObserver", class { observe() {} disconnect() {} });
+    const source = new SyntheticSource({ cards: true, manyFinished: true });
+    const task = source.scene.rows.find((item) => item.id === "k-204");
+    const card = source.scene.rows.find((item) => item.id === id);
+    if (task?.kind !== "task" || !card) throw new Error("missing work");
+    task.since = 1;
+    if (card.kind === "todo") {
+      card.task_id = task.id;
+      card.conversation_id = null;
+    } else card.conversation_id = task.conversation_id = "past";
+    const run = task.task.runs[0];
+    run.artifacts = ["photo1.png", "photo2.png"];
+    const view = await openApp(`#/talk/ag-1/items/${id}`, { source, wide: false });
+    const results = within(await view.findByTestId("item-results"));
+    expect(view.store.listed().some((row) => row.id === task.id)).toBe(false);
+    results.getByRole("link", { name: "photo1.png" }).click();
+    (await view.findByRole("button", { name: "다음 그림" })).click();
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/ag-1/runs/${run.run}/photo2.png`));
+    view.getByTestId("side-back").click();
+    await view.findByTestId("item-results");
+  });
+
+  test("a to-do opens only its own task's run, with no site for an absent link", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const todo = source.scene.rows.find((item) => item.id === "c-ask-1");
+    const task = source.scene.rows.find((item) => item.id === "k-201");
+    if (todo?.kind !== "todo" || task?.kind !== "task") throw new Error("missing work");
+    todo.task_id = task.id;
+    const run = task.task.runs[0];
+    run.artifacts = ["chosen.md"];
+    const other = source.scene.rows.find((item) => item.id === "k-202");
+    if (other?.kind !== "task") throw new Error("missing sibling");
+    other.task.runs[0].artifacts = ["other.md"];
+    const view = await openApp("#/items/c-ask-1", { source });
+    const results = within(await view.findByTestId("item-results"));
+    expect(results.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([`#/runs/${run.run}/chosen.md`]);
+  });
+
+  test("a goal's results keep each run apart and name another site's pull request by its host", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const task = source.scene.rows.find((row) => row.id === "k-204");
+    if (task?.kind !== "task") throw new Error("missing task");
+    const current = task.task.runs[0];
+    task.task.runs = [
+      { ...current, run: "first", state: "rejected", artifacts: ["a b/notes.md"], pull_request: "javascript:alert(1)" },
+      { ...current, attempt: 2, artifacts: ["a b/notes.md"], pull_request: "https://example.test/pull/7" },
+    ];
+    const view = await openApp("#/items/G9", { source });
+    const results = within(await view.findByTestId("item-results"));
+    expect(results.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual([
+      "#/runs/first/a%20b/notes.md", `#/runs/${current.run}/a%20b/notes.md`, "https://example.test/pull/7",
+    ]);
+    expect(results.getByRole("link", { name: "example.test" }).getAttribute("target")).toBe("_blank");
+    expect(results.queryByText("PR")).toBeNull();
+    for (const [state, id] of [["검증 실패", "first"], ["검증 통과", current.run]]) {
+      const group = within(results.getByRole("group", { name: new RegExp(state) }));
+      expect(group.getByRole("heading").textContent).toContain(task.title);
+      expect(group.getByRole("link", { name: "a b/notes.md" }).getAttribute("href")).toBe(`#/runs/${id}/a%20b/notes.md`);
+    }
+  });
+
+  test("a task's detail opens the run the person picked when its attempts left files with the same name", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const task = source.scene.rows.find((row) => row.id === "k-204");
+    if (task?.kind !== "task") throw new Error("missing task");
+    const current = task.task.runs[0];
+    task.task.runs = [
+      { ...current, run: "first", state: "rejected", artifacts: ["a b/notes.md"], pull_request: null },
+      { ...current, run: "second", attempt: 2, artifacts: ["a b/notes.md"], pull_request: null },
+    ];
+    const read = vi.spyOn(source, "runFile").mockImplementation(async (run) => {
+      const blob = new Blob([`${run} document`]);
+      return { ok: true, kind: "bytes", size: blob.size, blob };
+    });
+    const view = await openApp("#/talk/ag-1/items/k-204", { source, wide: true });
+    const results = within(await view.findByTestId("item-results"));
+    expect(view.getByTestId("screen-item").contains(view.getByTestId("item-results"))).toBe(true);
+    const rejected = within(results.getByRole("group", { name: /검증 실패/ }));
+    fireEvent.click(rejected.getByRole("link", { name: "a b/notes.md" }));
+    await view.findByText("first document");
+    expect(read).toHaveBeenLastCalledWith("first", "a b/notes.md");
+    fireEvent.click(view.getByTestId("side-back"));
+    const passed = within(within(await view.findByTestId("item-results")).getByRole("group", { name: /검증 통과/ }));
+    fireEvent.click(passed.getByRole("link", { name: "a b/notes.md" }));
+    await view.findByText("second document");
+    expect(read).toHaveBeenLastCalledWith("second", "a b/notes.md");
+  });
+
+  test("the core's own pull request is a PR row with its branch, never its path or a link, even on a run with no files", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const task = source.scene.rows.find((row) => row.id === "k-204");
+    if (task?.kind !== "task") throw new Error("missing task");
+    const pull = "/forge/pulls/0b9c1f4e-8f3a-4c2e-9d1b-7a6e5f4d3c2b";
+    task.task.runs = [{ ...task.task.runs[0], artifacts: [], pull_request: pull, branch: { repository: null, name: "lina/k-204", head: null, open_command: null } }];
+    const view = await openApp("#/items/G9", { source });
+    const box = await view.findByTestId("item-results");
+    expect(within(box).getByTestId("result-pull").textContent).toBe("PRlina/k-204");
+    expect(within(box).queryByRole("link")).toBeNull();
+    expect(box.textContent).not.toContain("/forge/pulls");
+  });
+
+  test("an image result shows its thumbnail once in view, and a file the run no longer has reads not found with no link", async () => {
+    vi.stubGlobal("IntersectionObserver", class {
+      constructor(private readonly seen: IntersectionObserverCallback) {}
+      observe() { this.seen([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
+      disconnect() {}
+    });
+    const source = new SyntheticSource({ cards: true });
+    const task = source.scene.rows.find((row) => row.id === "k-204");
+    if (task?.kind !== "task") throw new Error("missing task");
+    task.task.runs = [{ ...task.task.runs[0], artifacts: ["plan.png", "gone.png"], pull_request: null }];
+    vi.spyOn(source, "runFile").mockImplementation(async (_run, name) => name === "plan.png" ? { ok: true, kind: "large", size: 10, url: "/thumb/plan.png" } : { ok: false, status: 404 });
+    const view = await openApp("#/items/G9", { source });
+    const results = within(await view.findByTestId("item-results"));
+    const plan = await results.findByRole("link", { name: "plan.png" });
+    await waitFor(() => expect(plan.querySelector("img.result-thumb")?.getAttribute("src")).toBe("/thumb/plan.png"));
+    await waitFor(() => expect(results.getByText("gone.png").closest("li")?.textContent).toBe(`gone.png${W.notFound}`));
+    expect(results.queryByRole("link", { name: "gone.png" })).toBeNull();
+  });
+
   test("goal card in chat updates line/done state live and opens attached run file in sidebar", async () => {
     class GoalSession extends SyntheticSource {
       writeLine(id: string, line: string) { this.scene.rows.find((r) => r.id === id)!.line = line; this.changed({ source: "goals", kind: "goal", id }); }
@@ -266,7 +387,9 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     await waitFor(() => expect(find()?.textContent).toBe("이사 체크리스트.pdf"));
     find()!.click();
     expect(decodeURIComponent(window.location.hash)).toBe(`#/talk/ag-1/runs/${run}/이사 체크리스트.pdf`);
-    await waitFor(() => expect(v2.getByTestId("screen-file").textContent).toContain("240"));
+    const pdf = await s2.runFile(run, "이사 체크리스트.pdf");
+    if (!pdf.ok || pdf.kind !== "bytes") throw new Error("missing PDF bytes");
+    await waitFor(() => expect(v2.getByTestId("screen-file").textContent).toContain(`${pdf.blob.size} B`));
     expect(v2.getByTestId("side-title").textContent).toBe("이사 체크리스트.pdf");
   });
 

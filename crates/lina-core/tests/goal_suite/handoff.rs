@@ -229,6 +229,28 @@ async fn a_part_goes_only_to_another_served_agent_and_dropping_it_stops_the_link
 }
 
 #[tokio::test]
+async fn a_part_titled_with_a_bucket_word_is_flagged_and_opens_no_goal() {
+    let mut bucket = handing("beta");
+    bucket["add"][0]["title"] = json!("Other tasks");
+    let replies = vec![
+        ("alpha", call("plan", bucket)),
+        ("alpha", text("Nothing was handed.")),
+    ];
+    let (_db, s, m, _core) = start_handoff("handoff_bucket_part", replies).await;
+
+    until("alpha did not plan", async || {
+        asked_of(&m, "alpha").len() >= 2
+    })
+    .await;
+    let results = tool_results(&asked_of(&m, "alpha")[1]);
+    let flagged = "'Other tasks' names a bucket for work, not one piece of work: open a goal for each item, titled by what it does";
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0]["error"], flagged, "{results:?}");
+    let goals = "SELECT count(*) FROM goals.goals WHERE agent = 'beta'";
+    assert_eq!(sq1::<i64>(&s, "beta", goals, &[]).await, 0);
+}
+
+#[tokio::test]
 async fn a_linked_goal_that_stops_gives_the_first_goal_the_move_with_its_why() {
     let why = "No vendor ships here.";
     let replies = vec![

@@ -38,7 +38,8 @@ A goal opens with its current work, decisions and plan. The same detail frame sh
 ## Sub-features
 
 - `item-head` shows the title, state and time
-- `item-results` lists the files produced by a goal's tasks or by the task linked to a to-do. Each link identifies the run and full file path. When several runs have files, their headings show the task title and verification state. Add the run number only when the same title, state and file path appear more than once.
+- `item-results` lists the files produced by a task's runs, by a goal's tasks, or by the task linked to a to-do. A task's detail shows it above `실행` and the run's activity. Each link identifies the run and full file path. An image row shows a thumbnail once it scrolls into view, and a file the run no longer has reads `찾을 수 없음` with no link. When several runs have files, their headings show the task title and verification state. Add the run number only when the same title, state and file path appear more than once.
+- `item-results` also shows each run's `pull_request`. A web address without credentials shows its site name as a link that opens in a new tab. The core's own `/forge/pulls/<id>` path shows a `PR` row with the run's branch, never the path and never a link, as the run's activity does. Any other address and an absent one leave no row.
 - `item-why` says why the item is
 - `item-follows` links the earlier item
 - `item-check` links the to-do to check
@@ -60,6 +61,7 @@ Preconditions:
 - A running instance of this run (`state.json`) and the page `/app/?source=synthetic`.
 - The driver opens each item by its address, at 1280 and 390 wide.
 
+- **Files and pull requests.** Drive `item-card` on the cards scene to open a goal's results. Check the image, document, pull request, and missing file steps in [item-card](item-card.md).
 - **Detail frame.** Open a goal, task, card, run result, report, device and to-do. Check that one frame contains each detail, aligned to the right at 1280 px and to the bottom at 390 px. Check the list's goal and to-do links too. A history row must fit one line at both widths.
 - **Running task.** `#/items/k-101`: `왜` reads its purpose `릴리스 노트에 바뀐 점을 빠짐없이 실으려고`, not its done condition; `기록` reads three timed runs, each its state word and its line with no worker or machine, and no `등록`. The first run reads `검증 통과`, the second `검증 실패` and its line, the last `진행 중`. The running task has one stop button in `실행`. Click it. The state changes to `중단됨` and the button disappears.
 - **Status reading.** `#/items/k-107` (its only run queued) reads `대기열`; its goal `#/items/G10` reads `대기열`; `#/items/k-108` (its run checking) reads `검증 중`; `#/items/G3` (waiting on the person's to-do) reads `결정 필요`. None reads `진행 중`.

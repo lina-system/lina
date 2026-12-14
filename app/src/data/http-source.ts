@@ -1,11 +1,11 @@
 import {
-  agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
+  agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
-  routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
+  routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
   type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
-  type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
+  type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
 import { activityBatch } from "../activity/lines";
@@ -183,6 +183,7 @@ export class HttpSource implements Source {
 
   addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
   answer = (id: string, body: Answer) => this.post<Items>(answerPath(id), body, { client: true });
+  check = (ids: readonly string[]) => this.post<Items>(ITEMS_CHECK_PATH, { items: ids });
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
   takeOver = (id: string) => this.post<Item>(takeOverPath(id), {});
   handBack = (id: string, head: string) => this.post<Item>(handBackPath(id), { head });
@@ -206,11 +207,12 @@ export class HttpSource implements Source {
   agentTalkHistory = (agent: string) => this.freshGet<AgentTalkHistory>(agentTalkPath(agent));
   // Each @ query is its own address and is never cached: a 304 would carry no list.
   talkReferences = (agent: string, q: string, signal?: AbortSignal) => this.get<TalkReferences>(talkReferencesPath(agent, q), signal, false);
+  talkSources = (agent: string, signal?: AbortSignal) => this.freshGet<TalkSources>(talkSourcesPath(agent), signal);
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   updateNode = (name: string, change: NodeUpdate) => this.post<NodeDetails>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}`, change, { method: "PATCH" });
   removeNode = (name: string, renew: boolean) => this.post<NodeChange>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/remove`, renew ? { renew } : {});
-  private freshGet<T>(url: string): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url); }
+  private freshGet<T>(url: string, signal?: AbortSignal): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url, signal); }
 
   async runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>> {
     const result = await this.get<unknown>(runActivityPath(run, after), signal, false);

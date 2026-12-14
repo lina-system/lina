@@ -56,6 +56,9 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let title = arg_str(&args, "title").trim();
             let direction = args["direction"].as_str().ok_or_else(|| err("goal_open needs a direction: what the person wants"))?;
             ensure!(!title.is_empty(), "goal_open needs a title");
+            if let Err(bucket) = goals::GoalTitle::parse(title) {
+                return Err(err(bucket.to_string()));
+            }
             let area = args["area"].as_str().map(str::trim).filter(|a| !a.is_empty());
             let mut res = ctx.tx(async |tx| {
                 let Some(row) = talk::agent(tx, &ctx.agent).await? else { return refuse(session::UNSERVED); };

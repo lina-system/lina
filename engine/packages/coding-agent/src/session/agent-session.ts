@@ -4029,10 +4029,16 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			startedAt: new Date().toISOString(),
 		};
 		// The assistant message already persists the full arguments; store only
-		// the command/path projection the resume warning renders.
-		const args = summarizeToolArguments(event.args);
-		if (args) data.args = args;
-		if (event.intent) data.intent = event.intent;
+		// the command/path projection the resume warning renders, taken from the
+		// call as that message keeps it rather than from the arguments it runs with.
+		const call = this.#findLastAssistantMessage()?.content.find(
+			block => block.type === "toolCall" && block.id === event.toolCallId,
+		);
+		if (call?.type === "toolCall") {
+			const args = summarizeToolArguments(call.arguments);
+			if (args) data.args = args;
+			if (call.intent) data.intent = call.intent;
+		}
 		this.sessionManager.appendCustomEntry(TOOL_EXECUTION_START_CUSTOM_TYPE, data);
 	}
 

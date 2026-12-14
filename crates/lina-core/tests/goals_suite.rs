@@ -52,12 +52,16 @@ mod decisions;
 mod desk;
 #[path = "goals_suite/devices.rs"]
 mod devices;
+#[path = "goals_suite/evidence.rs"]
+mod evidence;
 #[path = "goals_suite/finish.rs"]
 mod finish;
 #[path = "goals_suite/follows.rs"]
 mod follows;
 #[path = "goals_suite/goals.rs"]
 mod goals;
+#[path = "goals_suite/handoff.rs"]
+mod handoff;
 #[path = "goals_suite/home.rs"]
 mod home;
 #[path = "goals_suite/judge_calls.rs"]

@@ -1497,6 +1497,22 @@ const drivers = {
       check((await page.getByTestId("side-panel").count()) === 0, "a sidebar is open with nothing opened");
       return "ag-4, no work panel, no sidebar";
     });
+    await step("preview a saved page and cancel without sending or changing the earlier draft", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const field = box().getByRole("textbox"), mine = box().getByTestId("talk-mine");
+      await mine.first().waitFor();
+      const before = await mine.count();
+      await field.fill("Earlier draft");
+      await box().getByTestId("talk-quote-open").click();
+      await box().getByTestId("talk-quote-option").first().click();
+      const origin = await text(box().getByTestId("talk-quote-origin"));
+      check(origin.includes("example.test") && (await field.inputValue()) === "", "the source and the question are not separate");
+      await field.fill("Which step comes first?");
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `talk-quote-${page.viewportSize().width}.png`) });
+      await box().getByTestId("talk-quote-cancel").click();
+      check((await field.inputValue()) === "Earlier draft" && (await mine.count()) === before, "cancel changed the draft or posted a message");
+      return origin;
+    });
     await step("the chat list: the agents by newest message, each with its first line, its running mark and its wait dot", async () => {
       await openApp(page, "#/talk");
       const rows = page.locator("[data-testid^=nav-talk-]");
@@ -2044,10 +2060,66 @@ const drivers = {
       await card("G9").getByRole("button", { name: "이사 체크리스트.pdf" }).click();
       await page.waitForFunction(() => /^#\/talk\/ag-1\/runs\/[^/]+\/%EC%9D%B4%EC%82%AC%20%EC%B2%B4%ED%81%AC%EB%A6%AC%EC%8A%A4%ED%8A%B8\.pdf$/.test(location.hash));
       const opened = await page.evaluate(() => location.hash);
-      await page.getByTestId("side-panel").getByTestId("screen-file").getByText("이사 체크리스트.pdf").first().waitFor();
+      const file = page.getByTestId("side-panel").getByTestId("screen-file");
+      await file.getByText("이사 체크리스트.pdf").first().waitFor();
+      await file.locator("canvas").waitFor();
+      await page.screenshot({ path: path.join(evidenceRoot, "item-card", `pdf-${page.viewportSize().width}.png`) });
       await page.goBack();
       await card("G9").waitFor();
       return decodeURIComponent(opened);
+    });
+    const results = page.getByTestId("item-results"), panel = page.getByTestId("side-panel"), width = page.viewportSize().width;
+    const capture = (view) => page.screenshot({ path: path.join(evidenceRoot, "item-card", `${view}-${width}.png`) });
+    await step("open the goal's work record and read the pull request row and the missing image", async () => {
+      await card("G9").getByRole("button", { name: "이사 체크리스트", exact: true }).click();
+      const pull = results.getByTestId("result-pull");
+      check((await pull.innerText()).replace(/\s+/g, " ").trim() === "PR lina/k-204", "the pull request row does not read PR and its branch");
+      check(await pull.locator("a").count() === 0 && !(await results.innerText()).includes("/forge/pulls"), "the core's pull request path is shown or linked");
+      // A row reads its file once it scrolls into view; at 390 the sheet shows the first rows only, so scroll as a person would.
+      const gone = results.getByRole("listitem").filter({ hasText: "이삿짐 사진.png" });
+      await gone.scrollIntoViewIfNeeded();
+      await gone.getByText("찾을 수 없음").waitFor();
+      check(await gone.locator("a").count() === 0, "the missing image is still a link");
+      const thumbnail = results.getByRole("link", { name: "짐 배치도.png" });
+      await thumbnail.scrollIntoViewIfNeeded();
+      const image = thumbnail.locator("img");
+      await image.evaluate((img) => img.decode());
+      const dimensions = await image.evaluate((img) => [img.width, img.naturalWidth]);
+      check(dimensions[0] < dimensions[1] && dimensions[1] === 1600, "the thumbnail lost the original size");
+      await capture("results");
+      return JSON.stringify(dimensions);
+    });
+    await step("open the full image, move to the next image and return directly to the list", async () => {
+      await results.getByRole("link", { name: "짐 배치도.png" }).click();
+      const image = panel.getByRole("img", { name: "짐 배치도.png" });
+      await image.evaluate((img) => img.decode());
+      const dimensions = await image.evaluate((img) => [img.width, img.naturalWidth, img.parentElement.clientWidth]);
+      check(dimensions[0] > 84 && dimensions[0] <= dimensions[2] && dimensions[1] === 1600, "wrong image size");
+      if (width === 390) {
+        const session = await page.context().newCDPSession(page);
+        const box = await image.boundingBox();
+        const swipe = (type, dx) => session.send("Input.dispatchTouchEvent", { type, touchPoints: dx ? [{ x: box.x + dx, y: box.y + box.height / 2 }] : [] });
+        try { await swipe("touchStart", 240); await swipe("touchMove", 100); await swipe("touchEnd", 0); } finally { await session.detach(); }
+      } else await panel.getByRole("button", { name: "다음 그림" }).click();
+      await panel.getByRole("img", { name: "이사 경로.png" }).evaluate((img) => img.decode());
+      await capture("image");
+      await panel.getByTestId("side-back").click();
+      await results.waitFor();
+      return JSON.stringify(dimensions);
+    });
+    await step("read the markdown document and handle an expired preview", async () => {
+      await results.getByRole("link", { name: "이사 메모.md" }).click();
+      await panel.getByText("전입 신고", { exact: true }).waitFor();
+      await capture("markdown");
+      await panel.getByTestId("side-back").click();
+      await page.context().route("**/app/unavailable-for-preview.md", (route) => route.fulfill({ status: 410 }));
+      const expired = page.waitForResponse((response) => response.url().endsWith("/app/unavailable-for-preview.md") && response.status() === 410);
+      await results.getByRole("link", { name: "견적 비교.md" }).click();
+      await expired;
+      await panel.getByText(/읽기 실패|찾을 수 없음/).waitFor();
+      await capture("expired");
+      await panel.getByTestId("side-close").click();
+      return "markdown table rendered, preview returned 410";
     });
     await step("read and tap the report row: document mark, conclusion, the agent's action; it opens the report", async () => {
       const report = page.getByTestId("agent-talk").locator(".talk-card").getByTestId("report-card");

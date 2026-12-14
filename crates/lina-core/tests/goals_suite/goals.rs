@@ -625,7 +625,7 @@ async fn a_result_closes_its_task_only_while_the_condition_holds() {
 }
 
 #[tokio::test]
-async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it() {
+async fn a_to_do_of_the_person_stays_open_until_the_person_ends_it() {
     let r = Rec::new("work_person_todos", 2).await;
     set_agents(&r.db, &["beta"]);
     let open = |k: &'static str, what: &'static str, key: Option<&'static str>| {
@@ -649,10 +649,20 @@ async fn a_to_do_of_the_person_stays_open_until_its_agent_or_the_person_ends_it(
         sh! { &r.s, |tx| Ok(tx.query("SELECT todo_id, keeper, what, goal_id FROM goals.todos WHERE state = 'open' ORDER BY keeper, created_at", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect()) }
     };
     eq! { open_todos().await, [(by_alpha.0, "alpha".into(), "buy milk".into(), None), (by_beta.0, "beta".into(), "call the bank".into(), None)] };
-    ok! { close_todo(&r.s, by_alpha, Some("done"), EndedBy::Agent(Source::Evidence)).await };
-    eq! { sh! { &r.s, |tx| goals::todo_answer(tx, by_beta, Answer::Text("done")).await }, Answered::Ended(vec![by_beta]) };
+    for source in [Source::Evidence, Source::Earlier, Source::ThisTurn(0)] {
+        let by_agent =
+            r.s.shared(async |tx| {
+                goals::todo_close(tx, by_alpha, Some("done"), EndedBy::Agent(source), None).await
+            })
+            .await;
+        ok! { !matches!(by_agent, Ok(true)), "its agent ended it on {source:?}" };
+    }
+    eq! { open_todos().await.len(), 2 };
+    for todo in [by_alpha, by_beta] {
+        eq! { sh! { &r.s, |tx| goals::todo_answer(tx, todo, Answer::Text("done")).await }, Answered::Ended(vec![todo]) };
+    }
     let ended: Vec<String> = sh! { &r.s, |tx| Ok(tx.query("SELECT ended_by FROM goals.todos WHERE todo_id = ANY ($1) ORDER BY keeper", &[&vec![by_alpha.0, by_beta.0]]).await?.iter().map(|r| r.get(0)).collect()) };
-    eq! { ended, ["agent", "person"] };
+    eq! { ended, ["person", "person"] };
     ok! { open_todos().await.is_empty() };
 }
 

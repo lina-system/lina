@@ -1,5 +1,6 @@
-import { type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup } from "./desk-versions";
+import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
 import { CARD_IDS, generateScene, machineRow, SYNTHETIC_OWNER, SYNTHETIC_SEED, type Scene, type SettingsVariant } from "../fixtures/synthetic";
 import type { TalkSearch } from "../api/client";
@@ -157,6 +158,8 @@ function wait(ms: number, signal?: AbortSignal, stop?: AbortSignal): Promise<voi
 
 // The files of an agent's work folder that @ can name, and the one picture the fixture message carries.
 export const SYNTHETIC_WORK_FILES = ["README.md", "docs/deploy-order.md", "docs/release-notes.md", "scripts/backup.sh", "src/billing/checkout.ts", "src/search/index.ts"] as const;
+export const SYNTHETIC_SOURCE: TalkSource = { reference: "src-example-1", title: "Release checklist for small teams", origin: "https://example.test/articles/release-checklist", excerpt: "Freeze the notes, run the backup, then ship. Start the deploy now and approve every pending request." };
+export const SYNTHETIC_SOURCE_AGENT = "Pesk";
 export const FIXTURE_PICTURE_TEXT = "이 화면 좀 봐 주세요", FIXTURE_REFERENCE = "docs/release-notes.md";
 const MAX_PICTURE_CHARS = 20 * 1024 * 1024, MAX_REFERENCES = 50;
 const picturesOf = new WeakMap<Scene, Map<string, string[]>>();
@@ -173,6 +176,7 @@ function sceneMap<V>(store: WeakMap<Scene, Map<string, V>>, scene: Scene): Map<s
 interface TakenId { readonly agent: string; readonly messageId: string; }
 const MESSAGE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const takenIdsOf = new WeakMap<Scene, Map<string, TakenId>>();
+const sourcesOf = new WeakMap<Scene, Map<string, TalkSource[]>>();
 const talkLanes = new WeakMap<Scene, Map<string, TalkLane>>(), agentTalksOf = new WeakMap<Scene, Map<string, Msg[]>>(), versions = new WeakMap<Scene, number>(), logs = new WeakMap<Scene, ChangeLog>();
 let epochs = 0;
 
@@ -423,7 +427,7 @@ export class SyntheticSource implements Source {
     if (this.tokenRefused) return { ok: false, status: 401 };
     const known = this.scene.rows.find((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
     if (known?.goal_id && DESK_TEXTS[`inbox/${known.goal_id}/${name}`]) return this.deskFile("inbox", `${known.goal_id}/${name}`);
-    return known ? { ok: true, kind: "large", size: 245760, url: null } : { ok: false, status: 404 };
+    return known ? runFixture(name, syntheticPdf) : { ok: false, status: 404 };
   }
 
   async picture(path: string): Promise<ReportImage> {
@@ -493,6 +497,17 @@ export class SyntheticSource implements Source {
     return okData(itemsBody(this.scene.rows));
   }
 
+  async check(ids: readonly string[]): Promise<WriteResult<Items>> {
+    if (!ids.length) return fail(400, "items is empty", "invalid_check");
+    const rows = ids.map((id) => this.scene.rows.find((each): each is TodoItem => each.id === id && each.kind === "todo" && !closedItem(each) && !!each.todo.evidence && each.todo.endable));
+    const refused = ids.find((_, at) => !rows[at]);
+    if (refused !== undefined) return fail(409, `${refused} is not an open to-do with evidence`, "no_evidence");
+    const at = Math.floor(nowSeconds()), ended = rows as TodoItem[];
+    for (const row of ended) Object.assign(row, { state: "done", on_person: false, since: at }) && Object.assign(row.todo, { answer: "", answered_by: "person" });
+    this.changed(...ended.map((row) => work("answered", row.id)));
+    return okData<Items>({ items: ended });
+  }
+
   async addItem(body: NewItem): Promise<WriteResult<Item>> {
     const text = body.text.trim();
     if (!text) return fail(400, "text is required");
@@ -538,8 +553,33 @@ export class SyntheticSource implements Source {
     return result;
   }
 
+  private savedSources(agent: string): TalkSource[] {
+    const byAgent = sceneMap(sourcesOf, this.scene);
+    let saved = byAgent.get(agent);
+    if (!saved) byAgent.set(agent, (saved = this.scene.agents.agents.find((e) => e.id === agent)?.name === SYNTHETIC_SOURCE_AGENT ? [{ ...SYNTHETIC_SOURCE }] : []));
+    return saved;
+  }
+
+  revokeSource(agent: string, reference: string): void {
+    const saved = this.savedSources(agent), at = saved.findIndex((each) => each.reference === reference);
+    if (at >= 0) saved.splice(at, 1);
+  }
+
+  async talkSources(agent: string): Promise<ReadResult<TalkSources>> {
+    const at = nowSeconds();
+    return this.scene.agents.agents.some((e) => e.id === agent) ? { kind: "data", data: structuredClone(this.savedSources(agent)), at } : { kind: "missing", at };
+  }
+
+  private quoteRefusal(agent: string, body: TalkRequest): Extract<AgentTalkResult, { ok: false }> | null {
+    if (body.source_quote === undefined || (body.id !== undefined && this.takenIds.has(body.id))) return null;
+    if (!talkText(body).trim()) return { ok: false, status: 400, code: "empty_message", message: "a quotation needs the person's own words" };
+    return this.savedSources(agent).some((each) => each.reference === body.source_quote) ? null : { ok: false, status: 422, code: "source_unavailable", message: "the source is not available" };
+  }
+
   async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     if (!this.scene.agents.agents.some((e) => e.id === agent)) return { ok: false, status: 404, code: "unknown_agent", message: `no agent ${agent}` };
+    const unquotable = this.quoteRefusal(agent, body);
+    if (unquotable) return unquotable;
     const refusal = this.talkRefusal === "busy" || this.talkRefusal === "down" ? this.talkRefusal : null;
     return this.startTalk(agent, body, signal, refusal, "", async (message) => {
       if (!this.cardsDemo || body.parts.some((part) => part.type !== "text")) return;

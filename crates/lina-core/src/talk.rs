@@ -16,6 +16,7 @@ pub(crate) mod repeats;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
+pub(crate) mod source_quote;
 pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
@@ -43,6 +44,7 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::wire::lines::Conversation;
+use crate::world::others::others;
 use failure::Failure;
 use frames::Frame;
 use input::Input;
@@ -252,12 +254,14 @@ pub(crate) async fn system(
     row: &Row,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     let rendered = briefing::render(tx, agent).await?;
+    let others = others(tx, agent).await?;
     let text = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
         &rendered,
+        &others,
     );
     Ok((text, rendered.rule_receipts().to_vec()))
 }

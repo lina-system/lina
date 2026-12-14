@@ -35,6 +35,18 @@ export function resultTasks(item: Item, rows: readonly Item[]): TaskItem[] {
   return rows.filter((row): row is TaskItem => row.kind === "task" && (item.kind === "goal" ? row.goal_id === item.id : row.id === item.task_id));
 }
 
+/** Where a run's pull_request leads: a page on another site, named by its host, or the core's own pull request, known by its branch. */
+export type RunLink = { readonly kind: "site"; readonly href: string; readonly site: string } | { readonly kind: "pull"; readonly branch: string | null };
+
+const CORE_PULL = /^\/forge\/pulls\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+export function runLink({ pull_request: address, branch }: Pick<Run, "pull_request" | "branch">): RunLink | null {
+  if (!address) return null;
+  if (CORE_PULL.test(address)) return { kind: "pull", branch: branch?.name ?? null };
+  const url = URL.parse(address);
+  return url && (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password ? { kind: "site", href: url.href, site: url.hostname } : null;
+}
+
 export function resultFile(item: Item, rows: readonly Item[]): ResultFile | null {
   let newest: Run | null = null;
   for (const { task } of resultTasks(item, rows)) {
@@ -69,11 +81,11 @@ const closed = (item: Item) => item.state === "done" || item.state === "dropped"
 
 export function cardOf(item: Item, context: CardContext): Card {
   const name = context.names.get(item.agent) ?? "";
-  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: null, spend: null };
+  const card: Card = { id: item.id, mark: { kind: "done" }, title: item.title, struck: false, agent: item.agent, status: item.line, folded: false, options: [], pictures: false, rest: false, approval: null, file: item.state === "done" ? resultFile(item, context.rows) : null, spend: null };
   if (item.kind === "task") return { ...card, mark: { kind: "task", step: item.state === "not_started" ? "not_started" : item.state === "done" ? "passed" : "going" } };
   if (item.kind === "goal") {
     const spend = spendOf(item);
-    if (item.state === "done") return { ...card, struck: true, file: resultFile(item, context.rows), spend };
+    if (item.state === "done") return { ...card, struck: true, spend };
     const { tasks_verified: verified, tasks_planned: planned } = goalCounts(item);
     const part = verified !== null && planned ? Math.min(1, verified / planned) : null;
     const status = item.state === "stuck" ? [W.stuck, item.line].filter(Boolean).join(SEP) : item.state === "not_started" ? READING_WORD.ceiling : item.line;

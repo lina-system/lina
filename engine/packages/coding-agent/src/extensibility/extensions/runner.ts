@@ -122,6 +122,8 @@ import type {
 	TodoBackendDefinition,
 	ToolCallEvent,
 	ToolCallEventResult,
+	ToolCallStringsEvent,
+	ToolCallStringsEventResult,
 	ToolRegistrationListener,
 	ToolResultEvent,
 	ToolResultEventResult,
@@ -2644,6 +2646,42 @@ export class ExtensionRunner {
 			}
 		}
 		return original.some((_block, index) => isRewritten(index)) ? currentContent() : undefined;
+	}
+
+	/**
+	 * Run `tool_call_strings` handlers in order, each on the previous handler's
+	 * strings. A result that does not hold one string for each string sent is
+	 * reported as an extension error and skipped. Returns the strings only when a
+	 * handler replaced one.
+	 */
+	async emitToolCallStrings(strings: readonly string[]): Promise<string[] | undefined> {
+		if (!this.hasHandlers("tool_call_strings")) return undefined;
+		const ctx = this.createContext();
+		let current = [...strings];
+		for (const ext of this.extensions) {
+			for (const handler of ext.handlers.get("tool_call_strings") ?? []) {
+				const event: ToolCallStringsEvent = { type: "tool_call_strings", strings: [...current] };
+				const result = (await this.#runHandlerWithTimeout(handler, event, ctx, ext, extensionHandlerTimeoutMs)) as
+					| ToolCallStringsEventResult
+					| undefined;
+				if (result?.strings === undefined) continue;
+				const replacement: unknown = result.strings;
+				if (
+					!Array.isArray(replacement) ||
+					replacement.length !== current.length ||
+					replacement.some(text => typeof text !== "string")
+				) {
+					this.emitError({
+						extensionPath: ext.path,
+						event: "tool_call_strings",
+						error: "strings must hold one string for each string of the event",
+					});
+					continue;
+				}
+				current = replacement;
+			}
+		}
+		return current.some((text, index) => text !== strings[index]) ? current : undefined;
 	}
 
 	/**

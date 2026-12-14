@@ -147,6 +147,63 @@ async fn todo_open_own_refusals_and_agent_beside() {
 }
 
 #[tokio::test]
+async fn the_person_s_own_to_do_ends_by_their_check_and_never_by_the_agent() {
+    let mut step = 0;
+    let m = Magpie::answering(move |req| {
+        step += 1;
+        let close = |call: &str, source: &str| {
+            let todo = result_of(&req.body, "call_open")["todo"].clone();
+            let args =
+                json!({"todo": todo, "answer": "They called the plumber.", "source": source});
+            call1(call, "todo_close", args)
+        };
+        match step {
+            1 => call1(
+                "call_open",
+                "todo_open",
+                json!({"what": "Call the plumber", "own": true}),
+            ),
+            2 => says("On your list."),
+            // Their words about it in this turn, and then words about something else.
+            3 => close("call_this_turn", "this_turn"),
+            5 => close("call_earlier", "earlier"),
+            6 => close("call_evidence", "evidence"),
+            _ => says("Noted."),
+        }
+    });
+    let db = alpha_db("talk_own_not_closed");
+    let core = Core::start(&db, &m);
+    say(&core, "Add calling the plumber to my list.").await;
+    let id = vs(&on_person(&core).await[0], "id").to_owned();
+    say(&core, "I called the plumber this morning.").await;
+    say(&core, "Go with the blue cover for the report.").await;
+    settled(&db, &m, 7).await;
+
+    let sent = m.requests();
+    let told: Vec<(String, Value)> = sent.iter().flat_map(|r| results_parsed(&r.body)).collect();
+    for call in ["call_this_turn", "call_earlier", "call_evidence"] {
+        let (_, res) = told.iter().find(|(c, _)| c == call).expect(call);
+        assert!(
+            res.get("closed").is_none() && vs(res, "error").contains("their own check"),
+            "{call}: {res}"
+        );
+    }
+    let open = on_person(&core).await;
+    assert!(
+        open.len() == 1 && open[0]["id"] == id.as_str() && open[0]["todo"]["answer"].is_null(),
+        "{open:?}"
+    );
+
+    ans_ok(&core, &id, json!({"text": ""})).await;
+    let done = item_json(&core, &id).await;
+    assert!(
+        done["state"] == "done" && done["todo"]["answered_by"] == "person",
+        "{done}"
+    );
+    assert!(on_person(&core).await.is_empty());
+}
+
+#[tokio::test]
 async fn todo_close_in_chat_and_engine_todo_list() {
     let marked = async |core: &Core| -> Vec<Value> {
         hist(core).await["messages"]
@@ -162,7 +219,7 @@ async fn todo_close_in_chat_and_engine_todo_list() {
         let db = alpha_db("talk_chat_answer");
         let st = store(&db).await;
         let agent = AgentId::new("alpha");
-        let open_p = async |what: &str| {
+        let open_q = async |what: &str| {
             st.shared(async |tx| {
                 let new = NewTodo {
                     goal: None,
@@ -176,7 +233,7 @@ async fn todo_close_in_chat_and_engine_todo_list() {
                     due: None,
                     judgement: false,
                     held: false,
-                    opened_by: OpenedBy::Person,
+                    opened_by: OpenedBy::Agent,
                 };
                 goals::todo_open(tx, &agent, new).await
             })
@@ -185,8 +242,8 @@ async fn todo_close_in_chat_and_engine_todo_list() {
             .unwrap()
         };
         let (asked, own) = (
-            open_p("Which garden?").await,
-            open_p("Ship the notes").await,
+            open_q("Which garden?").await,
+            open_q("Ship the notes").await,
         );
         let (words, para) = ("The garden, please.", "He chose the garden.");
         let (_m, core) = run(
