@@ -31,6 +31,7 @@ use crate::goals::run_skills::{Folder, Skills};
 use crate::goals::worker::{self, Engine, Worker};
 use crate::goals::{self, AfterRow, Claim, Claimed, Handoff, RunAnswer, RunId, Wait, guidance};
 use crate::large_files::Pointer;
+use crate::nodes::outbound::{self, Origin};
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::permissions::{self, SecretAction, SecretBy, SecretUse};
@@ -142,6 +143,20 @@ struct Given {
     /// Left out when nothing was allowed, so a node that does not read it holds the run to its folders.
     #[serde(skip_serializing_if = "Option::is_none")]
     write: Option<String>,
+    /// The outbound destination list the node's gate holds this run to (lina#619).
+    outbound: outbound::Outbound,
+}
+
+#[derive(Deserialize)]
+struct SendAsked {
+    host: String,
+    size: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct SendAnswered {
+    answer: outbound::Answer,
+    reason: &'static str,
 }
 
 /// `file` stays on the wire for nodes that read it, always `false`: [`give`] refuses a task that asks for a file.
@@ -344,6 +359,17 @@ async fn give(
             .await?;
     }
     let activity_after = activity::cursor(tx, claimed.run).await?;
+    let kind: String = tx.query_one(KIND, &[&claimed.run.0]).await?.get(0);
+    let hosts: Vec<String> = crate::kits::bundled()
+        .iter()
+        .find(|kit| kit.kind.as_str() == kind)
+        .map(|kit| {
+            kit.outbound
+                .iter()
+                .map(|host| host.as_str().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
     let given = Given {
         run: claimed.run.0,
         claim: claimed.claim.0,
@@ -372,6 +398,7 @@ async fn give(
         branch_at: claimed.branch_at,
         preview,
         write: claimed.write,
+        outbound: outbound::Outbound { model: None, hosts },
     };
     Ok(Some((given, entries)))
 }
@@ -643,6 +670,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/read", post(worker_read))
         .route("/runs/{run}/usage", post(usage::record))
         .route("/runs/{run}/push", post(push))
+        .route("/runs/{run}/sends", post(send))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
         .route("/probes/{probe}/end", post(probe::end))
         .merge(model::routes())
@@ -838,6 +866,35 @@ async fn worker_read(
         return Err(stale_claim());
     }
     Ok(Json(result))
+}
+
+/// Answers a node's gate about a send that is not listed for the run (lina#619). The gate waits
+/// on this request and treats no answer as refuse; a claim that no longer holds the run gets 409.
+async fn send(
+    State(app): AppState,
+    Machine(_machine): Machine,
+    Path(run): Path<Uuid>,
+    headers: HeaderMap,
+    Json(asked): Json<SendAsked>,
+) -> JsonRes<SendAnswered> {
+    let claim = header_claim(&headers)?;
+    let to = Origin::of(&asked.host).ok_or_else(|| {
+        Refusal::unprocessable("invalid_host", "the host is not an http or https origin")
+    })?;
+    let answered = app
+        .shared(async |tx| {
+            if !goals::run_renew(tx, RunId(run), claim, app.lease).await? {
+                return Ok(None);
+            }
+            let agent: String = tx.query_one(AGENT, &[&run]).await?.get(0);
+            let agent = AgentId::new(agent);
+            permissions::send::decide(tx, &agent, run, &to.to_string(), asked.size)
+                .await
+                .map(Some)
+        })
+        .await?;
+    let (answer, reason) = answered.ok_or_else(stale_claim)?;
+    Ok(Json(SendAnswered { answer, reason }))
 }
 
 #[derive(Deserialize)]

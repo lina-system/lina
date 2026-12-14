@@ -8,6 +8,7 @@ mod drive;
 mod fetch;
 mod folder;
 pub mod mac_slot;
+mod outbound;
 pub mod owner;
 mod preview;
 mod probe;
@@ -1022,6 +1023,11 @@ async fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+    if let Some([cmd, rest @ ..]) = args.as_deref()
+        && cmd == "outbound-bridge"
+    {
+        return outbound::run_bridge(rest);
     }
     if let Some([cmd, endpoint, token, run_root, real_bin, rest @ ..]) = args.as_deref()
         && cmd == "oci-wrap"

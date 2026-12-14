@@ -23,6 +23,7 @@ use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::answers;
 use crate::folder::Prepared;
 use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
+use crate::outbound;
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
 use crate::slot::{self, SlotContainer, SlotMount, SlotSpec};
@@ -189,6 +190,10 @@ impl Session {
             if let Some(fetch_server) = dirs.fetch {
                 mounts.push(fetch_server.container_mount());
             }
+            if let Some(sock_mount) = dirs.outbound.container_socket_mount() {
+                mounts.push(sock_mount);
+            }
+            mounts.push(dirs.outbound.container_ca_mount());
             if let Some(allowed) = allowed {
                 let allowed = slot::absolute_mount_path(&allowed);
                 mounts.push(SlotMount {
@@ -200,9 +205,12 @@ impl Session {
             if let Some(m) = bin_mount {
                 mounts.push(m);
             }
-            if let Some(m) = slot::node_binary_mount() {
+            let has_node_bin = if let Some(m) = slot::node_binary_mount() {
                 mounts.push(m);
-            }
+                true
+            } else {
+                false
+            };
             mounts.push(answers::mount(&dirs.temp.root));
             let mut container_env = vec![
                 (
@@ -224,6 +232,9 @@ impl Session {
             for (k, v) in preview::variables(port, given.run) {
                 container_env.push((k.to_owned(), v));
             }
+            for (k, v) in dirs.outbound.container_env() {
+                container_env.push((k.to_owned(), v));
+            }
             if let Some(fetch_server) = dirs.fetch {
                 container_env.push(fetch_server.container_socket_env());
             }
@@ -233,6 +244,11 @@ impl Session {
             if let Some(fetch_server) = dirs.fetch {
                 secret_env.push(fetch_server.container_token_env());
             }
+            let command = if has_node_bin {
+                outbound::bridge_command(vec![cmd_bin, "lina".to_owned()])
+            } else {
+                vec![cmd_bin, "lina".to_owned()]
+            };
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),
@@ -244,7 +260,7 @@ impl Session {
                 secret_env,
                 gpu: container_gpu,
                 user: Some(slot::current_uid_gid()),
-                command: vec![cmd_bin, "lina".to_owned()],
+                command,
             };
             let node_root = dirs.node_root.to_path_buf();
             let cfg = container_cfg.clone();
@@ -280,6 +296,7 @@ impl Session {
             let tmp_for_grant = run_tmp.clone();
             let allowed_for_grant = allowed.clone();
             let answers_for_grant = answers::dir(&dirs.temp.root);
+            let ca_for_grant = dirs.outbound.ca_path().to_path_buf();
             let mac_slot =
                 tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
                     let slot = MacAccountSlot::create(&node_root, &cfg, &owner)
@@ -292,6 +309,7 @@ impl Session {
                     slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
                     slot.grant_read(&answers_for_grant)
                         .map_err(io::Error::other)?;
+                    slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
                     Ok(slot)
                 })
                 .await
@@ -301,8 +319,11 @@ impl Session {
             if let Some(ref extra) = allowed {
                 safe_dirs.push(extra.as_path());
             }
-            let account_env =
+            let mut account_env =
                 mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+            for (k, v) in dirs.outbound.host_env() {
+                account_env.push((k.to_owned(), v));
+            }
             let spec = AccountSpec {
                 workdir: task_work,
                 env: account_env,
@@ -339,6 +360,7 @@ impl Session {
             if let Some(gpu) = gpu {
                 variables.extend(gpu.env_vars());
             }
+            variables.extend(dirs.outbound.host_env());
             let worker = Worker::start_with_env(
                 program,
                 &folder.root,

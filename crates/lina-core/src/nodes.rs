@@ -3,6 +3,7 @@
 //! `public.nodes`, `public.node_asks` and `public.node_probes`, and reaches a domain only through that domain's code.
 //! Which node a run goes to is goals' dispatch (`goals::run_claim`).
 
+pub mod outbound;
 mod probe;
 
 pub use probe::{

@@ -34,6 +34,7 @@ use crate::answers::{self, Answers};
 use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
+use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
@@ -705,6 +706,7 @@ struct RunDirs<'a> {
     temp: &'a RunTemp,
     ledger: &'a LedgerServer,
     fetch: Option<&'a FetchServer>,
+    outbound: &'a OutboundGate,
     owner: &'a Owner,
     container: Option<&'a ContainerConfig>,
     mac_account: Option<&'a MacAccountConfig>,
@@ -796,6 +798,10 @@ async fn start(
         if let Some(fetch_server) = dirs.fetch {
             mounts.push(fetch_server.container_mount());
         }
+        if let Some(sock_mount) = dirs.outbound.container_socket_mount() {
+            mounts.push(sock_mount);
+        }
+        mounts.push(dirs.outbound.container_ca_mount());
         if let Some(allowed_real) = allowed_real {
             let allowed_real = slot::absolute_mount_path(&allowed_real);
             mounts.push(SlotMount {
@@ -807,9 +813,12 @@ async fn start(
         if let Some(m) = bin_mount {
             mounts.push(m);
         }
-        if let Some(m) = slot::node_binary_mount() {
+        let has_node_bin = if let Some(m) = slot::node_binary_mount() {
             mounts.push(m);
-        }
+            true
+        } else {
+            false
+        };
         mounts.push(answers::mount(&run_temp.root));
         let mut container_env = vec![
             ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
@@ -820,6 +829,9 @@ async fn start(
         let container_gpu = ties.gpu.and_then(AssignedGpu::container_slot_gpu);
         container_env.extend(slot::container_gpu_env(container_gpu.as_ref()));
         for (k, v) in preview::variables(port, given.run) {
+            container_env.push((k.to_owned(), v));
+        }
+        for (k, v) in dirs.outbound.container_env() {
             container_env.push((k.to_owned(), v));
         }
         if let Some(fetch_server) = dirs.fetch {
@@ -846,6 +858,11 @@ async fn start(
                 .iter()
                 .map(|s| (*s).to_owned()),
         );
+        let command = if has_node_bin {
+            outbound::bridge_command(argv)
+        } else {
+            argv
+        };
         let spec = SlotSpec {
             name: slot::container_name(given.run),
             image: container_cfg.image.clone(),
@@ -857,7 +874,7 @@ async fn start(
             secret_env,
             gpu: container_gpu,
             user: Some(slot::current_uid_gid()),
-            command: argv,
+            command,
         };
         let node_root = dirs.node_root.to_path_buf();
         let cfg = container_cfg.clone();
@@ -885,6 +902,7 @@ async fn start(
         let tmp_for_grant = run_tmp.clone();
         let allowed_for_grant = allowed_real.clone();
         let answers_for_grant = answers::dir(&run_temp.root);
+        let ca_for_grant = dirs.outbound.ca_path().to_path_buf();
         let mac_slot = tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
             let slot =
                 MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
@@ -896,6 +914,7 @@ async fn start(
             slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
             slot.grant_read(&answers_for_grant)
                 .map_err(io::Error::other)?;
+            slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
             Ok(slot)
         })
         .await
@@ -905,8 +924,11 @@ async fn start(
         if let Some(ref extra) = allowed_real {
             safe_dirs.push(extra.as_path());
         }
-        let account_env =
+        let mut account_env =
             mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+        for (k, v) in dirs.outbound.host_env() {
+            account_env.push((k.to_owned(), v));
+        }
         let secret_env: Vec<(String, String)> = given
             .secrets
             .iter()
@@ -966,6 +988,7 @@ async fn start(
             command.envs(gpu.env_vars());
         }
         command.envs(preview::variables(port, given.run));
+        command.envs(dirs.outbound.host_env());
         (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;
@@ -1241,6 +1264,40 @@ pub async fn drive(
     } else {
         None
     };
+    let sends = match lina_core::nodes::outbound::Sends::new(core.base_url(), &given.outbound) {
+        Ok(sends) => sends,
+        Err(error) => {
+            let line = format!("invalid outbound destination list: {error}");
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
+    let outbound_gate = match OutboundGate::start(
+        Held {
+            run: given.run,
+            claim: given.claim,
+        },
+        sends,
+        core.clone(),
+        run_temp.root.join("outbound-ca.pem"),
+        node_root.join(AUDIT_LOG_FILE),
+        container.is_some(),
+    )
+    .await
+    {
+        Ok(gate) => gate,
+        Err(error) => {
+            let line = format!("could not start run outbound gate: {error}");
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
@@ -1282,6 +1339,7 @@ pub async fn drive(
                 temp: &run_temp,
                 ledger: &ledger_server,
                 fetch: fetch_server.as_ref(),
+                outbound: &outbound_gate,
                 owner: &owner,
                 container,
                 mac_account,

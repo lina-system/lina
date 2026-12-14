@@ -228,6 +228,10 @@ impl Host {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        Self::try_from(Text(text.to_owned()))
+    }
 }
 
 impl TryFrom<Text> for Host {
