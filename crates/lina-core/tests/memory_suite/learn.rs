@@ -347,9 +347,9 @@ async fn input_is_bounded_with_fixed_rules_first_and_rules_changed_or_bad_json_a
     );
     ex!(
         o,
-        "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, speaker, grade, ts, turn_id)
-         VALUES ('owner-rule-1', 'agent', 'alpha', 'user', 'Always verify totals.', 'x', 'owner', 'owner', now(), $1),
-                ('owner-rule-2', 'agent', 'alpha', 'user', 'Always verify totals twice.', 'y', 'owner', 'owner', now(), $1)",
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, content, content_sha256, speaker, grade, ts, turn_id)
+         VALUES ('owner-rule-1', 'agent', 'alpha', 's1', 'user', 'Always verify totals.', 'x', 'owner', 'owner', now(), $1),
+                ('owner-rule-2', 'agent', 'alpha', 's1', 'user', 'Always verify totals twice.', 'y', 'owner', 'owner', now(), $1)",
         turn
     );
     let rule_id = Uuid::new_v4();
