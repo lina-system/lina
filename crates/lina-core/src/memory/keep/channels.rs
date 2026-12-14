@@ -40,26 +40,32 @@ const LEAVE_OUT: &str =
      RETURNING r.room_id";
 const FORGET: &str = "DELETE FROM memory.channel_messages WHERE room_id = $1";
 
-#[derive(Deserialize)]
-struct Line {
-    channel: String,
-    account: String,
-    room: String,
-    room_name: Option<String>,
-    id: String,
-    sender: String,
-    sender_name: Option<String>,
-    sender_phone: Option<String>,
-    sender_mail: Option<String>,
-    ts: String,
-    text: String,
-    attachments: Option<Vec<Attachment>>,
+#[derive(Clone, Debug, Deserialize)]
+pub struct ExportLine {
+    pub channel: String,
+    pub account: String,
+    pub room: String,
+    pub room_name: Option<String>,
+    pub id: String,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub sender_phone: Option<String>,
+    pub sender_mail: Option<String>,
+    pub ts: String,
+    pub text: String,
+    pub attachments: Option<Vec<ExportAttachment>>,
 }
 
-#[derive(Deserialize)]
-struct Attachment {
-    name: String,
-    kind: String,
+#[derive(Clone, Debug, Deserialize)]
+pub struct ExportAttachment {
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeepResult {
+    pub read: usize,
+    pub wrote: u64,
 }
 
 type Details<const N: usize> = [Option<String>; N];
@@ -89,6 +95,35 @@ struct Intake<'a> {
 
 pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
     let reader = BufReader::new(File::open(path)?);
+    let mut lines = Vec::new();
+    for (index, raw) in reader.lines().enumerate() {
+        let parsed: ExportLine = serde_json::from_str(&raw?).map_err(|_| KeepError::Export {
+            line: index + 1,
+            rule: LINE_SHAPE,
+        })?;
+        lines.push(parsed);
+    }
+    let result = keep_batch(client, &lines).await?;
+    println!(
+        "lina-core: read {} messages, wrote {} rows",
+        result.read, result.wrote
+    );
+    Ok(())
+}
+
+/// Validates, masks, and atomically stores a batch of channel messages under `LOCK`.
+pub async fn keep_batch(
+    client: &mut Client,
+    lines: &[ExportLine],
+) -> Result<KeepResult, KeepError> {
+    let mut messages = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        let message = checked_line(line).map_err(|rule| KeepError::Export {
+            line: index + 1,
+            rule,
+        })?;
+        messages.push(message);
+    }
     let tx = client.transaction().await?;
     tx.execute(LOCK, &[]).await?;
     let mut intake = Intake {
@@ -101,18 +136,15 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
         accounts: HashMap::new(),
         rooms: HashMap::new(),
     };
-    let (mut read, mut wrote) = (0, 0);
-    for (index, line) in reader.lines().enumerate() {
-        let message = checked(&line?).map_err(|rule| KeepError::Export {
-            line: index + 1,
-            rule,
-        })?;
+    let mut wrote = 0;
+    for message in messages {
         wrote += intake.put(message).await?;
-        read += 1;
     }
     intake.tx.commit().await?;
-    println!("lina-core: read {read} messages, wrote {wrote} rows");
-    Ok(())
+    Ok(KeepResult {
+        read: lines.len(),
+        wrote,
+    })
 }
 
 pub async fn leave_out(
@@ -139,13 +171,12 @@ pub async fn leave_out(
     Ok(())
 }
 
+const LINE_SHAPE: &str = "a line is a JSON object with the string fields channel, account, room, id, sender, ts and text; \
+     room_name, sender_name, sender_phone and sender_mail are strings when given, and attachments an array of \
+     objects with the string fields name and kind";
+
 /// Validates and masks one export line; errors carry only the rule, never unmasked text.
-fn checked(line: &str) -> Result<Message, &'static str> {
-    let line: Line = serde_json::from_str(line).map_err(|_| {
-        "a line is a JSON object with the string fields channel, account, room, id, sender, ts and text; \
-         room_name, sender_name, sender_phone and sender_mail are strings when given, and attachments an array of \
-         objects with the string fields name and kind"
-    })?;
+fn checked_line(line: &ExportLine) -> Result<Message, &'static str> {
     let ts = DateTime::parse_from_rfc3339(&line.ts)
         .map_err(|_| "ts must be an RFC 3339 time with a time zone")?;
     let channel = filled(&line.channel, "channel must not be empty")?;
@@ -156,11 +187,16 @@ fn checked(line: &str) -> Result<Message, &'static str> {
     let sender = (
         channel,
         filled(&line.sender, "sender must not be empty")?,
-        [line.sender_name, line.sender_phone, line.sender_mail]
-            .map(|v| v.as_deref().map(redact::stored)),
+        [
+            line.sender_name.as_deref(),
+            line.sender_phone.as_deref(),
+            line.sender_mail.as_deref(),
+        ]
+        .map(|v| v.map(redact::stored)),
     );
     let attachments = line
         .attachments
+        .as_deref()
         .unwrap_or_default()
         .iter()
         .map(|a| json!({"name": redact::stored(&a.name), "kind": redact::stored(&a.kind)}))
