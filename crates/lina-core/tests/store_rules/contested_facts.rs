@@ -620,6 +620,76 @@ async fn intermediate_conflicting_value_after_newer_repeat_is_superseded() {
 }
 
 #[tokio::test]
+async fn deleting_member_of_three_way_contested_group_reconnects_remaining_pair() {
+    let (_db, o) = open_owner("contested_delete_reconnect").await;
+    let a = agent(&_db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let m1 = outside(&o, "md:1", "convd:1").await;
+    let m2 = outside(&o, "md:2", "convd:2").await;
+    let m3 = outside(&o, "md:3", "convd:3").await;
+
+    let l1: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m1],
+    )
+    .await;
+    let l2: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m2],
+    )
+    .await;
+    let l3: i64 = one(
+        &a,
+        "SELECT memory.add_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 40M USD.', ARRAY[$2::bigint], '{}', 'used', 'q1_revenue')",
+        &[&page, &m3],
+    )
+    .await;
+
+    // Delete A (l1): B (l2) and C (l3) must remain contested and reconnect to each other.
+    o.execute("DELETE FROM memory.lines WHERE line_id = $1", &[&l1])
+        .await
+        .unwrap();
+    let (s2, w2): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&l2],
+    )
+    .await;
+    let (s3, w3): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&l3],
+    )
+    .await;
+    check! {
+        (s2, w2) => ("contested".into(), Some(l3));
+        (s3, w3) => ("contested".into(), Some(l2));
+    }
+
+    // Delete B (l2): C (l3) has no remaining rival and returns to current.
+    o.execute("DELETE FROM memory.lines WHERE line_id = $1", &[&l2])
+        .await
+        .unwrap();
+    let (s3_after, w3_after): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&l3],
+    )
+    .await;
+    check! {
+        (s3_after, w3_after) => ("current".into(), None);
+    }
+}
+
+#[tokio::test]
 async fn subject_key_rejects_blank_and_write_line_remains_internal() {
     let (_db, o) = open_owner("contested_checks").await;
     let a = agent(&_db, "alpha").await;

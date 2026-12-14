@@ -26,8 +26,8 @@ const PENDING: &str = "SELECT h.page_id, h.generation, h.digest, p.title,
         JOIN memory.lines b ON b.line_id = a.contested_with
         WHERE a.page_slug = p.slug AND b.page_slug = p.slug
             AND a.state = 'contested' AND b.state = 'contested'
-            AND a.contested_with = b.line_id AND b.contested_with = a.line_id
-            AND a.line_id < b.line_id
+            AND ((b.contested_with = a.line_id AND a.line_id < b.line_id)
+                OR b.contested_with <> a.line_id)
             AND ((a.agent_id = '*' AND NOT a.in_file AND a.grade <> 'owner')
                 OR (b.agent_id = '*' AND NOT b.in_file AND b.grade <> 'owner'))
     ) c ON true
