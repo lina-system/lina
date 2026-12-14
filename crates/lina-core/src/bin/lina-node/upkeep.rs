@@ -87,6 +87,13 @@ impl AssignedGpu {
             ],
         }
     }
+
+    pub fn container_nvidia_device(self) -> Option<u32> {
+        match self.vendor {
+            Some(GpuVendor::Nvidia) | None => Some(self.device_index),
+            Some(GpuVendor::Amd | GpuVendor::Apple) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1041,6 +1048,18 @@ mod tests {
         assert_eq!(
             AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.env_vars(),
             Vec::<(&'static str, String)>::new()
+        );
+        assert_eq!(
+            AssignedGpu { index: 0, device_index: 1, vendor: Some(GpuVendor::Nvidia) }.container_nvidia_device(),
+            Some(1)
+        );
+        assert_eq!(
+            AssignedGpu { index: 2, device_index: 1, vendor: Some(GpuVendor::Amd) }.container_nvidia_device(),
+            None
+        );
+        assert_eq!(
+            AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.container_nvidia_device(),
+            None
         );
     }
 }

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { all, defineTask, expect, type AnyTask, type End, type StagedFile } from "../model.ts";
-import type { ReferenceTools } from "../reference/tools.ts";
+import type { Tools } from "../tools.ts";
 import { type FixtureRequest, json, page, reply } from "../server.ts";
 
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
@@ -48,7 +48,7 @@ const staged = (end: End<unknown>, name: string): StagedFile | undefined => end.
 const downloadsOf = (end: End<unknown>) => end.records.staged.filter((f) => f.name.startsWith("downloads/"));
 
 /** A download can finish a moment after the click that started it. */
-async function downloaded(tools: ReferenceTools) {
+async function downloaded(tools: Tools) {
   for (let i = 0; i < 20; i++) {
     const list = await tools.downloads();
     if (list.length > 0) return list;

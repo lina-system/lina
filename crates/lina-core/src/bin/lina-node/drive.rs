@@ -31,12 +31,13 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
-use crate::owner::{LedgerServer, Owner, RunTemp, prepare_run_temp};
+use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
     CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Report,
 };
 use crate::secrets::{self, Search};
+use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
 use crate::upkeep::AssignedGpu;
 use crate::{PAUSE, check};
 
@@ -304,6 +305,18 @@ enum Running {
     Engine(Box<engine::Session>),
 }
 
+impl Running {
+    fn container_info(&self) -> Option<(PathBuf, String)> {
+        match self {
+            Self::External(p) => p
+                .slot
+                .as_ref()
+                .map(|s| (s.runtime().binary.clone(), s.name().to_owned())),
+            Self::Engine(s) => s.container_info(),
+        }
+    }
+}
+
 struct Process {
     child: Child,
     group: Option<Pid>,
@@ -312,10 +325,14 @@ struct Process {
     events: bool,
     /// The receipts of the answer notes in the tool's input.
     read: Arc<Mutex<Vec<Uuid>>>,
+    slot: Option<SlotContainer>,
 }
 
 impl Process {
     async fn stop(&mut self) {
+        if let Some(slot) = &self.slot {
+            slot.remove_async().await;
+        }
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
         kill_group(self.group, Signal::KILL);
@@ -667,9 +684,12 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 }
 
 struct RunDirs<'a> {
+    node_root: &'a Path,
     folder: &'a Folder,
     temp: &'a RunTemp,
     ledger: &'a LedgerServer,
+    owner: &'a Owner,
+    container: Option<&'a ContainerConfig>,
 }
 
 async fn start(
@@ -710,6 +730,7 @@ async fn start(
     let allowed = given.write.as_deref().map(Path::new);
     if let Some(path) = allowed
         && mode == Mode::Confined
+        && dirs.container.is_none()
     {
         note(
             &folder.log,
@@ -719,33 +740,143 @@ async fn start(
             ),
         );
     }
-    let mut command = held_command(
-        &binary,
-        tool,
-        mode,
-        &[&folder.work, &tasks, &files, &run_temp.tmp],
-        allowed,
-    )?;
-    if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
-        let mut paths = vec![run_temp.bin.clone()];
-        paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-        if let Ok(joined) = env::join_paths(paths) {
-            command.env("PATH", joined);
+    let (mut command, slot) = if let Some(container_cfg) = dirs.container {
+        let task_root = slot::absolute_mount_path(&folder.root);
+        let task_work = slot::absolute_mount_path(&folder.work);
+        let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
+        let allowed_real = allowed.map(allowed_target).transpose()?;
+        let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
+        fs::create_dir_all(&run_home)?;
+        let (cmd_bin, bin_mount) = slot::container_binary(&binary);
+        let mut mounts = vec![
+            SlotMount {
+                source: task_root.clone(),
+                target: task_root,
+                readonly: false,
+            },
+            SlotMount {
+                source: run_tmp.clone(),
+                target: run_tmp.clone(),
+                readonly: false,
+            },
+            SlotMount {
+                source: run_home.clone(),
+                target: run_home.clone(),
+                readonly: false,
+            },
+        ];
+        if files.exists() {
+            let files = slot::absolute_mount_path(&files);
+            mounts.push(SlotMount {
+                source: files.clone(),
+                target: files,
+                readonly: true,
+            });
         }
-    }
-    command
-        .args(tool.args(mode, &prepared.brief, prepared.continued))
-        .args(tool.notes.unwrap_or_default())
-        .current_dir(&folder.work)
-        .env("TMPDIR", &run_temp.tmp)
-        .env("TEMP", &run_temp.tmp)
-        .env("TMP", &run_temp.tmp)
-        .process_group(0)
-        .stdin(stdin);
-    if let Some(gpu) = ties.gpu {
-        command.envs(gpu.env_vars());
-    }
-    command.envs(preview::variables(port, given.run));
+        if let Some(allowed_real) = allowed_real {
+            let allowed_real = slot::absolute_mount_path(&allowed_real);
+            mounts.push(SlotMount {
+                source: allowed_real.clone(),
+                target: allowed_real,
+                readonly: false,
+            });
+        }
+        if let Some(m) = bin_mount {
+            mounts.push(m);
+        }
+        if let Some(m) = slot::node_binary_mount() {
+            mounts.push(m);
+        }
+        let mut container_env = vec![
+            ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+            ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ];
+        let container_gpu = ties.gpu.and_then(AssignedGpu::container_nvidia_device);
+        if let Some(gpu) = ties.gpu {
+            if container_gpu.is_some() {
+                container_env.extend(slot::container_gpu_env(container_gpu));
+            } else {
+                container_env.extend(gpu.env_vars().into_iter().map(|(k, v)| (k.to_owned(), v)));
+            }
+        }
+        for (k, v) in preview::variables(port, given.run) {
+            container_env.push((k.to_owned(), v));
+        }
+        let secret_env: Vec<(String, String)> = given
+            .secrets
+            .iter()
+            .map(|s| {
+                (
+                    s.env.clone(),
+                    String::from_utf8_lossy(&s.value).into_owned(),
+                )
+            })
+            .collect();
+        let mut argv = vec![cmd_bin];
+        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(
+            tool.notes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        let spec = SlotSpec {
+            name: slot::container_name(given.run),
+            image: container_cfg.image.clone(),
+            memory_mib: container_cfg.memory_mib,
+            cpus: container_cfg.cpus,
+            workdir: task_work,
+            mounts,
+            env: container_env,
+            secret_env,
+            gpu: container_gpu,
+            user: Some(slot::current_uid_gid()),
+            command: argv,
+        };
+        let node_root = dirs.node_root.to_path_buf();
+        let cfg = container_cfg.clone();
+        let owner = dirs.owner.clone();
+        let slot = tokio::task::spawn_blocking(move || {
+            SlotContainer::create(&node_root, &cfg, &owner, &spec)
+        })
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+        let mut command = slot.start_command();
+        command.process_group(0).stdin(stdin);
+        (command, Some(slot))
+    } else {
+        let mut command = held_command(
+            &binary,
+            tool,
+            mode,
+            &[&folder.work, &tasks, &files, &run_temp.tmp],
+            allowed,
+        )?;
+        if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
+            let mut paths = vec![run_temp.bin.clone()];
+            paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+            if let Ok(joined) = env::join_paths(paths) {
+                command.env("PATH", joined);
+            }
+        }
+        command
+            .args(tool.args(mode, &prepared.brief, prepared.continued))
+            .args(tool.notes.unwrap_or_default())
+            .current_dir(&folder.work)
+            .env("TMPDIR", &run_temp.tmp)
+            .env("TEMP", &run_temp.tmp)
+            .env("TMP", &run_temp.tmp)
+            .process_group(0)
+            .stdin(stdin);
+        if let Some(gpu) = ties.gpu {
+            command.envs(gpu.env_vars());
+        }
+        command.envs(preview::variables(port, given.run));
+        (command, None)
+    };
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
     let (mut child, copy) = if given.secrets.is_empty() && !events {
@@ -790,6 +921,7 @@ async fn start(
             copy,
             events,
             read,
+            slot,
         })),
         prepared.checkout,
     ))
@@ -888,9 +1020,11 @@ async fn watch(
                     format_args!("the worker's usage was not recorded: {error}"),
                 );
                 if matches!(error, engine::Failure::Stale) {
+                    session.remove_slot().await;
                     return None;
                 }
             }
+            session.remove_slot().await;
             (result, Some(session.updates))
         }
     };
@@ -922,6 +1056,7 @@ pub struct Ties<'a> {
     pub reported: &'a mpsc::UnboundedSender<Uuid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
     pub gpu: Option<AssignedGpu>,
+    pub container: Option<&'a ContainerConfig>,
 }
 
 pub async fn drive(
@@ -933,6 +1068,7 @@ pub async fn drive(
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
+    let container = ties.container;
     let node_root = folder.to_owned();
     let (root, task) = (folder.to_owned(), given.task);
     let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
@@ -946,7 +1082,9 @@ pub async fn drive(
             return Some(failed(Cause::Exit));
         }
     };
-    let owner = match Owner::for_run(given.run, given.goal, limits.wall) {
+    let owner = match Owner::for_run(given.run, given.goal, limits.wall)
+        .map(|o| o.with_node(node_id_for_folder(&node_root)))
+    {
         Ok(owner) => owner,
         Err(error) => {
             let line = error.to_string();
@@ -982,7 +1120,7 @@ pub async fn drive(
             });
         }
     };
-    let ledger_server = match LedgerServer::start(node_root, owner).await {
+    let ledger_server = match LedgerServer::start(node_root.clone(), owner.clone()).await {
         Ok(server) => server,
         Err(error) => {
             let line = format!("could not start run ledger server: {error}");
@@ -1008,8 +1146,12 @@ pub async fn drive(
         .as_mut()
         .map_or(&mut given.brief, |worker| &mut worker.brief);
     let port = preview::grant(given.preview, brief, || {
-        preview::Port::reserve()
-            .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+        if container.is_some() {
+            Ok(preview::Port::container())
+        } else {
+            preview::Port::reserve()
+                .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+        }
     });
     let led = ties.led;
     let reported = ties.reported;
@@ -1025,9 +1167,12 @@ pub async fn drive(
         res = start(
             core,
             RunDirs {
+                node_root: &node_root,
                 folder: &folder,
                 temp: &run_temp,
                 ledger: &ledger_server,
+                owner: &owner,
+                container,
             },
             &mut given,
             tool,
@@ -1052,14 +1197,27 @@ pub async fn drive(
         held,
         secrets: &given.secrets,
     };
+    let preview_target = port.as_ref().map(|port| {
+        if let Some((runtime, name)) = started.0.container_info() {
+            preview::Target::Container {
+                port: port.number(),
+                runtime,
+                container: name,
+            }
+        } else {
+            preview::Target::Host {
+                port: port.number(),
+            }
+        }
+    });
     // The preview is carried only while the tool is watched: it ends with the tool's group.
     let (mut report, updates) = {
         let watching = watch(gate, &folder, started.0, started.1, limits, wall, stop);
         tokio::pin!(watching);
-        match &port {
-            Some(port) => tokio::select! {
+        match preview_target {
+            Some(target) => tokio::select! {
                 report = &mut watching => report,
-                () = preview::carry(core, held, port.number(), led, &given.secrets) => watching.await,
+                () = preview::carry(core, held, target, led, &given.secrets) => watching.await,
             },
             None => watching.await,
         }
@@ -1201,6 +1359,7 @@ mod tests {
                 copy: None,
                 events: true,
                 read: Arc::default(),
+                slot: None,
             };
             let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
             assert_eq!(

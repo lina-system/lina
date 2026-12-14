@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
@@ -33,7 +34,7 @@ impl Worker {
     pub fn start_with_env(
         program: &Path,
         root: &Path,
-        mut open: Open,
+        open: Open,
         start: Start<'_>,
         variables: Vec<(&'static str, String)>,
         tmp: Option<&Path>,
@@ -51,6 +52,43 @@ impl Worker {
         let mut launch =
             Launch::worker(program.into(), root.join("work"), dir.join("home"), tmp_dir);
         launch.variables = variables;
+        Self::start_launch(root, run, open, start, launch)
+    }
+
+    pub fn start_contained(
+        runtime: &Path,
+        runtime_args: Vec<OsString>,
+        root: &Path,
+        open: Open,
+        start: Start<'_>,
+    ) -> io::Result<Self> {
+        let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
+        let dir = root.join(run.to_string());
+        if matches!(start, Start::First(_)) {
+            if !dir.exists() {
+                fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            }
+            let home = dir.join("home");
+            if !home.exists() {
+                fs::create_dir(&home)?;
+            }
+        }
+        let launch = Launch::contained(
+            runtime.to_path_buf(),
+            runtime_args,
+            root.join("work"),
+            dir.join("home"),
+        );
+        Self::start_launch(root, run, open, start, launch)
+    }
+
+    fn start_launch(
+        root: &Path,
+        run: Uuid,
+        mut open: Open,
+        start: Start<'_>,
+        launch: Launch,
+    ) -> io::Result<Self> {
         let hidden = open
             .env
             .0

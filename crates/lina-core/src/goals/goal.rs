@@ -12,6 +12,8 @@ const OPEN: &str =
     "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, area, purpose)
     VALUES ($1, $2, $3, $4, $5, $6, $7)";
 const LINK: &str = "UPDATE goals.goals SET task_id = $2 WHERE goal_id = $1";
+const CLOSED: &str = "SELECT FROM goals.goals WHERE goal_id = $1 AND agent = $2 AND state = 'done'";
+const FOLLOW: &str = "UPDATE goals.goals SET follows = $2 WHERE goal_id = $1";
 /// Single statement so inserting the old title and updating the current title share a snapshot.
 const RENAME: &str = "WITH old AS (
         SELECT goal_id, title FROM goals.goals WHERE goal_id = $1 AND title IS DISTINCT FROM $2),
@@ -128,6 +130,36 @@ pub(crate) async fn goal_link(
     task: TaskId,
 ) -> Result<(), StoreError> {
     exec(tx, LINK, &[&goal.0, &task.0]).await
+}
+
+/// A done goal of an agent, which a new goal of that agent may follow. Done is final (lina#54), so one read holds.
+#[derive(Debug)]
+pub struct Closed(GoalId);
+
+pub async fn goal_closed(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    goal: GoalId,
+) -> Result<Option<Closed>, StoreError> {
+    let closed = exists(tx, CLOSED, &[&goal.0, &agent.as_str()]).await?;
+    Ok(closed.then_some(Closed(goal)))
+}
+
+/// Links a goal just opened to the done goal it follows. Both goals' items change, so both get an event.
+pub async fn goal_follow(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    follows: Closed,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    exec(tx, FOLLOW, &[&goal.0, &follows.0.0]).await?;
+    event(tx, Kind::Goal, goal.0).await?;
+    event(tx, Kind::Goal, follows.0.0).await
+}
+
+/// Whether the id is a goal's, in any state.
+pub async fn goal_known(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    exists(tx, KNOWN, &[&goal.0]).await
 }
 
 /// Stops an open goal, cancels live runs, recursively stops linked sub-goals, and touches any waiting parent goal.

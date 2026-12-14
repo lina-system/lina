@@ -355,6 +355,10 @@ impl Runner {
     pub fn wait(&mut self) -> std::process::ExitStatus {
         self.child.wait().unwrap()
     }
+    pub fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
     fn start_with(
         folder: &Path,
         state: &serde_json::Value,
