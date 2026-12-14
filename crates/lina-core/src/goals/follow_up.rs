@@ -89,13 +89,20 @@ const THANKS: &str = "thanks thank you thx ty tysm so very much a lot ok okay k 
     알겠어 알겠어요 알겠습니다 알았어 알았어요 확인했어 확인했어요 확인했습니다 넵 네 예 응 굿 완벽해 완벽해요 최고 최고야 \
     최고예요 수고했어 수고했어요 수고하셨습니다 잘했어 잘했어요 훌륭해 훌륭해요 멋져 멋져요 정말 진짜 너무 아주 완전 really";
 /// Words before what a sentence asks or says, which change neither.
-const SOFT: &str = "please pls kindly just also so and but then ok okay hey oh actually now mind possibly perhaps maybe really";
+const SOFT: &str = "please pls kindly just also so and but then ok okay hey oh actually now mind possibly perhaps maybe really still already ever";
 /// Modals that, with `you` or `we` after them, may ask for something to be done.
 const MODALS: &str = "could can would will couldn't can't wouldn't won't";
 /// Verbs that, after `could you` or `can we`, ask what is or was rather than for something to be done
 /// (`Can we trust these numbers?`, `Could you have used an outdated source?`, `Would you recommend April?`).
-const STATES: &str = "have has had be been know see remember recall think believe trust rely expect assume guess \
+const STATES: &str = "know see remember recall think believe trust rely expect assume guess \
     understand mean agree recommend suggest prefer like want need confirm verify";
+/// After `could you be`, what a guess about the result names: being wrong or sure of it. Any other complement asks for
+/// the result written another way (`Could you be more concise?`).
+const DOUBTS: &str =
+    "wrong mistaken sure certain confident aware right correct accurate outdated stale off";
+/// Past participles that do not end in `-ed`, which after `could you have` guess at what was done.
+const PARTICIPLES: &str = "been seen made done had taken given got gotten left sent found read written put set chosen \
+    forgotten thought brought bought meant kept lost run understood";
 /// Verbs that ask to be told something rather than for the result to change.
 const TELLS: &str = "tell explain describe clarify remind say";
 /// Verbs that make an output: they ask to be told something only about what the result is or rests on
@@ -239,9 +246,38 @@ fn request(words: &[&str]) -> Option<Says> {
         } else {
             Says::Wants
         }),
+        ["be" | "been", rest @ ..] if modal => Some(if guesses(skip_soft(rest)) {
+            Says::Asks
+        } else {
+            Says::Wants
+        }),
+        ["have" | "has" | "had", rest @ ..] if modal => {
+            let rest = skip_soft(rest);
+            Some(if perfect(rest) || about_the_result(rest) {
+                Says::Asks
+            } else {
+                Says::Wants
+            })
+        }
         [verb, ..] if modal && verb_in(STATES, verb) => Some(Says::Asks),
         _ if modal => Some(Says::Wants),
         _ => None,
+    }
+}
+
+/// `be using`, `be wrong`: a guess at the result, not a way to write it.
+fn guesses(complement: &[&str]) -> bool {
+    match complement {
+        [] => true,
+        [first, ..] => first.ends_with("ing") || listed(DOUBTS, first),
+    }
+}
+
+/// `have used`, `have to`: a guess at what was done, not a result to have (`have the chart regenerated`).
+fn perfect(rest: &[&str]) -> bool {
+    match rest {
+        [] | ["to", ..] => true,
+        [first, ..] => first.ends_with("ed") || listed(PARTICIPLES, first),
     }
 }
 
