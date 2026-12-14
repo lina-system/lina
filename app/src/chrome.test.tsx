@@ -483,6 +483,30 @@ describe("search palette: visible conversations", () => {
     expect(view.queryByText("second phrase")).toBeNull();
   });
 
+  test("opening a hit in another chat marks that message, and back returns to the chat it left", async () => {
+    const source = newSource(), [a, b] = source.scene.agents.agents;
+    vi.spyOn(source, "searchTalk").mockResolvedValue(found(match(b.id, "other preview")));
+    const history = source.agentTalkHistory.bind(source);
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (id) => id !== b.id ? history(id) : { kind: "data", at: 0, data: { agent: b.id, session_id: "sess-raw-1", messages: [
+      { role: "assistant", id: "msg-raw-1", content: "matched message", timestamp: 123 },
+      { role: "assistant", id: "msg-raw-2", content: "later message", timestamp: 124 },
+    ] } });
+    setWide(true);
+    window.history.replaceState(null, "", `/app/#/talk/${a.id}`);
+    const view = render(<App store={new Store(source)} />);
+    const before = (await within(view.getByTestId("agent-talk")).findAllByTestId("talk-reply")).map((line) => line.textContent);
+    fireEvent.click(view.getByTestId("chat-search"));
+    fireEvent.input(within(view.getByTestId("search-palette")).getByRole("textbox"), { target: { value: "other" } });
+    fireEvent.click(await view.findByText("other preview"));
+    await waitFor(() => expect(view.container.querySelector("[data-search-hit]")?.textContent).toBe("matched message"));
+    expect(window.location.hash).toBe(`#/talk/${b.id}?session=sess-raw-1&message=msg-raw-1`);
+    window.history.back();
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${a.id}`));
+    await waitFor(() => expect(within(view.getByTestId("agent-talk")).getAllByTestId("talk-reply").map((line) => line.textContent)).toEqual(before));
+    expect(view.queryByText("matched message")).toBeNull();
+    expect(view.container.querySelector("[data-search-hit]")).toBeNull();
+  });
+
   test.each(["before leaving", "on arrival"])("a chat that disappears %s leaves the other chat's draft intact", async (when) => {
     const source = newSource(), [a, b] = source.scene.agents.agents;
     vi.spyOn(source, "searchTalk").mockResolvedValue(found(match(b.id, "other preview")));

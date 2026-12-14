@@ -1,5 +1,17 @@
 use super::*;
 use lina_core::permissions;
+use lina_core::permissions::redact::SECRET;
+
+/// A work record stored before the shared policy masked sign-in codes (lina#862), with the values it must not show.
+const RECORD: &str = "\
+Invoice INV-2026-0412 for the supplier, due 2026-12-31.
+견적 금액 3,400,000원, 납기 2027년 1월 15일, 담당 구매팀.
+Supplier portal sign-in, OTP: 7Q4K91
+구매 포털 인증번호 58Z3T7 (5분 안에 입력)
+Your verification code is 903XK2. Amount due 89,000원.
+임시 비밀번호: Tmp48Rq2x
+token: example-letmein";
+const SIGN_IN: [&str; 5] = ["7Q4K91", "58Z3T7", "903XK2", "Tmp48Rq2x", "example-letmein"];
 
 async fn search(core: &Core, token: &str, query: &str) -> Answer {
     send(
@@ -92,6 +104,66 @@ async fn conversation_search_opens_only_the_visible_message_in_each_chat() {
     assert_eq!(invalid.status, 400);
     assert!(!invalid.body.contains("unrecorded-query"));
     assert!(!core.stop_reading().join("\n").contains("unrecorded-query"));
+}
+
+#[tokio::test]
+async fn conversation_search_hides_sign_in_values_and_keeps_the_work_text() {
+    let (db, _store, _model, mut core) = setup_core("contract_search_sign_in", vec![]).await;
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let session = Uuid::new_v4();
+    owner.execute("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'app', '')", &[&session]).await.unwrap();
+    owner.execute("INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, scope, content, content_sha256, ts, native) VALUES ('record', 'agent', 'alpha', $1, $1, 'user', 'agent', $2, 'x', now(), '{}')", &[&session.to_string(), &RECORD]).await.unwrap();
+    for value in SIGN_IN {
+        assert_eq!(
+            search(&core, TOKEN, value).await.json()["matches"],
+            json!([])
+        );
+    }
+    for (query, kept) in [
+        (
+            "Invoice INV",
+            "Invoice INV-2026-0412 for the supplier, due 2026-12-31.".to_owned(),
+        ),
+        (
+            "견적 금액",
+            "견적 금액 3,400,000원, 납기 2027년 1월 15일, 담당 구매팀.".to_owned(),
+        ),
+        (
+            "Supplier portal",
+            format!("Supplier portal sign-in, OTP: {SECRET}"),
+        ),
+        (
+            "구매 포털",
+            format!("구매 포털 인증번호 {SECRET} (5분 안에 입력)"),
+        ),
+        (
+            "Your verification",
+            format!("Your verification code is {SECRET}. Amount due 89,000원."),
+        ),
+        ("임시 비밀번호", format!("임시 비밀번호: {SECRET}")),
+        ("token:", format!("token: {SECRET}")),
+    ] {
+        let result = search(&core, TOKEN, query).await;
+        let body = result.json();
+        let hits = arr(&body["matches"]);
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(hits[0]["id"], "record");
+        let preview = hits[0]["preview"].as_str().unwrap();
+        assert!(preview.contains(&kept), "{preview}");
+        assert!(
+            SIGN_IN.iter().all(|value| !result.body.contains(value)),
+            "{preview}"
+        );
+    }
+    let history = json!(talk_msgs(&core, "alpha").await).to_string();
+    assert!(history.contains("Amount due 89,000원."));
+    let log = core.stop_reading().join("\n");
+    for value in SIGN_IN {
+        assert!(!history.contains(value) && !log.contains(value), "{value}");
+    }
 }
 
 #[tokio::test]
