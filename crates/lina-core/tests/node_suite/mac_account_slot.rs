@@ -463,3 +463,70 @@ fn mac_account_slot_sweep_isolates_other_nodes_and_active_runs() {
     let _ = sweep_once(&node_a, &config, &HashSet::new(), unix_now());
     let _ = sweep_once(&node_b, &config, &HashSet::new(), unix_now());
 }
+
+#[tokio::test]
+async fn mac_account_slot_configures_scoped_git_safe_directory() {
+    let h = Harness::with_args("mac_slot_git_safe", &["--lease", LEASE]).await;
+    let scratch = Scratch::new("mac_slot_git_safe_helper");
+    let state_dir = scratch.0.join("helper_state");
+    let homes_dir = scratch.0.join("homes");
+    let log_file = scratch.0.join("helper.log");
+    fs::create_dir_all(&homes_dir).unwrap();
+    let helper = fake_mac_helper(&scratch.0, &state_dir, &log_file);
+    let helper_str = helper.to_string_lossy().into_owned();
+    let homes_str = homes_dir.to_string_lossy().into_owned();
+
+    let (_, token) = h.join("mac-slot-git-box").await;
+    let _runner = h.runner(
+        "mac-slot-git-node",
+        &token,
+        1,
+        &[
+            "--mac-account-slots",
+            "--mac-account-helper",
+            &helper_str,
+            "--mac-account-home-root",
+            &homes_str,
+        ],
+    );
+
+    let homes_real = fs::canonicalize(&homes_dir).unwrap();
+    let brief = format!(
+        r#"set -eu
+case "$HOME" in
+  "{homes}/"*) ;;
+  *) echo "unexpected HOME: $HOME" >&2; exit 1 ;;
+esac
+work_real="$(pwd -P)"
+safe_dirs="$(git config --get-all safe.directory)"
+printf '%s\n' "$safe_dirs" | grep -Fxq -- "$work_real"
+if printf '%s\n' "$safe_dirs" | grep -Fxq -- "*"; then
+  echo "unexpected wildcard safe.directory" >&2
+  exit 1
+fi
+git init -q -b main
+echo "hello" > tracked.txt
+git status --porcelain
+git add tracked.txt
+git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
+git log -1 --pretty=%s > git-check.txt
+printf 'result: done\nstands: ok\nnext: none\nartifacts: git-check.txt\n\nDone.\n' > RESULT.md"#,
+        homes = homes_real.display(),
+    );
+
+    let (_, _, run) = h
+        .queue_one(
+            "Mac slot git safe.directory",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["git-check.txt"]}"#,
+                brief: &brief,
+                ..Default::default()
+            },
+        )
+        .await;
+    let (cause, exit_code, result, _) = h.reaches(run, "proven").await;
+    assert_eq!(cause, "exit");
+    assert_eq!(exit_code, Some(0));
+    assert!(result.as_deref().unwrap_or_default().contains("Done."));
+}
