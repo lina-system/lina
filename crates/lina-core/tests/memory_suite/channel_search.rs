@@ -211,3 +211,74 @@ async fn confirm_links_person_search_and_split_separates_search_and_drops_cross_
         q1! { o, "SELECT compiled_truth FROM memory.pages WHERE slug = $1", page };
     eq! { compiled, "" };
 }
+
+#[tokio::test]
+async fn repeated_channel_line_attaches_additional_linked_sources_and_drops_on_split() {
+    let (db, o) = setup("channel_search_repeated_sources").await;
+    let s = store(&db, 1).await;
+    let m3 = msg_id(&o, "talk", "r-mira", "m3").await;
+    let s1 = msg_id(&o, "sms", "+15550111", "s1").await;
+    let page: String = sc! {
+        &s, "alpha",
+        |tx| Ok(tx.query_one("SELECT memory.page_for('person', 'Mira Solen', '{}', false, true)", &[]).await?.get(0))
+    };
+    const FACT: &str = "Mira coordinated the weekend station departure.";
+
+    // Create the conclusion citing only talk (m3).
+    let line_id: i64 = sc! {
+        &s, "alpha",
+        |tx| Ok(tx.query_one(
+            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-14', $2, $3)",
+            &[&page, &FACT, &vec![m3]],
+        ).await?.get::<_, Option<i64>>(0).expect("initial line added"))
+    };
+
+    // Before confirm, repeating the same text with an unlinked sms source must be refused.
+    let refused = s
+        .scoped(&lina_core::store::AgentId::new("alpha"), async |tx| {
+            tx.query_one(
+                "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-15', $2, $3)",
+                &[&page, &FACT, &vec![s1]],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+    match refused.unwrap_err() {
+        lina_core::store::StoreError::Postgres(pg) => {
+            eq! { pg.code(), Some(&SqlState::INSUFFICIENT_PRIVILEGE) };
+        }
+        other => panic!("expected insufficient_privilege, got {other:?}"),
+    }
+    let refs_before: Vec<String> = sc! {
+        &s, "alpha",
+        |tx| Ok(tx.query_one("SELECT memory.line_channel_refs($1)", &[&line_id]).await?.get(0))
+    };
+    eq! { refs_before, vec![format!("chan:{m3}")] };
+
+    // After confirm, repeating the same text with [m3, s1] attaches s1 to the existing line.
+    eq! {
+        db.lina_core(&["roster", "answer", "1", "same"]).trim(),
+        "lina-core: pair 1: the same person"
+    };
+    let repeated: Option<i64> = sc! {
+        &s, "alpha",
+        |tx| Ok(tx.query_one(
+            "SELECT memory.add_channel_line_sources($1, NULL, '2026-11-15', $2, $3)",
+            &[&page, &FACT, &vec![m3, s1]],
+        ).await?.get(0))
+    };
+    eq! { repeated, None };
+    let refs_after: Vec<String> = sc! {
+        &s, "alpha",
+        |tx| Ok(tx.query_one("SELECT memory.line_channel_refs($1)", &[&line_id]).await?.get(0))
+    };
+    eq! { refs_after, vec![format!("chan:{m3}"), format!("chan:{s1}")] };
+
+    // Splitting separates the accounts and drops the conclusion that now cites both sides.
+    eq! {
+        db.lina_core(&["roster", "split", "talk", "t-mira"]).trim(),
+        "lina-core: split the account from its person"
+    };
+    eq! { cnt! { o, "memory.lines WHERE line_id = $1", line_id }, 0i64 };
+}

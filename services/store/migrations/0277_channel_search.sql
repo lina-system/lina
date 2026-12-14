@@ -82,31 +82,54 @@ BEGIN ATOMIC
         UNION
         SELECT account_id FROM unlinked_account
     ),
-    base AS (
-        SELECT m.message_id, m.ts, m.text,
-            own.channel || ':' || coalesce(s.name, s.key) || ' in ' || coalesce(r.name, r.key) AS origin
+    matched AS (
+        SELECT m.message_id, m.ts,
+            own.channel || ':' || coalesce(s.name, s.key) || ' in ' || coalesce(r.name, r.key) AS origin,
+            m.text, 0::bigint AS terms
         FROM params
         CROSS JOIN memory.channel_messages AS m
         JOIN memory.channel_rooms AS r USING (room_id)
         JOIN memory.channel_accounts AS own ON own.account_id = r.account_id
         JOIN memory.channel_accounts AS s ON s.account_id = m.sender
-        WHERE (params.ch IS NOT NULL OR params.who IS NOT NULL)
+        WHERE cardinality(params.terms) = 0
+            AND (params.ch IS NOT NULL OR params.who IS NOT NULL)
             AND NOT r.left_out
             AND (params.ch IS NULL OR memory.fold(own.channel) = memory.fold(params.ch))
             AND (params.who IS NULL OR m.sender IN (SELECT account_id FROM person_accounts))
-    ),
-    matched AS (
-        SELECT b.message_id, b.ts, b.origin, b.text, 0::bigint AS terms
-        FROM params CROSS JOIN base AS b
-        WHERE cardinality(params.terms) = 0
         UNION ALL
-        SELECT b.message_id, b.ts, b.origin, b.text, count(*) AS terms
-        FROM params CROSS JOIN base AS b CROSS JOIN unnest(params.terms) AS term
-        WHERE cardinality(params.terms) > 0
-            AND ((length(b.text) <= 20000 AND memory.grams(b.text) @> memory.grams(term))
-                 OR length(b.text) > 20000)
-            AND strpos(memory.fold(b.text), term) > 0
-        GROUP BY b.message_id, b.ts, b.origin, b.text
+        SELECT found.message_id, found.ts, found.origin, found.text, count(*) AS terms
+        FROM params, unnest(params.terms) AS term,
+            LATERAL (
+                SELECT m.message_id, m.ts,
+                    own.channel || ':' || coalesce(s.name, s.key) || ' in ' || coalesce(r.name, r.key) AS origin,
+                    m.text
+                FROM memory.channel_messages AS m
+                JOIN memory.channel_rooms AS r USING (room_id)
+                JOIN memory.channel_accounts AS own ON own.account_id = r.account_id
+                JOIN memory.channel_accounts AS s ON s.account_id = m.sender
+                WHERE memory.grams(m.text) @> memory.grams(term)
+                    AND length(m.text) <= 20000
+                    AND (params.ch IS NOT NULL OR params.who IS NOT NULL)
+                    AND NOT r.left_out
+                    AND (params.ch IS NULL OR memory.fold(own.channel) = memory.fold(params.ch))
+                    AND (params.who IS NULL OR m.sender IN (SELECT account_id FROM person_accounts))
+                    AND strpos(memory.fold(m.text), term) > 0
+                UNION ALL
+                SELECT m.message_id, m.ts,
+                    own.channel || ':' || coalesce(s.name, s.key) || ' in ' || coalesce(r.name, r.key) AS origin,
+                    m.text
+                FROM memory.channel_messages AS m
+                JOIN memory.channel_rooms AS r USING (room_id)
+                JOIN memory.channel_accounts AS own ON own.account_id = r.account_id
+                JOIN memory.channel_accounts AS s ON s.account_id = m.sender
+                WHERE length(m.text) > 20000
+                    AND (params.ch IS NOT NULL OR params.who IS NOT NULL)
+                    AND NOT r.left_out
+                    AND (params.ch IS NULL OR memory.fold(own.channel) = memory.fold(params.ch))
+                    AND (params.who IS NULL OR m.sender IN (SELECT account_id FROM person_accounts))
+                    AND strpos(memory.fold(m.text), term) > 0
+            ) AS found
+        GROUP BY found.message_id, found.ts, found.origin, found.text
     )
     SELECT 'chan:' || matched.message_id, matched.ts, matched.origin,
         memory.excerpt(matched.text, params.terms)
@@ -198,6 +221,37 @@ BEGIN
         FROM unnest(distinct_sources) AS id
         ON CONFLICT DO NOTHING;
         RETURN res.line_id;
+    END IF;
+    IF res.outcome = 'repeated' AND EXISTS (
+        SELECT 1 FROM memory.lines AS l
+        WHERE l.line_id = res.line_id
+            AND l.agent_id IN ('*', public.lina_current_agent())
+            AND l.grade = 'external'
+    ) THEN
+        SELECT count(DISTINCT m.sender) FILTER (WHERE s.read_since IS NULL),
+            count(DISTINCT m.sender) FILTER (WHERE s.read_since IS NULL AND l.person_id IS NULL),
+            count(DISTINCT l.person_id) FILTER (WHERE s.read_since IS NULL AND l.person_id IS NOT NULL)
+        INTO sender_count, unlinked_count, person_count
+        FROM (
+            SELECT unnest(distinct_sources) AS message_id
+            UNION
+            SELECT s.message_id FROM memory.line_channel_sources AS s WHERE s.line_id = res.line_id
+        ) AS combined
+        JOIN memory.channel_messages AS m USING (message_id)
+        JOIN memory.channel_rooms AS r USING (room_id)
+        JOIN memory.channel_accounts AS s ON s.account_id = m.sender
+        LEFT JOIN memory.person_links AS l ON l.account_id = m.sender
+        WHERE NOT r.left_out;
+
+        IF sender_count > 1 AND (unlinked_count > 0 OR person_count <> 1) THEN
+            RAISE EXCEPTION 'channel sources belong to unlinked accounts'
+                USING ERRCODE = 'insufficient_privilege';
+        END IF;
+
+        INSERT INTO memory.line_channel_sources (line_id, message_id)
+        SELECT res.line_id, id
+        FROM unnest(distinct_sources) AS id
+        ON CONFLICT DO NOTHING;
     END IF;
     RETURN NULL;
 END $$;
