@@ -97,7 +97,15 @@ const MODALS: &str = "could can would will couldn't can't wouldn't won't";
 const STATES: &str = "have has had be been know see remember recall think believe trust rely expect assume guess \
     understand mean agree recommend suggest prefer like want need confirm verify";
 /// Verbs that ask to be told something rather than for the result to change.
-const TELLS: &str = "tell explain show describe clarify remind list summarize summarise share say";
+const TELLS: &str = "tell explain describe clarify remind say";
+/// Verbs that make an output: they ask to be told something only about what the result is or rests on
+/// (`show me which source you used`), and otherwise for the result made another way (`list the rows in descending order`).
+const SHOWS: &str = "show list summarize summarise share";
+/// Words that open what a request to show asks to be told (`which source you used`, `whether it is final`).
+const ASKS_WHAT: &str = "what which who whom whose where when why how whether if";
+/// What the result rests on: showing it tells, it does not change the result.
+const GROUNDS: &str =
+    "source sources reference references citation citations evidence reasoning link links";
 /// First words of a question. `do` and `have` open one only before who does it, since they also open an instruction.
 const OPENS_QUESTION: &str = "what which who whom whose where when why how did does is are was were has had am can \
     could would will should shall may might didn't doesn't don't isn't aren't wasn't weren't hasn't haven't can't \
@@ -107,7 +115,11 @@ const WHO: &str = "you i we they it he she this that these those";
 const KO_ASKS_FOR: &str = "줘 줘요 줘라 주라 주세요 주십시오 줄래 줄래요 주실래요 주시겠어요 주시겠습니까 줄수있어 줄수있어요 \
     줄수있나요 줄수있을까 줄수있을까요 주실수있나요 주실수있을까요 면안돼 면안돼요 면안될까 면안될까요 면안되나요";
 /// Verb stems that ask to be told something rather than for the result to change.
-const KO_TELLS: &str = "알려 설명해 말해 얘기해 이야기해 보여 가르쳐 공유해";
+const KO_TELLS: &str = "알려 설명해 말해 얘기해 이야기해 가르쳐";
+/// Verb stems that make an output, read as `SHOWS` is.
+const KO_SHOWS: &str = "보여 공유해 정리해";
+/// What the result rests on, read as `GROUNDS` is.
+const KO_GROUNDS: &str = "출처 근거 참고 링크";
 /// Question words, which may carry a particle (`뭐가`, `어디서`).
 const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 어떻게";
 /// Endings, written without spaces, of a question.
@@ -199,7 +211,7 @@ fn skip_soft<'a, 'w>(words: &'a [&'w str]) -> &'a [&'w str] {
     &words[soft..]
 }
 
-/// `could you ...`, `can we ...`, and an instruction to tell. Asking to be told something, or what is or was, asks;
+/// `could you ...`, `can we ...`, and an instruction to tell or show. Asking to be told something, or what is or was, asks;
 /// asking `you` or `we` to do anything else wants it. A modal before any other subject asks (`Can it handle April?`).
 fn request(words: &[&str]) -> Option<Says> {
     let (modal, verb) = match skip_soft(words) {
@@ -209,9 +221,29 @@ fn request(words: &[&str]) -> Option<Says> {
     match verb {
         ["let", "me", "know", ..] => Some(Says::Asks),
         [verb, ..] if verb_in(TELLS, verb) => Some(Says::Asks),
+        [verb, shown @ ..] if verb_in(SHOWS, verb) => Some(if about_the_result(shown) {
+            Says::Asks
+        } else {
+            Says::Wants
+        }),
         [verb, ..] if modal && verb_in(STATES, verb) => Some(Says::Asks),
         _ if modal => Some(Says::Wants),
         _ => None,
+    }
+}
+
+/// Whether what a request to show names is a question about the result or what it rests on.
+fn about_the_result(shown: &[&str]) -> bool {
+    let shown = match shown {
+        ["me" | "us", rest @ ..] => rest,
+        rest => rest,
+    };
+    let object = shown
+        .iter()
+        .find(|w| !matches!(**w, "the" | "your" | "all" | "of" | "those" | "these"));
+    match shown.first() {
+        Some(first) if listed(ASKS_WHAT, first) => true,
+        _ => object.is_some_and(|w| listed(GROUNDS, w)),
     }
 }
 
@@ -223,7 +255,8 @@ fn verb_in(list: &str, verb: &str) -> bool {
             .is_some_and(|stem| listed(list, stem) || listed(list, &format!("{stem}e")))
 }
 
-/// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something asks, asking for anything else wants it.
+/// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something, or to be shown what the result is or rests
+/// on, asks; asking for anything else wants it.
 fn request_ko(compact: &str) -> Option<Says> {
     let rest = KO_ASKS_FOR
         .split_whitespace()
@@ -232,7 +265,16 @@ fn request_ko(compact: &str) -> Option<Says> {
         .strip_suffix("주시")
         .or_else(|| rest.strip_suffix('주'))
         .unwrap_or(rest);
-    Some(if KO_TELLS.split_whitespace().any(|t| verb.ends_with(t)) {
+    let tells = KO_TELLS.split_whitespace().any(|t| verb.ends_with(t));
+    let shown = KO_SHOWS
+        .split_whitespace()
+        .find_map(|show| verb.strip_suffix(show));
+    let about_the_result = shown.is_some_and(|shown| {
+        shown.ends_with('지')
+            || KO_WH.split_whitespace().any(|q| shown.contains(q))
+            || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
+    });
+    Some(if tells || about_the_result {
         Says::Asks
     } else {
         Says::Wants
