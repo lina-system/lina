@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { A } from "../activity/words";
-import { conversationItems, type GoalItem, type Item, type Run, type TodoItem } from "../api/client";
+import { conversationItems, type GoalItem, type Item, type Run, type TaskItem, type TodoItem } from "../api/client";
 import type { DeskFile } from "../data/source";
 import type { Store } from "../data/store";
 import { resultTasks, runLink } from "../model/card";
@@ -59,7 +59,7 @@ function RunRows({ run }: { run: Run }) {
   </ul>;
 }
 
-export function CardResults({ item }: { item: GoalItem | TodoItem }) {
+export function CardResults({ item }: { item: GoalItem | TaskItem | TodoItem }) {
   const { store } = useApp();
   if (store.denied) return null;
   const rows = new Map(store.listed().map((row) => [row.id, row]));

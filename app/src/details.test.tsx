@@ -301,6 +301,33 @@ describe("goal card live updates, todo detail, pane chrome and status reading", 
     }
   });
 
+  test("a task's detail opens the run the person picked when its attempts left files with the same name", async () => {
+    const source = new SyntheticSource({ cards: true });
+    const task = source.scene.rows.find((row) => row.id === "k-204");
+    if (task?.kind !== "task") throw new Error("missing task");
+    const current = task.task.runs[0];
+    task.task.runs = [
+      { ...current, run: "first", state: "rejected", artifacts: ["a b/notes.md"], pull_request: null },
+      { ...current, run: "second", attempt: 2, artifacts: ["a b/notes.md"], pull_request: null },
+    ];
+    const read = vi.spyOn(source, "runFile").mockImplementation(async (run) => {
+      const blob = new Blob([`${run} document`]);
+      return { ok: true, kind: "bytes", size: blob.size, blob };
+    });
+    const view = await openApp("#/talk/ag-1/items/k-204", { source, wide: true });
+    const results = within(await view.findByTestId("item-results"));
+    expect(view.getByTestId("screen-item").contains(view.getByTestId("item-results"))).toBe(true);
+    const rejected = within(results.getByRole("group", { name: /검증 실패/ }));
+    fireEvent.click(rejected.getByRole("link", { name: "a b/notes.md" }));
+    await view.findByText("first document");
+    expect(read).toHaveBeenLastCalledWith("first", "a b/notes.md");
+    fireEvent.click(view.getByTestId("side-back"));
+    const passed = within(within(await view.findByTestId("item-results")).getByRole("group", { name: /검증 통과/ }));
+    fireEvent.click(passed.getByRole("link", { name: "a b/notes.md" }));
+    await view.findByText("second document");
+    expect(read).toHaveBeenLastCalledWith("second", "a b/notes.md");
+  });
+
   test("the core's own pull request is a PR row with its branch, never its path or a link, even on a run with no files", async () => {
     const source = new SyntheticSource({ cards: true });
     const task = source.scene.rows.find((row) => row.id === "k-204");

@@ -38,7 +38,7 @@ A goal opens with its current work, decisions and plan. The same detail frame sh
 ## Sub-features
 
 - `item-head` shows the title, state and time
-- `item-results` lists the files produced by a goal's tasks or by the task linked to a to-do. Each link identifies the run and full file path. An image row shows a thumbnail once it scrolls into view, and a file the run no longer has reads `찾을 수 없음` with no link. When several runs have files, their headings show the task title and verification state. Add the run number only when the same title, state and file path appear more than once.
+- `item-results` lists the files produced by a task's runs, by a goal's tasks, or by the task linked to a to-do. A task's detail shows it above `실행` and the run's activity. Each link identifies the run and full file path. An image row shows a thumbnail once it scrolls into view, and a file the run no longer has reads `찾을 수 없음` with no link. When several runs have files, their headings show the task title and verification state. Add the run number only when the same title, state and file path appear more than once.
 - `item-results` also shows each run's `pull_request`. A web address without credentials shows its site name as a link that opens in a new tab. The core's own `/forge/pulls/<id>` path shows a `PR` row with the run's branch, never the path and never a link, as the run's activity does. Any other address and an absent one leave no row.
 - `item-why` says why the item is
 - `item-follows` links the earlier item
