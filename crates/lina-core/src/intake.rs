@@ -161,7 +161,7 @@ pub async fn receive_with_model(
                 store::find_by_request_key(tx, request.request_key.trim()).await?
             {
                 existing.deduplicated = true;
-                return Ok(PreCheck::Existing(existing));
+                return Ok(PreCheck::Existing(Box::new(existing)));
             }
             if !store::agent_on_roster(tx, agent.as_str()).await? {
                 return Ok(PreCheck::UnknownAgent);
@@ -194,7 +194,7 @@ pub async fn receive_with_model(
         .await?;
 
     let ctx = match pre {
-        PreCheck::Existing(existing) => return Ok(existing),
+        PreCheck::Existing(existing) => return Ok(*existing),
         PreCheck::UnknownAgent => return Err(IntakeError::UnknownAgent(agent.as_str().to_owned())),
         PreCheck::Ready(ctx) => ctx,
     };
@@ -860,7 +860,7 @@ fn summarize_title(text: &str) -> String {
 }
 
 enum PreCheck {
-    Existing(IntakeDecision),
+    Existing(Box<IntakeDecision>),
     UnknownAgent,
     Ready(PreContext),
 }

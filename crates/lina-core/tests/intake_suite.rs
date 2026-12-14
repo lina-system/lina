@@ -1,5 +1,6 @@
 //! Integration and regression suite for unified intake (lina#58).
 
+#[allow(dead_code)]
 mod support;
 
 use std::collections::BTreeMap;
