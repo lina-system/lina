@@ -592,6 +592,53 @@ async fn the_operations_kits_health_check_decides_an_operations_run_the_upload_c
             "{skills:?} {web_healthy} {rolled_back} {web_check}"
         );
     }
+    // The run's own text in a reason is stored without the NUL a JSON escape decodes to, and the counts of a pass
+    // read a health file the way the check does, past a byte order mark.
+    let edit = |name: &str, bytes: Vec<u8>| -> Vec<u8> {
+        if name != "health-after.json" {
+            return bytes;
+        }
+        let text = String::from_utf8(bytes).unwrap();
+        if text.contains("HTTP 503") {
+            text.replace("HTTP 503", "HTTP 503\\u0000").into_bytes()
+        } else {
+            [&b"\xEF\xBB\xBF"[..], text.as_bytes()].concat()
+        }
+    };
+    for (web_healthy, state, cause) in [
+        (
+            false,
+            "rejected",
+            format!("{checker} failed: web/http: not healthy after the change: HTTP 503"),
+        ),
+        (
+            true,
+            "proven",
+            format!(
+                "{checker} passed: 2 health checks of 2 services healthy after the change in change.md, \
+                 health-after.json, health-before.json"
+            ),
+        ),
+    ] {
+        let uploads = operations_uploads(web_healthy, false, "http")
+            .into_iter()
+            .map(|(name, bytes)| (name, edit(name, bytes)))
+            .collect();
+        let stored = verified_run(
+            &s,
+            &home,
+            machine,
+            &["operations-change"],
+            done_when,
+            uploads,
+        )
+        .await;
+        assert_eq!(
+            (stored.0.as_str(), stored.1.as_str(), stored.2.as_deref()),
+            (state, cause.as_str(), Some("core")),
+            "{web_healthy}"
+        );
+    }
     // A check the core cannot run never proves a run, even one whose health files pass.
     fs::remove_dir_all(home.join("skills/operations-health")).unwrap();
     let (state, cause, verified_by) = verified_run(

@@ -222,7 +222,8 @@ pub(super) fn stage(
 }
 
 /// The most reasons a failed or refusing check reports, and the longest each is. The reasons quote the run's own
-/// text, so what the core keeps of them is bounded here.
+/// text, so what the core keeps of them is bounded here, without the NUL a JSON escape decodes to and no text column
+/// holds.
 pub(super) const REASONS: usize = 50;
 pub(super) const REASON_CHARS: usize = 300;
 
@@ -230,6 +231,7 @@ pub(super) fn bounded(mut reasons: Vec<String>) -> Vec<String> {
     let more = reasons.len().saturating_sub(REASONS);
     reasons.truncate(REASONS);
     for reason in &mut reasons {
+        reason.retain(|c| c != '\0');
         if let Some((cut, _)) = reason.char_indices().nth(REASON_CHARS) {
             reason.truncate(cut);
             reason.push_str("...");
