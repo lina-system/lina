@@ -1,5 +1,7 @@
 # Routine results
 
+> Architecture: [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+
 A scheduled check and a run started from the automation controls use the same routine tools. Each tool reports on the current run. The core supplies the agent, conversation, and turn. The first valid report wins.
 
 | Tool | When to call it | What the person sees |
