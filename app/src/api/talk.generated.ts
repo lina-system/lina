@@ -504,7 +504,18 @@ export interface components {
             /** @description A data URL, data:image/<type>;base64,<data>. */
             url: string;
         };
-        TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"] | components["schemas"]["TalkForwarded"];
+        TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"] | components["schemas"]["TalkForwarded"] | components["schemas"]["TalkPasted"];
+        TalkPasted: {
+            /** @description Optional origin label for the pasted text. */
+            source?: string;
+            /** @description Text the person pasted from another source. Marked by the client so the core delivers it as quoted outside data, separate from the person's own words. */
+            text: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "pasted";
+        };
         /** @description A file of the agent, a web address, or a view (lina#26) by its id: the view the message is about. A view is named to its owning agent, in the ordinary conversation of that agent. */
         TalkReference: {
             /** @enum {string} */

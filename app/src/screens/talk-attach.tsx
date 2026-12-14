@@ -10,18 +10,20 @@ export const MAX_PICTURE_CHARS = 20 * 1024 * 1024;
 const REFERENCE_DEBOUNCE_MS = 150;
 
 export interface Picture { readonly id: number; readonly url: string; }
+export interface PastedText { readonly id: number; readonly text: string; readonly source?: string; }
 /** A view (lina#26) is sent by its id and shown by its title, which never goes to the core. */
 export type Reference = { readonly kind: "file" | "url"; readonly target: string } | { readonly kind: "view"; readonly target: string; readonly title: string };
 const nameOf = (reference: Reference) => (reference.kind === "view" ? reference.title : reference.target);
-export interface Attached { readonly pictures: readonly Picture[]; readonly references: readonly Reference[]; }
-export const NO_ATTACHED: Attached = { pictures: [], references: [] };
-export const hasAttached = (attached: Attached) => attached.pictures.length > 0 || attached.references.length > 0;
+export interface Attached { readonly pictures: readonly Picture[]; readonly references: readonly Reference[]; readonly pasted?: readonly PastedText[]; }
+export const NO_ATTACHED: Attached = { pictures: [], references: [], pasted: [] };
+export const hasAttached = (attached: Attached) => attached.pictures.length > 0 || attached.references.length > 0 || (attached.pasted?.length ?? 0) > 0;
 
-/** In the order the core reads them: the text, then the pictures, then the references. */
+/** In the order the core reads them: the text, then the pictures, then the references, then pasted blocks. */
 export const partsOf = (text: string, attached: Attached): TalkPart[] => [
   ...(text ? [{ type: "text" as const, text }] : []),
   ...attached.pictures.map((picture) => ({ type: "image" as const, url: picture.url })),
   ...attached.references.map((reference) => ({ type: "reference" as const, kind: reference.kind, target: reference.target })),
+  ...(attached.pasted ?? []).map((block) => ({ type: "pasted" as const, text: block.text, ...(block.source ? { source: block.source } : {}) })),
 ];
 
 /** What a sent message shows under its words: from what was sent, or from the history's `parts`. */
@@ -74,6 +76,12 @@ export function withPictures(attached: Attached, urls: readonly string[]): { rea
 
 export const withReference = (attached: Attached, reference: Reference): Attached =>
   attached.references.some((each) => each.kind === reference.kind && each.target === reference.target) ? attached : { ...attached, references: [...attached.references, reference] };
+
+export const withPasted = (attached: Attached, text: string, source = "clipboard"): Attached => {
+  const trimmed = text.trim();
+  if (!trimmed) return attached;
+  return { ...attached, pasted: [...(attached.pasted ?? []), { id: ++pictureIds, text: trimmed, source }] };
+};
 
 /** The word at the caret when it starts with `@`: where it stands in the text and what was typed after the `@`. */
 export interface Mention { readonly start: number; readonly end: number; readonly query: string; }

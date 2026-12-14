@@ -4,7 +4,7 @@ import { KoreanInput } from "../korean-input";
 import { W } from "../words";
 import {
   type Attached, hasAttached, type Mention, mentionAt, PictureGlyph, readPictures, type Reference, ReferenceList, AttachedRow,
-  useReferenceEntries, withoutMention, withPictures, withReference,
+  useReferenceEntries, withoutMention, withPasted, withPictures, withReference,
 } from "./talk-attach";
 
 export const TalkSvg = ({ d, rect }: { d?: string; rect?: boolean }) => (
@@ -115,7 +115,20 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   return (
     <div ref={form} class={`comment-form talk-form${className ? ` ${className}` : ""}${dropping ? " is-dropping" : ""}`}
       onKeyDownCapture={keys} onKeyUp={readCaret} onClick={readCaret} onInput={readCaret} onCompositionEnd={readCaret}
-      onPaste={(event) => { const pictures = pastedPictures(event.clipboardData); if (pictures.length) { event.preventDefault(); void take(pictures); } }}
+      onPaste={(event) => {
+        const pictures = pastedPictures(event.clipboardData);
+        if (pictures.length) {
+          event.preventDefault();
+          void take(pictures);
+          return;
+        }
+        const pasted = event.clipboardData?.getData("text/plain") ?? "";
+        if (pasted.trim()) {
+          event.preventDefault();
+          current.current = withPasted(current.current, pasted, "clipboard");
+          onAttached(current.current);
+        }
+      }}
       onDragOver={(event) => { if (hasFiles(event.dataTransfer)) { event.preventDefault(); setDropping(true); } }}
       onDragLeave={(event) => { if (!form.current?.contains(event.relatedTarget as Node | null)) setDropping(false); }}
       onDrop={(event) => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); setDropping(false); void take(Array.from(event.dataTransfer?.files ?? [])); }}>

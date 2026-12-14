@@ -101,6 +101,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/intake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Receive one item from the owner, an agent, or an outside notice into the unified intake pipeline. */
+        post: operations["submitIntake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/intake/decisions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List recent intake decisions and their one-line timeline records. */
+        get: operations["listIntakeDecisions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models/state": {
         parameters: {
             query?: never;
@@ -776,6 +810,113 @@ export interface components {
             revisions: components["schemas"]["AuditLine"][];
             version: number;
         };
+        IntakeDecision: {
+            /** @enum {string} */
+            accept_mode: "off" | "observe" | "auto";
+            agent: string;
+            assigned_agent: string | null;
+            created_at: number;
+            decided_by: string;
+            /** Format: uuid */
+            decision_id: string;
+            deduplicated: boolean;
+            /** Format: uuid */
+            linked_goal_id: string | null;
+            placement: string | null;
+            reason: string;
+            request_key: string;
+            /** @enum {string} */
+            route: "new_goal" | "attach_goal" | "owner_todo" | "idea" | "aside" | "pass" | "observe" | "routine_proposal";
+            sender: string;
+            session_payload: string | null;
+            /** @enum {string} */
+            source: "owner" | "agent" | "outside";
+            source_id: string | null;
+            /** @enum {string} */
+            speaker_kind: "owner" | "agent" | "outside";
+            /** Format: uuid */
+            target_id: string | null;
+            target_kind: string | null;
+            thread_key: string | null;
+            timeline_line: string;
+            work_kind: string | null;
+            work_kit: string | null;
+            /** @enum {string|null} */
+            work_size: "S" | "M" | "L" | null;
+            /** @enum {string|null} */
+            would_route: "new_goal" | "attach_goal" | "owner_todo" | "idea" | "aside" | "pass" | "observe" | "routine_proposal" | null;
+        };
+        IntakeDecisionList: {
+            decisions: components["schemas"]["IntakeDecision"][];
+        };
+        IntakeOutsideNotice: {
+            channel?: string | null;
+            is_bot?: boolean;
+            source_id: string;
+            thread_key?: string | null;
+            what: string;
+            /** Format: date-time */
+            when: string;
+            who: string;
+        };
+        IntakeRequest: {
+            agent: string;
+            is_bot?: boolean;
+            kind?: string | null;
+            outside?: components["schemas"]["IntakeOutsideNotice"];
+            /** Format: uuid */
+            reply_to?: string | null;
+            request_key: string;
+            sender?: string;
+            /** @enum {string|null} */
+            size?: "S" | "M" | "L" | null;
+            /** @enum {string} */
+            source: "owner" | "agent" | "outside";
+            text?: string;
+            thread_key?: string | null;
+        };
+        IntakeSettings: {
+            accept_mode?: {
+                /** @enum {string} */
+                agent?: "off" | "observe" | "auto";
+                /** @enum {string} */
+                outside?: "off" | "observe" | "auto";
+                /** @enum {string} */
+                owner?: "off" | "observe" | "auto";
+            };
+            kit_rules?: {
+                keyword?: string;
+                kind?: string;
+                name: string;
+                /** @enum {string} */
+                size?: "S" | "M" | "L";
+                work_kit: string;
+            }[];
+            model?: string;
+            model_enabled?: boolean;
+            outside_rules?: {
+                channel?: string;
+                contains?: string;
+                enabled?: boolean;
+                kind?: string;
+                name: string;
+                /** @enum {string} */
+                route: "new_goal" | "attach_goal" | "owner_todo" | "idea" | "aside" | "pass" | "observe" | "routine_proposal";
+                sender?: string;
+                /** @enum {string} */
+                size?: "S" | "M" | "L";
+                /** @enum {string} */
+                strength?: "explicit" | "inferred";
+                version: string;
+            }[];
+            /** @enum {string} */
+            reasoning_effort?: "none" | "low" | "medium" | "high" | "xhigh";
+            todo_domain_rules?: {
+                agent: string;
+                domain: string;
+                keywords: string[];
+            }[];
+        };
         MailReader: {
             field?: string;
             item: string;
@@ -1097,6 +1238,7 @@ export interface components {
                 };
             };
             dnd?: components["schemas"]["DndState"];
+            intake?: components["schemas"]["IntakeSettings"];
             /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
             model_uses?: {
                 goal?: components["schemas"]["ModelChoice"];
@@ -1493,6 +1635,59 @@ export interface operations {
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
+        };
+    };
+    submitIntake: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntakeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeDecision"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["CoreRefused"];
+            409: components["responses"]["CoreRefused"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    listIntakeDecisions: {
+        parameters: {
+            query?: {
+                agent?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntakeDecisionList"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
         };
     };
     getModelsState: {

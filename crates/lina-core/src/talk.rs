@@ -430,7 +430,14 @@ pub(crate) async fn insert_message(
     if let Said::Owner(input) = said
         && let Some(block) = input.outside()
     {
-        let native = Some(json!({"forwarded": input.forwarded()}));
+        let mut outside_native = Map::new();
+        if !input.forwarded().is_empty() {
+            outside_native.insert("forwarded".into(), json!(input.forwarded()));
+        }
+        if !input.pasted().is_empty() {
+            outside_native.insert("pasted".into(), json!(input.pasted()));
+        }
+        let native = Some(Value::Object(outside_native));
         add_user_msg(
             tx,
             &self::uid(&turn.agent),
