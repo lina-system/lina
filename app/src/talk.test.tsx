@@ -13,6 +13,26 @@ import { keptLines, lapsedInPlace, threadOf, withTurns, type Sent, type ThreadLi
 import { FAKE_TIMERS, openApp, openGate, setWide, typeText } from "./test/helpers";
 import { W } from "./words";
 
+test("choosing the same waiting question again returns to its card without adding history", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
+  const chat = within(view.getByTestId("agent-talk"));
+  const card = await waitFor(() => {
+    const item = chat.getAllByTestId("item-card").find((el) => el.dataset.item === "l-ask");
+    if (!item) throw new Error("Waiting question has not appeared");
+    return item;
+  });
+  const scroll = vi.fn();
+  Object.defineProperty(card, "scrollIntoView", { value: scroll });
+  const historyLength = window.history.length;
+  const waiting = within(chat.getByTestId("talk-waiting"));
+  for (const count of [1, 2]) {
+    fireEvent.click(waiting.getByRole("button", { expanded: false }));
+    fireEvent.click(waiting.getByRole("button", { name: "오래된 스냅숏은 얼마나 남길까요?" }));
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(count));
+    expect(window.history.length).toBe(historyLength);
+  }
+});
+
 test("the chat lists pending work and the composer targets one of this agent's goals without losing text", async () => {
   const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ todoList: true }) });
   const chat = within(view.getByTestId("agent-talk"));
@@ -241,6 +261,20 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
       expect(v3.container.querySelectorAll("[data-testid=item-card][data-item=G6]")).toHaveLength(1);
       v3.unmount();
     }
+  });
+
+  test("a scroll to the first message shows the jump button even when the browser coalesces the initial scroll", async () => {
+    const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
+    const chat = view.getByTestId("agent-talk");
+    await within(chat).findByTestId("talk-dock");
+    const pane = chat.querySelector<HTMLElement>(".agent-talk-turns")!;
+    const box = scrollBox(pane, 2200, 800);
+    pane.scrollTop = 1400;
+    box.to(0);
+    const jump = await within(chat).findByTestId("talk-jump");
+    expect(box.top).toBe(0);
+    fireEvent.click(jump);
+    expect(box.top).toBe(1400);
   });
 
   test("scroll-up jump button counts new replies without pulling, and bottom stays pinned as lines grow", async () => {

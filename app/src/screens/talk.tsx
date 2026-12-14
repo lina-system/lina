@@ -246,13 +246,14 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
   // that moved it, and must not take the old place for the owner's (lina#745).
   const moved = (scroller: HTMLElement) => {
     noteTop();
-    const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
+    const end = atBottom(scroller);
+    const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
     if (up) { follow.stopScroll(); springing.current = false; }
     if (!end && !up) return;
     atEnd.current = end; setAway(!end); if (end) setUnseen(0);
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scrolled = (event: Event) => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
