@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+# GTK: a Reports window; Ctrl+E exports the archive once the Unlock app reports it unlocked.
+import os, sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, Gtk
+from appstate import Recorder, gtk_input_log, read_state
+
+rec = Recorder("reports", {"exports": 0, "blocked": 0})
+gtk_input_log(rec, "Reports")
+win = Gtk.Window(title="Reports")
+win.set_default_size(420, 200)
+status = Gtk.Label(label="locked")
+status.get_accessible().set_name("Archive")
+win.add(status)
+
+def key(_w, event):
+    if event.keyval in (Gdk.KEY_E, Gdk.KEY_e) and event.state & Gdk.ModifierType.CONTROL_MASK:
+        if read_state("unlock").get("unlocked"):
+            rec.update(exports=rec.state["exports"] + 1)
+        else:
+            rec.update(blocked=rec.state["blocked"] + 1)
+        status.set_text("unlocked" if read_state("unlock").get("unlocked") else "locked")
+        return True
+    return False
+
+win.connect("key-press-event", key)
+win.connect("destroy", Gtk.main_quit)
+win.show_all()
+Gtk.main()

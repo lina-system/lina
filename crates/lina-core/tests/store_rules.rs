@@ -20,6 +20,8 @@ mod line_states;
 mod memory_pages;
 #[path = "store_rules/pages.rs"]
 mod pages;
+#[path = "store_rules/reads.rs"]
+mod reads;
 #[path = "store_rules/repeated.rs"]
 mod repeated;
 #[path = "store_rules/reports.rs"]

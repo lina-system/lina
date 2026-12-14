@@ -34,14 +34,15 @@ pub(crate) enum Hit<'a> {
 }
 
 impl Session {
-    pub(crate) fn pack<'a>(
+    pub(crate) fn pack_with_refs<'a>(
         &self,
         hits: impl Iterator<Item = Hit<'a>>,
         mut remaining: i32,
         missing: Option<String>,
         byte_limit: usize,
-    ) -> Value {
+    ) -> (Value, Vec<String>) {
         let mut answer = json!({"hits": []});
+        let mut refs = Vec::new();
         if let Some(why) = missing {
             answer["vector_leg"] = json!(format!("missing: {why}"));
             if !fits(&answer, byte_limit) {
@@ -92,16 +93,17 @@ impl Session {
                 continue;
             }
             if memory {
-                seen.insert(reference);
+                seen.insert(reference.clone());
                 memories += 1;
             }
+            refs.push(reference);
             answer = next;
             remaining -= 1;
             if remaining == 0 {
                 break;
             }
         }
-        answer
+        (answer, refs)
     }
 }
 
@@ -124,7 +126,11 @@ mod tests {
         for (symbol, expected) in [('a', 4), ('\u{10000}', 3)] {
             let session = Session::default();
             let text = symbol.to_string().repeat(2100);
-            let pack = || session.pack((0..6).map(|n| hit("line", n, &text)), 10, None, RESULT_MAX);
+            let pack = || {
+                session
+                    .pack_with_refs((0..6).map(|n| hit("line", n, &text)), 10, None, RESULT_MAX)
+                    .0
+            };
             let first = pack();
             assert_eq!(first["hits"].as_array().unwrap().len(), expected);
             assert!(first.to_string().chars().count() <= 9000);
@@ -138,23 +144,25 @@ mod tests {
     fn recall_applies_the_requested_limit_to_work_and_quoted_hits_together() {
         let session = Session::default();
         let pack = || {
-            session.pack(
-                [
-                    hit("goal", 1, "Work."),
-                    Hit::Outside(Quoted {
-                        source: "msg:a",
-                        date: "2031-05-08",
-                        origin: "sample",
-                        text: "Outside.",
-                    }),
-                    hit("todo", 2, "Check."),
-                    hit("decision", 3, "Keep."),
-                ]
-                .into_iter(),
-                2,
-                None,
-                RESULT_MAX,
-            )
+            session
+                .pack_with_refs(
+                    [
+                        hit("goal", 1, "Work."),
+                        Hit::Outside(Quoted {
+                            source: "msg:a",
+                            date: "2031-05-08",
+                            origin: "sample",
+                            text: "Outside.",
+                        }),
+                        hit("todo", 2, "Check."),
+                        hit("decision", 3, "Keep."),
+                    ]
+                    .into_iter(),
+                    2,
+                    None,
+                    RESULT_MAX,
+                )
+                .0
         };
         let first = pack();
         assert_eq!(first["hits"].as_array().unwrap().len(), 1);
@@ -176,24 +184,26 @@ mod tests {
     fn recall_caps_summaries_and_quotes_external_text_once() {
         let session = Session::default();
         let pack = || {
-            session.pack(
-                [
-                    hit("sum", 1, &"x".repeat(500)),
-                    hit("sum", 2, "Short."),
-                    hit("line", 3, &"x".repeat(2400)),
-                    Hit::Outside(Quoted {
-                        source: "line:4",
-                        date: "2031-05-08",
-                        origin: "sample",
-                        text: "Sample.",
-                    }),
-                    hit("goal", 1, "Work."),
-                ]
-                .into_iter(),
-                10,
-                None,
-                RESULT_MAX,
-            )
+            session
+                .pack_with_refs(
+                    [
+                        hit("sum", 1, &"x".repeat(500)),
+                        hit("sum", 2, "Short."),
+                        hit("line", 3, &"x".repeat(2400)),
+                        Hit::Outside(Quoted {
+                            source: "line:4",
+                            date: "2031-05-08",
+                            origin: "sample",
+                            text: "Sample.",
+                        }),
+                        hit("goal", 1, "Work."),
+                    ]
+                    .into_iter(),
+                    10,
+                    None,
+                    RESULT_MAX,
+                )
+                .0
         };
         let first = pack();
         assert_eq!(first["hits"].as_array().unwrap().len(), 2);

@@ -20,6 +20,7 @@ use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::folder::Prepared;
+use crate::mac_slot::{AccountSpec, MacAccountSlot};
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
 use crate::slot::{self, SlotContainer, SlotMount, SlotSpec};
@@ -45,6 +46,7 @@ fn now() -> Stamp {
 pub(super) struct Session {
     worker: Worker,
     slot: Option<SlotContainer>,
+    mac_slot: Option<MacAccountSlot>,
     pub updates: Updates,
 }
 
@@ -144,7 +146,7 @@ impl Session {
             write: given.write.clone(),
             ended_lines: 0,
         };
-        let (worker, slot) = if let Some(container_cfg) = dirs.container {
+        let (worker, slot, mac_slot) = if let Some(container_cfg) = dirs.container {
             let task_root = slot::absolute_mount_path(&folder.root);
             let task_work = slot::absolute_mount_path(&folder.work);
             let run_tmp = slot::absolute_mount_path(&dirs.temp.tmp);
@@ -249,7 +251,74 @@ impl Session {
                 open,
                 start,
             )?;
-            (worker, Some(slot))
+            (worker, Some(slot), None)
+        } else if let Some(mac_cfg) = dirs.mac_account {
+            let node_root = dirs.node_root.to_path_buf();
+            let cfg = mac_cfg.clone();
+            let owner = dirs.owner.clone();
+            let task_work = slot::absolute_mount_path(&folder.work);
+            let run_tmp = slot::absolute_mount_path(&dirs.temp.tmp);
+            let allowed = given
+                .write
+                .as_deref()
+                .map(Path::new)
+                .map(allowed_target)
+                .transpose()?
+                .map(|p| slot::absolute_mount_path(&p));
+            let work_for_grant = task_work.clone();
+            let tmp_for_grant = run_tmp.clone();
+            let mac_slot =
+                tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
+                    let slot = MacAccountSlot::create(&node_root, &cfg, &owner)
+                        .map_err(io::Error::other)?;
+                    let mut grant_paths: Vec<&Path> =
+                        vec![work_for_grant.as_path(), tmp_for_grant.as_path()];
+                    if let Some(ref extra) = allowed {
+                        grant_paths.push(extra.as_path());
+                    }
+                    slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+                    Ok(slot)
+                })
+                .await
+                .map_err(io::Error::other)??;
+            let run_home = mac_slot.home().to_path_buf();
+            let mut account_env = vec![
+                ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+                (
+                    "LINA_ENGINE_HOME".to_owned(),
+                    run_home.to_string_lossy().into_owned(),
+                ),
+                (
+                    "LINA_ENGINE_NATIVES_DIR".to_owned(),
+                    run_home.join("natives").to_string_lossy().into_owned(),
+                ),
+                ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+                ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+                ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+                ("PATH".to_owned(), WORKER_PATH.to_owned()),
+            ];
+            for (k, v) in preview::variables(port, given.run) {
+                account_env.push((k.to_owned(), v));
+            }
+            if let Some(gpu) = given.gpu {
+                account_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
+                account_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
+            }
+            let spec = AccountSpec {
+                workdir: task_work,
+                env: account_env,
+                secret_env: Vec::new(),
+                command: vec![
+                    slot::absolute_mount_path(program)
+                        .to_string_lossy()
+                        .into_owned(),
+                    "lina".to_owned(),
+                ],
+            };
+            let (launch_bin, launch_args) = mac_slot.engine_launch(&spec);
+            let worker =
+                Worker::start_contained(&launch_bin, launch_args, &folder.root, open, start)?;
+            (worker, None, Some(mac_slot))
         } else {
             let mut variables = preview::variables(port, given.run);
             if dirs
@@ -279,11 +348,12 @@ impl Session {
                 variables,
                 Some(&dirs.temp.tmp),
             )?;
-            (worker, None)
+            (worker, None, None)
         };
         Ok(Self {
             worker,
             slot,
+            mac_slot,
             updates: Updates {
                 reducer,
                 outbox: Outbox::default(),
@@ -308,6 +378,9 @@ impl Session {
     pub async fn remove_slot(&self) {
         if let Some(slot) = &self.slot {
             slot.remove_async().await;
+        }
+        if let Some(mac_slot) = &self.mac_slot {
+            mac_slot.remove_async().await;
         }
     }
 
