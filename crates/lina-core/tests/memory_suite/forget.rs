@@ -32,7 +32,7 @@ async fn insert_turn_msg(
     let turn_id = Uuid::new_v4();
     let seq: i64 = q1!(
         c,
-        "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state) VALUES ($1, $2, $3, $4) RETURNING seq",
+        "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort) VALUES ($1, $2, $3, $4, 'test-model', 'medium') RETURNING seq",
         turn_id,
         conv,
         agent,
@@ -78,7 +78,7 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
         &c,
         conv_a,
         "a",
-        "done",
+        "complete",
         "a:m1",
         Some("person:alice"),
         "I keep honeybees on the roof and I like green tea.",
@@ -139,7 +139,7 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     );
     ex!(
         c,
-        "UPDATE talk.turns SET state = 'done' WHERE turn_id = $1",
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
         bob_turn
     );
 
@@ -168,7 +168,7 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     ));
     ex!(
         c,
-        "UPDATE talk.turns SET state = 'done' WHERE turn_id = $1",
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
         read_turn
     );
 
@@ -345,7 +345,7 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
         &c,
         conv_a,
         "a",
-        "done",
+        "complete",
         "a:m5",
         Some("person:alice"),
         "I keep honeybees again this summer.",
@@ -369,7 +369,7 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
         &c,
         conv_a,
         "a",
-        "done",
+        "complete",
         "a:m5b",
         Some("person:alice"),
         "Attached tax file.",
@@ -428,8 +428,9 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     let root = tmp_dir("forget-brain");
     let forge = repository(&root);
 
-    let secret_v1 = b"---\ntitle: Secret Note\nperson: owner\n---\n\nFirst draft of secret.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
-    let keep_v1 = b"---\ntitle: Keep Me\n---\n\nUnrelated page version one.\n".to_vec();
+    let secret_v1 = b"---\ntype: person\ntitle: Secret Note\nperson: owner\n---\n\nFirst draft of secret.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
+    let keep_v1 =
+        b"---\ntype: person\ntitle: Keep Me\n---\n\nUnrelated page version one.\n".to_vec();
     forge
         .commit(
             BRAIN,
@@ -443,8 +444,9 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         .await
         .unwrap();
 
-    let secret_v2 = b"---\ntitle: Secret Note\nperson: owner\n---\n\nSecond draft of secret.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
-    let keep_v2 = b"---\ntitle: Keep Me\n---\n\nUnrelated page version two.\n".to_vec();
+    let secret_v2 = b"---\ntype: person\ntitle: Secret Note\nperson: owner\n---\n\nSecond draft of secret.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
+    let keep_v2 =
+        b"---\ntype: person\ntitle: Keep Me\n---\n\nUnrelated page version two.\n".to_vec();
     forge
         .commit(
             BRAIN,
@@ -515,7 +517,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     ok!(after_line.contains("Keepable fact two"));
     ex!(
         c,
-        "UPDATE talk.turns SET state = 'done' WHERE turn_id = $1",
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
         line_turn
     );
 
@@ -544,7 +546,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     ));
     ex!(
         c,
-        "UPDATE talk.turns SET state = 'done' WHERE turn_id = $1",
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
         no_hist_turn
     );
 
@@ -610,7 +612,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     eq!(cnt!(c, "memory.pages WHERE slug = 'people/secret-note'"), 0);
 
     // 4. Restoring or re-indexing a prior version of the forgotten page cannot recreate it in the store.
-    let restored = b"---\ntitle: Secret Note\nperson: owner\n---\n\nRestored draft.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n".to_vec();
+    let restored = b"---\ntype: person\ntitle: Secret Note\nperson: owner\n---\n\nRestored draft.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n".to_vec();
     forge
         .commit(
             BRAIN,
