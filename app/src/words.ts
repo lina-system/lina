@@ -106,7 +106,7 @@ export const W = {
   pushRow: "알림 받기", pushAddToHome: "공유 › 홈 화면에 추가 후 켤 수 있음", pushUnsupported: "이 브라우저는 받을 수 없음",
   pushBlocked: "브라우저에서 알림 차단됨", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
   notebook: "실험 노트", notebookEmpty: "기록 없음", notebookDenied: "실험 노트 접근 권한 없음", notebookFailed: "실험 노트를 읽지 못함",
-  verdict: { kept: "유지", dropped: "버림", open: "진행 중" }, openedAt: "작성", verdictAt: "판정", expectedResult: "기대 결과",
+  verdict: { kept: "유지", dropped: "버림", open: "진행 중" }, openedAt: "작성", verdictAt: "갱신", expectedResult: "기대 결과",
   attempts: "시도", noAttempts: "시도 없음", changedSince: "재시도 이유", dropIdea: "버리기", reopenIdea: "다시 열기",
   notebookSource: { file: "파일", web_page: "웹 페이지", tool_result: "도구 결과", pasted_text: "붙여넣은 글", channel_message: "채널 메시지" },
   notebookRequest: (id: string, reopen: boolean) => `실험 노트에서 이 항목을 ${reopen ? "다시 열어 줘" : "버려 줘"}. (${id})`,
