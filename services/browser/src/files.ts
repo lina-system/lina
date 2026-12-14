@@ -52,6 +52,25 @@ export async function resolveSave(runDir: string, save: string): Promise<{ file:
   return { file: target, name: path.relative(staging, target).split(path.sep).join("/") };
 }
 
+export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** The folder of a persistent profile, named after it in `<runDir>/profiles`, made private (mode 0700). Refuses a name that is
+ * not a plain word, and a `profiles` folder or profile folder that is a link or leaves the run folder. */
+export async function profileDir(runDir: string, name: string): Promise<string> {
+  if (!PROFILE_NAME.test(name)) throw new ToolError(`refused: a persistent profile name is letters, digits, "-" and "_", not ${JSON.stringify(name)}`);
+  const root = path.join(await fs.realpath(runDir), "profiles");
+  for (const dir of [root, path.join(root, name)]) {
+    await fs.mkdir(dir, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    const stat = await fs.lstat(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new ToolError(`refused: the profile folder of ${name} is not a plain folder of the run`);
+  }
+  const dir = path.join(root, name);
+  await fs.chmod(dir, 0o700);
+  return dir;
+}
+
 /** Files saved so far under `staging/downloads`, with their SHA-256. */
 export async function listDownloads(runDir: string): Promise<Download[]> {
   const dir = downloadsDir(runDir);
