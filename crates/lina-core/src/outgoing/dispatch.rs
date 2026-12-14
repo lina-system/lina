@@ -180,6 +180,8 @@ pub async fn dispatch_due(
                     sent_row.state = State::Sent;
                     sent_row.sent_at = Some(now);
                     sent_row.sent_at_rfc3339 = Some(format_rfc3339_micros(now));
+                    sent_row.delivery_kind = "single".to_owned();
+                    sent_row.delivery_tag = None;
                     sent_row.updated_at = now;
                     batch.released.push(Released::Single {
                         row: Box::new(sent_row),
@@ -255,6 +257,8 @@ pub async fn dispatch_due(
                         sent_row.state = State::Sent;
                         sent_row.sent_at = Some(now);
                         sent_row.sent_at_rfc3339 = Some(format_rfc3339_micros(now));
+                        sent_row.delivery_kind = "single".to_owned();
+                        sent_row.delivery_tag = None;
                         sent_row.updated_at = now;
                         batch.released.push(Released::Single {
                             row: Box::new(sent_row),
