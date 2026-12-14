@@ -1,4 +1,4 @@
-.agent-settings-link { margin-inline: var(--inset); }
+.agent-settings-link { display: block; margin-inline: var(--inset); min-height: var(--hit, var(--row-dense)); }
 .agent-settings { display: grid; gap: var(--gap); padding: var(--gap) var(--inset); }
 .agent-settings-head { display: flex; align-items: center; gap: var(--gap); }
 .agent-settings .agent-settings-head .mark { width: var(--face-list); height: var(--face-list); font-size: var(--text-body); }

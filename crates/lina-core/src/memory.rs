@@ -13,6 +13,7 @@ pub mod reads;
 pub(crate) mod recall;
 pub mod reembed;
 pub(crate) mod refine;
+pub(crate) mod source_times;
 pub(crate) mod sources;
 
 pub use channel_notice::channel_notices;

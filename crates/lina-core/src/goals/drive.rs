@@ -567,6 +567,13 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
                 session::admit_wake(tx, goal, &row, why).await?,
             ));
         }
+        if goal.state == "open"
+            && let Some(why) = goals::stall::wake(tx, goal.id, last_turn).await?
+        {
+            return Ok(Driven::Turn(
+                session::admit_wake(tx, goal, &row, &why).await?,
+            ));
+        }
     }
     if goal.state != "open" {
         return Ok(Driven::None);

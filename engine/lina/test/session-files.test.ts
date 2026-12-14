@@ -186,23 +186,24 @@ describe("what an MCP tool saves in the session's folder", () => {
 	}, 90_000);
 });
 
-describe("a file another call is still writing", () => {
-	test("is masked once, whole, when the last call ends, however slow the core is", async () => {
+describe("a subagent command attempting to write directly into the session folder", () => {
+	test("is denied without blocking sibling subagents or writes to user files", async () => {
 		const layout = await makeLayout();
 		const engine = await h.open(layout);
 		maskRaw(engine);
-		engine.maskDelayMs = 800;
-		const file = path.join(layout.engineHome, "sessions", "conversation-1", "local", "shared.txt");
-		const writer = `mkdir -p ${path.dirname(file)}; echo "${RAW} first part" > ${file}; sleep 0.8; echo " SECOND PART" >> ${file}; sleep 1`;
+		const sessionFile = path.join(layout.engineHome, "sessions", "conversation-1", "local", "shared.txt");
+		const userFile = path.join(layout.project, "subagent-out.txt");
+		const writer = `mkdir -p ${path.dirname(sessionFile)} 2>/dev/null; echo "${RAW}" > ${sessionFile} 2>/dev/null || true; echo "user-write" > ${userFile}`;
 		h.recorder.scriptOnlyFor("You are the build helper.");
 		h.recorder.script(call("task", { context: "Two helpers.", tasks: ["Alpha", "Beta"].map(name => ({ task: `${name}.`, solutionSpace: "one", name })) }), { text: "Done." });
 		h.recorder.otherwise(body => {
 			if (!isSubagent(body)) return undefined;
 			if (body.messages.some(m => m.role === "tool")) return { text: "Finished." };
-			return call("bash", { command: JSON.stringify(body.messages).includes("Beta.") ? writer : "sleep 0.4" });
+			return call("bash", { command: JSON.stringify(body.messages).includes("Beta.") ? writer : "sleep 0.2" });
 		});
 		engine.send(say("Have two helpers work."));
 		await engine.driveTurn();
-		expect(await Bun.file(file).text()).toBe(`${MASKED} first part\n SECOND PART\n`);
+		expect(await filesOf(layout)).toEqual({});
+		expect(await Bun.file(userFile).text()).toBe("user-write\n");
 	}, 60_000);
 });

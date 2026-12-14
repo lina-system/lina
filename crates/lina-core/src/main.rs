@@ -74,7 +74,8 @@ const USAGE: &str = "usage: lina-core --version
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-devices <a,b>] [--owner-login <login>]
-                       [--secrets <vault>] [--spool <spool file>] [--tailscale <command>]
+                       [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
+                       [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
@@ -338,6 +339,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
     let mut preview_life = Duration::from_secs(30 * 60);
+    let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
     let mut cache_lives = Vec::new();
@@ -380,6 +382,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--preview-life" => preview_life = secs(value)?,
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
+            "--stall-stop" => stall.stop = secs(value)?,
+            "--stall-wake" => stall.wake = secs(value)?,
             "--tailscale" => value.clone_into(&mut tailscale),
             "--ticket-life" => ticket_life = secs(value)?,
             "--tool-limit" => tool_limit = secs(value)?,
@@ -388,6 +392,9 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
+    if stall.wake.is_zero() || stall.stop <= stall.wake {
+        return Err(Error::Usage);
+    }
     let local = owner_login.is_empty() && owner_devices.is_empty();
     let owner = Owner::new(owner_login, owner_devices, tailscale)?;
     let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
@@ -472,6 +479,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         preview_life,
         secrets,
         spool: spool.map(PathBuf::from),
+        stall,
         store,
         ticket_life,
         tool_limit,

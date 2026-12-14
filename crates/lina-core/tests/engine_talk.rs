@@ -30,6 +30,8 @@ mod awaiting;
 mod briefing;
 #[path = "talk/cache_breaks.rs"]
 mod cache_breaks;
+#[path = "talk/calculate.rs"]
+mod calculate;
 #[path = "talk/call_records.rs"]
 mod call_records;
 #[path = "talk/channel_search.rs"]

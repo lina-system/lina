@@ -54,6 +54,9 @@ export async function writeArtifact(path: string, content: string): Promise<numb
  */
 export type KeepText = (text: string) => Promise<string | undefined>;
 
+/** Runs an engine write into the session folder while the host temporarily unlocks it against external commands. */
+export type WriteLock = <T>(fn: () => Promise<T>) => Promise<T>;
+
 export const MEDIA_ATTACHMENT_PREFIX = "attachment://media/";
 const MEDIA_ITEM_BYTES = 16 << 20;
 const MEDIA_TOTAL_BYTES = 64 << 20;
@@ -111,6 +114,8 @@ export interface ArtifactManagerApi {
 	save(content: string): Promise<string | undefined>;
 	/** The text to write anywhere in the session's folder for `text`, or undefined when it must not be written. */
 	keep(text: string): Promise<string | undefined>;
+	/** Runs an engine write into the session folder under the host's write lock, if any. */
+	withWrite<T>(fn: () => Promise<T>): Promise<T>;
 	exists(id: string): Promise<boolean>;
 	/** Full path of a spill file, or null when it does not exist. */
 	getPath(id: string): Promise<string | null>;
@@ -137,6 +142,7 @@ export class ArtifactManager implements ArtifactManagerApi {
 	#initPromise: Promise<void> | null = null;
 	readonly #ready: Promise<void> | undefined;
 	readonly #keepText: KeepText | undefined;
+	readonly #writeLock: WriteLock | undefined;
 
 	/**
 	 * @param dir The `local://` root that holds spill files. Created lazily on first save.
@@ -145,12 +151,20 @@ export class ArtifactManager implements ArtifactManagerApi {
 	 *   session's files in the background). Id scans and lookups wait for it,
 	 *   so new ids never collide with copied ones. Must not reject.
 	 * @param keepText The host's way to keep text in the folder; without one text is written as it is.
+	 * @param writeLock Serializes engine writes into the session folder against external commands.
 	 */
-	constructor(dir: string, sessionDir: string | null, ready?: Promise<void>, keepText?: KeepText) {
+	constructor(
+		dir: string,
+		sessionDir: string | null,
+		ready?: Promise<void>,
+		keepText?: KeepText,
+		writeLock?: WriteLock,
+	) {
 		this.#dir = dir;
 		this.#sessionDir = sessionDir;
 		this.#ready = ready;
 		this.#keepText = keepText;
+		this.#writeLock = writeLock;
 		if (keepText) this.media = new SessionMedia();
 	}
 
@@ -161,6 +175,10 @@ export class ArtifactManager implements ArtifactManagerApi {
 	async keep(text: string): Promise<string | undefined> {
 		if (!this.#keepText) return text;
 		return this.#keepText(text).catch(() => undefined);
+	}
+
+	withWrite<T>(fn: () => Promise<T>): Promise<T> {
+		return this.#writeLock ? this.#writeLock(fn) : fn();
 	}
 
 	get dir(): string {
@@ -223,9 +241,11 @@ export class ArtifactManager implements ArtifactManagerApi {
 	async save(content: string): Promise<string | undefined> {
 		const kept = await this.keep(content);
 		if (kept === undefined) return undefined;
-		const { id, path } = await this.#claim();
-		await writeArtifact(path, kept);
-		return id;
+		return this.withWrite(async () => {
+			const { id, path } = await this.#claim();
+			await writeArtifact(path, kept);
+			return id;
+		});
 	}
 
 	async exists(id: string): Promise<boolean> {

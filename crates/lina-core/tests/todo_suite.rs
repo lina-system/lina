@@ -318,6 +318,7 @@ async fn serve_core(
         owner_store,
         secrets,
         spool: None,
+        stall: lina_core::goals::STALL,
         store,
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),

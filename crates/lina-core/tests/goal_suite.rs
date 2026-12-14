@@ -67,6 +67,8 @@ mod run_answers;
 mod run_brief;
 #[path = "goal_suite/run_reads.rs"]
 mod run_reads;
+#[path = "goal_suite/stall.rs"]
+mod stall;
 #[path = "goal_suite/tick.rs"]
 mod tick;
 #[path = "goal_suite/verify.rs"]

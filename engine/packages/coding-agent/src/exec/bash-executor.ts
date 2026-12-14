@@ -69,6 +69,21 @@ export function sessionShellEnv(session: { id?: string | null; file?: string | n
 	return { PI_SESSION_ID: session.id ?? "", PI_SESSION_FILE: session.file ?? "" };
 }
 
+/** Lease returned by a host command-run guard around one embedded shell command execution. */
+export interface CommandRunLease {
+	release(): void;
+	runCallback<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+/** Optional host hook run around each embedded shell command execution. */
+export type CommandRunGuard = (signal?: AbortSignal) => Promise<CommandRunLease>;
+
+let commandRunGuard: CommandRunGuard | undefined;
+
+export function setCommandRunGuard(guard: CommandRunGuard | undefined): void {
+	commandRunGuard = guard;
+}
+
 export interface BashExecutorOptions {
 	cwd?: string;
 	/** Milliseconds before aborting the command; 0 disables the executor deadline. */
@@ -923,35 +938,80 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 			};
 		}
 		const runEnv = commandEnv;
-		const runPromise = executionShell.run(
-			{
-				command: finalCommand,
-				cwd: commandCwd,
-				env: runEnv,
-				timeoutMs: nativeTimeoutMs,
-				deadline: nativeTimeoutMs === undefined ? undefined : options?.deadline,
-				signal: runAbortController.signal,
-				filesystem: options?.filesystem,
-				speech: options?.speech,
-				commands: options?.commands,
-				streams: options?.streams,
-				trace: runTrace,
-			},
-			(err, chunk) => {
-				if (!err) {
-					enqueueChunk(chunk);
+		let commandGuardLease: CommandRunLease | undefined;
+		if (commandRunGuard) {
+			const guardAbort = new AbortController();
+			let guardDone = false;
+			const onRunAbort = () => {
+				if (!guardDone && !guardAbort.signal.aborted) guardAbort.abort("abort");
+			};
+			runAbortController.signal.addEventListener("abort", onRunAbort, { once: true });
+			void timeoutDeferred.promise.then(() => {
+				if (!guardDone && !guardAbort.signal.aborted) guardAbort.abort("timeout");
+			});
+			try {
+				commandGuardLease = await commandRunGuard(guardAbort.signal);
+			} catch (error) {
+				if (guardAbort.signal.aborted || userSignal?.aborted || runAbortController.signal.aborted) {
+					const timedOut = guardAbort.signal.reason === "timeout";
+					const notice =
+						timedOut && deadlineTimeoutMs !== undefined ? formatTimeoutNotice(deadlineTimeoutMs) : "cancelled";
+					return {
+						exitCode: undefined,
+						cancelled: true,
+						...(timedOut ? { timedOut: true } : {}),
+						...settleTrace(),
+						...(await dump(notice)),
+					};
 				}
-			},
-		);
-		options?.onStart?.(() => executionShell.pids());
+				throw error;
+			} finally {
+				guardDone = true;
+				runAbortController.signal.removeEventListener("abort", onRunAbort);
+			}
+		}
+		const guardedCommands: ShellCommands | undefined =
+			options?.commands && commandGuardLease
+				? {
+						...options.commands,
+						handler: request => commandGuardLease.runCallback(() => options.commands!.handler(request)),
+					}
+				: options?.commands;
+		let runPromise: Promise<ShellRunResult>;
+		let winner: { kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" };
+		try {
+			runPromise = executionShell.run(
+				{
+					command: finalCommand,
+					cwd: commandCwd,
+					env: runEnv,
+					timeoutMs: nativeTimeoutMs,
+					deadline: nativeTimeoutMs === undefined ? undefined : options?.deadline,
+					signal: runAbortController.signal,
+					filesystem: options?.filesystem,
+					speech: options?.speech,
+					commands: guardedCommands,
+					streams: options?.streams,
+					trace: runTrace,
+				},
+				(err, chunk) => {
+					if (!err) {
+						enqueueChunk(chunk);
+					}
+				},
+			);
+			options?.onStart?.(() => executionShell.pids());
 
-		const winner = await Promise.race<
-			{ kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" }
-		>([
-			runPromise.then(result => ({ kind: "result" as const, result })),
-			timeoutDeferred.promise.then(kind => ({ kind })),
-			abortDeferred.promise.then(kind => ({ kind })),
-		]);
+			winner = await Promise.race<
+				{ kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" }
+			>([
+				runPromise.then(result => ({ kind: "result" as const, result })),
+				timeoutDeferred.promise.then(kind => ({ kind })),
+				abortDeferred.promise.then(kind => ({ kind })),
+			]);
+		} finally {
+			commandGuardLease?.release();
+		}
 
 		if (winner.kind === "timeout" || winner.kind === "abort") {
 			acceptingChunks = false;

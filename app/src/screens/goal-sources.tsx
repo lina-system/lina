@@ -3,7 +3,7 @@ import type { Address, Lookup } from "../data/desk-versions";
 import type { GoalSources } from "../data/source";
 import { href, linkClick } from "../router";
 import { useApp } from "../ui/parts";
-import { setTalkTarget, talkTarget, type TalkTarget } from "../ui/talk-target";
+import { type GoalSourceResult, setTalkTarget, type TalkTarget } from "../ui/talk-target";
 import { SEP, W } from "../words";
 
 const address = (file: Address) => `${file.repo}/${file.path}`;
@@ -15,21 +15,20 @@ export function GoalSourcePicker({ agent, target }: { agent: string; target: Tal
     .filter((entry) => entry.kind === "file" && (entry.size ?? 0) <= 16384)
     .map(({ path }) => ({ repo, path }))) : [];
   const { id, source } = target;
-  const choose = async (file?: Address) => {
-    const pending: TalkTarget = { kind: "goal", id, source: { kind: "reading" } };
-    setTalkTarget(store, agent, file ? pending : { kind: "goal", id });
-    if (!file) return;
+  const readSource = async (file: Address): Promise<GoalSourceResult> => {
     const [access, read] = await Promise.all([store.source.deskAccess(file), store.source.deskFile(file.repo, file.path)]);
-    if (talkTarget(store, agent) !== pending) return;
     const version = read.ok && read.kind === "bytes" && read.etag?.match(/^"([a-f0-9]{40}(?:[a-f0-9]{24})?)"$/)?.[1];
-    setTalkTarget(store, agent, { kind: "goal", id, source: access.ok && version
+    return access.ok && version
       ? { kind: "ready", selection: { goal: id, file, identity: access.file, version } }
-      : { kind: "failed" } });
+      : { kind: "failed" };
   };
-  if (source) return <button type="button" class="text-button one-line" aria-label={W.sourceClear} onClick={() => void choose()}>
+  const choose = (file?: Address) => setTalkTarget(store, agent, file
+    ? { kind: "goal", id, source: { kind: "reading", result: readSource(file) } }
+    : { kind: "goal", id });
+  if (source) return <button type="button" class="text-button one-line" aria-label={W.sourceClear} onClick={() => choose()}>
     {source.kind === "ready" ? address(source.selection.file) : source.kind === "reading" ? W.sourceLoading : W.sourceFailed} ×
   </button>;
-  return files.length ? <select class="goal-source-picker" aria-label={W.sourcePick} value="" onChange={(event) => void choose(files.find((file) => address(file) === event.currentTarget.value))}>
+  return files.length ? <select class="goal-source-picker" aria-label={W.sourcePick} value="" onChange={(event) => choose(files.find((file) => address(file) === event.currentTarget.value))}>
     <option value="">{W.sourcePick}</option>
     {files.map((file) => <option key={address(file)} value={address(file)}>{address(file)}</option>)}
   </select> : null;

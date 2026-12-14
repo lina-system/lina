@@ -70,6 +70,7 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 ## Features
 
 - [할 일 detail](./item-detail.md) covers an opened item: why it is, then its history.
+- [Agent notebook](./notebook.md) covers ideas, verdicts, evidence and requests in chat.
 - [대화 tab](./talk-tab.md) covers the chat list and talking with one agent in its own app window.
 - [검색](./search.md) covers the search palette: opening it, work hits grouped by kind, a Korean substring, and a hit opening its item.
 - [Sidebar](./sidebar.md) covers what opens from a chat: the agent's stack of pages and items beside the chat, or as a sheet over it on a phone, and the chat that never moves.

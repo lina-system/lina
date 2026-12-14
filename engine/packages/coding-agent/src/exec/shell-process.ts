@@ -44,11 +44,16 @@ export async function shellMounts(context: ResolveContext, tier: ToolTier): Prom
 	const localOptions = LocalProtocolHandler.resolveOptions(context);
 	if (localOptions) {
 		const root = resolveLocalRoot(localOptions);
+		const artifacts = context.session?.getArtifactManager?.();
+		const maskedOnly = artifacts?.streams === false;
 		// The session scratch root always exists, like a mount point.
-		await fs.mkdir(root, { recursive: true });
+		const ensureRoot = () => fs.mkdir(root, { recursive: true });
+		if (artifacts) await artifacts.withWrite(ensureRoot);
+		else await ensureRoot();
 		const decision = InternalUrlRouter.instance().writeTier("local://", undefined, context.session);
 		const refused = typeof decision !== "string" && decision.policy === "deny";
-		const readOnly = refused || TIER_RANK[typeof decision === "string" ? decision : decision.tier] > TIER_RANK[tier];
+		const readOnly =
+			maskedOnly || refused || TIER_RANK[typeof decision === "string" ? decision : decision.tier] > TIER_RANK[tier];
 		script += mount(readOnly ? "-r " : "", "local://", root);
 	}
 	for (const skill of context.skills ?? getActiveSkills()) {

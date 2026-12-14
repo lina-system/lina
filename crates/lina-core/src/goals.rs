@@ -44,6 +44,7 @@ pub mod run_result;
 pub mod run_skills;
 pub(crate) mod session;
 pub mod spend;
+mod stall;
 mod todo;
 pub mod verify;
 pub mod worker;
@@ -104,6 +105,7 @@ pub use run::{
     runs_running, runs_with_skills, task_needs_set,
 };
 pub(crate) use run::{run_round_limit, runs_recover_revoked};
+pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
     Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,

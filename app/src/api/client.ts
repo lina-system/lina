@@ -24,6 +24,8 @@ export type ViewChangeBody = Goals["schemas"]["ViewChange"]; export type ViewRec
 export type DeskViewsList = Goals["schemas"]["DeskViews"];
 export type Answer = Goals["schemas"]["Answer"]; export type CoreReportSummary = Goals["schemas"]["CoreReportSummary"];
 export type CoreReport = Goals["schemas"]["CoreReport"]; export type CoreReportList = Goals["schemas"]["CoreReportList"];
+export type NotebookEntries = Talk["schemas"]["NotebookEntries"];
+export type NotebookDetail = Talk["schemas"]["NotebookDetail"];
 export type AgentSettings = World["schemas"]["AgentSettings"];
 export type AgentChange = World["schemas"]["AgentChange"];
 export type AgentCard = World["schemas"]["AgentCard"]; export type AgentList = World["schemas"]["AgentList"];
@@ -98,6 +100,7 @@ export type PushRemoveRequest = Platform["schemas"]["RemoveRequest"]; export typ
 export type PushMessage = Platform["schemas"]["PushMessage"]; export type PushShowMessage = Platform["schemas"]["ShowMessage"];
 export const talkPath = (itemId: string) => `${BOARD_BASE}/goals/items/${encodeURIComponent(itemId)}/talk`;
 export const agentPath = (agent: string) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}`;
+export const notebookPath = (agent: string) => `${agentPath(agent)}/notebook`;
 export const agentTalkPath = (agent: string) => `${agentPath(agent)}/talk`;
 export const talkImagePath = (agent: string, message: string, position: number) => `${agentTalkPath(agent)}/messages/${encodeURIComponent(message)}/images/${position}`;
 export const talkReferencesPath = (agent: string, q: string) => `${agentTalkPath(agent)}/references?q=${encodeURIComponent(q)}`;

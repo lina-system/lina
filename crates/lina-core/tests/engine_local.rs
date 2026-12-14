@@ -175,6 +175,13 @@ async fn wait_until<T>(msg: &str, mut probe: impl AsyncFnMut() -> Option<T>) -> 
     }
 }
 
+fn calculation_args() -> Value {
+    json!({"operation": "sum", "inputs": [
+        {"value": "2", "unit": "USD", "period": "2024", "link": "message:current"},
+        {"value": "3", "unit": "USD", "period": "2024", "link": "message:current"}
+    ]})
+}
+
 #[allow(dead_code)]
 fn assistant_line(id: &str, ts: Option<u64>, text: &str) -> String {
     let mut msg = json!({"role": "assistant", "content": [{"type": "text", "text": text}]});
@@ -270,6 +277,7 @@ async fn a_client_disconnect_during_admission_completes_the_turn() {
         .unwrap(),
         secrets: None,
         spool: None,
+        stall: lina_core::goals::STALL,
         store: store.clone(),
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
