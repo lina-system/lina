@@ -2059,8 +2059,14 @@ const drivers = {
       const pull = results.getByTestId("result-pull");
       check((await pull.innerText()).replace(/\s+/g, " ").trim() === "PR lina/k-204", "the pull request row does not read PR and its branch");
       check(await pull.locator("a").count() === 0 && !(await results.innerText()).includes("/forge/pulls"), "the core's pull request path is shown or linked");
-      await results.getByText("찾을 수 없음").waitFor();
-      const image = results.getByRole("link", { name: "짐 배치도.png" }).locator("img");
+      // A row reads its file once it scrolls into view; at 390 the sheet shows the first rows only, so scroll as a person would.
+      const gone = results.getByRole("listitem").filter({ hasText: "이삿짐 사진.png" });
+      await gone.scrollIntoViewIfNeeded();
+      await gone.getByText("찾을 수 없음").waitFor();
+      check(await gone.locator("a").count() === 0, "the missing image is still a link");
+      const thumbnail = results.getByRole("link", { name: "짐 배치도.png" });
+      await thumbnail.scrollIntoViewIfNeeded();
+      const image = thumbnail.locator("img");
       await image.evaluate((img) => img.decode());
       const dimensions = await image.evaluate((img) => [img.width, img.naturalWidth]);
       check(dimensions[0] < dimensions[1] && dimensions[1] === 1600, "the thumbnail lost the original size");
