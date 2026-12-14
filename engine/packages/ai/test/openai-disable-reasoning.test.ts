@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
-import { Effort } from "@oh-my-pi/pi-ai";
-import { streamSimple } from "@oh-my-pi/pi-ai/stream";
-import type { Model, SimpleStreamOptions } from "@oh-my-pi/pi-ai/types";
+import { Effort } from "@lina-engine/ai";
+import { streamSimple } from "@lina-engine/ai/stream";
+import type { Model, SimpleStreamOptions } from "@lina-engine/ai/types";
 import { inspectPayload, modelFixture, userContext } from "./helpers/uai9";
 
 interface CapturedPayload {

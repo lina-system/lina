@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
-import { HistoryStorage } from "@oh-my-pi/pi-coding-agent/session/history-storage";
-import { removeWithRetries } from "@oh-my-pi/pi-utils";
+import { HistoryStorage } from "@lina-engine/coding-agent/session/history-storage";
+import { removeWithRetries } from "@lina-engine/utils";
 
 let tempDir = "";
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
@@ -115,7 +115,7 @@ describe("storage process-exit cleanup", () => {
 
 	async function childScript(...commands: string[]): Promise<string> {
 		const script = [
-			'import { postmortem } from "@oh-my-pi/pi-utils";',
+			'import { postmortem } from "@lina-engine/utils";',
 			`import { HistoryStorage } from ${JSON.stringify(HISTORY_STORAGE_MODULE)};`,
 			`import { AgentStorage } from ${JSON.stringify(AGENT_STORAGE_MODULE)};`,
 			"postmortem.installProcessHandlers();",

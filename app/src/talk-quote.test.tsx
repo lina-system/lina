@@ -170,4 +170,40 @@ describe("quoting a saved web source in an ordinary chat", () => {
     expect(bodies[1]).toEqual(bodies[0]);
     expect(bodies[1].source_quote).toBe(SYNTHETIC_SOURCE.reference);
   });
+
+  test("a masked excerpt shows as the core sent it, and a send carries its reference, never its text", async () => {
+    const masked = "Invoice INV-2026-0412, due 2026-12-31.\nTotal 1,250,000 KRW, pay by 2026-12-24 17:00.\nSupplier portal sign-in, OTP: «redacted-secret»\n구매 포털 인증번호 «redacted-secret» (5분 안에 입력)";
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    vi.spyOn(source, "talkSources").mockResolvedValue({ kind: "data", data: [{ ...SYNTHETIC_SOURCE, excerpt: masked }], at: 0 });
+    const { bodies, box, field, send, quote } = await open(source);
+    await quote();
+    expect(box().getByTestId("talk-quote-excerpt").textContent).toBe(masked);
+    typeText(field(), QUESTION);
+    fireEvent.click(send());
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toEqual({ parts: [{ type: "text", text: QUESTION }], after_this: false, id: bodies[0].id, source_quote: SYNTHETIC_SOURCE.reference });
+  });
+});
+
+describe("a saved page and a quoted goal share the one field", () => {
+  test("quoting a goal drops the saved page and hides its button, and the question goes to the goal alone", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    const view = await openApp("#/talk/ag-1", { source }), talk = within(view.getByTestId("agent-talk"));
+    fireEvent.click(talk.getByTestId("talk-quote-open"));
+    fireEvent.click(await talk.findByRole("button", { name: W.talkQuoteOption(SYNTHETIC_SOURCE.title, SYNTHETIC_SOURCE.origin) }));
+    typeText(talk.getByRole("textbox", { name: W.talkQuoteQuestion }), QUESTION);
+    fireEvent.click(await talk.findByRole("button", { name: "릴리스 노트 정리 인용" }));
+    await waitFor(() => expect(talk.getByTestId("talk-target")).toBeTruthy());
+    expect(talk.queryByTestId("talk-quote")).toBeNull();
+    expect(talk.queryByTestId("talk-quote-open")).toBeNull();
+    expect((talk.getByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement).value).toBe(QUESTION);
+    fireEvent.click(talk.getByRole("button", { name: W.send }));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    expect(item.mock.calls[0][0]).toBe("G1");
+    expect(item.mock.calls[0][1].parts).toEqual([{ type: "text", text: QUESTION }]);
+    expect(item.mock.calls[0][1]).not.toHaveProperty("source_quote");
+    expect(agent).not.toHaveBeenCalled();
+    await waitFor(() => expect(talk.getByTestId("talk-quote-open")).toBeTruthy());
+  });
 });

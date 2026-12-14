@@ -4,8 +4,8 @@
  * `write()`. The transcript draws each as the card of the edit or write call that would have made it.
  */
 import * as path from "node:path";
-import { editDiffPreview, type ShellFileChange } from "@oh-my-pi/pi-natives";
-import { isEnoent } from "@oh-my-pi/pi-utils";
+import { editDiffPreview, type ShellFileChange } from "@lina-engine/natives";
+import { isEnoent } from "@lina-engine/utils";
 import { normalizeToLF, stripBom } from "../edit/normalize";
 import type { EditToolDetails } from "./details/edit";
 import type { WriteToolDetails } from "./details/write";

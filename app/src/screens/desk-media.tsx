@@ -1,14 +1,43 @@
-import { useEffect, useRef, useState } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useEffect, useRef, useState } from "preact/hooks";
+import { readJsonError } from "../data/http-source";
 import { W } from "../words";
 
 export type Content = Blob | string;
-export const PreviewStatus = ({ state }: { state: "loading" | "drawn" | "failed" }) =>
-  state === "loading" ? <p class="empty">{W.loading}</p> : state === "failed" ? <p class="empty">{W.readFailed()}</p> : null;
+export const RetryPreview = createContext<(() => void) | null>(null);
+type Forbidden = "expired" | "refused" | "forbidden";
+export type PreviewState = "loading" | "drawn" | "failed" | "missing" | "no-url" | Forbidden;
 
-export async function fetchContent(content: Content): Promise<Blob | Response> {
-  if (typeof content !== "string") return content;
-  const response = await fetch(content);
-  if (!response.ok) throw new Error(String(response.status));
+export function readFailure(error: unknown): "missing" | "failed" | Forbidden {
+  if (!error || typeof error !== "object" || !("status" in error)) return "failed";
+  if (error.status === 403) {
+    const code = "code" in error ? error.code : null;
+    if (code === "address_expired") return "expired";
+    if (code === "address_refused") return "refused";
+    return "forbidden";
+  }
+  return error.status === 404 || error.status === 410 ? "missing" : "failed";
+}
+
+export function PreviewStatus({ state }: { state: PreviewState }) {
+  const reload = useContext(RetryPreview);
+  if (state === "drawn") return null;
+  if (state === "loading") return <p class="empty">{W.loading}</p>;
+  if (state === "refused" || state === "forbidden") return <p class="empty">{state === "refused" ? W.fileRefused : W.readFailed()}</p>;
+  const message = { "no-url": W.missingFileUrl, missing: W.notFound, expired: W.fileExpired, failed: W.readFailed() }[state];
+  return <p class="empty">{message} {reload && <button type="button" class="text-button" onClick={reload}>{W.retry}</button>}</p>;
+}
+
+export function fetchContent(content: Content): Promise<Blob | Response> {
+  return typeof content === "string" ? download(content) : Promise.resolve(content);
+}
+
+export async function download(url: string, options?: Pick<RequestInit, "headers" | "signal">): Promise<Response> {
+  const response = await fetch(url, { ...options, credentials: "omit" });
+  if (!response.ok) {
+    const code = response.status === 403 ? (await readJsonError(response)).code : null;
+    throw Object.assign(new Error(String(response.status)), { status: response.status, code });
+  }
   return response;
 }
 
@@ -37,7 +66,7 @@ async function peaksOf(blob: Blob): Promise<Float32Array> {
 
 export function AudioPreview({ content }: { content: Content }) {
   const src = useAddress(content), player = useRef<HTMLAudioElement>(null), wave = useRef<HTMLCanvasElement>(null);
-  const [peaks, setPeaks] = useState<Float32Array | null>(null), [played, setPlayed] = useState(0);
+  const [peaks, setPeaks] = useState<Float32Array | null>(null), [played, setPlayed] = useState(0), [failed, setFailed] = useState(false);
   useEffect(() => {
     setPeaks(null);
     if (typeof content === "string") return;
@@ -59,15 +88,17 @@ export function AudioPreview({ content }: { content: Content }) {
   }, [peaks, played]);
   const seek = (e: MouseEvent) => { const a = player.current!; if (Number.isFinite(a.duration)) a.currentTime = (e.offsetX / (e.currentTarget as HTMLCanvasElement).clientWidth) * a.duration; };
   const progress = () => { const a = player.current!; setPlayed(a.duration ? a.currentTime / a.duration : 0); };
+  if (failed) return <PreviewStatus state="failed" />;
   return (
     <div class="desk-audio">
       {peaks ? <canvas class="desk-wave" ref={wave} aria-hidden="true" onClick={seek} /> : null}
-      {src ? <audio ref={player} controls preload="metadata" src={src} onTimeUpdate={progress} onSeeked={progress} /> : null}
+      {src ? <audio ref={player} controls preload="metadata" src={src} onError={() => setFailed(true)} onTimeUpdate={progress} onSeeked={progress} /> : null}
     </div>
   );
 }
 
 export function VideoPreview({ content }: { content: Content }) {
-  const src = useAddress(content);
-  return src ? <video class="desk-video" controls playsinline preload="metadata" src={src} /> : null;
+  const src = useAddress(content), [failed, setFailed] = useState(false);
+  if (failed) return <PreviewStatus state="failed" />;
+  return src ? <video class="desk-video" controls playsinline preload="metadata" src={src} onError={() => setFailed(true)} /> : null;
 }

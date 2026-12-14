@@ -1,4 +1,4 @@
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { isRecord } from "@lina-engine/utils";
 import {
 	type FactoryDroidRegistryModel,
 	factoryDroidRegionalLimits,

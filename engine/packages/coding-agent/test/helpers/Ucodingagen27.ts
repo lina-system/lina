@@ -1,6 +1,6 @@
-import type { AgentToolResult } from "@oh-my-pi/pi-agent-core";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import type { AgentToolResult } from "@lina-engine/agent-core";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 
 export function toolSession(cwd: string, overrides: Partial<ToolSession> = {}): ToolSession {
 	return {

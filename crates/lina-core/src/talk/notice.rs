@@ -5,6 +5,7 @@ use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::events;
+use crate::outgoing::{self, NewOutgoing, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +140,35 @@ pub async fn notice_add(
         )
         .await?;
     event(transaction, id.0).await?;
+    let id_str = id.0.to_string();
+    let once_key = format!("notice:{id_str}");
+    let title = sentence.unwrap_or(kind);
+    let out = outgoing::record(
+        transaction,
+        NewOutgoing {
+            agent: agent.as_str(),
+            kind: outgoing::Kind::Notice,
+            purpose: Some(outgoing::Purpose::Answer),
+            item_kind: Some("notice"),
+            item_id: Some(&id_str),
+            title,
+            body: "",
+            attention: None,
+            due_at: None,
+            deliver_after: None,
+            once_key: Some(&once_key),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: false,
+            failed_or_stopped_run: false,
+        },
+        outgoing::now_utc(),
+        "UTC",
+    )
+    .await;
+    if let Err(OutgoingError::Store(err)) = out {
+        return Err(err);
+    }
     Ok(id)
 }
 
@@ -189,14 +219,20 @@ async fn mark_read(
 }
 
 pub async fn notice_read(tx: &Transaction<'_>, notice: NoticeId) -> Result<NoticeRead, StoreError> {
-    mark_read(tx, READ, notice).await
+    let res = mark_read(tx, READ, notice).await?;
+    if res == NoticeRead::Marked {
+        outgoing::drop_for_item(tx, "notice", &notice.0.to_string()).await?;
+    }
+    Ok(res)
 }
 
 /// A run's files reached the Desk, so the notice that said they had not is closed without the person (lina#581).
 pub async fn notice_desk_saved(tx: &Transaction<'_>, run: Uuid) -> Result<(), StoreError> {
     lock(tx).await?;
     for row in tx.query(DESK_SAVED, &[&run.to_string()]).await? {
-        event(tx, row.get(0)).await?;
+        let nid: Uuid = row.get(0);
+        event(tx, nid).await?;
+        outgoing::drop_for_item(tx, "notice", &nid.to_string()).await?;
     }
     Ok(())
 }

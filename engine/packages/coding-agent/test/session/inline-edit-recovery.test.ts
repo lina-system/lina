@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import type { AssistantMessage } from "@oh-my-pi/pi-ai";
+import type { AssistantMessage } from "@lina-engine/ai";
 import { recoverInlineSloppyEdit } from "../../src/session/inline-edit-recovery";
 import { assistant } from "../helpers/session-dirs-3";
 

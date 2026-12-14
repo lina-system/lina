@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentTalkPath, routePath, type RouteName } from "../src/api/client";
+import { SyntheticSource } from "../src/data/synthetic-source";
 import { APP, dragBy, escapeUntilGone, expectCounts, expectTexts, expectVisible, findClippedText, gotoSynthetic, onPhone, serveCore, settledAnimations, visibleLines } from "./helpers";
 import { LONG_TALK_TURNS, longTalk } from "./long-talk";
 
@@ -12,7 +13,7 @@ const side = (page: Page) => byId(page, "side-panel");
 const chat = (page: Page) => byId(page, "agent-talk");
 const goalCard = (page: Page, id: string) => page.locator(`[data-testid=item-card][data-item="${id}"]`);
 const navLink = (page: Page, index: number) => byId(page, `nav-talk-${index}`).getByRole("link");
-const openG7 = (page: Page) => goalCard(page, "G7").getByRole("button", { name: "가족 사진첩 정리" }).click();
+const openG7 = (page: Page) => goalCard(page, "G7").getByRole("button", { name: "가족 사진첩 정리", exact: true }).click();
 const scrollerSel = (phone: boolean) => (phone ? ".phone-main" : ".agent-talk-turns");
 const sideId = (page: Page, id: string) => side(page).getByTestId(id);
 const openList = (page: Page) => page.goto(`${LIST}#/talk`);
@@ -360,8 +361,29 @@ test("a window too narrow for the chat and the sidebar shows the sheet form", as
   await expect(side(page)).toHaveAttribute("data-form", "aside");
 });
 
+test("agent settings follow the shared control radius on every corner", async ({ page }) => {
+  await page.goto(CHAT);
+  await byId(page, "talk-panel").click();
+  const entry = side(page).getByRole("button", { name: "에이전트 설정", exact: true });
+  await expect(entry).toBeVisible();
+  const radius = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--r-ctl").trim());
+  expect(radius).toMatch(/^[456]px$/);
+  await expect(entry).toHaveCSS("border-radius", radius);
+  const alternate = radius === "6px" ? "4px" : "6px";
+  const setRadius = (value: string) => page.evaluate((r) => document.documentElement.style.setProperty("--r-ctl", r), value);
+  await setRadius(alternate);
+  await expect(entry).toHaveCSS("border-radius", alternate);
+  await entry.click();
+  const controls = side(page).getByTestId("side-body").locator("input, button");
+  await expect(controls).toHaveCount(8);
+  for (const value of [alternate, radius]) {
+    await setRadius(value);
+    for (const control of await controls.all()) await expect(control).toHaveCSS("border-radius", value);
+  }
+});
+
 test("screen text: the list, the search, the chat's head and the sidebar's agent page and activity add no sentence", async ({ page }, info) => {
-  const LABELS = new Set(["할 일", "에이전트", "검색", "활동", "닫기", "목표", "보고서", "데스크", "노드", "설정", "LINA"]);
+  const LABELS = new Set(["할 일", "에이전트", "검색", "활동", "닫기", "목표", "보고서", "데스크", "노드", "설정", "에이전트 설정", "LINA"]);
   const STATE = /^(진행 중|예정|대기|결정 필요|결정 대기|문제 생김|중단됨|완료)( · .+)?$/;
   const phone = onPhone(info);
   await openList(page);
@@ -371,10 +393,28 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   await escapeUntilGone(page, byId(page, "search-palette"));
   await page.goto(CHAT);
   await expectVisible(chat(page));
-  const raw = await page.evaluate(() => { const s = (window as unknown as { __linaScene: { rows: unknown[]; agents: unknown } }).__linaScene; const f = (v: unknown): string[] => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(f) : []); return [...f(s.rows), ...f(s.agents)]; });
+  const { raw, now } = await page.evaluate(() => {
+    const scene = (window as unknown as { __linaScene: { rows: unknown[]; agents: unknown; now: number } }).__linaScene;
+    const strings = (value: unknown): string[] => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
+    return { raw: [...strings(scene.rows), ...strings(scene.agents)], now: scene.now };
+  });
+  const result = await new SyntheticSource({ now }).read("automations", "ag-1");
+  if (result.kind !== "data") throw new Error("Missing synthetic routines");
+  const [routine] = result.data.automations;
+  const runTimes = await page.evaluate(({ fires, next_run }) => {
+    const stamp = (at: number) => {
+      const date = new Date(at * 1000);
+      return `${date.getMonth() + 1}월 ${date.getDate()}일 ${date.toTimeString().slice(0, 5)}`;
+    };
+    return [`최근 실행 · ${stamp(fires[0].at)}`, ...(next_run === null ? [] : [`다음 실행 · ${stamp(next_run)}`])];
+  }, routine);
+  const state = routine.state === "on" ? "정기 실행 · 사용 중" : "정기 실행 · 일시 중지됨";
+  const agentLabels = new Set([...LABELS, "자동화", routine.name, state, "매일 08:00 Asia/Seoul", ...runTimes]);
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
   await byId(page, "talk-panel").click();
+  await expect(side(page).getByRole("button", { name: "에이전트 설정", exact: true })).toHaveCount(1);
+  await expect(side(page).getByRole("list", { name: "자동화", exact: true })).toContainText(routine.name);
   const agent = await visibleLines(side(page));
   await sideId(page, "side-close").click();
   await byId(page, "doing-line").click();
@@ -382,7 +422,10 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const activity = await visibleLines(side(page));
   await sideId(page, "side-goal").first().getByRole("button").click();
   const seen = { list, search, head, agent, activity, item: await visibleLines(sideId(page, "side-head")) };
-  for (const [surface, words] of Object.entries(seen)) expect(words.filter((l) => !LABELS.has(l) && !data.has(l) && !STATE.test(l) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
+  for (const [surface, words] of Object.entries(seen)) {
+    const labels = surface === "agent" ? agentLabels : LABELS;
+    expect(words.filter((l) => !labels.has(l) && !data.has(l) && !STATE.test(l) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
+  }
   console.log(`screen text at ${phone ? 390 : 1280}: ${JSON.stringify(seen)}`);
   await info.attach("screen-text.json", { body: JSON.stringify(seen, null, 2), contentType: "application/json" });
 });

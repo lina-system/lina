@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import * as fs from "node:fs/promises";
-import type { ImageContent } from "@oh-my-pi/pi-ai";
-import { BlobStore } from "@oh-my-pi/pi-coding-agent/session/blob-store";
-import type { SessionMessageEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
+import type { ImageContent } from "@lina-engine/ai";
+import { BlobStore } from "@lina-engine/coding-agent/session/blob-store";
+import type { SessionMessageEntry } from "@lina-engine/coding-agent/session/session-entries";
 import {
 	resolveBlobRefsInEntries,
 	resolveBlobRefsInEntriesSync,
-} from "@oh-my-pi/pi-coding-agent/session/session-loader";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/session-loader";
+import { TempDir } from "@lina-engine/utils";
 
 type Mode = "synchronous" | "asynchronous";
 const MODES: Mode[] = ["synchronous", "asynchronous"];

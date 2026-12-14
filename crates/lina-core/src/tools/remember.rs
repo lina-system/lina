@@ -1,6 +1,7 @@
 //! remember: stores one declarative line about the person on a memory page via `memory.remember_line`.
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args, refuse};
+use crate::memory::admission;
 use crate::permissions::redact;
 use crate::store::Transaction;
 use serde::Deserialize;
@@ -10,7 +11,7 @@ const BUDGET: usize = 2_000;
 const MAX_CHARS: usize = 300;
 
 const SOURCE: &str = "SELECT m.message_id,
-        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE a.timezone, 'YYYY-MM-DD')
+        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE a.timezone, 'YYYY-MM-DD'), coalesce(m.content, '')
     FROM talk.messages AS m, world.agents AS a
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\")'))
@@ -19,8 +20,7 @@ const SOURCE: &str = "SELECT m.message_id,
 const PAGE: &str = "SELECT memory.person_page('owner', $1)";
 const REMEMBER: &str =
     "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6)";
-const LINE: &str =
-    "SELECT l.at::text, l.grade, l.text, l.replaced_by FROM memory.lines AS l WHERE l.line_id = $1";
+const LINE: &str = "SELECT l.at::text, l.grade, l.text FROM memory.lines AS l WHERE l.line_id = $1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -90,27 +90,32 @@ async fn remember(
         .query_opt(SOURCE, &[&ctx.turn, &ctx.agent.as_str()])
         .await?
         .ok_or_else(|| err("This turn holds no message of the person's to keep a line from."))?;
-    let (source, date): (i64, String) = (source.get(0), source.get(1));
+    if let Some(reason) = admission::screen(text) {
+        return Ok(reason);
+    }
+    let words = crate::talk::words(source.get(2));
+    tx.batch_execute("SAVEPOINT candidate").await?;
     let page: String = tx.query_one(PAGE, &[&own]).await?.get(0);
+    if let Some(reason) = admission::review(tx, &page, text, words).await? {
+        tx.batch_execute("ROLLBACK TO candidate").await?;
+        return Ok(reason);
+    }
+    let (source, date): (i64, String) = (source.get(0), source.get(1));
     let row = tx
         .query_one(REMEMBER, &[&page, &date, &text, &source, &replaces, &keeps])
         .await?;
     let (outcome, line): (String, i64) = (row.get(0), row.get(1));
     match outcome.as_str() {
-        "added" => Ok(kept(line, replaces.map(|old| (old, true)), false)),
+        "added" => {
+            let mut result = json!({"kept":format!("line:{line}")});
+            if let Some(old) = replaces {
+                result["replaced"] = json!(format!("line:{old}"));
+            }
+            Ok(result)
+        }
         "repeated" => {
-            // Only the old line's `replaced_by` tells whether the held line replaced it.
-            let replaced = match replaces {
-                Some(old) => {
-                    let next = tx
-                        .query_opt(LINE, &[&old])
-                        .await?
-                        .and_then(|r| r.get::<_, Option<i64>>(3));
-                    Some((old, next == Some(line)))
-                }
-                None => None,
-            };
-            Ok(kept(line, replaced, true))
+            tx.batch_execute("ROLLBACK TO candidate").await?;
+            Ok(admission::duplicate(line))
         }
         "similar" => {
             let row = tx.query_one(LINE, &[&line]).await?;
@@ -143,15 +148,4 @@ async fn remember(
             "the store answered {other:?}, which remember does not know"
         )),
     }
-}
-
-fn kept(line: i64, replaced: Option<(i64, bool)>, known: bool) -> Value {
-    let mut result = json!({"kept": format!("line:{line}")});
-    if known {
-        result["known"] = json!(true);
-    }
-    if let Some((old, true)) = replaced {
-        result["replaced"] = json!(format!("line:{old}"));
-    }
-    result
 }

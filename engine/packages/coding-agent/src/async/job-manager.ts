@@ -1,9 +1,9 @@
-import type { ImageContent } from "@oh-my-pi/pi-ai";
-import type { PipeStreams } from "@oh-my-pi/pi-natives";
-import { isRecord, logger, truncate } from "@oh-my-pi/pi-utils";
+import type { ImageContent } from "@lina-engine/ai";
+import type { PipeStreams } from "@lina-engine/natives";
+import { isRecord, logger, truncate } from "@lina-engine/utils";
 import type { StructuredSubagentOutput } from "../task/task-details";
 import type { OutputMeta } from "../tools/output-meta-format";
-import type { ShellTrace } from "@oh-my-pi/pi-wire";
+import type { ShellTrace } from "@lina-engine/wire";
 import { IrcBus } from "../irc/bus";
 import { deriveJobSlug, sanitizeJobSlug } from "./job-id";
 

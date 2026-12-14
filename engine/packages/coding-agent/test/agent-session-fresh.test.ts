@@ -1,6 +1,6 @@
 import { expect, it } from "bun:test";
-import { AppendOnlyContextManager } from "@oh-my-pi/pi-agent-core";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+import { AppendOnlyContextManager } from "@lina-engine/agent-core";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import { useSessionHarness } from "./helpers/agent-session-9";
 
 const h = useSessionHarness({});

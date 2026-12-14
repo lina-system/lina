@@ -124,3 +124,50 @@ async fn a_run_that_names_a_gpu_tool_reads_no_machine_while_no_joined_gpu_fits_i
     let small = join_os(&s, "small", nodes::Os::Linux, &[GPU_TOOL], &[(0, 4_000)]).await;
     seq! { assert_no_node(&c, first, true).await; assert_eq!(claim_run(&s, small, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "fit", nodes::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await; assert_no_node(&c, first, false).await; }
 }
+
+#[tokio::test]
+async fn a_generic_run_does_not_fall_back_to_an_os_only_node_and_reads_no_node() {
+    let (_db, s, _m, c) = setup_core("contract_os_only_no_fallback", vec![]).await;
+    let (g, _) = goal(&s, "alpha", "Ship it").await;
+    let mac_task_def = own_needs(
+        "Build macOS app",
+        goals::Needs {
+            os: Some(nodes::Os::Macos),
+            ..Default::default()
+        },
+    );
+    let [generic, mac_task] = plan(&s, g, &[task("Generic work", None), mac_task_def])
+        .await
+        .try_into()
+        .unwrap();
+    queue_run(&s, generic, None).await;
+    let mac = join_os(&s, "mac", nodes::Os::Macos, &["codex"], &[]).await;
+    s.shared(async |tx| nodes::machine_update(tx, "mac", None, None, Some(true)).await)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Only an os_only node is alive: generic task must not fall back to it.
+    assert_no_node(&c, generic, true).await;
+    assert_eq!(claim_run(&s, mac, &["codex"], &[], LEASE).await, None);
+
+    // A task explicitly requiring macOS matches the os_only macOS node.
+    queue_run(&s, mac_task, None).await;
+    assert_no_node(&c, mac_task, false).await;
+    assert_eq!(
+        claim_run(&s, mac, &["codex"], &[], LEASE)
+            .await
+            .map(|x| x.task),
+        Some(mac_task)
+    );
+
+    // Once an unrestricted node joins, generic work clears no_node and claims there.
+    let box_node = join_os(&s, "box", nodes::Os::Linux, &["codex"], &[]).await;
+    assert_no_node(&c, generic, false).await;
+    assert_eq!(
+        claim_run(&s, box_node, &["codex"], &[], LEASE)
+            .await
+            .map(|x| x.task),
+        Some(generic)
+    );
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::mixed_input::{CODES, RECORD, WORK};
 
 const SOURCES: &str = "/agents/alpha/talk/sources";
 const ASK: &str = "When is the review?";
@@ -157,4 +158,42 @@ async fn a_preview_or_a_refused_quote_posts_nothing() {
         db_cnt(&db, "talk.messages WHERE speaker = 'outside'").await,
         0
     );
+}
+
+#[tokio::test]
+async fn a_quoted_page_keeps_its_work_text_and_masks_a_code_across_the_4096th_character() {
+    let (db, model, core) = start_alpha(
+        "source_quote_mixed",
+        rs! { says("Earlier."), says("Noted.") },
+    );
+    say_ok(&core, "Earlier.").await;
+    let head = "Supplier record\n";
+    let before = head.chars().count() + RECORD[..RECORD.find(CODES[0]).unwrap()].chars().count();
+    let page = format!("{}{head}{RECORD}", " ".repeat(4094 - before));
+    assert_eq!(page[..page.find(CODES[0]).unwrap()].chars().count(), 4094);
+    keep(&db, ORIGIN, &page).await;
+    let pages = get_json(&core, SOURCES).await;
+    let [preview] = arr(&pages) else {
+        panic!("{pages}")
+    };
+    assert_eq!(preview["title"], "Supplier record");
+    has(vs(preview, "excerpt"), WORK);
+    lacks(&pages.to_string(), &CODES);
+    done(&frames(
+        &whole(talk(&core, "alpha", quoting(&preview["reference"])).await).await,
+    ));
+    let rows: Vec<String> = db_col(
+        &db,
+        "SELECT to_jsonb(m)::text FROM talk.messages AS m WHERE role = 'user'",
+    )
+    .await;
+    let rows = rows.join("\n");
+    lacks(&rows, &CODES);
+    has(&rows, WORK);
+    let sent = last_said(&model.requests()[1]);
+    assert!(sent.contains(ASK), "{sent}");
+    has(&sent, WORK);
+    for value in [last_body(&model), hist(&core).await] {
+        lacks(&value.to_string(), &CODES);
+    }
 }

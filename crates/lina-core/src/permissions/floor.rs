@@ -15,14 +15,18 @@ pub enum Ground {
     Irreversible,
 }
 
-/// The card codes on the floor, by ground. Money has none yet: no tool or command spends money today (#543).
+/// The card codes on the floor, by ground, for the engine's calls and for a run's outward acts
+/// (crate::permissions::outward). A pay-per-use call inside an approved budget is not here: #543 answers it.
 #[rustfmt::skip]
 pub const FLOOR: &[(Ground, &[&str])] = &[
-    (Ground::Money, &[]),
-    (Ground::Delivery, &["mail_send", "secret_upload", "secret_share"]),
+    (Ground::Money, &["payment"]),
+    (Ground::Delivery, &[
+        "mail_send", "secret_upload", "secret_share", "data_send", "package_publish", "remote_copy", "message_send",
+        "post_publish", "comment_post", "order_place",
+    ]),
     (Ground::Irreversible, &[
-        "git_force_push", "git_remote_delete", "repo_delete", "secret_delete", "sql_drop", "sql_truncate", "sql_delete",
-        "format_filesystem", "block_device", "unkept",
+        "git_force_push", "git_remote_delete", "repo_delete", "cloud_delete", "secret_delete", "sql_drop", "sql_truncate", "sql_delete",
+        "format_filesystem", "block_device", "unkept", "delete_for_good",
     ]),
 ];
 
@@ -53,6 +57,8 @@ mod tests {
     fn the_floor_holds_delivery_and_what_no_backup_undoes_and_nothing_a_copy_or_reflog_undoes() {
         for (code, g) in [
             ("mail_send", Ground::Delivery), ("secret_upload", Ground::Delivery), ("secret_share", Ground::Delivery),
+            ("data_send", Ground::Delivery), ("package_publish", Ground::Delivery), ("remote_copy", Ground::Delivery),
+            ("cloud_delete", Ground::Irreversible),
             ("git_force_push", Ground::Irreversible), ("git_remote_delete", Ground::Irreversible), ("repo_delete", Ground::Irreversible),
             ("secret_delete", Ground::Irreversible), ("sql_drop", Ground::Irreversible), ("format_filesystem", Ground::Irreversible),
             ("unkept", Ground::Irreversible),
@@ -60,7 +66,8 @@ mod tests {
         for code in ["git_branch_force", "recursive_delete", "git_reset_hard", "world_writable", "system_service", "pipe_to_shell"] {
             assert_eq!(ground(code), None, "{code}");
         }
-        let known = |c: &str| command::why(c).is_some() || ["secret_share", "secret_delete", "unkept"].contains(&c);
+        let outward = |c: &str| crate::permissions::outward::Kind::parse(c).is_some();
+        let known = |c: &str| command::why(c).is_some() || ["secret_share", "secret_delete", "unkept"].contains(&c) || outward(c);
         for (_, codes) in FLOOR { for c in *codes { assert!(known(c), "{c} names no card"); } }
     }
 

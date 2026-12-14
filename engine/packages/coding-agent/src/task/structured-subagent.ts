@@ -7,9 +7,9 @@
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import path from "node:path";
-import { prompt, Snowflake } from "@oh-my-pi/pi-utils";
+import { prompt, Snowflake } from "@lina-engine/utils";
 import { shortenPath } from "../utils/render-utils";
-import { modelKind } from "@oh-my-pi/pi-catalog/types";
+import { modelKind } from "@lina-engine/catalog/types";
 import {
 	resolveAgentModelSelection,
 	resolveConfiguredModelPatterns,
@@ -73,6 +73,7 @@ import type {
 	SingleResult,
 	StructuredSubagentSchemaMode,
 	StructuredSubagentSchemaSource,
+	TaskSize,
 } from "./task-details";
 import type { WorkPoolYieldItem } from "./workpool-yield";
 import { parseIsolationBackend } from "./worktree";
@@ -123,6 +124,7 @@ export interface StructuredSubagentIdentity {
 
 /** One normalized child invocation. */
 export interface StructuredSubagentRequest {
+	size?: TaskSize;
 	session: ToolSession;
 	invocationKind: "task" | "eval";
 	assignment: string;
@@ -577,7 +579,10 @@ export async function resolveEffectiveSubagentPolicy(
 				);
 	const parentActiveModelPattern = perCallModelGrants ? undefined : request.session.getActiveModelString?.();
 	const modelResolution = {
-		requestModel: request.model,
+		requestModel:
+			request.invocationKind === "task"
+				? (request.model ?? request.session.hostedSubagents?.modelForSize?.(request.size))
+				: request.model,
 		settingsOverride: agentModelOverrides[agentName],
 		agentModel: effectiveAgent.model,
 		settings: request.session.settings,
@@ -777,6 +782,7 @@ function buildExecutorOptions(
 			policy.modelOverride[0] === request.perCallModel.trim(),
 		thinkingLevel: policy.effectiveAgent.thinkingLevel,
 		effort: policy.effort,
+		size: request.size,
 		solutionSpace: request.solutionSpace?.trim() || undefined,
 		...(policy.schema.source === "none"
 			? {}

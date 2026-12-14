@@ -1,13 +1,13 @@
 import { expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { seedModels } from "@oh-my-pi/pi-catalog/compat/providers";
-import { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
+import { buildModel } from "@lina-engine/catalog/build";
+import { seedModels } from "@lina-engine/catalog/compat/providers";
+import { Effort } from "@lina-engine/catalog/effort";
+import { getBundledModel } from "@lina-engine/catalog/models";
 import {
 	metaModelManagerOptions,
 	museCodeModelManagerOptions,
-} from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@oh-my-pi/pi-catalog/types";
+} from "@lina-engine/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-engine/catalog/types";
 
 const efforts = [Effort.Minimal, Effort.Low, Effort.Medium, Effort.High, Effort.XHigh];
 const max = [...efforts, Effort.Max];

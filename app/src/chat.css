@@ -42,8 +42,7 @@
 /* The owner's words: a bubble on the right, at most 75% of the column. */
 .talk-group.is-mine { display: flex; justify-content: flex-end; }
 .is-mine > .talk-lines { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; max-width: 75%; }
-.is-mine .talk-bubble { padding: 8px 16px; border-radius: var(--r-card); background: #e9e9eb; white-space: pre-wrap; }
-@media (prefers-color-scheme: dark) { .is-mine .talk-bubble { background: #3a3a3c; } }
+.is-mine .talk-bubble { padding: 8px 16px; border-radius: var(--r-card); background: var(--bubble-mine); white-space: pre-wrap; }
 .talk-turn[data-state="stopped"] { flex-direction: column; align-items: flex-end; }
 .talk-turn[data-state="sending"] > .talk-bubble { opacity: 0.6; }
 .talk-turn[data-state="unsent"] { flex-direction: column; align-items: flex-end; }
@@ -103,6 +102,22 @@
 .talk-after[aria-pressed="true"] { background: var(--fill); color: var(--accent); }
 .agent-talk-form > .write-error { order: -1; flex-basis: 100%; margin: 0; padding: 4px 8px; }
 .agent-talk-form > .doing-line { order: -1; display: flex; flex-basis: 100%; gap: 8px; align-items: center; min-width: 0; min-height: 32px; margin: 0; padding: 0 8px; color: var(--label-2); font-size: var(--text-small); line-height: 20px; text-align: left; white-space: nowrap; }
+/* Where the next message goes when it is a goal (lina#793): one line right above the field, under the agent's doing line,
+   with the goal's name and the one way to take it back. */
+.agent-talk-form > .talk-target { order: -1; display: flex; flex-basis: 100%; gap: 8px; align-items: center; min-width: 0; min-height: 32px; margin: 0; padding: 0 0 0 8px; font-size: var(--text-small); line-height: 20px; }
+.goal-source-picker, .talk-target > .text-button { max-width: 43%; min-width: 0; color: var(--accent); font-size: inherit; }
+.goal-source-picker { background: transparent; border: 0; }
+.talk-target-label { flex: none; color: var(--label-2); }
+.talk-target-name { min-width: 0; color: var(--accent); font-weight: 600; }
+.talk-target-clear { display: grid; flex: none; place-items: center; width: 32px; height: 32px; margin-left: auto; border-radius: var(--r-round); color: var(--label-2); }
+.talk-target-clear svg { width: 14px; height: 14px; }
+.stack .talk-target-clear { width: var(--hit); height: var(--hit); }
+/* The quote on a goal's card in the chat (lina#800): above the title's whole-card link, filled while it is the target. */
+.item-card-quote { position: relative; z-index: 1; flex: none; min-height: 32px; padding: 0 12px; border-radius: var(--r-pill); background: var(--fill); color: var(--label-2); font-size: var(--text-small); font-weight: 600; }
+.item-card-quote[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
+.stack .item-card-quote { min-height: var(--hit); }
+.talk-to-goal { max-width: 100%; padding: 0; color: var(--label-2); font-size: var(--text-small); line-height: 16px; text-align: right; }
+.talk-to-goal::before { content: "→ "; }
 
 /* Attachments (docs/design/chat.md, Composer): a picture button left of the field, and above the text row one row of
    small previews and reference chips that scrolls sideways, so the composer never grows past one more row. */
@@ -187,10 +202,10 @@
 .step-head { display: flex; align-items: baseline; gap: 8px; color: var(--label); }
 /* What a search or a page read found (lina#686): one line per page, site and title, outside data as plain text. */
 .step-found { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0 0 0 8px; border-left: 2px solid var(--chat-line); list-style: none; color: var(--label-2); font-size: 13px; line-height: 18px; }
-.step-input { align-self: flex-start; max-width: 100%; padding: 0 8px; border-radius: var(--r-ctl); background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 20px; }
+.step-input { align-self: flex-start; max-width: 100%; padding: 0 8px; border-radius: var(--r-ctl); background: color-mix(in srgb, var(--label) 7%, transparent); color: var(--label-2); font-family: var(--font-mono); font-size: 12px; line-height: 20px; }
 .steps.is-one .step-input { align-self: center; min-width: 0; }
 .step-icon { flex: none; width: 16px; height: 16px; }
-.step-icon.is-done { color: #34c759; }
+.step-icon.is-done { color: var(--green); }
 .step-icon.is-failed { color: var(--red); }
 .step-icon.is-running { color: var(--accent); animation: step-turn 0.9s linear infinite; }
 .step-chevron { width: 14px; height: 14px; color: var(--label-2); transition: transform var(--motion); }
@@ -201,7 +216,7 @@
 /* Code: the language and a copy button on a head row, the lines numbered. */
 .code-block { width: 100%; box-sizing: border-box; overflow: hidden; border: 1px solid var(--chat-line); border-radius: var(--r-block); background: var(--chat-block); }
 .code-head { display: flex; align-items: center; justify-content: space-between; min-height: 32px; padding: 0 4px 0 16px; border-bottom: 1px solid var(--chat-line); }
-.code-lang { color: var(--label-2); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.code-lang { color: var(--label-2); font-family: var(--font-mono); font-size: 12px; }
 .code-copy { display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); color: var(--label-2); }
 .code-copy:hover { background: var(--fill); color: var(--label); }
 .code-copy svg { width: 16px; height: 16px; }

@@ -100,7 +100,7 @@ export function ReportView({ id, version, onClose, onEscape }: { id: string; ver
           ))}
         </ol>
       ) : null}
-      <ReportBody key={key} reportId={id} body={report.body} revision={`${report.shownVersion}:${report.updatedAt}:${store.reportChanges(id)}`} loadImage={(position, signal) => store.source.reportImage(id, position, signal)} />
+      <ReportBody key={key} reportId={id} body={report.body} revision={`${report.shownVersion}:${report.updatedAt}:${store.reportChanges(id)}`} loadImage={(position, signal) => store.source.reportImage(id, position, report.shownVersion, signal)} />
     </article>
   );
 }

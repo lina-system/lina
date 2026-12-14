@@ -5,6 +5,7 @@ pub mod embed;
 pub mod extract;
 pub mod person;
 pub mod promote;
+mod reads;
 pub mod summary;
 
 use std::collections::HashSet;
@@ -18,7 +19,8 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_postgres::Row;
 
-use crate::model::{Magpie, Message, ModelError, Purpose, Request};
+use crate::memory::learn;
+use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::quoted::{self, Quoted};
 use crate::services::Services;
 use crate::store::{self, AgentId, StoreError, Transaction};
@@ -81,7 +83,7 @@ impl ModelSpec {
 pub async fn run(services: &Services, night: &Notify) {
     let mut nightly = false;
     loop {
-        // Capture clock before pass so conversations turning quiet mid-pass still schedule a wake.
+        // Capture clock before pass so deadlines arriving mid-pass still schedule a wake.
         let opened = services
             .store
             .shared(async |tx| Ok(tx.query_one("SELECT now()", &[]).await?.get(0)))
@@ -92,7 +94,14 @@ pub async fn run(services: &Services, night: &Notify) {
         } else {
             pass(services).await;
         }
-        let wait = person::quiet_wait(&services.store, opened).await;
+        let wait = [
+            person::quiet_wait(&services.store, opened).await,
+            extract::due_wait(&services.store, opened).await,
+            learn::due_wait(&services.store, opened).await,
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         nightly = tokio::select! {
             () = services.refine.notified() => false,
             () = night.notified() => true,
@@ -101,7 +110,9 @@ pub async fn run(services: &Services, night: &Notify) {
     }
 }
 
-pub(super) async fn served_rows(tx: &Transaction<'_>) -> Result<Vec<AgentId>, StoreError> {
+pub(in crate::memory) async fn served_rows(
+    tx: &Transaction<'_>,
+) -> Result<Vec<AgentId>, StoreError> {
     Ok(tx
         .query(AGENTS, &[])
         .await?
@@ -110,7 +121,7 @@ pub(super) async fn served_rows(tx: &Transaction<'_>) -> Result<Vec<AgentId>, St
         .collect())
 }
 
-pub(super) async fn current_agent(
+pub(in crate::memory) async fn current_agent(
     tx: &Transaction<'_>,
 ) -> Result<Option<(AgentId, ModelSpec)>, StoreError> {
     let agent = AgentId::new(tx.query_one(CURRENT_AGENT, &[]).await?.get::<_, String>(0));
@@ -131,23 +142,29 @@ async fn served(services: &Services) -> Vec<AgentId> {
 }
 
 async fn pass(services: &Services) {
-    for agent in &served(services).await {
+    let agents = served(services).await;
+    for agent in &agents {
+        drain(services, agent, &extract::Extract::Cited).await;
+    }
+    for agent in &agents {
         drain(services, agent, &summary::Summary::LOOP).await;
         drain(services, agent, &person::Person::LOOP).await;
-        drain(services, agent, &extract::Extract).await;
+        drain(services, agent, &extract::Extract::Remaining).await;
         // Vectors run last so newly refined rows are embedded in the same pass.
-        if services.embed.asking() {
-            drain(services, agent, &embed::Vectors(&services.embed)).await;
-        }
+        drain(services, agent, &embed::Vectors(&services.embed)).await;
+        learn::drain(services, agent).await;
     }
 }
 
 async fn batch(services: &Services) {
     let agents = served(services).await;
     for agent in &agents {
+        drain(services, agent, &extract::Extract::Cited).await;
+    }
+    for agent in &agents {
         drain(services, agent, &summary::Summary::NIGHT).await;
         drain(services, agent, &person::Person::NIGHT).await;
-        drain(services, agent, &extract::Extract).await;
+        drain(services, agent, &extract::Extract::Remaining).await;
     }
     let promote = promote::Promote::default();
     for agent in &agents {
@@ -157,10 +174,8 @@ async fn batch(services: &Services) {
     for agent in &agents {
         drain(services, agent, &consolidate).await;
     }
-    if services.embed.asking() {
-        for agent in &agents {
-            drain(services, agent, &embed::Vectors(&services.embed)).await;
-        }
+    for agent in &agents {
+        drain(services, agent, &embed::Vectors(&services.embed)).await;
     }
     eprintln!(
         "lina-core: the nightly batch ended: promote {}; consolidate {}",
@@ -243,17 +258,13 @@ pub async fn ask(
     system: &str,
     input: &str,
 ) -> Result<String, ModelError> {
-    let messages = [Message::User {
-        content: input.to_owned(),
-        parts: Vec::new(),
-    }];
     let request = Request {
         purpose,
         model: name,
         effort,
         conversation,
         system,
-        messages: &messages,
+        input,
     };
     model.complete(request).await.map(|done| done.text)
 }
@@ -295,7 +306,7 @@ pub(super) fn json_object(answer: &str) -> Option<Map<String, Value>> {
     serde_json::from_str(json).ok()
 }
 
-pub(super) fn parse_json<T: DeserializeOwned>(answer: &str) -> Option<T> {
+pub(in crate::memory) fn parse_json<T: DeserializeOwned>(answer: &str) -> Option<T> {
     serde_json::from_str(answer.get(answer.find('{')?..=answer.rfind('}')?)?).ok()
 }
 

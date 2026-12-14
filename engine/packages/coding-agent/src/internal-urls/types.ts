@@ -12,9 +12,9 @@ import type {
 	AgentToolUpdateCallback,
 	ToolApprovalDecision,
 	ToolTier,
-} from "@oh-my-pi/pi-agent-core";
-import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
-import type { ShellFsDirEntry } from "@oh-my-pi/pi-natives";
+} from "@lina-engine/agent-core";
+import type { ImageContent, TextContent } from "@lina-engine/ai";
+import type { ShellFsDirEntry } from "@lina-engine/natives";
 import type { Settings } from "../config/settings";
 import type { Rule } from "../capability/rule";
 import type { Skill } from "../extensibility/skills";

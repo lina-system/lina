@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { initializeWithSettings } from "@oh-my-pi/pi-coding-agent/capability";
-import { cfgDisabledProviders } from "@oh-my-pi/pi-coding-agent/config/model-settings";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgExtensions } from "@oh-my-pi/pi-coding-agent/extensibility/settings";
-import { refreshAgentDiscovery, TaskTool } from "@oh-my-pi/pi-coding-agent/task";
-import * as discoveryModule from "@oh-my-pi/pi-coding-agent/task/discovery";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
+import { initializeWithSettings } from "@lina-engine/coding-agent/capability";
+import { cfgDisabledProviders } from "@lina-engine/coding-agent/config/model-settings";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgExtensions } from "@lina-engine/coding-agent/extensibility/settings";
+import { refreshAgentDiscovery, TaskTool } from "@lina-engine/coding-agent/task";
+import * as discoveryModule from "@lina-engine/coding-agent/task/discovery";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
 import { testAgent } from "../helpers/Ucodingagen10";
 
 const initial = discoveryResult("General-purpose task agent");

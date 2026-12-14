@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import type { Api, AuthStorage, Model } from "@oh-my-pi/pi-ai";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { cfgRetryFallbackChains } from "@oh-my-pi/pi-coding-agent/session/settings";
-import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
-import { fetchReadUrl } from "@oh-my-pi/pi-coding-agent/tools/fetch";
-import * as reader from "@oh-my-pi/pi-coding-agent/web/read";
-import * as scraperUtils from "@oh-my-pi/pi-coding-agent/web/scrapers/utils";
+import type { Api, AuthStorage, Model } from "@lina-engine/ai";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { cfgRetryFallbackChains } from "@lina-engine/coding-agent/session/settings";
+import type { ToolSession } from "@lina-engine/coding-agent/tools";
+import { fetchReadUrl } from "@lina-engine/coding-agent/tools/fetch";
+import * as reader from "@lina-engine/coding-agent/web/read";
+import * as scraperUtils from "@lina-engine/coding-agent/web/scrapers/utils";
 import { createInMemoryAuthStorage } from "../helpers/agent-session-setup";
 import { mockFetch } from "../helpers/fetch-mock";
 

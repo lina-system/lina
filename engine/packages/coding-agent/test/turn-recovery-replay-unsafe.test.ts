@@ -1,20 +1,20 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, mock, spyOn } from "bun:test";
-import type { AgentMessage, SyntheticToolResultDetails } from "@oh-my-pi/pi-agent-core";
-import type { AssistantMessage, ToolResultMessage } from "@oh-my-pi/pi-ai";
-import * as AIError from "@oh-my-pi/pi-ai/error";
-import { kCursorExecResolved } from "@oh-my-pi/pi-ai/utils/block-symbols";
-import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import type { Model, Usage } from "@oh-my-pi/pi-catalog/types";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { AuthStorage } from "@oh-my-pi/pi-coding-agent/session/auth-storage";
+import type { AgentMessage, SyntheticToolResultDetails } from "@lina-engine/agent-core";
+import type { AssistantMessage, ToolResultMessage } from "@lina-engine/ai";
+import * as AIError from "@lina-engine/ai/error";
+import { kCursorExecResolved } from "@lina-engine/ai/utils/block-symbols";
+import { getBundledModel } from "@lina-engine/catalog/models";
+import type { Model, Usage } from "@lina-engine/catalog/types";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { AuthStorage } from "@lina-engine/coding-agent/session/auth-storage";
 import {
 	type RecoveryCompactionResult,
 	kUsageLimitRequestProvider,
 	TurnRecovery,
 	type TurnRecoveryHost,
-} from "@oh-my-pi/pi-coding-agent/session/turn-recovery";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/session/turn-recovery";
+import { TempDir } from "@lina-engine/utils";
 import { createProviderErrorMessage } from "../../ai/src/providers/error-message";
 
 type Block = AssistantMessage["content"][number];

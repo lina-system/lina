@@ -23,7 +23,7 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import type { ToolTier } from "@oh-my-pi/pi-agent-core";
+import type { ToolTier } from "@lina-engine/agent-core";
 import {
 	type ShellAccess,
 	type ShellFileChange,
@@ -35,8 +35,8 @@ import {
 	type ShellFsRequest,
 	ShellFsResolve,
 	type ShellFsResponse,
-} from "@oh-my-pi/pi-natives";
-import { isFsError } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/natives";
+import { isFsError } from "@lina-engine/utils";
 import { getFileChangePrivacy } from "../exec/file-change-privacy";
 import { TIER_RANK } from "../tools/approval";
 import { type ParsedSelector, parseSel, resolveTailSelector } from "../tools/read-selector";

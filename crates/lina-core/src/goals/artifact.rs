@@ -7,6 +7,20 @@ use super::{Claim, GoalId, RunId, TaskId, exec, exec_hit, exists, lock, query_ma
 use crate::forge;
 use crate::store::{AgentId, StoreError, Transaction};
 
+macro_rules! output_names {
+    ($($desk:literal)?) => {
+        concat!(
+            "ARRAY(SELECT a.name FROM goals.artifacts a
+               WHERE a.run_id = r.run_id AND a.name <> 'RESULT.md'",
+            $(" AND NOT (", $desk, " AND ", $crate::forge::desk_task!(), " AND a.commit IS NULL)",)?
+            " ORDER BY a.name)"
+        )
+    };
+}
+pub(super) use output_names;
+
+const COMMITTED: &str = "UPDATE goals.artifacts SET repo = $2, commit = $3, committed_at = now()
+    WHERE run_id = $1 AND commit IS NULL";
 const ADD: &str = "INSERT INTO goals.artifacts (run_id, name, sha256, bytes, large)
     SELECT run_id, $3, $4, $5, $6 FROM goals.runs
     WHERE run_id = $1 AND state = 'running' AND ($2::uuid IS NULL OR claim = $2)
@@ -22,6 +36,11 @@ const KEPT: &str = "SELECT a.sha256, a.bytes, a.commit, t.goal_id, a.repo, a.lar
     FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
     JOIN goals.goals g USING (goal_id)
     WHERE a.run_id = $1 AND a.name = $2 AND r.state IN ('proven', 'accepted') AND g.agent = $3";
+/// The agents that keep the goal a file is a result of, once the run that left it is proven or accepted.
+const KEEPERS: &str = "SELECT DISTINCT g.agent
+    FROM goals.artifacts a JOIN goals.runs r USING (run_id) JOIN goals.tasks t USING (task_id)
+    JOIN goals.goals g USING (goal_id)
+    WHERE g.goal_id = $1 AND a.name = $2 AND a.repo = $3 AND r.state IN ('proven', 'accepted')";
 const AFTER: &str =
     "SELECT d.n, d.title, a.run_id, a.name, a.sha256, a.bytes, a.commit, d.goal_id, a.repo, a.large
     FROM goals.tasks t
@@ -140,6 +159,23 @@ pub async fn artifact_lookup(
     .await
 }
 
+pub(crate) async fn artifacts_committed(
+    tx: &Transaction<'_>,
+    run: RunId,
+    repo: &str,
+    commit: &str,
+) -> Result<(), StoreError> {
+    super::lock_exec_event(
+        tx,
+        COMMITTED,
+        &[&run.0, &repo, &commit],
+        super::Kind::Run,
+        run.0,
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn artifact_accept(
     tx: &Transaction<'_>,
     repo: &str,
@@ -177,6 +213,16 @@ pub async fn artifact_kept(
         .query_opt(KEPT, &[&run.0, &name, &agent.as_str()])
         .await?
         .map(|r| artifact_at(&r, 0)))
+}
+
+/// Who keeps the goal that the file `name` in `repo` is a result of. Empty when it is no result of that goal.
+pub async fn result_keepers(
+    tx: &Transaction<'_>,
+    goal: Uuid,
+    name: &str,
+    repo: &str,
+) -> Result<Vec<String>, StoreError> {
+    query_map(tx, KEEPERS, &[&goal, &name, &repo], |row| row.get(0)).await
 }
 
 pub async fn artifacts_after(

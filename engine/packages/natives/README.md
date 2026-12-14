@@ -1,4 +1,4 @@
-# @oh-my-pi/pi-natives
+# @lina-engine/natives
 
 Native Rust functionality via N-API.
 
@@ -22,7 +22,7 @@ that terminal protocol.
 ## Usage
 
 ```typescript
-import { encodeSixelAsync, grep, pdfToMarkdown } from "@oh-my-pi/pi-natives";
+import { encodeSixelAsync, grep, pdfToMarkdown } from "@lina-engine/natives";
 
 // Grep for a pattern
 const results = await grep({
@@ -62,7 +62,7 @@ background RGB changes.
 Use `renderHtml` to convert HTML you already have to Markdown or plain text without making network requests.
 
 ```typescript
-import { renderHtml } from "@oh-my-pi/pi-natives";
+import { renderHtml } from "@lina-engine/natives";
 
 const markdown = await renderHtml(html, {
 	baseUrl: "https://example.org/docs/",
@@ -103,7 +103,7 @@ emulator so its viewport matches the native PTY.
 ### Lazy Windows path helpers
 
 Import `expandWindowsLongPath` and `getWindowsShortPath` from
-`@oh-my-pi/pi-natives/path` when importing a module must not load the native addon.
+`@lina-engine/natives/path` when importing a module must not load the native addon.
 The addon loads only when a helper is called on Windows; other platforms preserve
 the input path without loading it. These helpers change long/8.3 spellings without
 resolving symlinks or junctions.
@@ -120,7 +120,7 @@ bun run check
 
 ## Architecture
 
-`@oh-my-pi/pi-natives` publishes a small core package plus generated
+`@lina-engine/natives` publishes a small core package plus generated
 platform-specific optional dependency packages:
 
 ```
@@ -134,7 +134,7 @@ native/                  # Core loader files and local/CI native build outputs
   embedded-addon.js      # Null embed stub; binary builds replace it in memory
   pi_natives.<platform>-<arch>.node          # Addon build output (local/CI artifact)
 npm/<platform>-<arch>/   # Generated at publish time, not committed
-  package.json           # @oh-my-pi/pi-natives-<platform>-<arch>
+  package.json           # @lina-engine/natives-<platform>-<arch>
   *.node                 # Only that platform's addon binary
 ```
 

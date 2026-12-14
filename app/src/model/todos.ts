@@ -10,8 +10,12 @@ export function quickAddKeeper(text: string, agents: readonly { readonly id: str
   return { agent: null, text: text.trim() };
 }
 
+export function heldQuestion(item: Item): boolean {
+  return item.kind === "todo" && !(item.todo.shown ?? (item.on_person || item.todo.answered_by !== null));
+}
+
 export function openTodos(items: readonly Item[]): readonly TodoItem[] {
-  return items.filter((item): item is TodoItem => item.kind === "todo" && item.on_person && item.state !== "done" && item.state !== "dropped");
+  return items.filter((item): item is TodoItem => item.kind === "todo" && item.on_person && !heldQuestion(item) && !item.todo.went_ahead && item.state !== "done" && item.state !== "dropped");
 }
 
 export function goalAsk(item: Item): boolean {
