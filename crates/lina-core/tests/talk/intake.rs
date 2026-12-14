@@ -292,7 +292,10 @@ async fn concurrent_attach_goal_and_goal_talk_run_in_persisted_seq_order() {
 
     let persisted: Vec<String> = db_col(
         &db,
-        "SELECT content FROM talk.messages WHERE role = 'user' AND speaker = 'owner' ORDER BY seq",
+        "SELECT m.content FROM talk.messages AS m
+         JOIN talk.turns AS t USING (turn_id)
+         WHERE m.role = 'user' AND m.speaker = 'owner'
+         ORDER BY t.seq, m.message_id",
     )
     .await;
     assert_eq!(persisted.len(), 2);
