@@ -28,11 +28,12 @@ const NEVER: [&str; 5] = [
     "reflect",
 ];
 const ON_REQUEST: [&str; 3] = ["arena", "swarm", "interrogate"];
-/// The entry skills of the image, research and transcribe kits.
-const OTHER_ENTRIES: [&str; 5] = [
+/// The entry skills of the image, operations, research and transcribe kits.
+const OTHER_ENTRIES: [&str; 6] = [
     "image-generate",
     "image-rent-gpu",
     "image-judge",
+    "operations-change",
     "research-report",
     "transcribe",
 ];
@@ -101,7 +102,7 @@ fn asked(h: &Harness) -> (Vec<Request>, Vec<Request>) {
 }
 
 /// Puts the real skill library where the core reads its skills, before any run is queued.
-fn install_library(h: &Harness) {
+pub(super) fn install_library(h: &Harness) {
     let skills = h.core.home.join("skills");
     fs::create_dir_all(&skills).unwrap();
     let copied = Command::new("cp")

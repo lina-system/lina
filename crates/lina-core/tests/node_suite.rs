@@ -17,6 +17,8 @@ mod support;
 
 #[path = "node_suite/activity.rs"]
 mod activity;
+#[path = "node_suite/acts.rs"]
+mod acts;
 #[path = "node_suite/built_in_store.rs"]
 mod built_in_store;
 #[path = "node_suite/button.rs"]
@@ -42,6 +44,8 @@ mod node;
 mod owner_labels;
 #[path = "node_suite/preview.rs"]
 mod preview;
+#[path = "node_suite/progress.rs"]
+mod progress;
 #[path = "node_suite/routing.rs"]
 mod routing;
 #[path = "node_suite/run_checks.rs"]

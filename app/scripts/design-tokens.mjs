@@ -6,6 +6,10 @@ import path from "node:path";
 // custom property and the JSON value it takes; the block between the markers in tokens.css is written from this table, so
 // a design change is one edit to the JSON and `--check` fails when the stylesheet no longer matches it.
 export const ROLES = [
+  ["nav-width", "layoutTrial.nav-width"],
+  ["soft", "light.accent-soft"],
+  ["hover", "light.hover-bg"],
+  ["heading", "type.heading-size"],
   ["label", "light.text"],
   ["bg", "light.surface"],
   ["bg-2", "light.canvas"],
@@ -31,6 +35,8 @@ export const END = "  /* END tokens.json */";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const JSON_PATH = path.join(root, "..", "docs", "design", "tokens.json");
 export const CSS_PATH = path.join(root, "src", "design", "tokens.css");
+
+const prototype = path.join(path.dirname(JSON_PATH), "prototype", "tokens.css");
 
 function pick(tokens, at) {
   const value = at.split(".").reduce((node, key) => node?.[key], tokens);
@@ -71,13 +77,16 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const css = readFileSync(CSS_PATH, "utf8");
   if (process.argv.includes("--check")) {
     const found = drift(tokens, css);
+    if (readFileSync(prototype, "utf8") !== css) found.push("prototype/tokens.css differs from the app stylesheet");
     if (found.length || render(tokens, css) !== css) {
       console.error(["tokens.css does not match docs/design/tokens.json; run `node scripts/design-tokens.mjs`:", ...found].join("\n  "));
       process.exit(1);
     }
     console.log(`tokens.css matches docs/design/tokens.json (${ROLES.length} values)`);
   } else {
-    writeFileSync(CSS_PATH, render(tokens, css));
-    console.log(`wrote ${ROLES.length} values into src/design/tokens.css`);
+    const generated = render(tokens, css);
+    writeFileSync(CSS_PATH, generated);
+    writeFileSync(prototype, generated);
+    console.log(`wrote ${ROLES.length} values into the app and prototype stylesheets`);
   }
 }

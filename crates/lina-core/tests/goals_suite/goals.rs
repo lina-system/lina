@@ -553,7 +553,9 @@ async fn each_run_state_either_holds_its_tasks_one_run_or_frees_it() {
                 assert_eq!(r.rst(run).await, "cancelled");
             }
             Checking => {
-                goals::verify::one(&r.s, run, None).await.unwrap();
+                goals::verify::one(&r.s, &std::env::temp_dir(), run, None)
+                    .await
+                    .unwrap();
                 assert_eq!(r.rst(run).await, "rejected");
             }
             Unverified => assert!(r.verd(run, Verdict::Accepted, "seen").await),

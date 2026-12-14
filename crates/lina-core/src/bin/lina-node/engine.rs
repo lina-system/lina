@@ -1,14 +1,15 @@
 use std::env;
 use std::fs;
-use std::io;
+use std::io::{self, Read as _};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lina_core::goals::activity::Number;
+use lina_core::goals::progress;
 use lina_core::goals::recovery::{Cause as Kind, classify};
 use lina_core::goals::run_result::RunResult;
-use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict};
+use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict, When};
 use lina_core::wire::pump::{Report as Frame, WORKER_PATH};
 use lina_core::wire::session::{End, Event};
 use lina_core::wire::worker::{Journal, Start, Worker};
@@ -52,6 +53,21 @@ pub(super) struct Session {
     slot: Option<SlotContainer>,
     mac_slot: Option<MacAccountSlot>,
     pub updates: Updates,
+    progress: Progress,
+}
+
+/// The run's `PROGRESS.md` and what the activity last carried of it (lina#165).
+struct Progress {
+    path: PathBuf,
+    sent: Option<Sent>,
+}
+
+/// A later run starts from what the core holds, so the core holds the whole file or, past the limit, the notice that
+/// it holds none: never a start of it, which would hide the last step, and never an older version.
+#[derive(PartialEq)]
+enum Sent {
+    Whole(Vec<u8>),
+    Over,
 }
 
 pub(super) struct Updates {
@@ -400,6 +416,10 @@ impl Session {
                 reducer,
                 outbox: Outbox::default(),
             },
+            progress: Progress {
+                path: folder.work.join(progress::FILE),
+                sent: None,
+            },
         })
     }
 
@@ -441,14 +461,55 @@ impl Session {
         record(gate.core, gate.held, &mut self.worker.journal).await
     }
 
+    /// Sends the progress file with the run's activity whenever a step left it changed, so a later run of the task on
+    /// any node starts from it.
+    fn send_progress(&mut self) {
+        let mut text = Vec::new();
+        let most = progress::LIMIT as u64 + 1;
+        let read = fs::File::open(&self.progress.path)
+            .and_then(|file| file.take(most).read_to_end(&mut text));
+        if read.is_err() {
+            return;
+        }
+        let sent = if text.len() > progress::LIMIT {
+            Sent::Over
+        } else {
+            Sent::Whole(text)
+        };
+        if self.progress.sent.as_ref() == Some(&sent) {
+            return;
+        }
+        match &sent {
+            Sent::Whole(text) => self
+                .updates
+                .reducer
+                .progress(&String::from_utf8_lossy(text), now()),
+            Sent::Over => {
+                self.updates.reducer.progress(progress::OVER, now());
+                self.worker.handle.say(progress::TOO_LONG, When::Now, None);
+            }
+        }
+        self.progress.sent = Some(sent);
+    }
+
     async fn read(&self, gate: Gate<'_>, call: Call) -> Result<(), Failure> {
         let handle = &self.worker.handle;
-        if !matches!(call.tool.as_str(), "lina_recall" | "lina_open") {
-            handle.tool_result(call.id, "Unknown worker tool.", true, None);
-            return Ok(());
-        }
         let args = Value::Object(call.arguments);
-        match gate.core.worker_read(gate.held, &call.tool, &args).await {
+        let (answer, failed) = match call.tool.as_str() {
+            "lina_recall" | "lina_open" => (
+                gate.core.worker_read(gate.held, &call.tool, &args).await,
+                "The worker read failed.",
+            ),
+            "lina_act" => (
+                gate.core.worker_act(gate.held, &args).await,
+                "The core did not answer, so the act may or may not be recorded. Do not do it.",
+            ),
+            _ => {
+                handle.tool_result(call.id, "Unknown worker tool.", true, None);
+                return Ok(());
+            }
+        };
+        match answer {
             Ok(value) => {
                 let text = secrets::masked(gate.secrets, &value.to_string());
                 handle.tool_result(call.id, text, false, None);
@@ -457,7 +518,11 @@ impl Session {
                 handle.tool_result(call.id, "The run's claim expired.", true, None);
                 return Err(Failure::Stale);
             }
-            Err(_) => handle.tool_result(call.id, "The worker read failed.", true, None),
+            Err(CallError::Status(StatusCode::BAD_REQUEST)) if call.tool == "lina_act" => {
+                let wrong = "Pass call begin with kind, summary and content, or call end with key, result and ok.";
+                handle.tool_result(call.id, wrong, true, None);
+            }
+            Err(_) => handle.tool_result(call.id, failed, true, None),
         }
         Ok(())
     }
@@ -480,6 +545,9 @@ impl Session {
                 Frame::End(end) => return Err(Failure::Engine(end.name())),
             };
             self.updates.reducer.event(&event, now());
+            if matches!(event, Event::Line(_)) {
+                self.send_progress();
+            }
             if let Some(item) = self.updates.reducer.leaked() {
                 return Ok(Report {
                     leak: Some(Leak {

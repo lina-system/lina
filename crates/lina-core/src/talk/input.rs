@@ -163,6 +163,14 @@ impl Input {
         texts.join("\n\n")
     }
 
+    pub(super) fn view_reply(&self) -> Option<String> {
+        self.parts
+            .iter()
+            .any(|part| part["type"] == "reference" && part["kind"] == "view")
+            .then(|| self.typed())
+            .filter(|text| !text.trim().is_empty())
+    }
+
     /// What the model reads of forwarded and pasted text: one quoted block for outside data.
     pub fn outside(&self) -> Option<String> {
         let mut items: Vec<Quoted> = self

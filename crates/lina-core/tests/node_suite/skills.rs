@@ -502,7 +502,7 @@ async fn worker_package_and_reads_belong_to_the_current_node_and_goal() {
         .iter()
         .map(|s| s["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, ["lina_recall", "lina_open"]);
+    assert_eq!(tools, ["lina_recall", "lina_open", "lina_act"]);
     assert!(
         worker["tools"]
             .as_array()
@@ -618,4 +618,46 @@ async fn worker_package_and_reads_belong_to_the_current_node_and_goal() {
             reqwest::StatusCode::CONFLICT
         );
     }
+}
+
+#[tokio::test]
+async fn rejoin_preserves_task_no_wake_and_work_plan_metadata_when_skills_change() {
+    let c = SkillCtx::new("skills_rejoin_no_wake", None).await;
+    c.skill("screen/SKILL.md", "---\nname: screen\n---\n");
+    let (task, run) = c.queue(SkillCtx::other(), &["screen"]).await;
+    shared(&c.store, async |tx| {
+        tx.execute(
+            "UPDATE goals.tasks
+             SET needs = needs || '{\"no_wake\": true, \"work_kit\": \"research\", \"work_size\": \"S\"}'::jsonb
+             WHERE task_id = $1",
+            &[&task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+
+    let m = c.scripted(&c.join("only").await);
+    c.skill(
+        "screen/SKILL.md",
+        "---\nname: screen\nneeds:\n  steady: true\n---\n",
+    );
+
+    assert_ne!(poll_os(&m, "linux", true).await, Value::Null);
+    c.reaches(run, "running").await;
+
+    let needs: Value = shared(&c.store, async |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT needs FROM goals.tasks WHERE task_id = $1",
+                &[&task.0],
+            )
+            .await?
+            .get(0))
+    })
+    .await;
+    assert_eq!(needs["no_wake"], json!(true), "{needs}");
+    assert_eq!(needs["work_kit"], json!("research"), "{needs}");
+    assert_eq!(needs["work_size"], json!("S"), "{needs}");
+    assert_eq!(needs["joined"]["steady"], json!(true), "{needs}");
 }

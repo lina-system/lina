@@ -88,7 +88,9 @@ async fn long_goal(name: &str, tight: bool) -> (String, Value) {
         .await;
         let report = result(i + 1, 64 * 1024);
         assert!(end_run(&s, claimed.run, claimed.claim, Some(&report)).await);
-        goals::verify::one(&s, claimed.run, None).await.unwrap();
+        goals::verify::one(&s, &std::env::temp_dir(), claimed.run, None)
+            .await
+            .unwrap();
     }
     const WINDOW: i32 = 64_000;
     if tight {

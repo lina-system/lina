@@ -63,9 +63,12 @@ const CONVERSATION: &str =
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
+/// `created_at` is the clock when the turn is queued, not the transaction's start: the goal driver begins its
+/// transaction before it waits on events::LOCK, and an answer committed in that wait is newer than `now()` though the
+/// turn already reacts to it (lina#1233).
 const QUEUE_TURN: &str =
-    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-     VALUES ($1, $2, $3, 'queued', $4, $5)";
+    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
+     VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
 const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
@@ -126,6 +129,9 @@ pub(crate) enum Admission {
     /// The message tries again one this conversation does not hold as the person's.
     UnknownRetry,
     UnavailableGoal,
+    ClosedQuestion,
+    Duplicate,
+    IdInUse,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +144,7 @@ pub(crate) enum Kind {
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
     pub(crate) item: Option<Uuid>,
+    pub(crate) clarification: bool,
 }
 
 pub struct Turn {
@@ -600,17 +607,19 @@ pub(crate) async fn insert_carried(
 /// so asking memory first leaves no moment in which neither holds it.
 pub(crate) async fn seen(store: &Store, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
     store
-        .scoped(agent, async |tx| {
-            let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
-            let speaker: Option<&str> = row.get(0);
-            Ok(match speaker {
-                Some("owner") => Seen::Owner,
-                Some(_) => Seen::Other,
-                None if row.get(1) => Seen::Other,
-                None => Seen::Fresh,
-            })
-        })
+        .scoped(agent, async |tx| seen_in(tx, agent, id).await)
         .await
+}
+
+async fn seen_in(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
+    let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
+    let speaker: Option<&str> = row.get(0);
+    Ok(match speaker {
+        Some("owner") => Seen::Owner,
+        Some(_) => Seen::Other,
+        None if row.get(1) => Seen::Other,
+        None => Seen::Fresh,
+    })
 }
 
 /// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::permissions::ask::todo::heard).
@@ -668,6 +677,17 @@ pub(crate) async fn admit(
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
+            if target.clarification && let Some(item) = target.item {
+                let open = crate::goals::todo_lock_reply(
+                    tx, crate::goals::TodoId(item), agent, &todo::prefix(conversation),
+                ).await?;
+                match seen_in(tx, agent, id).await? {
+                    Seen::Owner => return Ok(Admission::Duplicate),
+                    Seen::Other => return Ok(Admission::IdInUse),
+                    Seen::Fresh if !open => return Ok(Admission::ClosedQuestion),
+                    Seen::Fresh => {}
+                }
+            }
             let turn = admit_owner_turn(
                 tx,
                 agent,
@@ -698,7 +718,14 @@ pub(crate) async fn admit_owner_turn(
     input: &Input,
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
-    let went = todo::heard(tx, conversation, item, input.words()).await?;
+    let reply = item.and_then(|_| input.view_reply());
+    let went = todo::heard(
+        tx,
+        conversation,
+        item,
+        reply.as_deref().unwrap_or_else(|| input.words()),
+    )
+    .await?;
     let turn = match goal::of_conversation(tx, conversation).await? {
         Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
         None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,

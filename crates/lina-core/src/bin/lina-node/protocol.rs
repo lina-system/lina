@@ -413,6 +413,16 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    /// Asks the core about an outward act of the run (`lina_act`), once: a `begin` the core took may have come back lost,
+    /// and asking again would be read as a second attempt.
+    pub async fn worker_act(&self, held: Held, args: &Value) -> Result<Value, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/act", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim":held.claim,"args":args}));
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn usage(
         &self,
         held: Held,
