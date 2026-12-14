@@ -148,16 +148,18 @@ async fn a_chat_shows_one_question_card_at_a_time() {
     };
     assert_eq!(room, (true, true), "its wait starts when it is shown");
 
-    let before = db_cnt(&db, "talk.turns").await;
+    let before = turns(&db).await;
+    assert_eq!(before, ["complete", "complete"]);
     let path = format!("/goals/items/{}/talk", first[0]);
     let (status, result) = post_json(&core, &path, &typed("2")).await;
     assert_eq!(status, 409);
     assert_eq!(result["error"]["code"], "not_open");
-    assert_eq!(db_cnt(&db, "talk.turns").await, before);
+    assert_eq!(turns(&db).await, before);
     assert_eq!(todo_row(&db, DAY).await.1.as_deref(), Some("Monday"));
     assert_eq!(todo_row(&db, "Which room?").await.0, "open");
     assert_eq!(on_person(&core).await[0]["id"], shown[1]);
     ev_end(&say(&core, "2").await, "run.completed done");
+    assert_eq!(turns(&db).await, ["complete", "complete", "complete"]);
     assert_eq!(todo_row(&db, "Which room?").await.1.as_deref(), Some("B"));
 }
 
