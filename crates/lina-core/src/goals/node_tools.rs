@@ -388,8 +388,8 @@ mod tests {
         Brief, ENGINE, Kind, Mode, SHELL, TOOLS, default_of, for_new_work, is_machine, outside,
     };
 
-    // A run claimed again after its usage limit is given its answers in its brief (crate::goals::answers), which
-    // holds only while a continued session gets the brief as a new one does.
+    // A run claimed again after its usage limit counts the answers its claim gives as read (crate::goals::answers),
+    // which holds only while a continued session gets the brief, and with it the answers file, as a new one does.
     #[test]
     fn a_continued_run_is_given_its_brief_as_a_new_one_is() {
         for tool in TOOLS.iter().filter(|t| matches!(t.brief, Brief::After(_))) {

@@ -29,7 +29,7 @@ use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
 use crate::goals::run_skills::{Folder, Skills};
 use crate::goals::worker::{self, Engine, Worker};
-use crate::goals::{self, AfterRow, Claim, Claimed, Handoff, RunId, Wait, guidance};
+use crate::goals::{self, AfterRow, Claim, Claimed, Handoff, RunAnswer, RunId, Wait, guidance};
 use crate::large_files::Pointer;
 use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
@@ -101,6 +101,9 @@ struct Note {
     /// in `read` once the run took the note in.
     #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<Uuid>,
+    /// The answer the note hands, which the node writes to the run's answers file before it hands the note (lina#573).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answered: Option<RunAnswer>,
 }
 
 #[derive(Serialize)]
@@ -115,6 +118,9 @@ struct Given {
     tool: Option<String>,
     /// Stored brief plus kind rules, added here so the record keeps only what the session/driver wrote.
     brief: String,
+    /// The person's answers on the task, apart from the brief: the node writes them to the run's answers file
+    /// (lina#573).
+    answers: Vec<RunAnswer>,
     repo: Option<String>,
     base: Option<String>,
     skills: Option<Skills>,
@@ -361,6 +367,7 @@ async fn give(
         goal: claimed.goal.0,
         tool: claimed.tool,
         brief,
+        answers: claimed.answers,
         worker,
         engine: None,
         repo: claimed.repo,
@@ -730,10 +737,14 @@ async fn poll(
             let notes = goals::run_notes_hand(tx, &kept)
                 .await?
                 .into_iter()
-                .map(|n| Note {
-                    run: n.run,
-                    words: n.words,
-                    answer: n.answer,
+                .map(|n| {
+                    let (answer, answered) = n.answer.unzip();
+                    Note {
+                        run: n.run,
+                        words: n.words,
+                        answer,
+                        answered,
+                    }
                 })
                 .collect();
             let (mut claimed, mut folder) = (None, None);

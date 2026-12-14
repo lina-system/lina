@@ -19,6 +19,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::process::{ChildStdout, Command};
 use uuid::Uuid;
 
+use crate::answers::Answers;
 use crate::disk;
 use crate::drive::Group;
 use crate::fetch;
@@ -459,6 +460,7 @@ impl Folder {
         tool: &Tool,
         disk: u64,
         in_container: bool,
+        answers: &Answers,
     ) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
@@ -532,6 +534,7 @@ impl Folder {
             }
             brief.push_str(&secrets::brief_note(&given.secrets));
             brief.push_str(&fetch::brief_note(disk, in_container)?);
+            brief.push_str(&answers.brief_note());
         }
         fs::write(self.root.join("brief.md"), &brief)?;
         Ok(Prepared {

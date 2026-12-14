@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de};
 
 const MAX_ID_LEN: usize = 64;
 const MICROS: u64 = 1_000_000;
@@ -16,7 +16,7 @@ pub enum Kind {
     Subscription,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Price {
     PerCall(i64),
@@ -25,7 +25,7 @@ enum Price {
     Unpriced,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
     tool: String,
@@ -42,7 +42,7 @@ struct Raw {
 
 /// The paid tools the trusted kit declares. Parsing rejects duplicate tools, negative costs and ids that are not
 /// plain enough to show to the owner.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
 #[serde(try_from = "Raw")]
 pub struct Manifest {
     paid_tools: Vec<Entry>,
@@ -124,6 +124,16 @@ impl TryFrom<Raw> for Manifest {
 }
 
 impl Manifest {
+    /// Reads the bare list a kit's manifest gives under `paid_tools`, under the rules of a whole manifest.
+    pub fn from_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let paid_tools = Vec::<Entry>::deserialize(deserializer)?;
+        Self::try_from(Raw { paid_tools }).map_err(de::Error::custom)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.paid_tools.is_empty()
+    }
+
     /// Quotes `units` of `tool`. The agent supplies only the tool name and the unit count, never a price.
     pub fn quote(&self, tool: &str, units: i64) -> Result<Quote, String> {
         let Some(entry) = self.paid_tools.iter().find(|e| e.tool == tool) else {

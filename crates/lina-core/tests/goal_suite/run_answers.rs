@@ -1,6 +1,7 @@
 //! The person's answers that reach a run and the ones it reads (lina#1058). A run that ends with an answer it has not
 //! read is not accepted, and the run that follows it gets that answer once. An answer left unread by a run that ends
-//! or crashes reaches the next run of the task once, never also as a note.
+//! or crashes reaches the next run of the task once, never also as a note. Answers reach a run in the claim's own
+//! field and in notes' own field, never in the brief or in a note's words (lina#573).
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,8 +17,16 @@ const LATER_ANSWER: &str = "Thursday morning.";
 const DONE: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: notes.md";
 const NOTES: &[u8] = b"five vendors\n";
 
-fn answer_line() -> String {
-    format!("\n\nThe person's answers:\n- {QUESTION} -> {ANSWER}")
+fn answered(question: &str, answer: &str) -> String {
+    format!("{question} -> {answer}")
+}
+
+/// The claim gives exactly `expected` in its answers field, and none of the words of an answer is in its brief.
+fn given_apart(given: &Given, expected: &[String]) {
+    assert_eq!(given.answered(), expected, "{}", given.brief);
+    for words in [ANSWER, NEW_ANSWER, LATER_ANSWER] {
+        assert!(!given.brief.contains(words), "{}", given.brief);
+    }
 }
 
 fn unread_cause() -> String {
@@ -73,11 +82,11 @@ async fn record(s: &Store, run: RunId) -> Vec<(String, bool, bool)> {
 }
 
 #[tokio::test]
-async fn a_run_that_ends_with_an_answer_it_never_got_is_rejected_and_its_follow_up_brief_holds_the_answer()
+async fn a_run_that_ends_with_an_answer_it_never_got_is_rejected_and_its_follow_up_claim_holds_the_answer()
  {
     let g = goal_box("answers_never_got", Vec::new()).await;
     let first = g.runner.take().await;
-    assert!(!first.brief.contains(ANSWER));
+    given_apart(&first, &[]);
     person_answers(&g).await;
     ends_done(&g.runner, &first, &[]).await;
 
@@ -91,12 +100,9 @@ async fn a_run_that_ends_with_an_answer_it_never_got_is_rejected_and_its_follow_
     let next = g.runner.take().await;
     assert_contains_all(
         &next.brief,
-        &[
-            &answer_line(),
-            &format!("The last run was rejected: {}", unread_cause()),
-        ],
+        &[&format!("The last run was rejected: {}", unread_cause())],
     );
-    assert_eq!(next.brief.matches(ANSWER).count(), 1, "{}", next.brief);
+    given_apart(&next, &[answered(QUESTION, ANSWER)]);
     assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
     ends_done(&g.runner, &next, &[]).await;
     reaches(&g.store, g.task, next.run, "proven").await;
@@ -113,11 +119,18 @@ async fn an_answer_handed_to_the_running_run_once_and_read_lets_it_be_proven() {
     person_answers(&g).await;
 
     let handed = g.runner.notes(&first).await;
-    let words = format!("The person's answers:\n- {QUESTION} -> {ANSWER}");
     assert_eq!(handed.len(), 1, "{handed:?}");
+    assert_eq!(handed[0]["run"], json!(first.run.0));
     assert_eq!(
-        (&handed[0]["run"], &handed[0]["words"]),
-        (&json!(first.run.0), &json!(words))
+        (
+            &handed[0]["answered"]["question"],
+            &handed[0]["answered"]["answer"]
+        ),
+        (&json!(QUESTION), &json!(ANSWER))
+    );
+    assert!(
+        !handed[0]["words"].as_str().unwrap().contains(ANSWER),
+        "{handed:?}"
     );
     let read = receipt(&handed[0]);
     assert_eq!(
@@ -153,6 +166,7 @@ async fn an_answer_that_reached_the_run_but_was_not_read_is_not_accepted_and_rea
         claim: Uuid::new_v4(),
         task: first.task,
         brief: String::new(),
+        answers: Vec::new(),
         repo: None,
     };
     let report = json!({"cause": "exit", "exit_code": 0, "result": DONE, "head": null, "read": [receipt(&handed[0])]});
@@ -166,7 +180,7 @@ async fn an_answer_that_reached_the_run_but_was_not_read_is_not_accepted_and_rea
     );
 
     let next = g.runner.take().await;
-    assert_eq!(next.brief.matches(ANSWER).count(), 1, "{}", next.brief);
+    given_apart(&next, &[answered(QUESTION, ANSWER)]);
     assert_eq!(
         record(&g.store, next.run).await,
         [("brief".to_owned(), true, true)]
@@ -175,7 +189,7 @@ async fn an_answer_that_reached_the_run_but_was_not_read_is_not_accepted_and_rea
 }
 
 #[tokio::test]
-async fn an_answer_left_unread_by_a_lost_run_reaches_its_replacement_once_in_its_brief() {
+async fn an_answer_left_unread_by_a_lost_run_reaches_its_replacement_once_in_its_claim() {
     let g = goal_box("answers_lost", Vec::new()).await;
     let first = g.runner.take().await;
     person_answers(&g).await;
@@ -193,15 +207,14 @@ async fn an_answer_left_unread_by_a_lost_run_reaches_its_replacement_once_in_its
 
     let next = g.runner.take().await;
     assert_ne!(next.run, first.run);
-    assert_contains_all(&next.brief, &[&answer_line()]);
-    assert_eq!(next.brief.matches(ANSWER).count(), 1, "{}", next.brief);
+    given_apart(&next, &[answered(QUESTION, ANSWER)]);
     assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
     ends_done(&g.runner, &next, &[]).await;
     reaches(&g.store, g.task, next.run, "proven").await;
 }
 
 #[tokio::test]
-async fn an_answer_given_before_the_run_was_queued_is_in_its_brief_and_never_handed_again() {
+async fn an_answer_given_before_the_run_was_queued_is_in_its_claim_and_never_handed_again() {
     let (db, s) = store("answers_before").await;
     let (_, token) = invite_join(&s, "box").await;
     let (goal, _, task) = one_task(&s).await;
@@ -222,7 +235,7 @@ async fn an_answer_given_before_the_run_was_queued_is_in_its_brief_and_never_han
     let runner = Runner::new(&core, &token);
 
     let first = runner.take().await;
-    assert_contains_all(&first.brief, &[&answer_line()]);
+    given_apart(&first, &[answered(QUESTION, ANSWER)]);
     assert_eq!(
         record(&s, first.run).await,
         [("brief".to_owned(), true, true)]
@@ -252,7 +265,7 @@ async fn reading_an_answer_the_person_since_replaced_does_not_read_the_new_answe
     assert!(reopened && closed);
     let new = g.runner.notes(&first).await;
     assert_eq!(new.len(), 1);
-    assert!(new[0]["words"].as_str().unwrap().ends_with(NEW_ANSWER));
+    assert_eq!(new[0]["answered"]["answer"], json!(NEW_ANSWER));
     assert_ne!(receipt(&new[0]), receipt(&old[0]));
 
     ends_done(&g.runner, &first, &[receipt(&old[0])]).await;
@@ -260,10 +273,7 @@ async fn reading_an_answer_the_person_since_replaced_does_not_read_the_new_answe
     assert_eq!(rejected.cause, unread_cause());
 
     let next = g.runner.take().await;
-    let line = format!("\n\nThe person's answers:\n- {QUESTION} -> {NEW_ANSWER}");
-    assert_contains_all(&next.brief, &[&line]);
-    assert_eq!(next.brief.matches(NEW_ANSWER).count(), 1, "{}", next.brief);
-    assert!(!next.brief.contains(ANSWER), "{}", next.brief);
+    given_apart(&next, &[answered(QUESTION, NEW_ANSWER)]);
     assert_eq!(g.runner.notes(&next).await, Vec::<Value>::new());
 }
 
@@ -305,13 +315,7 @@ async fn a_run_resumed_on_another_node_after_its_usage_limit_gets_the_answer_its
     );
 
     let (other, resumed) = taken_elsewhere(&g, first.run).await;
-    assert_contains_all(&resumed.brief, &[&answer_line()]);
-    assert_eq!(
-        resumed.brief.matches(ANSWER).count(),
-        1,
-        "{}",
-        resumed.brief
-    );
+    given_apart(&resumed, &[answered(QUESTION, ANSWER)]);
     assert_eq!(
         record(&g.store, first.run).await,
         [("brief".to_owned(), true, true)]
@@ -323,9 +327,9 @@ async fn a_run_resumed_on_another_node_after_its_usage_limit_gets_the_answer_its
 }
 
 #[tokio::test]
-async fn the_same_words_given_again_while_the_run_waits_count_as_in_the_brief_written_for_another_node()
+async fn the_same_words_given_again_while_the_run_waits_count_as_in_the_claim_given_to_another_node()
  {
-    // The answer comes before the driver starts, so the run is queued with it in its brief.
+    // The answer comes before the driver starts, so the run's first claim gives it.
     let (db, store) = store("answers_same_words_again").await;
     let (_, token) = invite_join(&store, "box").await;
     let (goal, conv, task) = one_task(&store).await;
@@ -356,11 +360,11 @@ async fn the_same_words_given_again_while_the_run_waits_count_as_in_the_brief_wr
     };
 
     let first = g.runner.take().await;
-    assert_eq!(first.brief.matches(ANSWER).count(), 1, "{}", first.brief);
+    given_apart(&first, &[answered(QUESTION, ANSWER)]);
     waits_at_limit(&g, &first, &[]).await;
 
     // While the run waits, the person reopens the to-do and gives the same words: a new version, the same text, so
-    // the brief written for the next node reads as it did.
+    // the answers the next node is given read as they did.
     let (reopened, closed) = shared(&g.store, async |tx| {
         let reopened = goals::todo_reopen(tx, todo).await?;
         let closed = goals::todo_close(tx, todo, Some(ANSWER), person, None).await?;
@@ -369,12 +373,7 @@ async fn the_same_words_given_again_while_the_run_waits_count_as_in_the_brief_wr
     .await;
     assert!(reopened && closed);
     let (other, resumed) = taken_elsewhere(&g, first.run).await;
-    assert_eq!(
-        resumed.brief.matches(ANSWER).count(),
-        1,
-        "{}",
-        resumed.brief
-    );
+    given_apart(&resumed, &[answered(QUESTION, ANSWER)]);
     let current = "SELECT a.answered_at = w.state_at FROM goals.run_answers a JOIN goals.todos w USING (todo_id)
         WHERE a.run_id = $1";
     assert!(q1::<bool>(&g.store, current, &[&first.run.0]).await);
@@ -389,7 +388,7 @@ async fn the_same_words_given_again_while_the_run_waits_count_as_in_the_brief_wr
 }
 
 #[tokio::test]
-async fn a_run_claimed_again_on_its_own_node_after_its_usage_limit_gets_every_answer_in_its_brief()
+async fn a_run_claimed_again_on_its_own_node_after_its_usage_limit_gets_every_answer_in_its_claim()
 {
     let g = goal_box("answers_resumed_here", Vec::new()).await;
     let first = g.runner.take().await;
@@ -399,7 +398,8 @@ async fn a_run_claimed_again_on_its_own_node_after_its_usage_limit_gets_every_an
     waits_at_limit(&g, &first, &[receipt(&handed[0])]).await;
 
     // While the run waits, the person answers another question of the task. The node may continue the worker's
-    // session or, its task folder emptied, start a new one: either way the tool is given the brief again.
+    // session or, its task folder emptied, start a new one: either way the tool is given the brief and the answers
+    // file again.
     let new = NewTodo {
         task: Some(g.task),
         ..new_todo(Some(g.goal), LATER_QUESTION)
@@ -408,9 +408,13 @@ async fn a_run_claimed_again_on_its_own_node_after_its_usage_limit_gets_every_an
     answer_item(&g.core, later.0, LATER_ANSWER).await;
     let resumed = g.runner.take().await;
     assert_eq!(resumed.run, first.run);
-    for words in [ANSWER, LATER_ANSWER] {
-        assert_eq!(resumed.brief.matches(words).count(), 1, "{}", resumed.brief);
-    }
+    given_apart(
+        &resumed,
+        &[
+            answered(QUESTION, ANSWER),
+            answered(LATER_QUESTION, LATER_ANSWER),
+        ],
+    );
     let brief = ("brief".to_owned(), true, true);
     assert_eq!(record(&g.store, first.run).await, [brief.clone(), brief]);
     assert_eq!(g.runner.notes(&resumed).await, Vec::<Value>::new());
