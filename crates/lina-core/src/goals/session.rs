@@ -155,6 +155,7 @@ const READINGS: [&str; 5] = ["not_started", "running", "waiting", "stuck", "stop
 const SEEN: &str = "SELECT native #> '{note,goals}', native #> '{note,todos}' FROM talk.messages WHERE conversation_id = $1 AND native ? 'note' ORDER BY message_id DESC LIMIT 1";
 const EARLIER: usize = 8;
 const WORDS: &str = "the person wrote in this goal's conversation; their message follows.";
+const NOTE: &str = "a message was delivered to this goal's conversation; it follows.";
 pub(crate) const UNSERVED: &str = "the core no longer serves this agent";
 
 pub struct Goal {
@@ -462,6 +463,29 @@ pub async fn admit_words(
     let tz = row.get("timezone");
     turn.content =
         talk::insert_message(tx, &turn, &turn.message, tz, Said::Owner(input), native).await?;
+    Ok(turn)
+}
+
+pub async fn admit_note(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    row: &Row,
+    id: Uuid,
+    body: &str,
+    native: Option<Value>,
+) -> Result<Turn, StoreError> {
+    // Digest precedes the note so the request sees the state first.
+    let (mut turn, _) = wake_turn(tx, goal, row, id, Some(talk::uid(&goal.agent)), NOTE).await?;
+    let tz = row.get("timezone");
+    turn.content = talk::insert_message(
+        tx,
+        &turn,
+        &turn.message,
+        tz,
+        Said::Core(Opener::Note, body),
+        native,
+    )
+    .await?;
     Ok(turn)
 }
 

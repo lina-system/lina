@@ -32,7 +32,7 @@ CREATE TABLE public.intake_decisions (
     placement text,
     accept_mode text NOT NULL DEFAULT 'observe' CHECK (accept_mode IN ('off', 'observe', 'auto')),
     would_route text CHECK (would_route IS NULL OR would_route IN (
-        'new_goal', 'attach_goal', 'owner_todo', 'idea', 'aside', 'pass', 'routine_proposal'
+        'new_goal', 'attach_goal', 'owner_todo', 'idea', 'aside', 'pass', 'observe', 'routine_proposal'
     )),
     reason text NOT NULL DEFAULT '',
     timeline_line text NOT NULL CHECK (btrim(timeline_line) <> ''),

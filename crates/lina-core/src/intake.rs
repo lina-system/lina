@@ -898,29 +898,41 @@ async fn deliver_to_conversation(
     quoted_payload: &str,
     native: Option<serde_json::Value>,
 ) -> Result<(), StoreError> {
-    if speaker_kind == SpeakerKind::Owner {
-        let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
-        talk::queue(
-            tx,
-            agent,
-            row,
-            conversation,
-            turn_id,
-            talk::Said::Owner(&input),
-            native,
-        )
-        .await?;
-    } else {
-        talk::queue(
-            tx,
-            agent,
-            row,
-            conversation,
-            turn_id,
-            talk::Said::Core(talk::Opener::Note, quoted_payload),
-            native,
-        )
-        .await?;
+    // Goal turns start fresh, so goal conversations must carry a fresh goal digest.
+    let goal = goals::session::of_conversation(tx, conversation).await?;
+    match (goal, speaker_kind == SpeakerKind::Owner) {
+        (Some(goal), true) => {
+            let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+            goals::session::admit_words(tx, &goal, row, turn_id, &input, native).await?;
+        }
+        (Some(goal), false) => {
+            goals::session::admit_note(tx, &goal, row, turn_id, quoted_payload, native).await?;
+        }
+        (None, true) => {
+            let input = talk::input::Input::from_words(talk::input::Client::Terminal, owner_text);
+            talk::queue(
+                tx,
+                agent,
+                row,
+                conversation,
+                turn_id,
+                talk::Said::Owner(&input),
+                native,
+            )
+            .await?;
+        }
+        (None, false) => {
+            talk::queue(
+                tx,
+                agent,
+                row,
+                conversation,
+                turn_id,
+                talk::Said::Core(talk::Opener::Note, quoted_payload),
+                native,
+            )
+            .await?;
+        }
     }
     Ok(())
 }

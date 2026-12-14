@@ -1377,3 +1377,272 @@ async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
     assert_eq!(fit_claim.run, run_id);
     assert_eq!(fit_claim.task, task_id);
 }
+
+#[tokio::test]
+async fn attach_goal_followups_admit_fresh_goal_digest_before_owner_and_quoted_messages() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "webhook-alerts".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("alerts@example.com".into()),
+        contains: Some("webhook".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    let opened = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "digest-open-1".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "alerts@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "alerts@example.com".into(),
+                when: "2026-12-14T13:00:00Z".into(),
+                what: "Fix billing webhook timeout".into(),
+                source_id: "mail-digest-1".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-digest-1".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let goal_id = opened.target_id.expect("new goal must record target_id");
+
+    let alpha = AgentId::new("alpha");
+    let goal_conv: uuid::Uuid = store
+        .scoped(&alpha, async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+                    &[&goal_id],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+
+    // 1. Owner follow-up attached to the goal carries a fresh goal digest before owner words.
+    let owner_attach = intake::receive(
+        &store,
+        &owner_req(
+            "digest-owner-followup-1",
+            "alpha",
+            &format!("goal:{goal_id} prioritize webhook retry backoff"),
+        ),
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(owner_attach.route, Route::AttachGoal);
+    assert_eq!(owner_attach.target_id, Some(goal_id));
+
+    // 2. Non-owner follow-up on the linked thread carries a fresh goal digest before quoted data.
+    let outside_attach = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "digest-outside-followup-1".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "alerts@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "alerts@example.com".into(),
+                when: "2026-12-14T13:05:00Z".into(),
+                what: "Partner confirmed 504 errors on webhook retries.".into(),
+                source_id: "mail-digest-2".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-digest-1".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(outside_attach.route, Route::AttachGoal);
+    assert_eq!(outside_attach.target_id, Some(goal_id));
+
+    let rows: Vec<(uuid::Uuid, String, String, bool)> = store
+        .scoped(&alpha, async |tx| {
+            let rs = tx
+                .query(
+                    "SELECT turn_id, speaker, content, COALESCE(native ? 'digest', false) AS has_digest
+                     FROM talk.messages
+                     WHERE agent_id = 'alpha' AND conversation_id = $1 AND role = 'user' AND turn_id IS NOT NULL
+                     ORDER BY message_id",
+                    &[&goal_conv.to_string()],
+                )
+                .await?;
+            Ok(rs
+                .into_iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+                .collect())
+        })
+        .await
+        .unwrap();
+
+    let mut by_turn: std::collections::BTreeMap<uuid::Uuid, Vec<(String, String, bool)>> =
+        std::collections::BTreeMap::new();
+    for (turn_id, speaker, content, has_digest) in rows {
+        by_turn
+            .entry(turn_id)
+            .or_default()
+            .push((speaker, content, has_digest));
+    }
+
+    let owner_turn = by_turn
+        .values()
+        .find(|msgs| {
+            msgs.iter()
+                .any(|(s, c, _)| s == "owner" && c.contains("prioritize webhook retry backoff"))
+        })
+        .expect("owner follow-up turn must exist");
+    assert_eq!(
+        owner_turn.len(),
+        2,
+        "owner goal follow-up turn must contain digest + owner message"
+    );
+    assert_eq!(owner_turn[0].0, "gateway");
+    assert!(owner_turn[0].2, "first message must carry native.digest");
+    assert!(owner_turn[0].1.contains("[LINA goal]"));
+    assert!(
+        owner_turn[0]
+            .1
+            .contains("Goal: Fix billing webhook timeout")
+    );
+    assert!(owner_turn[0].1.contains("Direction:"));
+    assert!(owner_turn[0].1.contains("Stand:"));
+    assert_eq!(owner_turn[1].0, "owner");
+    assert!(owner_turn[1].1.contains("prioritize webhook retry backoff"));
+
+    let outside_turn = by_turn
+        .values()
+        .find(|msgs| {
+            msgs.iter().any(|(s, c, _)| {
+                s == "gateway"
+                    && c.contains("<external-data>")
+                    && c.contains("> Partner confirmed 504 errors on webhook retries.")
+            })
+        })
+        .expect("outside follow-up turn must exist");
+    assert_eq!(
+        outside_turn.len(),
+        2,
+        "non-owner goal follow-up turn must contain digest + quoted note"
+    );
+    assert_eq!(outside_turn[0].0, "gateway");
+    assert!(outside_turn[0].2, "first message must carry native.digest");
+    assert!(outside_turn[0].1.contains("[LINA goal]"));
+    assert!(
+        outside_turn[0]
+            .1
+            .contains("Goal: Fix billing webhook timeout")
+    );
+    assert!(outside_turn[0].1.contains("Direction:"));
+    assert!(outside_turn[0].1.contains("Stand:"));
+    assert_eq!(outside_turn[1].0, "gateway");
+    assert!(outside_turn[1].1.contains("[LINA note]"));
+    assert!(outside_turn[1].1.contains("<external-data>"));
+    assert!(
+        outside_turn[1]
+            .1
+            .contains("> Partner confirmed 504 errors on webhook retries.")
+    );
+}
+
+#[tokio::test]
+async fn accept_mode_off_with_observe_outside_rule_records_would_route_observe() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+
+    let mut config = IntakeConfig::default();
+    config.accept_mode.insert("outside".into(), AcceptMode::Off);
+    config.outside_rules.push(OutsideRule {
+        name: "status-watch".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("status@example.com".into()),
+        contains: Some("status".into()),
+        route: Route::Observe,
+        strength: GroundStrength::Explicit,
+        kind: None,
+        size: None,
+        enabled: true,
+    });
+
+    let dec = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "off-observe-rule-1".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "status@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "status@example.com".into(),
+                when: "2026-12-14T13:10:00Z".into(),
+                what: "Weekly status digest".into(),
+                source_id: "mail-status-1".into(),
+                channel: Some("mail".into()),
+                thread_key: None,
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(dec.route, Route::Aside);
+    assert_eq!(dec.accept_mode, AcceptMode::Off);
+    assert_eq!(dec.would_route, Some(Route::Observe));
+
+    let alpha = AgentId::new("alpha");
+    let (stored_route, stored_would_route): (String, Option<String>) = store
+        .scoped(&alpha, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT route, would_route FROM public.intake_decisions WHERE decision_id = $1",
+                    &[&dec.decision_id],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await
+        .unwrap();
+    assert_eq!(stored_route, "aside");
+    assert_eq!(stored_would_route.as_deref(), Some("observe"));
+}
