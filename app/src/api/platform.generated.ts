@@ -1648,6 +1648,7 @@ export interface operations {
         parameters: {
             query?: {
                 after?: string;
+                after_id?: string;
                 agent?: string;
                 limit?: number;
             };

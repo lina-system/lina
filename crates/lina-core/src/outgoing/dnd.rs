@@ -321,6 +321,10 @@ pub fn format_rfc3339(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+pub fn format_rfc3339_micros(dt: DateTime<Utc>) -> String {
+    dt.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
 pub fn parse_clock(text: &str) -> Option<NaiveTime> {
     let bytes = text.as_bytes();
     if bytes.len() != 5 || bytes[2] != b':' {

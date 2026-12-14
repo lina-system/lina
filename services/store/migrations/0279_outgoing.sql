@@ -22,6 +22,9 @@ CREATE TABLE public.outgoing (
     due_at timestamptz,
     deliver_after timestamptz,
     sent_at timestamptz,
+    resolved_at timestamptz,
+    delivery_kind text NOT NULL DEFAULT 'single' CHECK (delivery_kind IN ('single', 'dnd_summary', 'later_digest')),
+    delivery_tag text,
     once_key text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
@@ -53,5 +56,9 @@ CREATE INDEX outgoing_item_idx
 CREATE INDEX outgoing_request_purpose_idx
     ON public.outgoing (item_kind, item_id, purpose)
     WHERE item_id IS NOT NULL;
+
+CREATE INDEX outgoing_released_unresolved_idx
+    ON public.outgoing (delivery_kind, sent_at, id)
+    WHERE state = 'sent' AND resolved_at IS NULL;
 
 GRANT SELECT, INSERT, UPDATE ON public.outgoing TO lina_app;

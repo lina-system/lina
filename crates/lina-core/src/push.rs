@@ -1,15 +1,19 @@
 //! Web push subscriptions and owed push messages. Takes no lock and appends no event because the sender compares whole states.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use tokio_postgres::types::{Json, ToSql};
 
-use crate::outgoing::{Class, InterruptionLevel, Kind, Released};
+use crate::outgoing::{
+    self, Class, DigestEntry, InterruptionLevel, Kind, OutgoingRow, Released, interruption_level,
+};
 use crate::permissions::words;
 use crate::store::{StoreError, Transaction};
 
 /// What waits on the owner, one push for each: its tag, its item, since when, and what the message says of it.
+/// Todos governed by `public.outgoing` are excluded here and delivered through the outgoing dispatcher.
 const ASKED: &str = "SELECT 'todo:' || i.item_id, i.item_id::text, floor(extract(epoch FROM i.since))::bigint, i.title,
         coalesce(a.name, i.agent) || coalesce(' · ' || g.title, ''), w.approval, w.recommend
     FROM goals.items i
@@ -17,7 +21,19 @@ const ASKED: &str = "SELECT 'todo:' || i.item_id, i.item_id::text, floor(extract
     LEFT JOIN goals.goals g ON g.goal_id = i.goal_id
     LEFT JOIN goals.todos w ON w.todo_id = i.item_id
     WHERE i.on_person
+      AND NOT EXISTS (
+          SELECT 1 FROM public.outgoing o
+          WHERE o.item_kind = 'todo' AND o.item_id = i.item_id::text
+      )
     ORDER BY 1";
+
+/// Unresolved outgoing rows already released by the single dispatcher (`state = 'sent'`).
+const OUTGOING_RELEASED: &str = "SELECT id, agent, kind, purpose, item_kind, item_id, class, state,
+        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at,
+        delivery_kind, delivery_tag
+    FROM public.outgoing
+    WHERE state = 'sent' AND resolved_at IS NULL AND class <> 'listed'
+    ORDER BY sent_at, id";
 /// The messages owed now, as `wanted(tag, message)` from the arrays `$1` and `$2`.
 macro_rules! wanted {
     ($tags:literal, $messages:literal) => {
@@ -106,6 +122,117 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
         }
         wanted.0.push(tag);
         wanted.1.push(message.to_string());
+    }
+
+    // Add every unresolved notification released by the single outgoing dispatcher, using
+    // `payload_for_released` so DND holding, summaries, digests, interruption levels, and badge
+    // counts flow through Web Push identically to other channels.
+    let released_rows = tx.query(OUTGOING_RELEASED, &[]).await?;
+    if !released_rows.is_empty() {
+        let badge_count = outgoing::open_now_badge_count(tx).await?;
+        let mut dnd_groups: BTreeMap<String, Vec<OutgoingRow>> = BTreeMap::new();
+        let mut digest_groups: BTreeMap<String, Vec<OutgoingRow>> = BTreeMap::new();
+        let mut singles: Vec<OutgoingRow> = Vec::new();
+
+        for pg_row in &released_rows {
+            let row = outgoing::row_from_pg(pg_row);
+            let delivery_kind: &str = pg_row.get(17);
+            let delivery_tag: Option<String> = pg_row.get(18);
+            match delivery_kind {
+                "dnd_summary" => {
+                    let key = delivery_tag.unwrap_or_else(|| {
+                        format!(
+                            "dnd-summary:{}",
+                            row.sent_at.unwrap_or(row.created_at).timestamp()
+                        )
+                    });
+                    dnd_groups.entry(key).or_default().push(row);
+                }
+                "later_digest" => {
+                    let key = delivery_tag.unwrap_or_else(|| {
+                        format!(
+                            "later-digest:{}",
+                            row.sent_at.unwrap_or(row.created_at).timestamp()
+                        )
+                    });
+                    digest_groups.entry(key).or_default().push(row);
+                }
+                _ => singles.push(row),
+            }
+        }
+
+        for row in singles {
+            let level = interruption_level(row.kind, row.class);
+            let rel = Released::Single {
+                row: Box::new(row),
+                interruption: level,
+            };
+            if let Some(msg) = payload_for_released(&rel, badge_count)
+                && let Some(tag) = msg["tag"].as_str()
+            {
+                wanted.0.push(tag.to_owned());
+                wanted.1.push(msg.to_string());
+            }
+        }
+
+        for rows in dnd_groups.into_values() {
+            let at = rows
+                .first()
+                .map(|r| r.sent_at.unwrap_or(r.created_at).timestamp())
+                .unwrap_or(0);
+            let mut ids = Vec::with_capacity(rows.len());
+            let mut titles = Vec::with_capacity(rows.len());
+            let mut agents = Vec::with_capacity(rows.len());
+            for row in rows {
+                ids.push(row.id.0);
+                titles.push(row.title);
+                if !agents.contains(&row.agent) {
+                    agents.push(row.agent);
+                }
+            }
+            let rel = Released::DndSummary {
+                ids,
+                titles,
+                agents,
+                interruption: InterruptionLevel::Passive,
+                at,
+            };
+            if let Some(msg) = payload_for_released(&rel, badge_count)
+                && let Some(tag) = msg["tag"].as_str()
+            {
+                wanted.0.push(tag.to_owned());
+                wanted.1.push(msg.to_string());
+            }
+        }
+
+        for rows in digest_groups.into_values() {
+            let at = rows
+                .first()
+                .map(|r| r.sent_at.unwrap_or(r.created_at).timestamp())
+                .unwrap_or(0);
+            let mut ids = Vec::with_capacity(rows.len());
+            let mut entries = Vec::with_capacity(rows.len());
+            for row in rows {
+                ids.push(row.id.0);
+                entries.push(DigestEntry {
+                    id: row.id.0,
+                    agent: row.agent,
+                    title: row.title,
+                });
+            }
+            let rel = Released::LaterDigest {
+                ids,
+                entries,
+                interruption: InterruptionLevel::Passive,
+                at,
+            };
+            if let Some(msg) = payload_for_released(&rel, badge_count)
+                && let Some(tag) = msg["tag"].as_str()
+            {
+                wanted.0.push(tag.to_owned());
+                wanted.1.push(msg.to_string());
+            }
+        }
     }
     Ok(wanted)
 }

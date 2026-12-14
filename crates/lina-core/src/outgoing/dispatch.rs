@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::classify::interruption_level;
-use super::dnd::{DndState, dnd_allows, format_rfc3339, parse_clock};
+use super::dnd::{DndState, dnd_allows, format_rfc3339, format_rfc3339_micros, parse_clock};
 use super::{Class, InterruptionLevel, Kind, OutgoingId, OutgoingRow, State, row_from_pg};
 use crate::events;
 use crate::judge::{Asker, Case, Judge, Point};
@@ -22,6 +22,12 @@ use crate::store::{StoreError, Transaction};
 pub const DISPATCH_TICK: Duration = Duration::from_secs(10);
 
 const DEFAULT_TODO_TIMES: &[&str] = &["09:00", "18:00"];
+
+const SELECT_ACTIVE_DUE: &str = "SELECT id, agent, kind, purpose, item_kind, item_id, class, state,
+        title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at
+    FROM public.outgoing
+    WHERE state IN ('pending', 'held') AND (deliver_after IS NULL OR deliver_after <= $1)
+    ORDER BY created_at, id";
 
 const SELECT_PENDING_DUE: &str =
     "SELECT id, agent, kind, purpose, item_kind, item_id, class, state,
@@ -37,7 +43,7 @@ const SELECT_HELD_DUE: &str = "SELECT id, agent, kind, purpose, item_kind, item_
     ORDER BY created_at, id";
 
 const MARK_SENT: &str = "UPDATE public.outgoing
-    SET state = 'sent', sent_at = $2, updated_at = $2
+    SET state = 'sent', sent_at = $2, delivery_kind = $3, delivery_tag = $4, updated_at = $2
     WHERE id = $1 AND state IN ('pending', 'held')";
 
 const MARK_HELD: &str = "UPDATE public.outgoing
@@ -51,10 +57,14 @@ const RELEASED_SINCE: &str = "SELECT id, agent, kind, purpose, item_kind, item_i
         title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at
     FROM public.outgoing
     WHERE state = 'sent'
-      AND ($1::timestamptz IS NULL OR sent_at > $1)
-      AND ($2::text IS NULL OR agent = $2)
+      AND (
+          $1::timestamptz IS NULL
+          OR sent_at > $1
+          OR (sent_at = $1 AND $2::uuid IS NOT NULL AND id > $2)
+      )
+      AND ($3::text IS NULL OR agent = $3)
     ORDER BY sent_at, id
-    LIMIT $3";
+    LIMIT $4";
 
 /// One entry in a `todos.times` digest notification.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,16 +140,18 @@ pub async fn dispatch_due(
     batch.dnd_active = dnd_active;
 
     let now_sys = SystemTime::from(now);
-    let pending: Vec<OutgoingRow> = tx
-        .query(SELECT_PENDING_DUE, &[&now_sys])
-        .await?
-        .iter()
-        .map(row_from_pg)
-        .collect();
 
     if dnd_active {
+        // Evaluate both `pending` and `held` rows so items promoted to due-today `now` while held
+        // are re-evaluated against `dnd_allows` immediately.
+        let active: Vec<OutgoingRow> = tx
+            .query(SELECT_ACTIVE_DUE, &[&now_sys])
+            .await?
+            .iter()
+            .map(row_from_pg)
+            .collect();
         let quiet_ends = dnd.ends_at(now, zone).map(format_rfc3339);
-        for row in pending {
+        for row in active {
             if row.class == Class::Listed {
                 continue;
             }
@@ -153,23 +165,37 @@ pub async fn dispatch_due(
             };
 
             if allowed {
-                if tx.execute(MARK_SENT, &[&row.id.0, &now_sys]).await? > 0 {
+                let no_tag: Option<&str> = None;
+                if tx
+                    .execute(MARK_SENT, &[&row.id.0, &now_sys, &"single", &no_tag])
+                    .await?
+                    > 0
+                {
                     let level = interruption_level(row.kind, row.class);
                     let mut sent_row = row;
                     sent_row.state = State::Sent;
                     sent_row.sent_at = Some(now);
-                    sent_row.sent_at_rfc3339 = Some(format_rfc3339(now));
+                    sent_row.sent_at_rfc3339 = Some(format_rfc3339_micros(now));
                     sent_row.updated_at = now;
                     batch.released.push(Released::Single {
                         row: Box::new(sent_row),
                         interruption: level,
                     });
                 }
-            } else if tx.execute(MARK_HELD, &[&row.id.0, &now_sys]).await? > 0 {
+            } else if row.state == State::Pending
+                && tx.execute(MARK_HELD, &[&row.id.0, &now_sys]).await? > 0
+            {
                 batch.held.push(row.id);
             }
         }
     } else {
+        let pending: Vec<OutgoingRow> = tx
+            .query(SELECT_PENDING_DUE, &[&now_sys])
+            .await?
+            .iter()
+            .map(row_from_pg)
+            .collect();
+
         // 1. Flush any rows held during DND as one summary notification listing their titles.
         let held_rows: Vec<OutgoingRow> = tx
             .query(SELECT_HELD_DUE, &[&now_sys])
@@ -178,11 +204,17 @@ pub async fn dispatch_due(
             .map(row_from_pg)
             .collect();
         if !held_rows.is_empty() {
+            let summary_tag = format!("dnd-summary:{}", now.timestamp());
+            let tag_opt = Some(summary_tag.as_str());
             let mut ids = Vec::with_capacity(held_rows.len());
             let mut titles = Vec::with_capacity(held_rows.len());
             let mut agents = Vec::with_capacity(held_rows.len());
             for row in held_rows {
-                if tx.execute(MARK_SENT, &[&row.id.0, &now_sys]).await? > 0 {
+                if tx
+                    .execute(MARK_SENT, &[&row.id.0, &now_sys, &"dnd_summary", &tag_opt])
+                    .await?
+                    > 0
+                {
                     ids.push(row.id.0);
                     titles.push(row.title);
                     if !agents.contains(&row.agent) {
@@ -208,12 +240,17 @@ pub async fn dispatch_due(
         for row in pending {
             match row.class {
                 Class::Now => {
-                    if tx.execute(MARK_SENT, &[&row.id.0, &now_sys]).await? > 0 {
+                    let no_tag: Option<&str> = None;
+                    if tx
+                        .execute(MARK_SENT, &[&row.id.0, &now_sys, &"single", &no_tag])
+                        .await?
+                        > 0
+                    {
                         let level = interruption_level(row.kind, row.class);
                         let mut sent_row = row;
                         sent_row.state = State::Sent;
                         sent_row.sent_at = Some(now);
-                        sent_row.sent_at_rfc3339 = Some(format_rfc3339(now));
+                        sent_row.sent_at_rfc3339 = Some(format_rfc3339_micros(now));
                         sent_row.updated_at = now;
                         batch.released.push(Released::Single {
                             row: Box::new(sent_row),
@@ -236,10 +273,16 @@ pub async fn dispatch_due(
 
         // 3. Emit one silent title+agent digest for all `later` rows due at this `todos.times` slot.
         if !later_ready.is_empty() {
+            let digest_tag = format!("later-digest:{}", now.timestamp());
+            let tag_opt = Some(digest_tag.as_str());
             let mut ids = Vec::with_capacity(later_ready.len());
             let mut entries = Vec::with_capacity(later_ready.len());
             for row in later_ready {
-                if tx.execute(MARK_SENT, &[&row.id.0, &now_sys]).await? > 0 {
+                if tx
+                    .execute(MARK_SENT, &[&row.id.0, &now_sys, &"later_digest", &tag_opt])
+                    .await?
+                    > 0
+                {
                     ids.push(row.id.0);
                     entries.push(DigestEntry {
                         id: row.id.0,
@@ -270,16 +313,18 @@ pub async fn dispatch_due(
 
 /// Lists outgoing rows that the dispatcher has already released (`state = 'sent'`).
 /// Channel bridges (such as `lina-telegram`) read only this feed so they never bypass DND or pacing.
+/// Uses `(sent_at, id)` tie-breaking so sub-second and equal-timestamp rows are neither duplicated nor skipped.
 pub async fn released_since(
     tx: &Transaction<'_>,
     after: Option<DateTime<Utc>>,
+    after_id: Option<Uuid>,
     agent: Option<&str>,
     limit: i64,
 ) -> Result<Vec<OutgoingRow>, StoreError> {
     let after_sys = after.map(SystemTime::from);
     let capped = limit.clamp(1, 500);
     Ok(tx
-        .query(RELEASED_SINCE, &[&after_sys, &agent, &capped])
+        .query(RELEASED_SINCE, &[&after_sys, &after_id, &agent, &capped])
         .await?
         .iter()
         .map(row_from_pg)

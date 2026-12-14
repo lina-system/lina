@@ -600,12 +600,19 @@ impl Client {
 
     /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
     /// so Telegram obeys the same do-not-disturb and pacing state as every other channel.
-    async fn deliver_released(&self, after: &mut Option<String>) -> Result<usize, Error> {
+    /// Tracks `(sent_at_rfc3339, id)` at microsecond precision so no row is duplicated or skipped.
+    async fn deliver_released(
+        &self,
+        cursor: &mut Option<(String, Option<String>)>,
+    ) -> Result<usize, Error> {
         let mut req = self
             .core_get("outgoing/released")
             .query(&[("agent", self.config.agent.as_str())]);
-        if let Some(cursor) = after.as_deref() {
-            req = req.query(&[("after", cursor)]);
+        if let Some((after, after_id)) = cursor.as_ref() {
+            req = req.query(&[("after", after.as_str())]);
+            if let Some(id) = after_id.as_deref() {
+                req = req.query(&[("after_id", id)]);
+            }
         }
         let resp = req.send().await.map_err(Error::http)?;
         if !resp.status().is_success() {
@@ -633,7 +640,8 @@ impl Client {
                 delivered += 1;
             }
             if let Some(sent_at) = row["sent_at_rfc3339"].as_str() {
-                *after = Some(sent_at.to_owned());
+                let id = row["id"].as_str().map(str::to_owned);
+                *cursor = Some((sent_at.to_owned(), id));
             }
         }
         Ok(delivered)
@@ -741,14 +749,15 @@ async fn run(config: Config) -> Result<Infallible, Error> {
         config,
     };
     let mut receipts = Receipts::load(&client.config.receipts)?;
-    let mut released_after = Some(
+    let mut released_cursor = Some((
         DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
-            .to_rfc3339_opts(SecondsFormat::Secs, true),
-    );
+            .to_rfc3339_opts(SecondsFormat::Micros, true),
+        None,
+    ));
     eprintln!("lina-telegram: polling");
     let mut offset = None;
     loop {
-        if let Err(error) = client.deliver_released(&mut released_after).await {
+        if let Err(error) = client.deliver_released(&mut released_cursor).await {
             eprintln!("lina-telegram: outgoing sync failed: {error}");
         }
         let poll = json!({

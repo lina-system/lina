@@ -694,3 +694,344 @@ async fn todos_times_silent_digest_and_drop_on_view_or_close() {
     let read_back = sh!(&s, |tx| outgoing::read_dnd(tx, t_slot, "Asia/Seoul").await);
     eq!(read_back.daily_start.as_deref(), Some("22:00"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn held_row_promoted_to_due_today_is_reevaluated_and_released_during_active_dnd() {
+    let db = db_init("outgoing_held_reeval_dnd", &["alpha"]);
+    let s = store(&db, 2).await;
+
+    let day1 = utc("2026-12-14T10:00:00Z");
+    let day2_morning = utc("2026-12-15T08:00:00Z");
+    let day2_due = utc("2026-12-15T12:00:00Z");
+    let dnd_until = utc("2026-12-16T00:00:00Z");
+
+    // Enable DND covering both day 1 and day 2.
+    let dnd = DndState {
+        enabled: true,
+        until: Some(outgoing::dnd::format_rfc3339(dnd_until)),
+        daily_start: None,
+        daily_end: None,
+        zone: Some("UTC".to_owned()),
+        override_until_next_window: None,
+    };
+    sh!(&s, |tx| {
+        outgoing::write_dnd(tx, &dnd, &json!({"kind": "app"}), day1, "UTC")
+            .await
+            .unwrap();
+        Ok(())
+    });
+
+    let id = sh!(&s, |tx| {
+        Ok(outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "alpha",
+                kind: Kind::Approval,
+                purpose: Some(Purpose::Attention),
+                item_kind: Some("todo"),
+                item_id: Some("todo-held-promote"),
+                title: "Approve wire transfer",
+                body: "",
+                attention: Some(Attention {
+                    question: "Approve wire transfer?".to_owned(),
+                    options: vec!["Approve".to_owned(), "Cancel".to_owned()],
+                    recommended: "Approve".to_owned(),
+                }),
+                due_at: Some(day2_due),
+                deliver_after: None,
+                once_key: Some("held-promote:1"),
+                blocking: true,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            day1,
+            "UTC",
+        )
+        .await
+        .unwrap()
+        .unwrap())
+    });
+
+    // Day 1 under DND: due tomorrow, so held.
+    let b1 = sh!(&s, |tx| outgoing::dispatch_due(tx, day1, "UTC", None).await);
+    ok!(b1.dnd_active);
+    eq!(b1.held, vec![id]);
+    ok!(b1.released.is_empty());
+
+    // Day 2 while DND is STILL active: promoted to `now` and immediately released as DND exception.
+    let b2 = sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, day2_morning, "UTC", None).await
+    });
+    ok!(b2.dnd_active);
+    eq!(b2.promoted, vec![id]);
+    eq!(b2.released.len(), 1);
+    let state: String = q1!(&s, "SELECT state FROM public.outgoing WHERE id = $1", id.0);
+    eq!(state, "sent");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn released_feed_cursor_preserves_microseconds_and_tie_breaks_equal_timestamps() {
+    let db = db_init("outgoing_cursor_precision", &["alpha"]);
+    let s = store(&db, 2).await;
+
+    // Sub-second timestamp with non-zero microseconds.
+    let ts = utc("2026-12-14T10:00:00.456789Z");
+
+    sh!(&s, |tx| {
+        for i in 1..=2 {
+            outgoing::record_risk(
+                tx,
+                NewRisk {
+                    agent: "alpha",
+                    purpose: Purpose::Answer,
+                    item_kind: Some("node"),
+                    item_id: Some(&format!("n-{i}")),
+                    title: &format!("Alert {i}"),
+                    body: "check",
+                    attention: None,
+                    once_key: Some(&format!("cursor:{i}")),
+                },
+                ts,
+            )
+            .await
+            .unwrap();
+        }
+        Ok(())
+    });
+
+    let batch = sh!(&s, |tx| outgoing::dispatch_due(tx, ts, "UTC", None).await);
+    eq!(batch.released.len(), 2);
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+
+    // Page 1: limit=1 returns first row with microsecond sent_at_rfc3339.
+    let (st1, page1) = api_json(
+        &core,
+        Method::GET,
+        "/outgoing/released?agent=alpha&limit=1",
+        None,
+        None,
+    )
+    .await;
+    eq!(st1, 200);
+    let rows1 = page1["released"].as_array().unwrap();
+    eq!(rows1.len(), 1);
+    let sent1 = rows1[0]["sent_at_rfc3339"].as_str().unwrap();
+    let id1 = rows1[0]["id"].as_str().unwrap();
+    ok!(
+        sent1.contains(".456789Z"),
+        "expected microseconds in {sent1}"
+    );
+
+    // Page 2: using (after, after_id) returns the second row at the exact same timestamp, not a duplicate.
+    let (st2, page2) = api_json(
+        &core,
+        Method::GET,
+        &format!("/outgoing/released?agent=alpha&limit=1&after={sent1}&after_id={id1}"),
+        None,
+        None,
+    )
+    .await;
+    eq!(st2, 200);
+    let rows2 = page2["released"].as_array().unwrap();
+    eq!(rows2.len(), 1);
+    let sent2 = rows2[0]["sent_at_rfc3339"].as_str().unwrap();
+    let id2 = rows2[0]["id"].as_str().unwrap();
+    ne!(id1, id2);
+
+    // Page 3: polling again with last (after, after_id) returns empty (no duplicate replay).
+    let (st3, page3) = api_json(
+        &core,
+        Method::GET,
+        &format!("/outgoing/released?agent=alpha&limit=10&after={sent2}&after_id={id2}"),
+        None,
+        None,
+    )
+    .await;
+    eq!(st3, 200);
+    ok!(page3["released"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatcher() {
+    let db = db_init("outgoing_badge_and_webpush", &["alpha"]);
+    let s = store(&db, 2).await;
+
+    // Subscribe one device so push::push_owed computes Web Push messages.
+    sh!(&s, |tx| {
+        lina_core::push::push_subscribe(
+            tx,
+            "https://fcm.googleapis.com/fcm/send/test-dev",
+            &[4u8; 65],
+            &[1u8; 16],
+            None,
+        )
+        .await?;
+        Ok(())
+    });
+
+    let t0 = utc("2026-12-14T10:00:00Z");
+    let t_until = t0 + TimeDelta::hours(1);
+
+    // Enable 1-hour DND.
+    let dnd = DndState {
+        enabled: true,
+        until: Some(outgoing::dnd::format_rfc3339(t_until)),
+        daily_start: None,
+        daily_end: None,
+        zone: Some("UTC".to_owned()),
+        override_until_next_window: None,
+    };
+    sh!(&s, |tx| {
+        outgoing::write_dnd(tx, &dnd, &json!({"kind": "app"}), t0, "UTC")
+            .await
+            .unwrap();
+        Ok(())
+    });
+
+    // Agent opens a future-due question during DND: must NOT be owed as Web Push while held.
+    let future_todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            goal: None,
+            task: None,
+            what: "Pick next week venue",
+            why: "",
+            recommend: "Room A",
+            material: "",
+            once_key: None,
+            options: &["Room A".to_owned(), "Room B".to_owned()],
+            due: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
+            judgement: true,
+            held: false,
+            opened_by: OpenedBy::Agent,
+        },
+    )
+    .await
+    .unwrap();
+
+    let during = sh!(&s, |tx| outgoing::dispatch_due(tx, t0, "UTC", None).await);
+    eq!(during.held.len(), 1);
+    let owed_during = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    ok!(
+        owed_during.is_empty(),
+        "future-due agent todo held under DND must not be pushed via Web Push"
+    );
+
+    // After DND ends: flushed as DndSummary and owed via Web Push with passive interruptionLevel.
+    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, t_until, "UTC", None)
+        .await);
+    eq!(after.released.len(), 1);
+    let owed_after = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    eq!(owed_after.len(), 1);
+    let msg: serde_json::Value = serde_json::from_str(&owed_after[0].message).unwrap();
+    eq!(msg["title"], "While quiet");
+    eq!(msg["interruptionLevel"], "passive");
+    ok!(msg["body"]
+        .as_str()
+        .unwrap()
+        .contains("Pick next week venue"));
+
+    // Record a `report` (`later`) and release it at a `todos.times` slot -> owed as LaterDigest Web Push.
+    revise_settings(&s, &json!({"todos": {"times": ["12:00"]}})).await;
+    sh!(&s, |tx| {
+        outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "alpha",
+                kind: Kind::Report,
+                purpose: Some(Purpose::Answer),
+                item_kind: Some("report"),
+                item_id: Some("rep-webpush"),
+                title: "Daily summary",
+                body: "All tasks verified",
+                attention: None,
+                due_at: None,
+                deliver_after: None,
+                once_key: Some("webpush:rep-1"),
+                blocking: false,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            t_until,
+            "UTC",
+        )
+        .await
+        .unwrap();
+        Ok(())
+    });
+    let t_digest = utc("2026-12-14T12:00:00Z");
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_digest, "UTC", None)
+        .await);
+    let owed_digest = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    ok!(owed_digest.iter().any(|o| {
+        let v: serde_json::Value = serde_json::from_str(&o.message).unwrap();
+        v["title"] == "Waiting items"
+            && v["interruptionLevel"] == "passive"
+            && v["body"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Daily summary")
+    }));
+
+    // Record and release a `now` risk item -> badge = 1.
+    let risk_id = sh!(&s, |tx| {
+        Ok(outgoing::record_risk(
+            tx,
+            NewRisk {
+                agent: "alpha",
+                purpose: Purpose::Answer,
+                item_kind: Some("storage"),
+                item_id: Some("disk-1"),
+                title: "Disk nearly full",
+                body: "95 percent used",
+                attention: None,
+                once_key: Some("badge-clear:disk-1"),
+            },
+            t_digest,
+        )
+        .await
+        .unwrap()
+        .unwrap())
+    });
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_digest, "UTC", None)
+        .await);
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+
+    let (_, badge_open) = api_json(&core, Method::GET, "/outgoing/badge", None, None).await;
+    eq!(badge_open["count"], 1);
+
+    // Mark the delivered item as seen -> badge clears to 0 while delivery state stays `sent`.
+    let (seen_st, seen_body) = api_json(
+        &core,
+        Method::POST,
+        "/outgoing/seen",
+        None,
+        Some(&json!({"item_kind": "storage", "item_id": "disk-1"})),
+    )
+    .await;
+    eq!(seen_st, 200);
+    eq!(seen_body["dropped"], 1);
+
+    let (_, badge_cleared) = api_json(&core, Method::GET, "/outgoing/badge", None, None).await;
+    eq!(badge_cleared["count"], 0);
+
+    let (state, resolved): (String, bool) = sh!(&s, |tx| {
+        let row = tx
+            .query_one(
+                "SELECT state, resolved_at IS NOT NULL FROM public.outgoing WHERE id = $1",
+                &[&risk_id.0],
+            )
+            .await?;
+        Ok((row.get(0), row.get(1)))
+    });
+    eq!(state, "sent");
+    ok!(resolved);
+    let _ = future_todo;
+}

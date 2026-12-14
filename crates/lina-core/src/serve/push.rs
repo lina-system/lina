@@ -191,9 +191,12 @@ pub(super) async fn dispatcher(app: Arc<App>) {
                     if let Some(last) = events.last() {
                         cursor = Some(last.seq);
                     }
-                    events
-                        .iter()
-                        .any(|e| matches!(e.source.as_str(), "outgoing" | "goals" | "settings"))
+                    events.iter().any(|e| {
+                        matches!(
+                            e.source.as_str(),
+                            "outgoing" | "goals" | "settings" | "reports" | "notices"
+                        )
+                    })
                 }
                 None => false,
             },
@@ -254,10 +257,12 @@ pub(super) async fn sender(app: Arc<App>, vapid: Vapid) {
                     if let Some(last) = events.last() {
                         cursor = Some(last.seq);
                     }
-                    events
-                        .iter()
-                        .any(|e| matches!(e.source.as_str(), "goals" | "outgoing" | "settings"))
-                        || retry_at.is_some_and(|at| Instant::now() >= at)
+                    events.iter().any(|e| {
+                        matches!(
+                            e.source.as_str(),
+                            "goals" | "outgoing" | "settings" | "reports" | "notices"
+                        )
+                    }) || retry_at.is_some_and(|at| Instant::now() >= at)
                 }
                 None => false,
             },

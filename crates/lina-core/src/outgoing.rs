@@ -15,7 +15,6 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::events;
 use crate::store::{StoreError, Transaction};
 
 pub use classify::{ClassifyInput, can_upgrade, classify, counts_for_badge, interruption_level};
@@ -361,13 +360,19 @@ const UPDATE_CLASS: &str =
     "UPDATE public.outgoing SET class = $2, updated_at = now() WHERE id = $1";
 
 const DROP_FOR_ITEM: &str = "UPDATE public.outgoing
-    SET state = 'dropped', updated_at = now()
-    WHERE item_kind = $1 AND item_id = $2 AND state IN ('pending', 'held')";
+    SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
+        resolved_at = coalesce(resolved_at, now()),
+        updated_at = now()
+    WHERE item_kind = $1 AND item_id = $2
+      AND (state IN ('pending', 'held') OR (state = 'sent' AND resolved_at IS NULL))";
 
 const DROP_FOR_AGENT_TALK: &str = "UPDATE public.outgoing
-    SET state = 'dropped', updated_at = now()
-    WHERE agent = $1 AND state IN ('pending', 'held')
-      AND (item_kind = 'conversation' OR kind = 'reach_out')";
+    SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
+        resolved_at = coalesce(resolved_at, now()),
+        updated_at = now()
+    WHERE agent = $1
+      AND (item_kind = 'conversation' OR kind = 'reach_out')
+      AND (state IN ('pending', 'held') OR (state = 'sent' AND resolved_at IS NULL))";
 
 const MARK_APPROVAL: &str = "UPDATE public.outgoing
     SET kind = 'approval', updated_at = now()
@@ -375,10 +380,10 @@ const MARK_APPROVAL: &str = "UPDATE public.outgoing
 
 const OPEN_NOW_BADGE: &str = "SELECT count(*)::bigint
     FROM public.outgoing
-    WHERE class = 'now' AND kind <> 'reach_out' AND state IN ('pending', 'sent', 'held')";
-
-const EVENT_RECORDED: &str =
-    "INSERT INTO public.events (source, kind, id) VALUES ('outgoing', 'recorded', $1)";
+    WHERE class = 'now'
+      AND kind <> 'reach_out'
+      AND state IN ('pending', 'sent', 'held')
+      AND resolved_at IS NULL";
 
 /// Records a non-risk outgoing notification inside the caller's transaction.
 ///
@@ -582,10 +587,7 @@ async fn insert_row(
     let Some(row) = inserted else {
         return Ok(None);
     };
-    let out_id = OutgoingId(row.get(0));
-    tx.execute(events::LOCK, &[]).await?;
-    tx.execute(EVENT_RECORDED, &[&out_id.0.to_string()]).await?;
-    Ok(Some(out_id))
+    Ok(Some(OutgoingId(row.get(0))))
 }
 
 /// Promotes `later` blocking `question`/`approval`/`hand_over` rows whose `due_at` is today or
@@ -685,7 +687,7 @@ pub(crate) fn row_from_pg(row: &Row) -> OutgoingRow {
         attention,
         due_at_rfc3339: due_at.map(dnd::format_rfc3339),
         deliver_after_rfc3339: deliver_after.map(dnd::format_rfc3339),
-        sent_at_rfc3339: sent_at.map(dnd::format_rfc3339),
+        sent_at_rfc3339: sent_at.map(dnd::format_rfc3339_micros),
         once_key: row.get(14),
         due_at,
         deliver_after,

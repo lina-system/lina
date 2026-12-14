@@ -10,6 +10,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
+use uuid::Uuid;
 
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, query};
@@ -79,6 +80,12 @@ async fn released(State(app): AppState, uri: Uri) -> JsonRes {
             Refusal::bad_request("invalid_after", "after must be an RFC 3339 timestamp")
         })?),
     };
+    let after_id = match query(&uri, "after_id") {
+        None => None,
+        Some(raw) => Some(Uuid::parse_str(&raw).map_err(|_| {
+            Refusal::bad_request("invalid_after_id", "after_id must be a valid UUID")
+        })?),
+    };
     let agent = query(&uri, "agent").filter(|a| !a.trim().is_empty());
     let limit = match query(&uri, "limit") {
         None => DEFAULT_RELEASED_LIMIT,
@@ -93,7 +100,9 @@ async fn released(State(app): AppState, uri: Uri) -> JsonRes {
         },
     };
     let rows = app
-        .shared(async |tx| outgoing::released_since(tx, after, agent.as_deref(), limit).await)
+        .shared(async |tx| {
+            outgoing::released_since(tx, after, after_id, agent.as_deref(), limit).await
+        })
         .await?;
     Ok(Json(json!({ "released": rows })))
 }
@@ -125,5 +134,8 @@ async fn seen(State(app): AppState, body: Bytes) -> JsonRes {
     let dropped = app
         .shared(async |tx| outgoing::drop_for_item(tx, &req.item_kind, &req.item_id).await)
         .await?;
+    if dropped > 0 {
+        app.services.store.notify();
+    }
     Ok(Json(json!({ "ok": true, "dropped": dropped })))
 }
