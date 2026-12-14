@@ -186,43 +186,47 @@ pub(crate) enum PreparedIntake {
 pub(crate) struct PendingCommit(PendingCommitKind);
 
 enum PendingCommitKind {
-    RetryCrossAgent {
-        agent: AgentId,
-        stored: Box<store::StoredDecision>,
-        speaker_kind: SpeakerKind,
-        outside_source_label: String,
-        outside_date: String,
-        sender: String,
-        text: String,
-    },
-    Write {
-        request_key: String,
-        agent: AgentId,
-        source: Source,
-        reply_to: Option<Uuid>,
-        speaker_kind: SpeakerKind,
-        accept_mode: AcceptMode,
-        pass_delivery: PassDelivery,
-        thread_key: Option<String>,
-        reply_target: Option<store::ResolvedReplyTarget>,
-        sender: String,
-        text: String,
-        outside_source_label: String,
-        outside_date: String,
-        source_id: Option<String>,
-        route: Route,
-        decided_by: String,
-        target_id: Option<Uuid>,
-        reason: String,
-        matched_outside_rule: Option<(String, GroundStrength, String)>,
-        would_route: Option<Route>,
-        title: String,
-        work_kind: String,
-        work_size: WorkSize,
-        work_kit: String,
-        todo_agent: Option<String>,
-        session_payload: Option<String>,
-    },
+    RetryCrossAgent(Box<RetryCrossAgent>),
+    Write(Box<PreparedWrite>),
+}
+
+struct RetryCrossAgent {
+    agent: AgentId,
+    stored: store::StoredDecision,
+    speaker_kind: SpeakerKind,
+    outside_source_label: String,
+    outside_date: String,
+    sender: String,
+    text: String,
+}
+
+struct PreparedWrite {
+    request_key: String,
+    agent: AgentId,
+    source: Source,
+    reply_to: Option<Uuid>,
+    speaker_kind: SpeakerKind,
+    accept_mode: AcceptMode,
+    pass_delivery: PassDelivery,
+    thread_key: Option<String>,
+    reply_target: Option<store::ResolvedReplyTarget>,
+    sender: String,
+    text: String,
+    outside_source_label: String,
+    outside_date: String,
+    source_id: Option<String>,
+    route: Route,
+    decided_by: String,
+    target_id: Option<Uuid>,
+    reason: String,
+    matched_outside_rule: Option<(String, GroundStrength, String)>,
+    would_route: Option<Route>,
+    title: String,
+    work_kind: String,
+    work_size: WorkSize,
+    work_kit: String,
+    todo_agent: Option<String>,
+    session_payload: Option<String>,
 }
 
 /// Receive one item through the unified intake pipeline, optionally calling `model` for
@@ -351,15 +355,15 @@ async fn prepare_inner(
         }
         PreCheck::Pending(stored) => {
             return Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
-                PendingCommitKind::RetryCrossAgent {
+                PendingCommitKind::RetryCrossAgent(Box::new(RetryCrossAgent {
                     agent,
-                    stored,
+                    stored: *stored,
                     speaker_kind,
                     outside_source_label,
                     outside_date: outside_date.to_owned(),
                     sender: effective_sender(request),
                     text,
-                },
+                })),
             ))));
         }
         PreCheck::UnknownAgent => return Err(IntakeError::UnknownAgent(agent.as_str().to_owned())),
@@ -547,7 +551,7 @@ async fn prepare_inner(
     );
 
     Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
-        PendingCommitKind::Write {
+        PendingCommitKind::Write(Box::new(PreparedWrite {
             request_key: request.request_key.trim().to_owned(),
             agent,
             source: request.source,
@@ -574,7 +578,7 @@ async fn prepare_inner(
             work_kit,
             todo_agent,
             session_payload,
-        },
+        })),
     ))))
 }
 
@@ -584,7 +588,38 @@ pub(crate) async fn commit_prepared(
     store: &Store,
     pending: PendingCommit,
 ) -> Result<Received, IntakeError> {
-    let PendingCommitKind::Write {
+    let write = match pending.0 {
+        PendingCommitKind::Write(write) => *write,
+        PendingCommitKind::RetryCrossAgent(retry) => {
+            let RetryCrossAgent {
+                agent,
+                mut stored,
+                speaker_kind,
+                outside_source_label,
+                outside_date,
+                sender,
+                text,
+            } = *retry;
+            let queued_turn = if let Some(pending) = stored.pending.take() {
+                complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
+            } else {
+                None
+            };
+            stored.decision.session_payload = session_payload_for(
+                stored.decision.route,
+                speaker_kind,
+                &outside_source_label,
+                &outside_date,
+                &sender,
+                &text,
+            );
+            return Ok(Received {
+                decision: stored.decision,
+                queued_turn,
+            });
+        }
+    };
+    let PreparedWrite {
         request_key,
         agent,
         source,
@@ -611,38 +646,7 @@ pub(crate) async fn commit_prepared(
         work_kit,
         todo_agent,
         session_payload,
-    } = pending.0
-    else {
-        let PendingCommitKind::RetryCrossAgent {
-            agent,
-            mut stored,
-            speaker_kind,
-            outside_source_label,
-            outside_date,
-            sender,
-            text,
-        } = pending.0
-        else {
-            unreachable!();
-        };
-        let queued_turn = if let Some(pending) = stored.pending.take() {
-            complete_pending_cross_agent(store, &agent, &mut stored.decision, pending).await?
-        } else {
-            None
-        };
-        stored.decision.session_payload = session_payload_for(
-            stored.decision.route,
-            speaker_kind,
-            &outside_source_label,
-            &outside_date,
-            &sender,
-            &text,
-        );
-        return Ok(Received {
-            decision: stored.decision,
-            queued_turn,
-        });
-    };
+    } = write;
 
     // 5. Commit side effects and the intake decision record.
     let mut assigned_agent: Option<String> = None;
