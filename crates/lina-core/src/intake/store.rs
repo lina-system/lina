@@ -348,17 +348,11 @@ pub(crate) async fn sender_on_roster(
             if sender.trim().is_empty() {
                 return Ok(false);
             }
-            let on_accounts: bool = tx
-                .query_one(
-                    "SELECT EXISTS (
-                        SELECT 1 FROM memory.channel_accounts
-                        WHERE key = $1 OR name = $1
-                    )",
-                    &[&sender],
-                )
+            let on_roster: bool = tx
+                .query_one("SELECT public.intake_sender_on_roster($1)", &[&sender])
                 .await?
                 .get(0);
-            Ok(on_accounts)
+            Ok(on_roster)
         }
     }
 }

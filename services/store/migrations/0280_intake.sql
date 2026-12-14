@@ -1,7 +1,8 @@
 -- Unified intake receiving place for owner, agent, and outside items (lina#58).
 -- Stores idempotent intake decisions, grounds for outside-opened goals, open-goal thread links,
 -- ideas and routine proposals, and permits 'intake' calls in public.model_calls.
--- Rollback: DROP TABLE public.intake_ideas, public.intake_thread_links, public.intake_goal_grounds,
+-- Rollback: DROP FUNCTION public.intake_sender_on_roster(text);
+--   DROP TABLE public.intake_ideas, public.intake_thread_links, public.intake_goal_grounds,
 --   public.intake_decisions; and restore model_calls_purpose_check without 'intake'.
 
 CREATE TABLE public.intake_decisions (
@@ -94,6 +95,23 @@ CREATE INDEX intake_ideas_agent_idx
     ON public.intake_ideas (agent, created_at DESC);
 
 GRANT SELECT, INSERT, UPDATE ON public.intake_ideas TO lina_app;
+
+-- Least-privilege roster existence check for outside intake pre-filter (exposes no row data).
+CREATE FUNCTION public.intake_sender_on_roster(sender text) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER
+    SET search_path = pg_catalog, public
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM memory.channel_accounts
+        WHERE key = sender OR name = sender
+    ) OR EXISTS (
+        SELECT 1 FROM memory.people
+        WHERE name = sender
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.intake_sender_on_roster(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.intake_sender_on_roster(text) TO lina_app;
 
 -- Allow intake one-shot classification calls in public.model_calls.
 ALTER TABLE public.model_calls
