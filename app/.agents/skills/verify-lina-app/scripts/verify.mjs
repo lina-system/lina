@@ -1275,6 +1275,25 @@ const drivers = {
       await page.getByTestId("agent-talk").waitFor();
       return new URL(page.url()).hash;
     });
+    await step("a to-do another agent prepared: its face on the row, its record on the open row and the detail, nothing on a plain to-do (lina#60)", async () => {
+      await openApp(page, "#/todos", "&todos=prepared");
+      const scene = await page.evaluate(() => window.__linaScene), name = (id) => scene.agents.agents.find((a) => a.id === id).name;
+      const desk = scene.rows.find((row) => row.id === "T16"), run = scene.rows.find((row) => row.id === "T17").todo.prepared.results.run;
+      const row = page.locator('[data-testid=todo-row][data-id="T16"]');
+      check(await row.getByTestId("todo-assigned").getAttribute("aria-label") === `${name(desk.todo.assignedAgent)} 맡음`, "the row has no assigned face");
+      check(await page.locator('[data-testid=todo-row][data-id="T3"]').locator("[data-testid=todo-assigned], [data-testid=prepared]").count() === 0, "a plain to-do draws more");
+      await row.locator(".row-button").click();
+      const open = row.getByTestId("todo-open").getByTestId("prepared");
+      check((await open.innerText()).includes("남은 일 · 계약금 결제"), "the open row has no needs line");
+      check(await open.getByRole("link", { name: "quote.pdf" }).getAttribute("href") === "#/desk/inbox/quote.pdf", "the Desk link is wrong");
+      await openApp(page, "#/items/T17", "&todos=prepared");
+      const box = page.getByTestId("item-prepared");
+      await box.getByRole("link", { name: "contract.pdf" }).click();
+      check(new URL(page.url()).hash === `#/runs/${run}/contract.pdf`, "the run's file opened " + new URL(page.url()).hash);
+      await openApp(page, "#/items/T3", "&todos=prepared");
+      check(await page.getByTestId("item-prepared").count() === 0, "a plain to-do has a 준비 box");
+      return "T16 desk quote.pdf; T17 run " + run + "/contract.pdf; T3 none";
+    });
   },
 
   // Every write control on the synthetic instance: what it changes on screen and in the page's copy of the record.

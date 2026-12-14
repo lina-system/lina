@@ -6,6 +6,7 @@ import { heldQuestion } from "../model/todos";
 import { DETAIL_WORD, SEP, W } from "../words";
 import { useActions } from "./actions";
 import { AgentMark, ErrorLine, useApp } from "./parts";
+import { PreparedLines } from "./prepared";
 import { useOpen } from "./side-nav";
 
 export function useCards(): (item: Item) => Card {
@@ -95,6 +96,7 @@ export function ItemCard({ id, docked = false, selected = false, quote }: { id: 
           {card.spend.results.map((result, at) => <span key={at}>{SEP}<a href={result.href} target="_blank" rel="noopener noreferrer">{result.label}</a></span>)}
         </div>
       ) : null}
+      {item.kind === "todo" && !card.folded ? <PreparedLines item={item} class="prepared item-card-prepared" /> : null}
       {file ? <button type="button" class="item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}>{file.name}</button> : null}
       <ErrorLine line={actions.cardError(id)} />
     </div>

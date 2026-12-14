@@ -18,7 +18,7 @@ function shuffle<T>(rng: Rng, values: readonly T[]): T[] {
   return res;
 }
 
-export interface SceneOptions { readonly now: number; readonly delegatedTodos?: boolean; readonly manyTodos?: boolean; readonly settings?: SettingsVariant | null; readonly manyFinished?: boolean; readonly todoList?: boolean; readonly cards?: boolean; readonly chats?: boolean; }
+export interface SceneOptions { readonly now: number; readonly delegatedTodos?: boolean; readonly manyTodos?: boolean; readonly settings?: SettingsVariant | null; readonly manyFinished?: boolean; readonly todoList?: boolean; readonly preparedTodos?: boolean; readonly cards?: boolean; readonly chats?: boolean; }
 export const CARD_IDS = { goals: ["G6", "G7", "G8", "G9"], todo: "c-todo", ended: "c-ended", answered: "c-answered", questions: ["c-ask-1", "c-ask-2", "c-ask-3"], closedGoal: { id: "G9", question: "c-g9-ask", merge: "c-g9-merge" } } as const;
 const picture = (label: string, svg: string) => `![${label}](data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 30">${svg}</svg>`).replace(/\(/g, "%28").replace(/\)/g, "%29")})`;
 const SEA = picture("바다", '<rect width="40" height="30" fill="#bfe3f5"/><circle cx="31" cy="8" r="4" fill="#f7d36b"/><rect y="18" width="40" height="12" fill="#3a8fc4"/>');
@@ -108,6 +108,15 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
     todos.push(todoRow({ id: "T14", owner: agentId(0), title: "회의실 예약하기", since: now - DAY - 2 * HOUR, due: day(now, 0) }), todoRow({ id: "T15", owner: agentId(1), title: "명함 새로 주문하기", since: now - 2 * DAY }));
   }
 
+  if (options.preparedTodos) {
+    // Two to-dos another agent prepared (lina#60): one whose file is on the Desk, one whose file is still the run's own.
+    const checked = tasks.find((t) => t.id === "k-105")!.task.runs[0];
+    const prepared = (row: TodoItem, by: string, prep: NonNullable<TodoItem["todo"]["prepared"]>): TodoItem => ({ ...row, todo: { ...row.todo, assignedAgent: by, prepared: prep } });
+    todos.push(
+      prepared(todoRow({ id: "T16", owner: agentId(0), title: "녹음실 예약하기", since: now - 3 * HOUR, due: day(now, 0) }), agentId(1), { line: "녹음실 두 곳의 견적을 받아 비교함", results: { kind: "desk", repo: "inbox", path: "quote.pdf" }, needs: "계약금 결제", by: agentId(1), at: now - 40 * MIN }),
+      prepared(todoRow({ id: "T17", owner: agentId(1), title: "백업 계약 갱신하기", since: now - 5 * HOUR }), agentId(2), { line: "지난 계약서와 한 달 백업 기록을 모아 둠", results: { kind: "artifact", run: checked.run, name: "contract.pdf" }, needs: null, by: agentId(2), at: now - 2 * HOUR }),
+    );
+  }
   const rows: Item[] = [...goals, ...tasks, ...todos];
   if (options.cards) {
     const keeper = agentId(0), done = (at: number, artifacts: string[] = []) => ({ ...run(1, "accepted", at, machines[1]), artifacts });
