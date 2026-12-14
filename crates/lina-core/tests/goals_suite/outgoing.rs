@@ -430,7 +430,8 @@ async fn dnd_api_holds_during_quiet_flushes_summary_after_and_telegram_feed_foll
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&db, &magpie);
 
-    let t0 = utc("2026-12-14T10:00:00Z");
+    // Use a far-future window so a live Core's background dispatcher never expires DND on wall clock.
+    let t0 = utc("2099-01-01T10:00:00Z");
     let t_until = t0 + TimeDelta::hours(1);
 
     let seq_before: i64 = q1!(&s, "SELECT coalesce(max(seq), 0) FROM public.events");
@@ -450,6 +451,10 @@ async fn dnd_api_holds_during_quiet_flushes_summary_after_and_telegram_feed_foll
     .await;
     eq!(status, 200);
     ok!(put_body["enabled"].is_boolean());
+
+    // Stop the live core before exercising fake-clock dispatch_due so its background dispatcher
+    // cannot race with our deterministic sweep assertions.
+    drop(core);
 
     // Appended exactly 1 settings event.
     let evs = events_after(&s, seq_before).await;
@@ -507,6 +512,9 @@ async fn dnd_api_holds_during_quiet_flushes_summary_after_and_telegram_feed_foll
     });
     eq!(during.released.len(), 1);
     eq!(during.held.len(), 1);
+
+    // Restart core while DND is still active (until 2099): badge and released feed see only risk.
+    let core = Core::start(&db, &magpie);
 
     // Badge count counts open `now` excluding `reach_out` -> 1 (the risk row).
     let (badge_status, badge_body) =
