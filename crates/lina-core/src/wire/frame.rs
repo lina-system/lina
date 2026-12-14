@@ -187,9 +187,6 @@ pub struct Open {
     pub env: CommandEnv,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub write: Option<String>,
-    /// Prefix count of stored lines belonging to ended turns (deterministically truncated).
-    #[serde(skip_serializing_if = "is_zero")]
-    pub ended_lines: usize,
     /// What the subagents of a turn may spend (crate::talk::subagent).
     pub subagents: Subagents,
     /// The agents `task` offers beside the engine's own.
@@ -274,10 +271,6 @@ impl TryFrom<RawRoute> for Route {
     fn try_from(raw: RawRoute) -> Result<Self, Self::Error> {
         Self::new(raw.model, raw.fallback)
     }
-}
-
-fn is_zero(count: &usize) -> bool {
-    *count == 0
 }
 
 /// Command environment variables; values are secrets, so Debug prints only keys.

@@ -16,7 +16,7 @@ use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
-use lina_core::goals::node_tools::{Brief, ENGINE, Mode, Tool};
+use lina_core::goals::node_tools::{Brief, ENGINE, Mode, SHELL, Tool};
 use lina_core::goals::recovery::{Cause as Failure, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::permissions::redact::Exact;
@@ -97,16 +97,27 @@ pub fn held_command(
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
+        _ if tool.name == SHELL => &[],
         _ => return Ok(Command::new(binary)),
     };
-    let home = env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("HOME is not set"))?;
+    let home = if state.is_empty() {
+        None
+    } else {
+        Some(
+            env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or_else(|| io::Error::other("HOME is not set"))?,
+        )
+    };
     let mut writable = folders
         .iter()
         .map(|f| f.to_path_buf())
         .chain([env::temp_dir(), PathBuf::from("/tmp")])
-        .chain(state.iter().map(|f| home.join(f)))
+        .chain(
+            state
+                .iter()
+                .filter_map(|f| home.as_ref().map(|h| h.join(f))),
+        )
         .map(|d| {
             // Confinement rules require existing canonical paths.
             fs::create_dir_all(&d)?;
@@ -193,12 +204,19 @@ fn parse_reset_at(found: &Captures) -> Option<i64> {
 
 fn failure(text: &str, now: SystemTime) -> (Cause, Option<i64>) {
     match classify(None, text) {
-        Failure::Authentication => (Cause::Authentication, None),
-        Failure::Permission => (Cause::Permission, None),
-        Failure::MissingBinary => (Cause::MissingBinary, None),
-        Failure::Stalled => (Cause::Timeout, None),
         Failure::Limit => (Cause::Exit, Some(reset_limit(text, now))),
-        Failure::Lost | Failure::Other => (Cause::Exit, None),
+        failure => (reported(failure), None),
+    }
+}
+
+/// The cause the end report names for a failure. A usage limit is reported as its reset time, not as a cause.
+fn reported(failure: Failure) -> Cause {
+    match failure {
+        Failure::Authentication => Cause::Authentication,
+        Failure::Permission => Cause::Permission,
+        Failure::MissingBinary => Cause::MissingBinary,
+        Failure::Stalled => Cause::Timeout,
+        Failure::Limit | Failure::Lost | Failure::Other => Cause::Exit,
     }
 }
 
@@ -751,6 +769,7 @@ async fn start(
     let allowed = given.write.as_deref().map(Path::new);
     if let Some(path) = allowed
         && mode == Mode::Confined
+        && tool.name != SHELL
         && dirs.container.is_none()
     {
         note(
@@ -939,13 +958,12 @@ async fn start(
         command.process_group(0).stdin(stdin);
         (command, None, Some(mac_slot))
     } else {
-        let mut command = held_command(
-            &binary,
-            tool,
-            mode,
-            &[&folder.work, &tasks, &files, &run_temp.tmp],
-            allowed,
-        )?;
+        let writable_folders: Vec<&Path> = if tool.name == SHELL {
+            vec![&folder.work, &run_temp.tmp]
+        } else {
+            vec![&folder.work, &tasks, &files, &run_temp.tmp]
+        };
+        let mut command = held_command(&binary, tool, mode, &writable_folders, allowed)?;
         if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
             let mut paths = vec![run_temp.bin.clone()];
             paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
@@ -1255,7 +1273,8 @@ pub async fn drive(
         .worker
         .as_mut()
         .map_or(&mut given.brief, |worker| &mut worker.brief);
-    let port = preview::grant(given.preview, brief, || {
+    let allow_preview = given.preview && given.tool.as_deref() != Some(SHELL);
+    let port = preview::grant(allow_preview, brief, || {
         if container.is_some() {
             Ok(preview::Port::container())
         } else {
@@ -1575,5 +1594,95 @@ mod tests {
         assert!(safe_values.contains(&abs_work.to_string_lossy().into_owned()));
         assert!(safe_values.contains(&abs_allowed.to_string_lossy().into_owned()));
         assert!(!safe_values.contains(&abs_tmp.to_string_lossy().into_owned()));
+    }
+
+    #[tokio::test]
+    async fn shell_runs_capture_exit_codes_output_and_isolate_concurrent_workspaces() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        let shell_tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+        let temp = TempDir::new("drive_shell");
+
+        let run_shell = |script: &str| {
+            let node_root = temp.path().to_path_buf();
+            let script = script.to_owned();
+            async move {
+                let folder = Folder::open(&node_root, Uuid::new_v4()).unwrap();
+                fs::create_dir_all(&folder.work).unwrap();
+                let run_tmp = node_root.join(format!("tmp-{}", Uuid::new_v4()));
+                fs::create_dir_all(&run_tmp).unwrap();
+                let brief_path = folder.root.join("brief.md");
+                fs::write(&brief_path, &script).unwrap();
+                let log_from = folder.log.metadata().unwrap().len();
+                let mut cmd = held_command(
+                    Path::new("/bin/sh"),
+                    shell_tool,
+                    Mode::Confined,
+                    &[&folder.work, &run_tmp],
+                    None,
+                )
+                .unwrap();
+                cmd.args(shell_tool.args(Mode::Confined, &script, false))
+                    .current_dir(&folder.work)
+                    .env("TMPDIR", &run_tmp)
+                    .env("TEMP", &run_tmp)
+                    .env("TMP", &run_tmp)
+                    .process_group(0)
+                    .stdin(Stdio::from(File::open(&brief_path).unwrap()));
+                let (mut child, copy) = spawn_piped(cmd, &[], &folder.log, None).unwrap();
+                let group = child_group(&child);
+                let code = child.wait().await.ok().and_then(|s| s.code());
+                let process = Process {
+                    child,
+                    group,
+                    log_from,
+                    copy: Some(copy),
+                    events: false,
+                    read: Arc::default(),
+                    slot: None,
+                    mac_slot: None,
+                };
+                let mut report = ended(&folder, process, Ending::Exit(code), &[])
+                    .await
+                    .unwrap();
+                report.result = match run_result(&folder, &[]) {
+                    Ok(result) => result,
+                    Err(leak) => panic!("unexpected leak: {} in {}", leak.item, leak.file),
+                };
+                (folder, report)
+            }
+        };
+
+        let (ok_folder, ok_report) =
+            run_shell("printf 'out-line\\n'; printf 'err-line\\n' >&2; printf 'done\\n' > RESULT.md\n").await;
+        assert_eq!(ok_report.cause, Cause::Exit);
+        assert_eq!(ok_report.exit_code, Some(0));
+        assert_eq!(ok_report.result.as_deref(), Some("done\n"));
+        let ok_log = fs::read_to_string(ok_folder.root.join(LOG)).unwrap();
+        assert!(ok_log.contains("out-line"), "{ok_log}");
+        assert!(ok_log.contains("err-line"), "{ok_log}");
+
+        let (fail_folder, fail_report) = run_shell("printf 'shell boom\\n' >&2; exit 7\n").await;
+        assert_eq!(fail_report.cause, Cause::Exit);
+        assert_eq!(fail_report.exit_code, Some(7));
+        assert_eq!(fail_report.line.as_deref(), Some("shell boom"));
+        let fail_log = fs::read_to_string(fail_folder.root.join(LOG)).unwrap();
+        assert!(fail_log.contains("shell boom"), "{fail_log}");
+
+        let ((folder_a, report_a), (folder_b, report_b)) = tokio::join!(
+            run_shell("printf 'slot-a\\n' > marker.txt; sleep 0.05; cat marker.txt > RESULT.md\n"),
+            run_shell("printf 'slot-b\\n' > marker.txt; sleep 0.05; cat marker.txt > RESULT.md\n"),
+        );
+        assert_ne!(folder_a.work, folder_b.work);
+        assert_eq!(report_a.exit_code, Some(0));
+        assert_eq!(report_b.exit_code, Some(0));
+        assert_eq!(report_a.result.as_deref(), Some("slot-a\n"));
+        assert_eq!(report_b.result.as_deref(), Some("slot-b\n"));
+        assert_eq!(fs::read_to_string(folder_a.work.join("marker.txt")).unwrap(), "slot-a\n");
+        assert_eq!(fs::read_to_string(folder_b.work.join("marker.txt")).unwrap(), "slot-b\n");
     }
 }

@@ -441,11 +441,23 @@ async fn a_goal_session_starts_a_subagent_with_task_for_a_short_look_up() {
     let (_db, s, m, _core) = boot_talk("goal_task_look_up", r, "Look it up.", "goal", 2).await;
     let started = tool_result_text(&asked(&m, "goal")[1], "call_task");
     assert!(started.contains(r#"status="completed""#), "{started}");
-    let sql = "SELECT digest IS NULL FROM public.model_calls WHERE purpose = 'goal_turn' ORDER BY call_id LIMIT 2";
-    let calls = squery(&s, "alpha", sql, &[]).await;
-    assert_eq!(calls.len(), 2);
-    assert!(!calls[0].get::<_, bool>(0));
-    assert!(calls[1].get::<_, bool>(0));
+    let sql = "SELECT purpose, digest IS NULL FROM public.model_calls WHERE purpose IN ('goal_turn', 'subagent') ORDER BY call_id";
+    let mut calls: Vec<(String, bool)> = Vec::new();
+    until(
+        "the goal's two requests and its subagent's are recorded",
+        async || {
+            let rows = squery(&s, "alpha", sql, &[]).await;
+            calls = rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+            calls.len() == 3
+        },
+    )
+    .await;
+    let expected = [
+        ("goal_turn", false),
+        ("subagent", true),
+        ("goal_turn", false),
+    ];
+    assert_eq!(calls, expected.map(|(p, d)| (p.to_owned(), d)), "{calls:?}");
     until("the subagent did not ask the gateway", async || {
         asked(&m, "sub")
             .iter()

@@ -381,9 +381,11 @@ fn secret_fields(text: &str) -> String {
 }
 
 /// A sign-in code's name of words apart (`verification code`), which a field name cannot hold, then `:`, `=` or `is`.
+/// Its word bounds are ASCII ones: a Unicode `\b` makes a text with any letter beyond ASCII search tens of times
+/// slower (lina#1164), and the name and value are ASCII anyway.
 static CODE_PHRASE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b(?P<name>(?:[A-Za-z0-9]+[ \t-]){1,3}code)(?:\s*[:=：]\s*|\s+is\s+)["'“‘]?(?P<value>[A-Za-z0-9-]+)\b"#,
+        r#"(?i)(?-u:\b)(?P<name>(?:[A-Za-z0-9]+[ \t-]){1,3}code)(?:\s*[:=：]\s*|\s+is\s+)["'“‘]?(?P<value>[A-Za-z0-9-]+)(?-u:\b)"#,
     )
     .unwrap()
 });
@@ -413,9 +415,9 @@ static KOREAN_LABEL: LazyLock<Regex> = LazyLock::new(|| {
     // 토큰 is a hint: in Korean AI talk it also counts model tokens (`토큰 3000개`).
     let secret = r"비밀번호|비번|암호|패스워드|패스코드|(?:핀|pin)\s?(?:번호|코드)|api\s?키";
     let hint = r"토큰|인증\s?키|비밀\s?키|시크릿(?:\s?키)?|(?:^|[^\p{Hangul}])키";
-    // A sign-in code; a booking's 확인번호 and a card payment's 승인번호 are work text.
+    // A sign-in code; a booking's 확인번호 and a card payment's 승인번호 are work text. ASCII bound as in CODE_PHRASE.
     let code =
-        r"인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드)|\botp(?:\s?(?:번호|코드))?";
+        r"인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드)|(?-u:\b)otp(?:\s?(?:번호|코드))?";
     // The value is an ASCII run so a particle after it (`hunter2야`) stays outside.
     Regex::new(&format!(
         r#"(?i)(?:(?P<secret>{secret})|(?P<code>{code})|(?P<hint>{hint}))(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+)["'“‘]?(?P<value>[^\s\p{{Hangul}},;&|"'”’]+)"#
@@ -1010,6 +1012,9 @@ mod tests {
             (r#"{"amount":1250000,"due":"2026-12-31","otp":"482913"}"#, r#"{"amount":1250000,"due":"2026-12-31","otp":"{S}"}"#),
             (r#"{"verificationCode":"482913"}"#, r#"{"verificationCode":"{S}"}"#),
             ("amount=5000&one_time_code=482913&date=2026-12-31", "amount=5000&one_time_code={S}&date=2026-12-31"),
+            // A Hangul letter touching the label or the value is not part of either word.
+            ("Your verification code is 482913야.", "Your verification code is {S}야."),
+            ("일회용otp 482913", "일회용otp {S}"),
         ];
         let kept = [
             "Booking confirmation code: ABC123, flight KE017 on 2026-12-20.",
@@ -1029,6 +1034,16 @@ mod tests {
             for text in kept { assert_eq!(file_content(text, sf), text, "sf={sf} {text}"); }
         }
         assert_eq!(file_content("OTP_CODE=482913\n", true), format!("OTP_CODE={SECRET}\n"));
+    }
+
+    /// The engine waits a bounded time for a long output's mask and keeps nothing when it does not come (lina#1164), so
+    /// one letter beyond ASCII must not move the masking of the whole text off its fast path.
+    #[test]
+    fn a_long_text_masks_as_fast_with_a_letter_beyond_ascii() {
+        let count: String = (1..=100_000).map(|i| format!("{i}\n")).collect();
+        let fastest = |text: &str| (0..3).map(|_| { let at = std::time::Instant::now(); file_content(text, false); at.elapsed() }).min().unwrap();
+        let (ascii, hangul) = (fastest(&format!("a\n{count}")), fastest(&format!("한\n{count}")));
+        assert!(hangul < ascii * 5, "ascii {ascii:?}, hangul {hangul:?}");
     }
 
     #[test]

@@ -156,6 +156,13 @@ impl Input {
         &self.words
     }
 
+    /// What the person typed, masked, without what the core adds for references and files.
+    pub fn typed(&self) -> String {
+        let texts = self.parts.iter().filter(|part| part["type"] == "text");
+        let texts: Vec<&str> = texts.filter_map(|part| part["text"].as_str()).collect();
+        texts.join("\n\n")
+    }
+
     /// What the model reads of forwarded and pasted text: one quoted block for outside data.
     pub fn outside(&self) -> Option<String> {
         let mut items: Vec<Quoted> = self

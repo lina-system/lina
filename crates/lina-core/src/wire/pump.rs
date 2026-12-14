@@ -747,7 +747,7 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
-            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0, round_limit: None,
+            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
             subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
@@ -775,7 +775,7 @@ mod tests {
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
-            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), ended_lines: 0, round_limit: None,
+            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
             subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();

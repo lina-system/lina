@@ -18,7 +18,7 @@ use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::repeats::{self, Repeats};
-use super::{Kind, Turn, compact, end_frames, send, steer, subagent};
+use super::{Kind, Turn, cold, compact, end_frames, send, steer, subagent};
 use crate::events;
 use crate::goals::session;
 use crate::host::Host;
@@ -781,6 +781,9 @@ async fn start(
             setup.prompt = prompt;
             setup.prompt_rules = rules;
         }
+        cold::trim(services, turn, &setup.model)
+            .await
+            .map_err(Failure::store)?;
         let session = turn.session();
         base = turn
             .scoped(&services.store, async |tx| lines::count(tx, &session).await)
@@ -806,7 +809,7 @@ async fn start(
         Kind::Goal => Granted::default(),
     };
     setup.servers = granted.servers;
-    let (handle, reports) = launch(services, engine, turn, &setup, &tools, base).await?;
+    let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
     Ok((setup, tools, granted.access, handle, reports, base))
 }
 
@@ -835,7 +838,6 @@ async fn launch(
     turn: &Turn,
     setup: &Setup,
     tools: &Tools,
-    base: usize,
 ) -> Result<(Handle, UnboundedReceiver<Report>), Failure> {
     let effort: Effort = setup
         .effort
@@ -865,7 +867,6 @@ async fn launch(
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
         write: None,
-        ended_lines: base,
         subagents: frame::Subagents {
             models: setup.subagent_models.clone(),
             ..subagent::LIMITS
@@ -1416,15 +1417,8 @@ impl<'a> Conversing<'a, '_> {
             .await
             .map_err(Failure::store)?;
         record_prompt_reads(self.services, self.turn, &self.setup).await?;
-        (self.handle, self.reports) = launch(
-            self.services,
-            self.engine,
-            self.turn,
-            &self.setup,
-            tools,
-            self.base,
-        )
-        .await?;
+        (self.handle, self.reports) =
+            launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
         self.retry(stripped);
         let mut said = 1;
         for steer in &self.steered {
@@ -1499,11 +1493,12 @@ impl<'a> Conversing<'a, '_> {
         };
         let (agent, turn) = (&self.turn.agent, self.turn.id);
         let purpose = match self.setup.kind {
+            _ if usage.subagent => Purpose::Subagent { agent, turn },
             Kind::App => Purpose::Turn { agent, turn },
             Kind::Goal => Purpose::GoalTurn {
                 agent,
                 turn,
-                digest: self.setup.digest.as_ref().filter(|_| !usage.subagent),
+                digest: self.setup.digest.as_ref(),
             },
         };
         let res = self

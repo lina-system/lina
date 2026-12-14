@@ -30,6 +30,9 @@ const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, st
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
+/// A goal that follows another was opened by the person's correction, whose pictures and forwarded text its first
+/// turns read.
+const FOLLOWS: &str = "SELECT follows IS NOT NULL FROM goals.goals WHERE goal_id = $1";
 /// The person's decisions on the goal said in a message.
 const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND message_id IS NOT NULL";
@@ -427,15 +430,22 @@ async fn wake_turn(
     let (digest, sizes) = digest(tx, goal, turn.id, budget).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");
+    let follows: bool = tx.query_one(FOLLOWS, &[&goal.id.0]).await?.get(0);
+    let carried = if follows {
+        talk::carried(tx, &goal.agent, goal.id.0, goal.conversation).await?
+    } else {
+        talk::Carried::default()
+    };
     let content = talk::insert_message(
         tx,
         &turn,
         uid,
         timezone,
-        Said::Core(Opener::Goal, &body),
+        Said::Relayed(Opener::Goal, &body, &carried.images),
         Some(json!({"note": {}, "digest": sizes})),
     )
     .await?;
+    talk::insert_carried(tx, &turn, &carried).await?;
     Ok((turn, content))
 }
 

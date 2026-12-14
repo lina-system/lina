@@ -252,8 +252,9 @@ async fn check_batch(name: &str, goal: bool, turn_effort: &str, large_effort: &s
             }
             Some(counted(tokens, if i == 0 { 2 } else { 3 }))
         };
+        let kind = if rule.is_some() { "subagent" } else { purpose };
         let matching = rows.iter().filter(|r| {
-            r.get::<_, String>(0) == purpose
+            r.get::<_, String>(0) == kind
                 && r.get::<_, String>(1) == model
                 && r.get::<_, Option<String>>(2).as_deref() == rule.map(|_| depth)
                 && r.get::<_, Option<String>>(3).as_deref() == rule

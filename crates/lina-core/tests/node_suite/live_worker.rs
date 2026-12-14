@@ -825,6 +825,48 @@ async fn a_limit_answer_from_the_gateway_queues_the_run_until_the_reset_it_names
     assert!((3540.0..=3600.0).contains(&unnamed), "{unnamed}");
 }
 
+// The gateway refuses the core's credential with a 429. The run ends as authentication, is not parked for a reset, and
+// the goal line names the cause without the gateway's words (lina#70).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_credential_ends_a_live_worker_as_authentication_and_never_waits_for_a_reset() {
+    let refusal = json!({"error": {"message": "invalid_api_key: synthetic-value"}}).to_string();
+    let magpie = Magpie::answering(move |req| {
+        if is_worker_ask(req) {
+            Reply::Status(429, refusal.clone())
+        } else {
+            Reply::Status(500, "unscripted request".into())
+        }
+    });
+    let (h, _gate) = start_on("live_auth", magpie).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Count the lemons.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let db = owner(&h).await;
+    let ended = "SELECT r.cause, r.failure_kind, r.limit_until IS NULL, g.line
+        FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
+        WHERE r.run_id = $1 AND r.state = 'unverified'";
+    let (cause, kind, unparked, line): (String, Option<String>, bool, String) =
+        wait("the run did not end as unverified", async || {
+            let row = db.query_opt(ended, &[&run.0]).await.unwrap();
+            row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        })
+        .await;
+    assert!(cause.starts_with("authentication"), "{cause}");
+    assert_eq!((kind.as_deref(), unparked), (Some("authentication"), true));
+    assert!(
+        line.contains("authentication") && !line.contains("synthetic-value"),
+        "{line}"
+    );
+    assert_eq!(asks(&h).len(), 1, "the run asked again");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_resumed_after_a_limit_asks_the_model_it_started_on() {
     let wrote = at_once(Reply::Asked(

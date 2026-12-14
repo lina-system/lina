@@ -177,85 +177,8 @@ async fn a_failing_answer_that_repeats_the_request_keeps_its_status_and_not_its_
 }
 
 #[tokio::test]
-async fn ended_results_cut_shutdown_and_model_calls() {
-    let carried = |msgs: &[Value]| -> Vec<String> {
-        results(&json!({"messages": msgs}))
-            .into_iter()
-            .map(|(_, c)| c)
-            .collect()
-    };
-    let cut = |whole: &str| -> String {
-        let chars = whole.chars().count();
-        assert!(chars > 3_000);
-        format!(
-            "{}\n[{} more characters of this result were left out once its turn ended; run the tool again to read them]",
-            whole.chars().take(3_000).collect::<String>(),
-            chars - 3_000
-        )
-    };
-    // 1. Ended turn's long result goes out cut identically on later turns; pre-cut session line preserved.
-    {
-        let (db, wd, m, core, _) = ask_wd(
-            "talk_ended_result", &[("long.txt", &"가나다라마바사\n".repeat(1_000)), ("other.txt", &"아자차카타파하\n".repeat(1_000))],
-            rs! { rcall!("call_read", read {"path": "long.txt"}), says("Read it."), rcall!("call_other", read {"path": "other.txt"}), says("Read the other."), says("Third.") },
-            "Read long.txt.",
-        ).await;
-        let _ = wd;
-        until("first file extracted before the next turn", || async {
-            let jobs = "memory.extraction_jobs WHERE kind = 'source' AND outcome = 'done'";
-            (db_cnt(&db, jobs).await == 1).then_some(())
-        })
-        .await;
-        say(&core, "Now other.txt.").await;
-        say(&core, "And then?").await;
-        let sent = requests(&m);
-        assert!(sent.len() == 5);
-        let first = &carried(&sent[1])[0];
-        assert!(carried(&sent[2]) == [cut(first)]);
-        let running = carried(&sent[3]);
-        assert!(running.len() == 2 && running[0] == cut(first));
-        let second = &running[1];
-        assert!(
-            second.starts_with("[other.txt#")
-                && second.chars().count() > 3_000
-                && !second.contains("left out once its turn ended")
-        );
-        assert!(
-            carried(&sent[4]) == [cut(first), cut(second)]
-                && sent[4][..sent[2].len()] == sent[2][..]
-        );
-        let (_, msgs) = stored(&db).await;
-        let tools: Vec<_> = msgs
-            .iter()
-            .filter(|(r, ..)| r == "tool")
-            .map(|(_, c, ..)| c.as_str())
-            .collect();
-        assert!(tools == [first.as_str(), second.as_str()]);
-    }
-    {
-        let (db, _wd, m, core, _) = ask_wd(
-            "talk_ended_result_lines", &[("long.txt", &"가나다라마바사\n".repeat(1_000))],
-            rs! { rcall!("call_read", read {"path": "long.txt"}), says("Read it."), says("Second.") }, "Read long.txt.",
-        ).await;
-        let kept = cut(&carried(&requests(&m)[1])[0]);
-        let row = db_row(
-            &db,
-            "SELECT seq, line FROM talk.session_lines WHERE line LIKE '%\"role\":\"toolResult\"%'",
-        )
-        .await;
-        let (seq, mut line): (i64, Value) = (row.get(0), serde_json::from_str(row.get(1)).unwrap());
-        line["message"]["content"] = json!([{"type": "text", "text": kept}]);
-        db_exec(
-            &db,
-            "UPDATE talk.session_lines SET line = $2 WHERE seq = $1",
-            &[&seq, &line.to_string()],
-        )
-        .await;
-        say(&core, "And now?").await;
-        let sent = requests(&m);
-        assert!(sent.len() == 3 && carried(&sent[2]) == vec![kept]);
-    }
-    // 2. Shutdown terminates foreground and background child processes.
+async fn shutdown_and_model_calls() {
+    // 1. Shutdown terminates foreground and background child processes.
     {
         let db = alpha_db("engine_shutdown");
         let h = home("engine_shutdown");
@@ -283,7 +206,7 @@ async fn ended_results_cut_shutdown_and_model_calls() {
         gone(&waited).await;
         gone(&child).await;
     }
-    // 3. model_calls rows per round and on failed stream retry.
+    // 2. model_calls rows per round and on failed stream retry.
     {
         let ask_u = |id: &str, u: Value| {
             Reply::Asked(vec![call(id, "search", json!({"query": "없는말"}))], u)

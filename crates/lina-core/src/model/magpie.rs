@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -87,6 +87,9 @@ pub struct Magpie {
     /// Models that refused image parts in this process; later requests carry only text summaries.
     refused: Mutex<HashSet<String>>,
     store: Option<Store>,
+    /// How long the gateway keeps a model's cached start, by model id, as `serve --cache-life` sets it; a model not
+    /// named has none known.
+    cache_lives: BTreeMap<String, Duration>,
 }
 
 /// What a call's row says it was for and whose it was.
@@ -255,6 +258,7 @@ impl Magpie {
             embed_stopped: Arc::default(),
             refused: Mutex::default(),
             store: None,
+            cache_lives: BTreeMap::new(),
         })
     }
 
@@ -334,6 +338,16 @@ impl Magpie {
     pub fn with_embedding_model(mut self, model: String) -> Self {
         self.embedding_model = model;
         self
+    }
+
+    pub fn with_cache_life(mut self, model: &str, life: Duration) -> Self {
+        self.cache_lives.insert(model.to_owned(), life);
+        self
+    }
+
+    /// The cache life set for exactly this model id: one model's route says nothing of another's.
+    pub(crate) fn cache_life(&self, model: &str) -> Option<Duration> {
+        self.cache_lives.get(model).copied()
     }
 
     pub fn recording(mut self, store: Store) -> Self {
