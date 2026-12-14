@@ -11,7 +11,7 @@ import { request } from "./http.ts";
 import { type Call, firstLineOf, isDesktopInput, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
 import { Refs } from "./refs.ts";
 import { Secrets } from "./secrets.ts";
-import { watchSent } from "./sent.ts";
+import { type Redirect, watchSent } from "./sent.ts";
 import { settle } from "./settle.ts";
 import { cutLongText, diffLines, interactiveOnly, isRef } from "./text.ts";
 import { msLeft, totp } from "./totp.ts";
@@ -80,8 +80,8 @@ export class Run {
   readonly #guarded = new WeakSet<BrowserContext>();
   /** Navigations to the safe part of a blocked URL, still in flight. */
   readonly #follows = new Set<Promise<void>>();
-  /** Navigation requests the host aborted to follow their redirect itself, by the redirect's status. */
-  readonly #redirects = new WeakMap<Request, number>();
+  /** Navigation requests the host aborted to follow their redirect itself, with the redirect's status and target. */
+  readonly #redirects = new WeakMap<Request, Redirect>();
   #followCount = 0;
   readonly #tabs = new Map<string, Tab>();
   readonly #refs = new Refs();
@@ -649,7 +649,7 @@ export class Run {
       const frame = frameOf(request);
       const keepsBody = (status === 307 || status === 308) && !["GET", "HEAD"].includes(request.method());
       if (frame === null || keepsBody) return await route.fulfill({ response });
-      this.#redirects.set(request, status);
+      this.#redirects.set(request, { status, to: next });
       this.#follow(frame, next);
       await route.abort("aborted");
     } finally {
