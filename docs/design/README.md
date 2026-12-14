@@ -1,5 +1,7 @@
 # Design notes
 
+UI changes start by updating the canonical prototype in docs/design/prototype/ and passing its checker before porting to app/src/.
+
 Design notes under `docs/design/` and `docs/core/` record why a rule exists and how the repository proves it. Write a note when a bug, regression, or product decision locks in a lasting invariant.
 
 ## Required sections
