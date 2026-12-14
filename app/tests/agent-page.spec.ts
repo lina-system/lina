@@ -88,6 +88,7 @@ test("a monitor shows its condition and keeps earlier outcomes across manual che
   await expect(rows.nth(1)).toContainText("Inventory unavailable");
   await resume.click();
   await expect(side.getByRole("button", { name: "일시 중지" })).toBeEnabled();
+  await checkCorners(side.getByTestId("automation-detail"));
   await side.getByTestId("side-back").click();
   await expect(monitor).toContainText("사용 중");
 });

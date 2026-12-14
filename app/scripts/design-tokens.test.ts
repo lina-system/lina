@@ -29,12 +29,6 @@ describe("tokens.css follows docs/design/tokens.json (lina#888)", () => {
   });
 });
 
-test("agent page corners use shared radius tokens", () => {
-  const styles = readFileSync(new URL("../src/screens/agent-work.css", import.meta.url), "utf8");
-  const declarations = styles.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/\bborder-(?:[a-z-]+-)?radius\s*:\s*([^;}]+)/gi);
-  for (const [, value] of declarations) expect(value.trim()).toMatch(/^var\(--r-(row|ctl|box)\)$/);
-});
-
 describe("colour and font literals stay in tokens.css", () => {
   test("the app writes none outside the named exceptions, and every var() is defined", () => {
     expect(findings(readApp(), readExceptions())).toEqual([]);
