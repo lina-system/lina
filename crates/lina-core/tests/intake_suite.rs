@@ -2772,18 +2772,37 @@ async fn outside_owner_todo_prep_goals_record_grounds_and_block_resume_when_rule
     });
 
     let save_intake_config = |cfg: &IntakeConfig| {
+        let patch = serde_json::json!({ "intake": cfg });
+        let by = serde_json::json!({"kind": "cli", "principal": "owner", "device": "local"});
         let store = store.clone();
-        let value = serde_json::to_value(cfg).unwrap();
         async move {
             let written = store
                 .shared(async |tx| {
-                    let existing = lina_core::settings::settings_read(tx).await?;
-                    let mut root = existing.body;
-                    let map = root
-                        .as_object_mut()
-                        .expect("settings body must be an object");
-                    map.insert("intake".to_owned(), value.clone());
-                    lina_core::settings::settings_write(tx, &existing.etag, &root).await
+                    let rev = lina_core::settings::settings_revision(tx, None)
+                        .await?
+                        .expect("settings revision must exist");
+                    let etag = rev.etag();
+                    let first = lina_core::settings::settings_write(
+                        tx,
+                        &etag,
+                        lina_core::settings::SettingsEdit::Patch(&patch),
+                        &by,
+                        false,
+                    )
+                    .await?;
+                    match first {
+                        lina_core::settings::SettingsWrite::Stale { etag, .. } => {
+                            lina_core::settings::settings_write(
+                                tx,
+                                &etag,
+                                lina_core::settings::SettingsEdit::Patch(&patch),
+                                &by,
+                                false,
+                            )
+                            .await
+                        }
+                        other => Ok(other),
+                    }
                 })
                 .await
                 .unwrap();
