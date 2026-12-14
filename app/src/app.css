@@ -569,8 +569,8 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .side-sheet[data-height="full"] { height: calc(100dvh - var(--safe-top) - 12px); }
 .split > .side-sheet { left: var(--sidebar-width); }
 .side-grab { flex: none; display: flex; justify-content: center; padding: 8px 0 4px; cursor: grab; touch-action: none; }
+.stack { --chat-controls: calc(var(--composer-h, 60px) + var(--chat-docked, 0px) + var(--phone-end) + 16px); }
 .stack[data-side="half"]:has(.talk-dock) {
-  --chat-controls: calc(var(--composer-h, 60px) + var(--chat-docked, 0px) + var(--phone-end) + 16px);
   --chat-headroom: calc(var(--safe-top) + var(--navbar) + 2 * var(--touch-min) + 16px);
   --half-sheet: clamp(41dvh, 100dvh - var(--chat-headroom) - var(--chat-controls), 50dvh);
 }
