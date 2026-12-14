@@ -578,12 +578,7 @@ async fn check(index: usize, job: Job, notes: UnboundedSender<(usize, Note)>) {
             p.version != ver || p.at.elapsed() >= age
         })
     };
-    let ver_result = if job.tool.name == SHELL {
-        shell_version(&job.binary).await
-    } else {
-        version(&job.binary, private_home(&job).as_deref()).await
-    };
-    let proof = match ver_result {
+    let proof = match version(name, &job.binary, private_home(&job).as_deref()).await {
         Err(f)
             if job
                 .proof
@@ -685,7 +680,14 @@ async fn update(name: &str, binary: &Path) {
 }
 
 /// `home` is the private home of a tool that must not see the machine user's own (the engine).
-pub(crate) async fn version(binary: &Path, home: Option<&Path>) -> Result<String, Option<Failure>> {
+pub(crate) async fn version(
+    name: &str,
+    binary: &Path,
+    home: Option<&Path>,
+) -> Result<String, Option<Failure>> {
+    if name == SHELL {
+        return shell_version(binary).await;
+    }
     if !binary.exists() {
         return Err(None);
     }
