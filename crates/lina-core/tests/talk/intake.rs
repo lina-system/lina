@@ -10,6 +10,7 @@ const PASS_ID: &str = "8d2e1f3a-5c6b-4d7e-9f0a-2b4c6d8e0f12";
 const ATTACHMENT_ID: &str = "c1d2e3f4-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const PASS_RECOVERY_ID: &str = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d";
 const ATTACH_ID: &str = "3f2e1d0c-4b5a-4987-8654-3210fedcba98";
+const CONCURRENT_ATTACH_ID: &str = "6e5d4c3b-2a19-4876-8543-210fedcba987";
 
 fn with_id(mut body: Value, id: &str) -> Value {
     body["id"] = json!(id);
@@ -231,4 +232,73 @@ async fn ordinary_owner_chat_attach_goal_schedules_queued_turn_when_client_drops
     assert_eq!(retry[0].data["delivery"], "duplicate");
     assert_eq!(db_cnt(&db, "talk.turns").await, 1);
     assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn concurrent_attach_goal_and_goal_talk_run_in_persisted_seq_order() {
+    let (db, m, core) = start_alpha(
+        "talk_intake_seq_order",
+        rs! {
+            says("First goal reply.");
+            says("Second goal reply.");
+        },
+    );
+    let open = with_id(
+        typed("Remind me to renew the office parking pass"),
+        ROUTABLE_ID,
+    );
+    let first = sent(&core, &open).await;
+    ev_is(&first, "talk.started done");
+
+    let listed = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    let goal_id = listed["decisions"][0]["linked_goal_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let attach_marker = "INTAKE_ATTACH_MARKER";
+    let direct_marker = "DIRECT_GOAL_MARKER";
+    let attach_body = with_id(
+        typed(&format!(
+            "Please update goal:{goal_id} with {attach_marker}"
+        )),
+        CONCURRENT_ATTACH_ID,
+    );
+    let direct_body = json!({
+        "parts": [{"type": "text", "text": direct_marker}],
+        "after_this": true,
+    });
+    let goal_url = format!("{}/goals/items/{goal_id}/talk", api(&core));
+
+    let attach_fut = sent(&core, &attach_body);
+    let direct_fut = async {
+        let resp = go(client().post(&goal_url).json(&direct_body)).await;
+        assert_eq!(resp.status(), 200);
+        frames(&whole(resp).await)
+    };
+    let (attach_frames, _direct_frames) = tokio::join!(attach_fut, direct_fut);
+    ev_is(&attach_frames, "talk.started done");
+    assert_eq!(attach_frames[0].data["delivery"], "routed");
+
+    ended_turns(&db, 2).await;
+    let requests = m.requests();
+    assert_eq!(requests.len(), 2);
+
+    let persisted: Vec<String> = db_col(
+        &db,
+        "SELECT content FROM talk.messages WHERE role = 'user' AND speaker = 'owner' ORDER BY seq",
+    )
+    .await;
+    assert_eq!(persisted.len(), 2);
+    let (first_marker, second_marker) = if persisted[0].contains(attach_marker) {
+        (attach_marker, direct_marker)
+    } else {
+        (direct_marker, attach_marker)
+    };
+
+    let req0 = serde_json::to_string(&requests[0].body).unwrap();
+    let req1 = serde_json::to_string(&requests[1].body).unwrap();
+    assert!(req0.contains(first_marker));
+    assert!(!req0.contains(second_marker));
+    assert!(req1.contains(second_marker));
 }

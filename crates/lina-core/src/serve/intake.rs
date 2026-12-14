@@ -30,8 +30,9 @@ pub(super) fn refusal(err: IntakeError) -> Refusal {
     }
 }
 
-/// Runs intake and schedules any queued turn inside a detached task so a client disconnect
-/// after commit cannot drop the queued turn before `push_quiet` registers it on `app.waiting`.
+/// Runs intake and schedules any queued turn inside a detached task while holding `app.waiting`
+/// from before admission through `push_quiet`, matching `serve::talk::enqueue` so queue order
+/// always matches persisted `seq` and a client disconnect after commit cannot drop the turn.
 async fn receive_and_schedule(
     app: &Arc<App>,
     request: IntakeRequest,
@@ -40,6 +41,7 @@ async fn receive_and_schedule(
 ) -> Result<IntakeDecision, Refusal> {
     let app = Arc::clone(app);
     tokio::spawn(async move {
+        let mut waiting = app.waiting.lock().await;
         let model = config.model_enabled.then_some(&app.services.model);
         let received = if for_owner_chat {
             intake::receive_for_owner_chat(&app.services.store, &request, &config, model).await
@@ -48,7 +50,6 @@ async fn receive_and_schedule(
         }
         .map_err(refusal)?;
         if let Some(turn) = received.queued_turn {
-            let mut waiting = app.waiting.lock().await;
             super::talk::push_quiet(&app, &mut waiting, turn);
         }
         Ok(received.decision)
