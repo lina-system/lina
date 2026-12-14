@@ -406,3 +406,43 @@ fn a_turn_across_midnight_is_one_break_and_each_rewrite_costs_on_its_own_day() {
     let exactly_one = Picodollars::of_micro(8_192);
     assert_eq!(crossing(&found.breaks, zone, next, exactly_one), None);
 }
+
+#[test]
+fn a_day_keeps_its_rewrites_of_a_turn_that_began_breaking_days_before() {
+    let zone: Tz = "Asia/Seoul".parse().unwrap();
+    let request = |id: &str, turn: &str, at: &str| Call {
+        id: id.into(),
+        agent: "a".into(),
+        conversation: "c".into(),
+        purpose: "turn".into(),
+        turn: turn.into(),
+        started_at: millis(at),
+        failed: false,
+        model: "m".into(),
+        cache_read: Some(0),
+        cache_write: Some(8192),
+        report: Report {
+            eligible_prefix: Some(8192),
+            new_suffix_write: Some(0),
+            write_micro_usd_per_mtok: Some(2_000_000),
+            ..Report::default()
+        },
+        instance: None,
+    };
+    // One turn waits two days between its rewrites, as a turn held on an approval can.
+    let calls = [
+        request("0", "t0", "2032-01-01T03:00:00Z"),
+        request("1", "t1", "2032-01-01T03:01:00Z"),
+        request("2", "t1", "2032-01-03T03:00:00Z"),
+    ];
+    let today = day("2032-01-03");
+    let found = ledger(&calls, &[], zone, &[today]);
+    assert_eq!(found.breaks.len(), 1);
+    assert_eq!(found.breaks[0].day, day("2032-01-01"));
+    // Today's rewrite alone costs 16,384 micro-dollars, past a threshold of 16,000.
+    let threshold = Picodollars::of_micro(16_000);
+    assert_eq!(
+        crossing(&found.breaks, zone, today, threshold).map(|c| c.call.as_str()),
+        Some("2")
+    );
+}

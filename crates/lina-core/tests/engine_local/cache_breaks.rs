@@ -432,6 +432,49 @@ async fn the_days_alert_is_sent_once_however_often_the_core_restarts() {
     assert_eq!(alerts(&owner).await, once(&day));
 }
 
+/// A turn held for two days, an approval it waited on for one, rewrote its prefix two days ago and again today. Its
+/// break is not today's, but today's rewrite counts in today's cost.
+#[tokio::test]
+async fn todays_rewrite_of_a_turn_that_began_breaking_days_before_counts_toward_todays_alert() {
+    let (db, owner, today) = alerting("engine_local_cache_alert_held_turn").await;
+    alert_setting(&db, true).await;
+    let ago = async |interval: &str| -> String {
+        owner
+            .query_one(
+                &format!("SELECT (now() - interval '{interval}')::text"),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let (fill, first, again) = (
+        ago("2 days 1 minute").await,
+        ago("2 days").await,
+        ago("10 minutes").await,
+    );
+    let conversation = Uuid::new_v4();
+    let turn = Uuid::new_v4();
+    Row::first("alpha", conversation, &fill)
+        .insert(&owner)
+        .await;
+    Row::first("alpha", conversation, &first)
+        .in_turn(turn)
+        .insert(&owner)
+        .await;
+    // Today's rewrite alone costs 30720 micro US dollars, past 16000.
+    Row::first("alpha", conversation, &again)
+        .in_turn(turn)
+        .insert(&owner)
+        .await;
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+
+    let report = day(&core, &today).await;
+    assert_eq!(found(&report), Vec::<Value>::new(), "{report}");
+    assert_eq!(alerted(&owner).await, once(&today));
+}
+
 #[tokio::test]
 async fn an_alert_that_is_off_sends_nothing() {
     let (db, owner, day) = alerting("engine_local_cache_alert_off").await;
