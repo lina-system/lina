@@ -604,20 +604,27 @@ const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
 /// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding
-/// PostgreSQL 18 `contype = 'n'` NOT NULL rows so post-move NOT NULL columns do not fail the comparison), indexes and
-/// grants.
+/// PostgreSQL 18 `contype = 'n'` NOT NULL rows so post-move NOT NULL columns do not fail the comparison), the NOT NULL
+/// state of the pre-move `columns`, indexes and grants.
 async fn platform_tables(c: &Client, schema: &str, columns: &[String]) -> Vec<String> {
     let mut tables = Vec::new();
     for (table, columns) in MOVED.into_iter().zip(columns) {
+        let col_names: Vec<String> = columns
+            .split(',')
+            .map(|col| col.trim().to_owned())
+            .collect();
         let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
                 (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname)
                     FROM pg_constraint WHERE conrelid = c.oid
                     AND contype <> 'n'
                     AND NOT ($1::text = 'goals' AND c.relname = 'nodes' AND conname = 'nodes_name_key' AND contype = 'u')),
+                (SELECT string_agg(attname::text || ':' || attnotnull::text, ', ' ORDER BY attname)
+                    FROM pg_attribute WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped
+                    AND attname::text = ANY ($3::text[])),
                 (SELECT string_agg(i.relname, ', ' ORDER BY i.relname) FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid
                     WHERE x.indrelid = c.oid),
                 c.relacl::text, 'row security ' || c.relrowsecurity)
-            FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table };
+            FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table, col_names };
         let rows: String = q1! { c, &format!("SELECT count(*) || ' rows ' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '')
         FROM (SELECT {columns} FROM {schema}.{table}) AS t") };
         tables.push(format!("{shape} | {rows}"));
