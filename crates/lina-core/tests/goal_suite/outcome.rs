@@ -10,7 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 /// Client ids for messages after the first two, one per message.
-const MORE: [&str; 14] = [
+const MORE: [&str; 15] = [
     "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
     "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
     "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
@@ -25,6 +25,7 @@ const MORE: [&str; 14] = [
     "b1e4a32f-d4b5-4c67-89fe-45c4b3a2f1eb",
     "c2f5b430-e5c6-4d78-9a0f-56d5c4b3a2fc",
     "d3a6c541-f6d7-4e89-8b10-67e6d5c4b3ad",
+    "e4b7d652-a7e8-4f9a-9c21-78f7e6d5c4be",
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
@@ -175,6 +176,7 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "Could you be using an outdated source?",
         "1. Which source did you use?\n2. Did you check April?",
         "Explain why you chose March and how you calculated the total",
+        "Could you explain why you chose March and used the old source?",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {
