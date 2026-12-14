@@ -224,15 +224,15 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     ok!(repeat.forgotten.is_empty());
     eq!(repeat.already_forgotten, vec![format!("line:{bees_line}")]);
 
-    let bees_state: (String, Option<String>) = c
-        .query_one(
-            "SELECT state, end_reason FROM memory.lines WHERE line_id = $1",
-            &[&bees_line],
-        )
-        .await
-        .map(|r| (r.get(0), r.get(1)))
-        .unwrap();
-    eq!(bees_state, ("ended".into(), Some("forgotten".into())));
+    eq!(cnt!(c, "memory.lines WHERE line_id = $1", bees_line), 0);
+    eq!(
+        cnt!(
+            c,
+            "memory.forgotten WHERE kind = 'line' AND target_key = $1 AND reason = 'forgotten'",
+            format!("line:{bees_line}")
+        ),
+        1
+    );
     let tea_state: String = q1!(
         c,
         "SELECT state FROM memory.lines WHERE line_id = $1",
@@ -463,7 +463,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     pages::sync(&s, &forge).await.unwrap();
     let page_id: i64 = q1!(
         c,
-        "SELECT page_id FROM memory.pages WHERE slug = 'people/secret-note'"
+        "SELECT page_id FROM memory.pages WHERE slug = 'secret-note'"
     );
     // Also place a Refinements/<page_id>.md file (#762).
     forge
@@ -484,7 +484,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     // 1. Narrower request (one in-file line) removes only that bullet, preserving the rest of the page and unrelated pages.
     let line_one: i64 = q1!(
         c,
-        "SELECT line_id FROM memory.lines WHERE page_slug = 'people/secret-note' AND text = 'Secret fact one'"
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'secret-note' AND text = 'Secret fact one'"
     );
     let (line_turn, _, _) = insert_turn_msg(
         &c,
@@ -529,7 +529,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         "running",
         "a:p1",
         Some("person:owner"),
-        "Delete page:people/secret-note.",
+        "Delete page:secret-note.",
     )
     .await;
     ok!(matches!(
@@ -538,7 +538,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
             Some(&forge),
             &AgentId::new("a"),
             no_hist_turn,
-            &[TargetRef::Page("people/secret-note".into())],
+            &[TargetRef::Page("secret-note".into())],
             Scope::PageAndHistory,
         )
         .await,
@@ -559,7 +559,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         "running",
         "a:p2",
         Some("person:owner"),
-        "Delete page:people/secret-note and all its history.",
+        "Delete page:secret-note and all its history.",
     )
     .await;
     let out = forget::run(
@@ -567,12 +567,12 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         Some(&forge),
         &AgentId::new("a"),
         purge_turn,
-        &[TargetRef::Page("people/secret-note".into())],
+        &[TargetRef::Page("secret-note".into())],
         Scope::PageAndHistory,
     )
     .await
     .unwrap();
-    eq!(out.forgotten, vec!["page:people/secret-note".to_owned()]);
+    eq!(out.forgotten, vec!["page:secret-note".to_owned()]);
 
     let log_secret = git_cfg(
         &root,
@@ -609,7 +609,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         "2",
         "unrelated page must keep both of its independent commits"
     );
-    eq!(cnt!(c, "memory.pages WHERE slug = 'people/secret-note'"), 0);
+    eq!(cnt!(c, "memory.pages WHERE slug = 'secret-note'"), 0);
 
     // 4. Restoring or re-indexing a prior version of the forgotten page cannot recreate it in the store.
     let restored = b"---\ntype: person\ntitle: Secret Note\nperson: owner\n---\n\nRestored draft.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n".to_vec();
@@ -624,7 +624,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         .unwrap();
     pages::sync(&s, &forge).await.unwrap();
     eq!(
-        cnt!(c, "memory.pages WHERE slug = 'people/secret-note'"),
+        cnt!(c, "memory.pages WHERE slug = 'secret-note'"),
         0,
         "re-indexing a restored version of a forgotten page must not recreate it"
     );
