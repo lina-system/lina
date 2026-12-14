@@ -98,6 +98,8 @@ struct FetchResponse {
 pub struct FetchServer {
     socket_dir: PathBuf,
     socket_path: PathBuf,
+    pin_dir: PathBuf,
+    pin_lock: fs::File,
     token: String,
     task: tokio::task::JoinHandle<()>,
 }
@@ -106,34 +108,76 @@ impl FetchServer {
     pub async fn start(node_folder: PathBuf, disk: u64) -> io::Result<Self> {
         let abs_node = fs::canonicalize(&node_folder).unwrap_or(node_folder);
         let short = Uuid::new_v4().simple().to_string();
-        let socket_dir = PathBuf::from("/tmp").join(format!("lina-fetch-{}", &short[..12]));
-        fs::DirBuilder::new().mode(0o700).create(&socket_dir)?;
+        let id = &short[..12];
+        let pin_dir = abs_node.join(disk::FETCH_PINS_DIR).join(id);
+        let pin_lock = {
+            let gate = disk::gate(&abs_node)?;
+            gate.lock()?;
+            let _gate = UnlockOnDrop(gate);
+            let created = (|| -> io::Result<fs::File> {
+                fs::create_dir_all(abs_node.join(disk::FETCH_PINS_DIR))?;
+                fs::DirBuilder::new().mode(0o700).create(&pin_dir)?;
+                let lock = fs::File::create(pin_dir.join(disk::FETCH_PIN_LOCK))?;
+                lock.lock()?;
+                Ok(lock)
+            })();
+            match created {
+                Ok(lock) => lock,
+                Err(err) => {
+                    let _ = fs::remove_dir_all(&pin_dir);
+                    return Err(err);
+                }
+            }
+        };
+        let socket_dir = PathBuf::from("/tmp").join(format!("lina-fetch-{id}"));
+        if let Err(err) = fs::DirBuilder::new().mode(0o700).create(&socket_dir) {
+            let _ = fs::remove_dir_all(&pin_dir);
+            let _ = pin_lock.unlock();
+            return Err(err);
+        }
         let socket_path = socket_dir.join("s");
         let listener = match UnixListener::bind(&socket_path) {
             Ok(listener) => listener,
             Err(err) => {
                 let _ = fs::remove_dir_all(&socket_dir);
+                let _ = fs::remove_dir_all(&pin_dir);
+                let _ = pin_lock.unlock();
                 return Err(err);
             }
         };
         if let Err(err) = fs::set_permissions(&socket_path, Permissions::from_mode(0o600)) {
             let _ = fs::remove_dir_all(&socket_dir);
+            let _ = fs::remove_dir_all(&pin_dir);
+            let _ = pin_lock.unlock();
             return Err(err);
         }
         let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
         let expected = token.clone();
+        let pin_dir_for_task = pin_dir.clone();
         let task = tokio::spawn(async move {
-            while let Ok((stream, _)) = listener.accept().await {
-                let node = abs_node.clone();
-                let tok = expected.clone();
-                tokio::spawn(async move {
-                    let _ = handle_fetch_conn(stream, node, disk, tok).await;
-                });
+            let mut handlers = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else {
+                            break;
+                        };
+                        let node = abs_node.clone();
+                        let tok = expected.clone();
+                        let pins = pin_dir_for_task.clone();
+                        handlers.spawn(async move {
+                            let _ = handle_fetch_conn(stream, node, disk, tok, pins).await;
+                        });
+                    }
+                    Some(_) = handlers.join_next(), if !handlers.is_empty() => {}
+                }
             }
         });
         Ok(Self {
             socket_dir,
             socket_path,
+            pin_dir,
+            pin_lock,
             token,
             task,
         })
@@ -163,6 +207,8 @@ impl Drop for FetchServer {
     fn drop(&mut self) {
         self.task.abort();
         let _ = fs::remove_dir_all(&self.socket_dir);
+        let _ = fs::remove_dir_all(&self.pin_dir);
+        let _ = self.pin_lock.unlock();
     }
 }
 
@@ -171,6 +217,7 @@ async fn handle_fetch_conn(
     node_folder: PathBuf,
     default_disk: u64,
     expected_token: String,
+    pin_dir: PathBuf,
 ) -> io::Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut limited = AsyncBufReader::new(reader.take(FETCH_IPC_MAX_LINE));
@@ -182,7 +229,9 @@ async fn handle_fetch_conn(
             Ok(req) if req.token == expected_token => match req.sha256.parse::<Sha256>() {
                 Ok(sha256) => {
                     let disk = req.disk.map_or(default_disk, |d| d.min(default_disk));
-                    match ensure_cached(&node_folder, sha256, req.size, disk, None).await {
+                    match ensure_cached(&node_folder, sha256, req.size, disk, None, Some(&pin_dir))
+                        .await
+                    {
                         Ok(()) => FetchResponse {
                             ok: true,
                             error: None,
@@ -353,20 +402,58 @@ fn link(kept: &Path, dest: &Path) -> io::Result<()> {
     link_only(kept, dest)
 }
 
-fn try_hit(folder: &Path, kept: &Path, dest: Option<&Path>) -> io::Result<bool> {
+struct UnlockOnDrop(fs::File);
+
+impl Drop for UnlockOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+struct PartialFile(Option<PathBuf>);
+
+impl PartialFile {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for PartialFile {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn pin_blob(pin_dir: &Path, sha256: Sha256) -> io::Result<()> {
+    fs::File::create(pin_dir.join(sha256.to_string()))?;
+    Ok(())
+}
+
+fn try_hit(
+    folder: &Path,
+    kept: &Path,
+    sha256: Sha256,
+    dest: Option<&Path>,
+    pin_dir: Option<&Path>,
+) -> io::Result<bool> {
     let gate = disk::gate(folder)?;
     gate.lock()?;
+    let _gate = UnlockOnDrop(gate);
     let hit = if kept.exists() {
         if let Some(at) = dest {
             link(kept, at)?;
         } else {
             touch(kept)?;
         }
+        if let Some(pins) = pin_dir {
+            pin_blob(pins, sha256)?;
+        }
         true
     } else {
         false
     };
-    gate.unlock()?;
     Ok(hit)
 }
 
@@ -376,65 +463,60 @@ async fn ensure_cached(
     size: Option<u64>,
     disk: u64,
     dest: Option<&Path>,
+    pin_dir: Option<&Path>,
 ) -> Result<(), FetchError> {
     let files = folder.join("files");
     let kept = files.join(sha256.to_string());
-    if try_hit(folder, &kept, dest)? {
+    if try_hit(folder, &kept, sha256, dest, pin_dir)? {
         return Ok(());
     }
     // Serialize downloads so each measures only its own incoming bytes.
     let folder_for_lock = folder.to_path_buf();
-    let downloads = tokio::task::spawn_blocking(move || -> io::Result<fs::File> {
-        let file = disk::downloads(&folder_for_lock)?;
-        file.lock()?;
-        Ok(file)
-    })
-    .await
-    .map_err(io::Error::other)??;
-    let result = async {
-        if try_hit(folder, &kept, dest)? {
-            return Ok(());
-        }
-        let response = ask(folder, sha256).await?;
-        let incoming = response.content_length().or(size).unwrap_or(0);
-        {
-            let gate = disk::gate(folder)?;
-            gate.lock()?;
-            let fits = disk::sweep(folder, disk::bytes(disk), incoming, true)?;
-            gate.unlock()?;
-            if !fits {
-                return Err(Full(disk).into());
-            }
-        }
-        fs::create_dir_all(&files)?;
-        let partial = files.join(format!(
-            ".{sha256}.{}.{}",
-            process::id(),
-            Uuid::new_v4().simple()
-        ));
-        let published = async {
-            write_verified(response, &partial, sha256).await?;
-            let gate = disk::gate(folder)?;
-            gate.lock()?;
-            fs::rename(&partial, &kept)?;
-            if let Some(at) = dest {
-                link(&kept, at)?;
-            } else {
-                touch(&kept)?;
-            }
-            gate.unlock()?;
-            Ok::<_, FetchError>(())
-        }
-        .await;
-        if let Err(err) = published {
-            let _ = fs::remove_file(&partial);
-            return Err(err);
-        }
-        Ok(())
+    let _downloads = UnlockOnDrop(
+        tokio::task::spawn_blocking(move || -> io::Result<fs::File> {
+            let file = disk::downloads(&folder_for_lock)?;
+            file.lock()?;
+            Ok(file)
+        })
+        .await
+        .map_err(io::Error::other)??,
+    );
+    if try_hit(folder, &kept, sha256, dest, pin_dir)? {
+        return Ok(());
     }
-    .await;
-    let _ = downloads.unlock();
-    result
+    let response = ask(folder, sha256).await?;
+    let incoming = response.content_length().or(size).unwrap_or(0);
+    {
+        let gate = disk::gate(folder)?;
+        gate.lock()?;
+        let _gate = UnlockOnDrop(gate);
+        let fits = disk::sweep(folder, disk::bytes(disk), incoming, true)?;
+        if !fits {
+            return Err(Full(disk).into());
+        }
+    }
+    fs::create_dir_all(&files)?;
+    let partial = files.join(format!(
+        ".{sha256}.{}.{}",
+        process::id(),
+        Uuid::new_v4().simple()
+    ));
+    let mut partial_guard = PartialFile(Some(partial.clone()));
+    write_verified(response, &partial, sha256).await?;
+    let gate = disk::gate(folder)?;
+    gate.lock()?;
+    let _gate = UnlockOnDrop(gate);
+    fs::rename(&partial, &kept)?;
+    partial_guard.disarm();
+    if let Some(at) = dest {
+        link(&kept, at)?;
+    } else {
+        touch(&kept)?;
+    }
+    if let Some(pins) = pin_dir {
+        pin_blob(pins, sha256)?;
+    }
+    Ok(())
 }
 
 async fn fetch_in(
@@ -459,7 +541,7 @@ async fn fetch_in(
         link_only(&kept, &at)?;
         return Ok(());
     }
-    ensure_cached(folder, sha256, size, disk, Some(&at)).await
+    ensure_cached(folder, sha256, size, disk, Some(&at), None).await
 }
 
 pub async fn fetch(target: &str, disk: u64) -> Result<(), FetchError> {
@@ -629,8 +711,244 @@ mod tests {
         assert_eq!(meta_calls.load(Ordering::SeqCst), 1);
 
         let sock_dir = fetch_server.socket_dir.clone();
+        let pin_dir = fetch_server.pin_dir.clone();
         drop(fetch_server);
         assert!(!sock_dir.exists());
+        assert!(!pin_dir.exists());
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn host_fetched_blob_stays_pinned_against_sweep_until_server_drops() {
+        let payload = b"pinned blob survives sweep before container symlinks it".to_vec();
+        let sha256 = Sha256(Hasher::digest(&payload).into());
+        let sha_hex = sha256.to_string();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+        let sha_srv = sha_hex.clone();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let data = payload_srv.clone();
+                let want_sha = sha_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or_default();
+                    let resp = if first
+                        .starts_with(&format!("GET /api/lina/node/large-files/{want_sha} "))
+                    {
+                        let body = format!(r#"{{"url":"http://{addr}/blob"}}"#);
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .into_bytes()
+                    } else if first.starts_with("GET /blob ") {
+                        let mut out = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(&data);
+                        out
+                    } else {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    };
+                    let _ = stream.write_all(&resp).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let host_dir = TempDir::new("fetch_pin");
+        fs::create_dir_all(host_dir.path().join("files")).unwrap();
+        fs::write(
+            host_dir.path().join("state.json"),
+            format!(r#"{{"core":"http://{addr}","token":"host-token","room":1}}"#),
+        )
+        .unwrap();
+
+        let fetch_server = FetchServer::start(host_dir.path().to_path_buf(), 50)
+            .await
+            .unwrap();
+
+        // Request host fetch without creating any work/large/ symlink yet.
+        request_host_fetch(
+            &fetch_server.socket_path,
+            fetch_server.token.clone(),
+            sha256,
+            Some(payload.len() as u64),
+            50,
+        )
+        .await
+        .unwrap();
+
+        let cached = host_dir.path().join("files").join(&sha_hex);
+        assert!(cached.is_file());
+
+        // Under maximum disk pressure (0-byte limit), the pinned blob must not be evicted.
+        assert!(!disk::sweep(host_dir.path(), 0, 0, true).unwrap());
+        assert!(cached.is_file());
+        assert_eq!(fs::read(&cached).unwrap(), payload);
+
+        // A stale unlocked pin dir (e.g. after SIGKILL) is cleaned up by sweep.
+        let stale_pin = host_dir.path().join(disk::FETCH_PINS_DIR).join("stale");
+        fs::create_dir_all(&stale_pin).unwrap();
+        fs::write(stale_pin.join(disk::FETCH_PIN_LOCK), b"").unwrap();
+        fs::write(stale_pin.join(&sha_hex), b"").unwrap();
+        assert!(!disk::sweep(host_dir.path(), 0, 0, true).unwrap());
+        assert!(!stale_pin.exists());
+        assert!(cached.is_file());
+
+        // Once the run's FetchServer drops, the unlinked blob becomes evictable.
+        let pin_dir = fetch_server.pin_dir.clone();
+        drop(fetch_server);
+        assert!(!pin_dir.exists());
+        assert!(disk::sweep(host_dir.path(), 0, 0, true).unwrap());
+        assert!(!cached.exists());
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn dropping_fetch_server_cancels_in_flight_handlers_and_releases_downloads_lock() {
+        let payload = b"stalled download payload".to_vec();
+        let sha256 = Sha256(Hasher::digest(&payload).into());
+        let sha_hex = sha256.to_string();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+        let stall = Arc::new(tokio::sync::Notify::new());
+        let stall_srv = Arc::clone(&stall);
+        let sha_srv = sha_hex.clone();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let want_sha = sha_srv.clone();
+                let started = Arc::clone(&started_tx);
+                let hold = Arc::clone(&stall_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or_default();
+                    if first.starts_with(&format!("GET /api/lina/node/large-files/{want_sha} ")) {
+                        let body = format!(r#"{{"url":"http://{addr}/blob"}}"#);
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                        let _ = stream.shutdown().await;
+                    } else if first.starts_with("GET /blob ") {
+                        let head = "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\npartial-bytes";
+                        let _ = stream.write_all(head.as_bytes()).await;
+                        let _ = stream.flush().await;
+                        if let Some(tx) = started.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        hold.notified().await;
+                    }
+                });
+            }
+        });
+
+        let host_dir = TempDir::new("fetch_cancel");
+        fs::create_dir_all(host_dir.path().join("files")).unwrap();
+        fs::write(
+            host_dir.path().join("state.json"),
+            format!(r#"{{"core":"http://{addr}","token":"host-token","room":1}}"#),
+        )
+        .unwrap();
+
+        let fetch_server = FetchServer::start(host_dir.path().to_path_buf(), 50)
+            .await
+            .unwrap();
+        let sock = fetch_server.socket_path.clone();
+        let tok = fetch_server.token.clone();
+        let client_task = tokio::spawn(async move {
+            request_host_fetch(&sock, tok, sha256, Some(1_048_576), 50).await
+        });
+
+        // Wait until the handler has started writing the partial file and holds the downloads lock.
+        tokio::time::timeout(Duration::from_secs(5), started_rx)
+            .await
+            .expect("blob transfer started")
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let has_partial = fs::read_dir(host_dir.path().join("files"))
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with('.'));
+            let lock = disk::downloads(host_dir.path()).unwrap();
+            let lock_held = match lock.try_lock() {
+                Ok(()) => {
+                    let _ = lock.unlock();
+                    false
+                }
+                Err(_) => true,
+            };
+            if has_partial && lock_held {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for active download state"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Dropping FetchServer must abort the in-flight handler, release the downloads lock, and
+        // remove its partial file.
+        drop(fetch_server);
+
+        let release_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let lock = disk::downloads(host_dir.path()).unwrap();
+            let lock_free = match lock.try_lock() {
+                Ok(()) => {
+                    let _ = lock.unlock();
+                    true
+                }
+                Err(_) => false,
+            };
+            let partials_left = fs::read_dir(host_dir.path().join("files"))
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with('.'));
+            if lock_free && !partials_left {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < release_deadline,
+                "in-flight handler did not cancel cleanly (lock_free={lock_free}, partials_left={partials_left})"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let client_res = tokio::time::timeout(Duration::from_secs(5), client_task)
+            .await
+            .expect("client future ended after FetchServer drop")
+            .unwrap();
+        assert!(client_res.is_err(), "expected error after server drop");
+
+        stall.notify_waiters();
         server_task.abort();
     }
 }
