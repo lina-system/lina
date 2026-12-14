@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { KoreanInput } from "../korean-input";
+import { openedAgain } from "../router";
 import { W } from "../words";
 import {
   type Attached, hasAttached, type Mention, mentionAt, PictureGlyph, readPictures, type Reference, ReferenceList, AttachedRow,
@@ -50,7 +51,8 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   const listed = mention !== null && entries.length > 0 && dismissed !== `${mention.start}:${mention.query}`;
   const canSend = quote?.chosen ? text.trim().length > 0 && !quote.chosen.gone : text.trim().length > 0 || hasAttached(attached);
 
-  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, [card]);
+  const again = openedAgain();
+  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, [card, again]);
   useEffect(() => {
     const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
     if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;

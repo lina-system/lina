@@ -144,11 +144,17 @@ let motion: Motion = instant;
 export const onStackMotion = (next: Motion | null) => { motion = next ?? instant; };
 const listeners = new Set<(direction?: Direction) => void>();
 
-export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction } = {}): void {
+// How many times a notice asked to open the address already shown (lina#33): the screen goes to its target again.
+let opensAgain = 0;
+export const openedAgain = () => opensAgain;
+
+/** `again`: a request to open what the address points at even when it is the address already shown, as a notice does. */
+export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean } = {}): void {
   const hash = typeof to === "string" ? to : href(to), current = readState();
   window.history.replaceState({ ...current, scroll: readScroll() }, "");
   if (hash === currentHash() && !options.replace) {
-    if (typeof to !== "string" && to.name === "talk" && to.message) for (const listener of listeners) listener("none");
+    if (options.again) opensAgain += 1;
+    if (options.again || (typeof to !== "string" && to.name === "talk" && to.message)) for (const listener of listeners) listener("none");
     return;
   }
   const stack = options.replace ? [...current.stack.slice(0, -1), hash] : [...current.stack, hash];
@@ -163,13 +169,13 @@ export function openTodoPanel(panel: TodoPanel): void {
 export const back = () => { ownBack = true; window.history.back(); };
 
 export function useNav(): { route: Route; state: NavState; hash: string } {
-  const read = () => { rewriteRoute(); return { route: parse(currentHash()), state: readState(), hash: currentHash() }; };
+  const read = () => { rewriteRoute(); return { route: parse(currentHash()), state: readState(), hash: currentHash(), again: opensAgain }; };
   const [nav, setNav] = useState(read), shown = useRef(nav), committed = useRef(nav), settle = useRef<(() => void) | null>(null);
   useLayoutEffect(() => { committed.current = nav; settle.current?.(); settle.current = null; }, [nav]);
   useEffect(() => {
     const update = (direction?: Direction) => {
       const next = read();
-      if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length && !(next.route.name === "talk" && next.route.message && direction === "none")) return;
+      if (next.hash === shown.current.hash && next.state.stack.length === shown.current.state.stack.length && next.again === shown.current.again && !(next.route.name === "talk" && next.route.message && direction === "none")) return;
       const way = direction ?? directionOf(shown.current.state.stack, next.state.stack);
       shown.current = next;
       motion(way, () => new Promise<void>((resolve) => { if (committed.current === shown.current) return resolve(); settle.current?.(); settle.current = resolve; setNav(shown.current); }));

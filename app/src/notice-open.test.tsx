@@ -123,6 +123,24 @@ describe("a notice opens the chat at its card (lina#33)", () => {
     } finally { delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
   });
 
+  test("the same notice opened again where the chat already is: it moves back to the card, marks it and readies the field", async () => {
+    const at = `#/talk/${other}?card=T-again`, source = new Unloaded(todo("T-again", other)), view = await openAt(at, source, true);
+    await waitFor(() => expect(marked(view, "T-again")).not.toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(field(view)));
+    // The person reads elsewhere: the mark has played and the focus is gone.
+    marked(view, "T-again")!.classList.remove("is-marked");
+    field(view)!.blur();
+    const scrolled: string[] = [];
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value(this: HTMLElement) { if (this.dataset.item) scrolled.push(this.dataset.item); } });
+    try {
+      view.pushHost.open({ kind: "ask", target: "T-again", hash: at, tag: "todo:T-again" });
+      await waitFor(() => expect(marked(view, "T-again")).not.toBeNull());
+      expect(scrolled).toEqual(["T-again"]);
+      await waitFor(() => expect(document.activeElement).toBe(field(view)));
+      expect(window.location.hash).toBe(at);
+    } finally { delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
+  });
+
   test("an open app goes to the address of the notice, and a notice with no item of its own opens the first row of what waits", async () => {
     const source = new Unloaded(todo("T-later", other)), view = await openAt(`#/talk/${front}`, source, true);
     await waitFor(() => expect(field(view)).not.toBeNull());

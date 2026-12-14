@@ -10,7 +10,7 @@ import { openTodos } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { ViewCard } from "../views/view-route";
-import { href, linkClick, type MessageTarget } from "../router";
+import { href, linkClick, openedAgain, type MessageTarget } from "../router";
 import { clock, clockAt } from "../time";
 import { type CardQuote, ItemCard } from "../ui/card";
 import { PanelIcon } from "../ui/icons";
@@ -277,12 +277,13 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
     const host = list.current?.closest<HTMLElement>(".agent-talk");
     host?.style.setProperty("--chat-docked", dock.current ? `${dock.current.getBoundingClientRect().height + 16}px` : "0px");
   });
-  const marked = useRef<string | MessageTarget | undefined>(undefined);
+  const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
   const markDrawn = mark !== undefined && itemOf(mark) !== undefined;
   useLayoutEffect(() => {
     const target = message ?? mark;
-    if (!target) marked.current = undefined;
+    if (!target || again !== lastAgain.current) marked.current = undefined;
+    lastAgain.current = again;
     if (!target || marked.current === target || !list.current) return;
     const element = message ? list.current.querySelector<HTMLElement>("[data-search-hit]")
       : [...(list.current.parentElement?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].find((each) => each.dataset.item === mark);
@@ -294,7 +295,7 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
     lastTop.current = scroller.scrollTop;
     atEnd.current = atBottom(scroller); setAway(!atEnd.current); noteTop();
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
-  }, [mark, message, lines.length, markDrawn]);
+  }, [mark, message, lines.length, markDrawn, again]);
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
