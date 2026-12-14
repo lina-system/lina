@@ -10,19 +10,28 @@ export const MAX_PICTURE_CHARS = 20 * 1024 * 1024;
 const REFERENCE_DEBOUNCE_MS = 150;
 
 export interface Picture { readonly id: number; readonly url: string; }
+export interface PastedText { readonly id: number; readonly text: string; readonly source?: string; }
 /** A view (lina#26) is sent by its id and shown by its title, which never goes to the core. */
 export type Reference = { readonly kind: "file" | "url"; readonly target: string } | { readonly kind: "view"; readonly target: string; readonly title: string };
 const nameOf = (reference: Reference) => (reference.kind === "view" ? reference.title : reference.target);
-export interface Attached { readonly pictures: readonly Picture[]; readonly references: readonly Reference[]; }
-export const NO_ATTACHED: Attached = { pictures: [], references: [] };
-export const hasAttached = (attached: Attached) => attached.pictures.length > 0 || attached.references.length > 0;
+export interface Attached { readonly pictures: readonly Picture[]; readonly references: readonly Reference[]; readonly pasted?: readonly PastedText[]; }
+export const NO_ATTACHED: Attached = { pictures: [], references: [], pasted: [] };
+export const hasAttached = (attached: Attached) => attached.pictures.length > 0 || attached.references.length > 0 || (attached.pasted?.length ?? 0) > 0;
 
-/** In the order the core reads them: the text, then the pictures, then the references. */
+/** In the order the core reads them: the text, then the pictures, then the references, then pasted blocks. */
 export const partsOf = (text: string, attached: Attached): TalkPart[] => [
   ...(text ? [{ type: "text" as const, text }] : []),
   ...attached.pictures.map((picture) => ({ type: "image" as const, url: picture.url })),
   ...attached.references.map((reference) => ({ type: "reference" as const, kind: reference.kind, target: reference.target })),
+  ...(attached.pasted ?? []).map((block) => ({ type: "pasted" as const, text: block.text, ...(block.source ? { source: block.source } : {}) })),
 ];
+
+/** Short single-line summary of a pasted block for composer and thread chips. */
+export function pastedPreview(text: string): string {
+  const line = text.split(/\r?\n/).map((each) => each.trim()).find((each) => each.length > 0) ?? "";
+  const compact = line.replace(/\s+/g, " ");
+  return compact.length > 48 ? `${compact.slice(0, 45)}...` : compact;
+}
 
 /** What a sent message shows under its words: from what was sent, or from the history's `parts`. */
 export type Shown =
@@ -30,11 +39,13 @@ export type Shown =
   | { readonly kind: "kept-picture"; readonly message: string; readonly position: number }
   | { readonly kind: "reference"; readonly reference: "file" | "url"; readonly target: string }
   | { readonly kind: "view"; readonly id: string }
-  | { readonly kind: "file"; readonly name: string };
+  | { readonly kind: "file"; readonly name: string }
+  | { readonly kind: "pasted"; readonly preview: string };
 
 export const shownOfSent = (attached: Attached): Shown[] => [
   ...attached.pictures.map((picture): Shown => ({ kind: "sent-picture", url: picture.url })),
   ...attached.references.map((reference): Shown => (reference.kind === "view" ? { kind: "view", id: reference.target } : { kind: "reference", reference: reference.kind, target: reference.target })),
+  ...(attached.pasted ?? []).map((block): Shown => ({ kind: "pasted", preview: pastedPreview(block.text) })),
 ];
 
 export function shownOfHistory(message: AgentTalkHistory["messages"][number]): Shown[] {
@@ -42,6 +53,7 @@ export function shownOfHistory(message: AgentTalkHistory["messages"][number]): S
   return (message.parts ?? []).map((part): Shown => {
     if (part.type === "image" || part.type === "screen_capture") return { kind: "kept-picture", message: message.id, position: position++ };
     if (part.type === "file") return { kind: "file", name: part.name };
+    if (part.type === "pasted") return { kind: "pasted", preview: pastedPreview(part.preview ?? part.source ?? "pasted") };
     // A view is named by its id (lina#26), which is never shown: the chip says only that the message is about a view.
     return part.kind === "view" ? { kind: "view", id: part.target } : { kind: "reference", reference: part.kind, target: part.target };
   });
@@ -74,6 +86,12 @@ export function withPictures(attached: Attached, urls: readonly string[]): { rea
 
 export const withReference = (attached: Attached, reference: Reference): Attached =>
   attached.references.some((each) => each.kind === reference.kind && each.target === reference.target) ? attached : { ...attached, references: [...attached.references, reference] };
+
+export const withPasted = (attached: Attached, text: string, source = "clipboard"): Attached => {
+  const trimmed = text.trim();
+  if (!trimmed) return attached;
+  return { ...attached, pasted: [...(attached.pasted ?? []), { id: ++pictureIds, text: trimmed, source }] };
+};
 
 /** The word at the caret when it starts with `@`: where it stands in the text and what was typed after the `@`. */
 export interface Mention { readonly start: number; readonly end: number; readonly query: string; }
@@ -158,6 +176,13 @@ export function AttachedRow({ attached, onChange }: { attached: Attached; onChan
         <Chip key={`${reference.kind}:${reference.target}`} kind={reference.kind} label={nameOf(reference)} testid="attach-chip"
           remove={{ label: W.talkRemoveReference(nameOf(reference)), onClick: () => onChange({ ...attached, references: attached.references.filter((each) => each !== reference) }) }} />
       ))}
+      {(attached.pasted ?? []).map((block) => {
+        const preview = pastedPreview(block.text);
+        return (
+          <Chip key={`pasted:${block.id}`} kind={null} label={preview} testid="attach-pasted"
+            remove={{ label: W.talkRemoveReference(preview), onClick: () => onChange({ ...attached, pasted: (attached.pasted ?? []).filter((each) => each !== block) }) }} />
+        );
+      })}
     </div>
   );
 }
@@ -198,7 +223,7 @@ function KeptPicture({ agent, message, position, number }: { agent: string; mess
 
 /** The pictures and the references of a sent message, under its words. */
 export function SentAttachments({ agent, shown }: { agent: string | null; shown: readonly Shown[] }) {
-  const pictures = shown.filter((each) => each.kind === "sent-picture" || each.kind === "kept-picture"), chips = shown.filter((each) => each.kind === "reference" || each.kind === "file" || each.kind === "view");
+  const pictures = shown.filter((each) => each.kind === "sent-picture" || each.kind === "kept-picture"), chips = shown.filter((each) => each.kind === "reference" || each.kind === "file" || each.kind === "view" || each.kind === "pasted");
   return (
     <div class="talk-sent" data-testid="talk-sent">
       {pictures.length ? (
@@ -210,7 +235,7 @@ export function SentAttachments({ agent, shown }: { agent: string | null; shown:
       ) : null}
       {chips.length ? (
         <div class="talk-chips">
-          {chips.map((each, index) => each.kind === "file" ? <Chip key={index} kind={null} label={each.name} testid="talk-chip" /> : each.kind === "reference" ? <Chip key={index} kind={each.reference} label={each.target} testid="talk-chip" /> : each.kind === "view" ? <Chip key={index} kind={null} label={W.talkViewReference} testid="talk-chip" /> : null)}
+          {chips.map((each, index) => each.kind === "file" ? <Chip key={index} kind={null} label={each.name} testid="talk-chip" /> : each.kind === "reference" ? <Chip key={index} kind={each.reference} label={each.target} testid="talk-chip" /> : each.kind === "view" ? <Chip key={index} kind={null} label={W.talkViewReference} testid="talk-chip" /> : each.kind === "pasted" ? <Chip key={index} kind={null} label={each.preview} testid="talk-chip" /> : null)}
         </div>
       ) : null}
     </div>

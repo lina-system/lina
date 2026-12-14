@@ -10,10 +10,12 @@ mod devices;
 mod forge;
 mod gate;
 mod goal_sources;
+mod intake;
 mod items;
 mod large_files;
 mod magpie;
 mod node;
+mod notebook;
 mod outgoing;
 mod preview;
 mod push;
@@ -294,9 +296,11 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .merge(forge::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
+        .merge(intake::routes())
         .merge(items::routes())
         .route("/goals/search", post(work_search::search))
         .merge(magpie::routes())
+        .merge(notebook::routes())
         .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())

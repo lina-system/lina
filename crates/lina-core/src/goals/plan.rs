@@ -153,6 +153,10 @@ pub struct TaskNeeds {
     pub joined: Needs,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_kit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_size: Option<String>,
 }
 
 impl TaskNeeds {
@@ -161,6 +165,8 @@ impl TaskNeeds {
             joined: needs.clone(),
             own: needs,
             skills: None,
+            work_kit: None,
+            work_size: None,
         }
     }
 
@@ -169,6 +175,8 @@ impl TaskNeeds {
             joined: own.with_tool(tool)?,
             own,
             skills: None,
+            work_kit: None,
+            work_size: None,
         })
     }
 }
@@ -214,6 +222,14 @@ pub async fn plan_change_in(
     turn: Option<Uuid>,
 ) -> Result<Vec<TaskId>, StoreError> {
     lock(transaction).await?;
+    let work_plan = transaction
+        .query_opt(
+            "SELECT work_kit, work_size FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0],
+        )
+        .await?;
+    let goal_work_kit: Option<String> = work_plan.as_ref().and_then(|r| r.get(0));
+    let goal_work_size: Option<String> = work_plan.as_ref().and_then(|r| r.get(1));
     let mut added = Vec::new();
     for task in add {
         let id = TaskId(Uuid::new_v4());
@@ -221,6 +237,13 @@ pub async fn plan_change_in(
             TaskKind::Code { repo, base } => ("code", Some(repo.as_str()), base.as_deref(), None),
             TaskKind::Other { doer } => ("other", None, None, doer.as_ref().map(AgentId::as_str)),
         };
+        let mut needs = task.needs.clone();
+        if needs.work_kit.is_none() {
+            needs.work_kit = goal_work_kit.clone();
+        }
+        if needs.work_size.is_none() {
+            needs.work_size = goal_work_size.clone();
+        }
         let inserted = exec_hit(
             transaction,
             ADD,
@@ -238,7 +261,7 @@ pub async fn plan_change_in(
                 &doer,
                 &task.after,
                 &task.purpose,
-                &Json(&task.needs),
+                &Json(&needs),
                 &Json(&task.secrets),
                 &turn,
                 &Json(&task.proof),

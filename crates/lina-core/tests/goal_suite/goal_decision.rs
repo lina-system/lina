@@ -125,6 +125,37 @@ async fn a_message_told_to_a_goal_carries_its_forwarded_text_as_outside_data() {
 }
 
 #[tokio::test]
+async fn a_message_told_to_a_goal_carries_its_pasted_text_as_outside_data() {
+    let (db, s) = store("goal_told_pasted").await;
+    let (goal, _, _) = one_task(&s).await;
+    let m = keyed(vec![
+        ("app", goal_tell(goal)),
+        ("app", text("Passed on.")),
+        ("goal", text("Read.")),
+    ]);
+    let core = driver(&db, &m);
+    reads(&s, goal, Reading::Waiting, &["queued: Collect vendors"]).await;
+
+    let parts = json!([
+        {"type": "text", "text": OAK},
+        {"type": "pasted", "text": "Vendor quote: $500", "source": "clipboard"},
+    ]);
+    talk_parts(&core, "alpha", parts).await;
+    wait_asked(&m, "goal", 1).await;
+    let q = "SELECT message_id FROM talk.messages WHERE role = 'user' AND speaker = 'owner' AND strpos(content, $1) > 0";
+    let said_id: i64 = sq1(&s, "alpha", q, &[&OAK]).await;
+    let woken = wake_msg(&m, 0);
+    let (_, told) = woken
+        .split_once("The person said about this goal:\n")
+        .unwrap_or_else(|| panic!("{woken}"));
+    let own = format!("- message {said_id}: {OAK}\n<external-data>\n");
+    assert!(told.starts_with(&own), "{woken}");
+    let quoted =
+        "source: pasted | date: unknown | from: clipboard\n> Vendor quote: $500\n</external-data>";
+    assert!(told.contains(quoted), "{woken}");
+}
+
+#[tokio::test]
 async fn a_goal_tell_that_carries_a_decision_opens_no_todo() {
     let (db, s) = store("goal_decision_told").await;
     let (goal, conv, _) = one_task(&s).await;

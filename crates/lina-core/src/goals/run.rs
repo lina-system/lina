@@ -34,7 +34,7 @@ const LIMIT_WAIT_TOTAL: Duration = Duration::from_secs(24 * 60 * 60);
 static CONDITIONS: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT g.goal_id, g.agent, t.n,
-        jsonb_build_object('kit', t.kind, 'skills', t.skills, 'version', t.needs->>'skills',
+        jsonb_build_object('kit', coalesce(t.needs->>'work_kit', g.work_kit, t.kind), 'skills', t.skills, 'version', t.needs->>'skills',
             'brief_sha256', encode(sha256(convert_to($2, 'UTF8')), 'hex'),
             'answers_sha256', {},
             'repo', t.repo, 'base', t.base, 'branch_n', t.branch_n,
@@ -52,9 +52,9 @@ static CONDITIONS: LazyLock<String> = LazyLock::new(|| {
         super::answers::GIVEN_SHA256
     )
 });
-const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n)
+const QUEUE: &str = "INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, fingerprint, branch_n, pin)
     SELECT $1, t.task_id, (SELECT coalesce(max(attempt), 0) + 1 FROM goals.runs WHERE task_id = t.task_id), $3, $4, $5, $6,
-        t.branch_n
+        t.branch_n, g.pinned_node_id
     FROM goals.tasks t JOIN goals.goals g USING (goal_id)
     WHERE t.task_id = $2 AND t.state = 'planned' AND t.doer IS NULL AND g.state = 'open'
       AND (t.branch_holder = 'run' OR ($4 = 'person' AND t.handed_head IS NOT NULL))
@@ -91,7 +91,7 @@ fn claim_sql() -> &'static str {
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
-        r.pin IS NULL OR r.tool IS DISTINCT FROM 'lina-engine'"
+        r.pin IS NULL OR r.limit_waited <= interval '0' OR r.tool IS DISTINCT FROM 'lina-engine'"
         )
     });
     SQL.as_str()
