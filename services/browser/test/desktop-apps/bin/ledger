@@ -1,0 +1,4 @@
+#!/bin/sh
+# Electron: a Ledger window with a File menu. Chromium exports its accessibility tree once told to.
+here="$(dirname "$(readlink -f "$0")")/../lib/ledger"
+exec "$here/node_modules/electron/dist/electron" --force-renderer-accessibility=complete --disable-dev-shm-usage --disable-gpu "$here"
