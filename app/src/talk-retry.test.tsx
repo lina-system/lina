@@ -312,7 +312,9 @@ describe("the card a message starts", () => {
     const nextRow = rows.findIndex((row) => row.textContent?.includes("How is the rollout going?"));
     const replyRow = rows.findIndex((row) => row.textContent?.includes("Regular reply"));
     expect(routedRow).toBeGreaterThanOrEqual(0);
-    expect(nextRow).toBeGreaterThan(routedRow);
+    // Consecutive user bubbles share one `li.is-mine` group, so `mineTexts()` checks their order
+    // while `replyRow` confirms the routed message stayed above the subsequent turn's reply.
+    expect(nextRow).toBeGreaterThanOrEqual(routedRow);
     expect(replyRow).toBeGreaterThan(nextRow);
   });
 });
