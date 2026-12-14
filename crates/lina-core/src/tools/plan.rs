@@ -1,5 +1,7 @@
 //! plan: adds/drops tasks, records decisions, and sets the goal's status line in one commit.
 
+use std::path::Path;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -9,9 +11,11 @@ use super::{
     refuse, refuse_unserved,
 };
 use crate::events;
+use crate::goals::guidance::Task;
 use crate::goals::node_tools;
-use crate::goals::run_skills;
+use crate::goals::run_skills::{self, GatherError};
 use crate::goals::session;
+use crate::goals::worker;
 use crate::goals::{
     self, Content, Decision, GoalId, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind,
     TodoId,
@@ -251,18 +255,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let miss_why = arguments.decided.iter().any(|d| d.by == By::Agent && d.tier == 3 && d.why.as_deref().is_none_or(|w| w.trim().is_empty()));
             ensure!(!miss_why, "a decided entry on the approval floor or on what a thing is needs why: what the decision rests on and what changes if it is wrong, in one or two sentences");
             ensure!(arguments.drop.iter().all(|r| !r.why.trim().is_empty()), "every dropped task needs a why");
-            let names: Vec<&str> = add.iter().flat_map(|t| t.skills.iter().map(String::as_str)).collect();
-            if let Some(name) = skills::missing(&home, &role, &names) {
-                return Err(err(format!("the skill {name} is not in the index")));
-            }
-            if let Ok(folder) = run_skills::Folder::read(&home.join("skills")) {
-                for t in add.iter_mut().filter(|t| !t.skills.is_empty()) {
-                    if let Ok(g) = folder.gather(&t.skills, |_, txt| skills::role_may_start(txt, &role)) {
-                        t.needs = run_skills::join(&t.needs.own, t.tool.as_deref(), &g)
-                            .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?;
-                    }
-                }
-            }
+            join_skills(&home, &role, &mut add)?;
             let mut asked: Vec<&str> = Vec::new();
             for entry in add.iter().flat_map(|t| &t.secrets) {
                 if asked.contains(&entry.item.as_str()) { continue; }
@@ -603,6 +596,47 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
     }).collect()
 }
 
+/// Refuses a skill a task's run would not get, and joins the needs of the ones it would.
+fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Value> {
+    let engine = |t: &NewTask| t.tool.as_deref() == Some(node_tools::ENGINE);
+    let names: Vec<&str> = add
+        .iter()
+        .filter(|t| !engine(t))
+        .flat_map(|t| t.skills.iter().map(String::as_str))
+        .collect();
+    if let Some(name) = skills::missing(home, role, &names) {
+        return Err(err(format!("the skill {name} is not in the index")));
+    }
+    let folder = run_skills::Folder::read(&home.join("skills"));
+    for t in add.iter_mut().filter(|t| !t.skills.is_empty()) {
+        if engine(t) {
+            // An engine run's skills are its kit's, chosen by the task's kind of work and not the goal agent's role
+            // (lina#1162), so the plan refuses what the kit refuses when the run is given.
+            let refused = |e: GatherError| match e {
+                GatherError::Missing(name) => err(format!("the skill {name} is not in the index")),
+                e => err(format!("the skills of '{}': {e}", t.title)),
+            };
+            let folder = folder
+                .as_ref()
+                .map_err(|e| err(format!("the skills of '{}': {e}", t.title)))?;
+            let work = match t.kind {
+                TaskKind::Code { .. } => Task::Code,
+                TaskKind::Other { .. } => Task::Other,
+            };
+            worker::kit(folder, work, &t.skills).map_err(refused)?;
+            t.needs = folder
+                .requirements(&t.skills, role, &t.needs.own, t.tool.as_deref())
+                .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?;
+        } else if let Ok(folder) = &folder
+            && let Ok(g) = folder.gather(&t.skills, |_, txt| skills::role_may_start(txt, role))
+        {
+            t.needs = run_skills::join(&t.needs.own, t.tool.as_deref(), &g)
+                .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?;
+        }
+    }
+    Ok(())
+}
+
 fn hollow(done_when: &str) -> bool {
     fn empty(value: &Value) -> bool {
         match value {
@@ -626,6 +660,100 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    /// A LINA home whose skills folder is `library/skills`, or the given skills when there are any.
+    fn home_with(own: &[(&str, &str)]) -> std::path::PathBuf {
+        let home = std::env::temp_dir().join(format!("lina-plan-{}", Uuid::new_v4().simple()));
+        if own.is_empty() {
+            std::fs::create_dir_all(&home).unwrap();
+            let library = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills");
+            std::os::unix::fs::symlink(library, home.join("skills")).unwrap();
+        }
+        for (name, text) in own {
+            let dir = home.join("skills").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), text).unwrap();
+        }
+        home
+    }
+
+    /// The task as `plan` keeps it after its skills are checked, or the refusal.
+    fn planned(home: &Path, extra: Value) -> Result<NewTask, String> {
+        let mut task = json!({"title": "Build it", "purpose": "A build", "done_when": "the build passes", "kind": "code", "repo": "https://example.com/o/n.git", "brief": "Build it.", "proof": [{"kind": "test", "what": "the build"}]});
+        for (key, value) in extra.as_object().unwrap() {
+            task[key] = value.clone();
+        }
+        let add: Vec<Add> = serde_json::from_value(json!([task])).unwrap();
+        let mut add = tasks(&add).unwrap();
+        join_skills(home, "lead", &mut add).map_err(|e| e["error"].as_str().unwrap().to_owned())?;
+        Ok(add.remove(0))
+    }
+
+    #[test]
+    fn an_engine_task_may_name_the_skills_its_kit_gives_only_on_request() {
+        let home = home_with(&[]);
+        let version = run_skills::Folder::read(&home.join("skills"))
+            .unwrap()
+            .version;
+        let gated = json!(["arena", "swarm", "interrogate"]);
+        let other = json!({"kind": "other", "repo": null, "proof": [{"kind": "file", "what": "a memo"}], "skills": gated});
+        for extra in [json!({"skills": gated}), other] {
+            let task = planned(&home, extra.clone()).unwrap_or_else(|e| panic!("{extra}: {e}"));
+            assert_eq!(task.tool.as_deref(), Some(node_tools::ENGINE));
+            assert_eq!(
+                task.needs.skills.as_deref(),
+                Some(version.as_str()),
+                "{extra}"
+            );
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+
+        let home = home_with(&[
+            ("follow-playbook", "# Follow a playbook\n"),
+            (
+                "arena",
+                "---\nname: arena\ndisable-model-invocation: true\nneeds:\n  steady: true\n---\n# Arena\n",
+            ),
+        ]);
+        let task = planned(&home, json!({"skills": ["arena"]})).unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(
+            task.needs.joined.steady && !task.needs.own.steady,
+            "{:?}",
+            task.needs
+        );
+    }
+
+    #[test]
+    fn a_skill_the_task_s_run_would_not_get_is_refused() {
+        let home = home_with(&[]);
+        let refusals = [
+            (
+                json!({"skills": ["no-such-skill"]}),
+                "the skill no-such-skill is not in the index",
+            ),
+            (json!({"skills": ["recall"]}), "recall"),
+            (json!({"skills": ["transcribe"]}), "transcribe"),
+            (json!({"kind": "other", "skills": ["reflect"]}), "reflect"),
+            (
+                json!({"kind": "other", "tool": "transcribe", "skills": ["arena"]}),
+                "the skill arena is not in the index",
+            ),
+            (
+                json!({"kind": "other", "agent": "beta", "skills": ["swarm"]}),
+                "the skill swarm is not in the index",
+            ),
+        ];
+        let got: Vec<_> = refusals
+            .iter()
+            .map(|(extra, _)| planned(&home, extra.clone()))
+            .collect();
+        std::fs::remove_dir_all(&home).unwrap();
+        for ((extra, why), got) in refusals.iter().zip(got) {
+            let refused = got.err().unwrap_or_else(|| panic!("{extra} was planned"));
+            assert!(refused.contains(why), "{extra}: {refused}");
+        }
     }
 
     #[test]
