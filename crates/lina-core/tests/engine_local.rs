@@ -5,6 +5,8 @@ use lina_mock_magpie as magpie;
 mod server;
 mod support;
 
+#[path = "engine_local/cache_breaks.rs"]
+mod cache_breaks;
 #[path = "engine_local/goal.rs"]
 mod goal;
 #[path = "engine_local/reembed.rs"]
