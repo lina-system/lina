@@ -311,6 +311,11 @@ async fn stopping_the_first_goal_stops_every_linked_goal_under_it() {
     let exp = ["alpha", "beta", "gamma"].map(|a| format!("{a} | stopped | {why}"));
     assert_eq!(goals, exp);
     assert_eq!(scol1::<String>(&s, "beta", rsql, &[]).await, ["cancelled"]);
+    let told = "SELECT agent || ' ' || kind FROM public.outgoing ORDER BY agent";
+    assert_eq!(
+        scol1::<String>(&s, "alpha", told, &[]).await,
+        ["alpha goal_end"]
+    );
 }
 
 /// No agent of the chain is woken again once every scripted turn has ended.
