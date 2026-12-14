@@ -11,9 +11,11 @@ use super::{
     refuse, refuse_unserved,
 };
 use crate::events;
+use crate::goals::guidance::Task;
 use crate::goals::node_tools;
-use crate::goals::run_skills;
+use crate::goals::run_skills::{self, GatherError};
 use crate::goals::session;
+use crate::goals::worker;
 use crate::goals::{
     self, Content, Decision, GoalId, NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind,
     TodoId,
@@ -588,19 +590,40 @@ fn tasks(add: &[Add]) -> Result<Vec<NewTask>, Value> {
 
 /// Refuses a skill a task's run would not get, and joins the needs of the ones it would.
 fn join_skills(home: &Path, role: &str, add: &mut [NewTask]) -> Result<(), Value> {
+    let engine = |t: &NewTask| t.tool.as_deref() == Some(node_tools::ENGINE);
     let names: Vec<&str> = add
         .iter()
+        .filter(|t| !engine(t))
         .flat_map(|t| t.skills.iter().map(String::as_str))
         .collect();
     if let Some(name) = skills::missing(home, role, &names) {
         return Err(err(format!("the skill {name} is not in the index")));
     }
-    if let Ok(folder) = run_skills::Folder::read(&home.join("skills")) {
-        for t in add.iter_mut().filter(|t| !t.skills.is_empty()) {
-            if let Ok(g) = folder.gather(&t.skills, |_, txt| skills::role_may_start(txt, role)) {
-                t.needs = run_skills::join(&t.needs.own, t.tool.as_deref(), &g)
-                    .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?;
-            }
+    let folder = run_skills::Folder::read(&home.join("skills"));
+    for t in add.iter_mut().filter(|t| !t.skills.is_empty()) {
+        if engine(t) {
+            // An engine run's skills are its kit's, chosen by the task's kind of work and not the goal agent's role
+            // (lina#1162), so the plan refuses what the kit refuses when the run is given.
+            let refused = |e: GatherError| match e {
+                GatherError::Missing(name) => err(format!("the skill {name} is not in the index")),
+                e => err(format!("the skills of '{}': {e}", t.title)),
+            };
+            let folder = folder
+                .as_ref()
+                .map_err(|e| err(format!("the skills of '{}': {e}", t.title)))?;
+            let work = match t.kind {
+                TaskKind::Code { .. } => Task::Code,
+                TaskKind::Other { .. } => Task::Other,
+            };
+            worker::kit(folder, work, &t.skills).map_err(refused)?;
+            t.needs = folder
+                .requirements(&t.skills, role, &t.needs.own, t.tool.as_deref())
+                .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?;
+        } else if let Ok(folder) = &folder
+            && let Ok(g) = folder.gather(&t.skills, |_, txt| skills::role_may_start(txt, role))
+        {
+            t.needs = run_skills::join(&t.needs.own, t.tool.as_deref(), &g)
+                .map_err(|r| err(format!("the needs of '{}': {r}", t.title)))?;
         }
     }
     Ok(())
