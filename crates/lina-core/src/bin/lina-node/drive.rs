@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
+use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot};
 use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
@@ -693,6 +694,7 @@ struct RunDirs<'a> {
     folder: &'a Folder,
     temp: &'a RunTemp,
     ledger: &'a LedgerServer,
+    fetch: Option<&'a FetchServer>,
     owner: &'a Owner,
     container: Option<&'a ContainerConfig>,
     mac_account: Option<&'a MacAccountConfig>,
@@ -710,7 +712,9 @@ async fn start(
     let (folder, run_temp) = (dirs.folder, dirs.temp);
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-    let prepared = folder.prepare(given, tool, disk).await?;
+    let prepared = folder
+        .prepare(given, tool, disk, dirs.container.is_some())
+        .await?;
     if let Some(at) = given.branch_at.as_deref() {
         let held = Held {
             run: given.run,
@@ -771,13 +775,15 @@ async fn start(
                 readonly: false,
             },
         ];
-        if files.exists() {
-            let files = slot::absolute_mount_path(&files);
-            mounts.push(SlotMount {
-                source: files.clone(),
-                target: files,
-                readonly: true,
-            });
+        fs::create_dir_all(&files)?;
+        let files = slot::absolute_mount_path(&files);
+        mounts.push(SlotMount {
+            source: files.clone(),
+            target: files,
+            readonly: true,
+        });
+        if let Some(fetch_server) = dirs.fetch {
+            mounts.push(fetch_server.container_mount());
         }
         if let Some(allowed_real) = allowed_real {
             let allowed_real = slot::absolute_mount_path(&allowed_real);
@@ -810,7 +816,10 @@ async fn start(
         for (k, v) in preview::variables(port, given.run) {
             container_env.push((k.to_owned(), v));
         }
-        let secret_env: Vec<(String, String)> = given
+        if let Some(fetch_server) = dirs.fetch {
+            container_env.push(fetch_server.container_socket_env());
+        }
+        let mut secret_env: Vec<(String, String)> = given
             .secrets
             .iter()
             .map(|s| {
@@ -820,6 +829,9 @@ async fn start(
                 )
             })
             .collect();
+        if let Some(fetch_server) = dirs.fetch {
+            secret_env.push(fetch_server.container_token_env());
+        }
         let mut argv = vec![cmd_bin];
         argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
         argv.extend(
@@ -1210,6 +1222,21 @@ pub async fn drive(
             });
         }
     };
+    let fetch_server = if container.is_some() {
+        match FetchServer::start(node_root.clone(), limits.disk).await {
+            Ok(server) => Some(server),
+            Err(error) => {
+                let line = format!("could not start run fetch server: {error}");
+                note(&folder.log, &line);
+                return Some(Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                });
+            }
+        }
+    } else {
+        None
+    };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
@@ -1250,6 +1277,7 @@ pub async fn drive(
                 folder: &folder,
                 temp: &run_temp,
                 ledger: &ledger_server,
+                fetch: fetch_server.as_ref(),
                 owner: &owner,
                 container,
                 mac_account,

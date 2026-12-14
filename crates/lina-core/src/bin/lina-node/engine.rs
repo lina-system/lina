@@ -178,13 +178,15 @@ impl Session {
                 },
             ];
             let [_, files] = folder.shared();
-            if files.exists() {
-                let files = slot::absolute_mount_path(&files);
-                mounts.push(SlotMount {
-                    source: files.clone(),
-                    target: files,
-                    readonly: true,
-                });
+            fs::create_dir_all(&files)?;
+            let files = slot::absolute_mount_path(&files);
+            mounts.push(SlotMount {
+                source: files.clone(),
+                target: files,
+                readonly: true,
+            });
+            if let Some(fetch_server) = dirs.fetch {
+                mounts.push(fetch_server.container_mount());
             }
             if let Some(allowed) = allowed {
                 let allowed = slot::absolute_mount_path(&allowed);
@@ -220,6 +222,9 @@ impl Session {
             for (k, v) in preview::variables(port, given.run) {
                 container_env.push((k.to_owned(), v));
             }
+            if let Some(fetch_server) = dirs.fetch {
+                container_env.push(fetch_server.container_socket_env());
+            }
             let container_gpu = gpu.and_then(AssignedGpu::container_nvidia_device);
             if let Some(gpu) = gpu {
                 if container_gpu.is_some() {
@@ -229,6 +234,10 @@ impl Session {
                         .extend(gpu.env_vars().into_iter().map(|(k, v)| (k.to_owned(), v)));
                 }
             }
+            let mut secret_env = Vec::new();
+            if let Some(fetch_server) = dirs.fetch {
+                secret_env.push(fetch_server.container_token_env());
+            }
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),
@@ -237,7 +246,7 @@ impl Session {
                 workdir: task_work,
                 mounts,
                 env: container_env,
-                secret_env: Vec::new(),
+                secret_env,
                 gpu: container_gpu,
                 user: Some(slot::current_uid_gid()),
                 command: vec![cmd_bin, "lina".to_owned()],

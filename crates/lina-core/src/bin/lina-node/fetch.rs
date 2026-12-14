@@ -1,23 +1,40 @@
 //! `lina-node fetch`: downloads a large file (pointer or sha256) into files/<sha256> and
 //! links it into work/large/.
+//!
+//! Inside container slots, `state.json` is not mounted and `<node_root>/files` is mounted
+//! read-only. The host runs [`FetchServer`] over a per-run Unix domain socket bind-mounted into
+//! the container; in-container `lina-node fetch` sends the requested sha256 and per-run token
+//! to the host, which downloads and verifies the blob into `<node_root>/files/<sha256>`, and
+//! the container then symlinks it into `work/large/`.
 
 use std::env;
 use std::fs::{self, Permissions};
 use std::io;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use lina_core::large_files::{Pointer, Sha256};
 use reqwest::Response;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256 as Hasher};
 use tokio::fs::File;
-use tokio::io::AsyncWriteExt as _;
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader as AsyncBufReader,
+};
+use tokio::net::{UnixListener, UnixStream};
+use uuid::Uuid;
 
 use crate::State;
 use crate::disk::{self, Full};
 use crate::protocol::{CallError, Core, LargeError, unreachable};
+use crate::slot::{FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, SlotMount};
+
+pub const FETCH_SOCKET_ENV: &str = "LINA_FETCH_SOCKET";
+pub const FETCH_TOKEN_ENV: &str = "LINA_FETCH_TOKEN";
+const FETCH_IPC_MAX_LINE: u64 = 4096;
+const FETCH_IPC_IO_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
@@ -31,6 +48,8 @@ pub enum FetchError {
     Neither(String),
     #[error("the large-file store sent bytes of another sha256")]
     Differs,
+    #[error("host fetch failed: {0}")]
+    Host(String),
     #[error(transparent)]
     Full(#[from] Full),
     #[error(transparent)]
@@ -43,8 +62,12 @@ pub enum FetchError {
     Io(#[from] io::Error),
 }
 
-pub fn brief_note(disk: u64) -> io::Result<String> {
-    let exe = env::current_exe()?;
+pub fn brief_note(disk: u64, in_container: bool) -> io::Result<String> {
+    let exe = if in_container {
+        PathBuf::from(NODE_BIN_IN_CONTAINER)
+    } else {
+        env::current_exe()?
+    };
     let exe_str = exe.to_string_lossy();
     let exe = shlex::try_quote(&exe_str).map_err(io::Error::other)?;
     Ok(format!(
@@ -52,6 +75,193 @@ pub fn brief_note(disk: u64) -> io::Result<String> {
          fetch --disk {disk} <pointer path or sha256>`. It is linked read-only into work/large/ \
          under the pointer's path, or under its sha256.\n"
     ))
+}
+
+#[derive(Deserialize, Serialize)]
+struct FetchRequest {
+    token: String,
+    sha256: String,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    disk: Option<u64>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct FetchResponse {
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// Per-run Unix domain socket server owned by the host node process for container slots.
+pub struct FetchServer {
+    socket_dir: PathBuf,
+    socket_path: PathBuf,
+    token: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl FetchServer {
+    pub async fn start(node_folder: PathBuf, disk: u64) -> io::Result<Self> {
+        let abs_node = fs::canonicalize(&node_folder).unwrap_or(node_folder);
+        let short = Uuid::new_v4().simple().to_string();
+        let socket_dir = PathBuf::from("/tmp").join(format!("lina-fetch-{}", &short[..12]));
+        fs::DirBuilder::new().mode(0o700).create(&socket_dir)?;
+        let socket_path = socket_dir.join("s");
+        let listener = match UnixListener::bind(&socket_path) {
+            Ok(listener) => listener,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&socket_dir);
+                return Err(err);
+            }
+        };
+        if let Err(err) = fs::set_permissions(&socket_path, Permissions::from_mode(0o600)) {
+            let _ = fs::remove_dir_all(&socket_dir);
+            return Err(err);
+        }
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let expected = token.clone();
+        let task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let node = abs_node.clone();
+                let tok = expected.clone();
+                tokio::spawn(async move {
+                    let _ = handle_fetch_conn(stream, node, disk, tok).await;
+                });
+            }
+        });
+        Ok(Self {
+            socket_dir,
+            socket_path,
+            token,
+            task,
+        })
+    }
+
+    pub fn container_mount(&self) -> SlotMount {
+        SlotMount {
+            source: self.socket_path.clone(),
+            target: PathBuf::from(FETCH_SOCK_IN_CONTAINER),
+            readonly: false,
+        }
+    }
+
+    pub fn container_socket_env(&self) -> (String, String) {
+        (
+            FETCH_SOCKET_ENV.to_owned(),
+            FETCH_SOCK_IN_CONTAINER.to_owned(),
+        )
+    }
+
+    pub fn container_token_env(&self) -> (String, String) {
+        (FETCH_TOKEN_ENV.to_owned(), self.token.clone())
+    }
+}
+
+impl Drop for FetchServer {
+    fn drop(&mut self) {
+        self.task.abort();
+        let _ = fs::remove_dir_all(&self.socket_dir);
+    }
+}
+
+async fn handle_fetch_conn(
+    stream: UnixStream,
+    node_folder: PathBuf,
+    default_disk: u64,
+    expected_token: String,
+) -> io::Result<()> {
+    let (reader, mut writer) = stream.into_split();
+    let mut limited = AsyncBufReader::new(reader.take(FETCH_IPC_MAX_LINE));
+    let mut line = String::new();
+    let read_res = tokio::time::timeout(FETCH_IPC_IO_TIMEOUT, limited.read_line(&mut line)).await;
+    let resp = match read_res {
+        Ok(Ok(0)) => return Ok(()),
+        Ok(Ok(_)) => match serde_json::from_str::<FetchRequest>(line.trim()) {
+            Ok(req) if req.token == expected_token => match req.sha256.parse::<Sha256>() {
+                Ok(sha256) => {
+                    let disk = req.disk.map_or(default_disk, |d| d.min(default_disk));
+                    match ensure_cached(&node_folder, sha256, req.size, disk, None).await {
+                        Ok(()) => FetchResponse {
+                            ok: true,
+                            error: None,
+                        },
+                        Err(e) => FetchResponse {
+                            ok: false,
+                            error: Some(e.to_string()),
+                        },
+                    }
+                }
+                Err(e) => FetchResponse {
+                    ok: false,
+                    error: Some(e.to_string()),
+                },
+            },
+            Ok(_) => FetchResponse {
+                ok: false,
+                error: Some("unauthorized fetch request".to_owned()),
+            },
+            Err(e) => FetchResponse {
+                ok: false,
+                error: Some(format!("invalid fetch request: {e}")),
+            },
+        },
+        Ok(Err(e)) => FetchResponse {
+            ok: false,
+            error: Some(format!("read failed: {e}")),
+        },
+        Err(_) => FetchResponse {
+            ok: false,
+            error: Some("fetch request timed out".to_owned()),
+        },
+    };
+    let mut encoded = serde_json::to_vec(&resp).map_err(io::Error::other)?;
+    encoded.push(b'\n');
+    let _ = tokio::time::timeout(FETCH_IPC_IO_TIMEOUT, writer.write_all(&encoded)).await;
+    let _ = writer.shutdown().await;
+    Ok(())
+}
+
+async fn request_host_fetch(
+    socket: &Path,
+    token: String,
+    sha256: Sha256,
+    size: Option<u64>,
+    disk: u64,
+) -> Result<(), FetchError> {
+    let stream = UnixStream::connect(socket).await?;
+    let (reader, mut writer) = stream.into_split();
+    let req = FetchRequest {
+        token,
+        sha256: sha256.to_string(),
+        size,
+        disk: Some(disk),
+    };
+    let mut encoded = serde_json::to_vec(&req).map_err(io::Error::other)?;
+    encoded.push(b'\n');
+    tokio::time::timeout(FETCH_IPC_IO_TIMEOUT, writer.write_all(&encoded))
+        .await
+        .map_err(|_| FetchError::Host("timed out sending fetch request".to_owned()))??;
+    writer.shutdown().await?;
+
+    let mut limited = AsyncBufReader::new(reader.take(FETCH_IPC_MAX_LINE));
+    let mut line = String::new();
+    let n = limited.read_line(&mut line).await?;
+    if n == 0 {
+        return Err(FetchError::Host(
+            "host fetch server closed connection without a response".to_owned(),
+        ));
+    }
+    let resp: FetchResponse = serde_json::from_str(line.trim())
+        .map_err(|e| FetchError::Host(format!("invalid host fetch response: {e}")))?;
+    if resp.ok {
+        Ok(())
+    } else {
+        Err(FetchError::Host(
+            resp.error.unwrap_or_else(|| "host fetch failed".to_owned()),
+        ))
+    }
 }
 
 fn places(here: &Path) -> Option<(&Path, &Path)> {
@@ -62,19 +272,28 @@ fn places(here: &Path) -> Option<(&Path, &Path)> {
     })
 }
 
-fn wanted(work: &Path, target: &str) -> Result<(Sha256, Option<u64>, PathBuf), FetchError> {
-    let path = Path::new(target);
+fn wanted(
+    here: &Path,
+    work: &Path,
+    target: &str,
+) -> Result<(Sha256, Option<u64>, PathBuf), FetchError> {
+    let path = if Path::new(target).is_absolute() {
+        PathBuf::from(target)
+    } else {
+        here.join(target)
+    };
     if !path.is_file() {
         let sha: Sha256 = target
             .parse()
             .map_err(|_| FetchError::Neither(target.to_owned()))?;
         return Ok((sha, None, sha.to_string().into()));
     }
-    let ptr = Pointer::parse(&fs::read(path)?)
+    let ptr = Pointer::parse(&fs::read(&path)?)
         .ok_or_else(|| FetchError::NotPointer(target.to_owned()))?;
+    let work_real = work.canonicalize()?;
     let under = path
         .canonicalize()?
-        .strip_prefix(work)
+        .strip_prefix(&work_real)
         .map_err(|_| FetchError::NotInWork(target.to_owned()))?
         .to_owned();
     Ok((ptr.sha256, Some(ptr.size), under))
@@ -114,9 +333,12 @@ async fn ask(folder: &Path, sha256: Sha256) -> Result<Response, FetchError> {
     Ok(resp)
 }
 
-fn link(kept: &Path, dest: &Path) -> io::Result<()> {
+fn touch(kept: &Path) -> io::Result<()> {
     // Update mtime so the LRU sweep tracks last use.
-    fs::File::open(kept)?.set_modified(SystemTime::now())?;
+    fs::File::open(kept)?.set_modified(SystemTime::now())
+}
+
+fn link_only(kept: &Path, dest: &Path) -> io::Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -126,52 +348,289 @@ fn link(kept: &Path, dest: &Path) -> io::Result<()> {
     symlink(kept, dest)
 }
 
-pub async fn fetch(target: &str, disk: u64) -> Result<(), FetchError> {
-    let here = env::current_dir()?;
-    let (work, folder) = places(&here).ok_or(FetchError::Outside)?;
-    let (sha256, size, under) = wanted(work, target)?;
-    let files = folder.join("files");
-    let (kept, at) = (
-        files.join(sha256.to_string()),
-        work.join("large").join(under),
-    );
+fn link(kept: &Path, dest: &Path) -> io::Result<()> {
+    touch(kept)?;
+    link_only(kept, dest)
+}
+
+fn try_hit(folder: &Path, kept: &Path, dest: Option<&Path>) -> io::Result<bool> {
     let gate = disk::gate(folder)?;
-    let try_link = || -> io::Result<bool> {
-        gate.lock()?;
-        if kept.exists() {
-            link(&kept, &at)?;
-            return Ok(true);
+    gate.lock()?;
+    let hit = if kept.exists() {
+        if let Some(at) = dest {
+            link(kept, at)?;
+        } else {
+            touch(kept)?;
         }
-        gate.unlock()?;
-        Ok(false)
+        true
+    } else {
+        false
     };
-    if try_link()? {
+    gate.unlock()?;
+    Ok(hit)
+}
+
+async fn ensure_cached(
+    folder: &Path,
+    sha256: Sha256,
+    size: Option<u64>,
+    disk: u64,
+    dest: Option<&Path>,
+) -> Result<(), FetchError> {
+    let files = folder.join("files");
+    let kept = files.join(sha256.to_string());
+    if try_hit(folder, &kept, dest)? {
         return Ok(());
     }
     // Serialize downloads so each measures only its own incoming bytes.
-    let downloads = disk::downloads(folder)?;
-    downloads.lock()?;
-    if try_link()? {
-        return Ok(());
-    }
-    let response = ask(folder, sha256).await?;
-    gate.lock()?;
-    let incoming = response.content_length().or(size).unwrap_or(0);
-    if !disk::sweep(folder, disk::bytes(disk), incoming, true)? {
-        return Err(Full(disk).into());
-    }
-    gate.unlock()?;
-    fs::create_dir_all(&files)?;
-    let partial = files.join(format!(".{sha256}.{}", process::id()));
-    let published = async {
-        write_verified(response, &partial, sha256).await?;
-        gate.lock()?;
-        fs::rename(&partial, &kept)?;
-        Ok::<_, FetchError>(link(&kept, &at)?)
+    let folder_for_lock = folder.to_path_buf();
+    let downloads = tokio::task::spawn_blocking(move || -> io::Result<fs::File> {
+        let file = disk::downloads(&folder_for_lock)?;
+        file.lock()?;
+        Ok(file)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    let result = async {
+        if try_hit(folder, &kept, dest)? {
+            return Ok(());
+        }
+        let response = ask(folder, sha256).await?;
+        let incoming = response.content_length().or(size).unwrap_or(0);
+        {
+            let gate = disk::gate(folder)?;
+            gate.lock()?;
+            let fits = disk::sweep(folder, disk::bytes(disk), incoming, true)?;
+            gate.unlock()?;
+            if !fits {
+                return Err(Full(disk).into());
+            }
+        }
+        fs::create_dir_all(&files)?;
+        let partial = files.join(format!(
+            ".{sha256}.{}.{}",
+            process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let published = async {
+            write_verified(response, &partial, sha256).await?;
+            let gate = disk::gate(folder)?;
+            gate.lock()?;
+            fs::rename(&partial, &kept)?;
+            if let Some(at) = dest {
+                link(&kept, at)?;
+            } else {
+                touch(&kept)?;
+            }
+            gate.unlock()?;
+            Ok::<_, FetchError>(())
+        }
+        .await;
+        if let Err(err) = published {
+            let _ = fs::remove_file(&partial);
+            return Err(err);
+        }
+        Ok(())
     }
     .await;
-    if published.is_err() {
-        let _ = fs::remove_file(&partial);
+    let _ = downloads.unlock();
+    result
+}
+
+async fn fetch_in(
+    here: &Path,
+    target: &str,
+    disk: u64,
+    socket: Option<&Path>,
+    token: Option<String>,
+) -> Result<(), FetchError> {
+    let (work, folder) = places(here).ok_or(FetchError::Outside)?;
+    let (sha256, size, under) = wanted(here, work, target)?;
+    let kept = folder.join("files").join(sha256.to_string());
+    let at = work.join("large").join(under);
+    if let Some(socket) = socket {
+        request_host_fetch(socket, token.unwrap_or_default(), sha256, size, disk).await?;
+        if !kept.is_file() {
+            return Err(FetchError::Host(format!(
+                "fetched file {} is not visible in read-only cache mount",
+                kept.display()
+            )));
+        }
+        link_only(&kept, &at)?;
+        return Ok(());
     }
-    published
+    ensure_cached(folder, sha256, size, disk, Some(&at)).await
+}
+
+pub async fn fetch(target: &str, disk: u64) -> Result<(), FetchError> {
+    let here = env::current_dir()?;
+    let socket = env::var_os(FETCH_SOCKET_ENV).map(PathBuf::from);
+    let token = env::var(FETCH_TOKEN_ENV).ok();
+    fetch_in(&here, target, disk, socket.as_deref(), token).await
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn brief_note_uses_container_binary_path_in_container_slots() {
+        let container = brief_note(50, true).unwrap();
+        assert!(
+            container.contains(&format!(
+                "{NODE_BIN_IN_CONTAINER} fetch --disk 50 <pointer path or sha256>"
+            )),
+            "{container}"
+        );
+
+        let host = brief_note(50, false).unwrap();
+        assert!(
+            host.contains(" fetch --disk 50 <pointer path or sha256>"),
+            "{host}"
+        );
+        assert!(!host.contains(NODE_BIN_IN_CONTAINER), "{host}");
+    }
+
+    #[tokio::test]
+    async fn host_mediated_fetch_caches_blob_without_slot_credentials_or_cache_writes() {
+        let payload = b"container-slot large file payload over host fetch gate".to_vec();
+        let sha256 = Sha256(Hasher::digest(&payload).into());
+        let sha_hex = sha256.to_string();
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let meta_calls = Arc::new(AtomicUsize::new(0));
+        let meta_calls_srv = Arc::clone(&meta_calls);
+        let payload_srv = payload.clone();
+        let sha_srv = sha_hex.clone();
+        let server_task = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let calls = Arc::clone(&meta_calls_srv);
+                let data = payload_srv.clone();
+                let want_sha = sha_srv.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or_default();
+                    let resp = if first
+                        .starts_with(&format!("GET /api/lina/node/large-files/{want_sha} "))
+                    {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let body = format!(r#"{{"url":"http://{addr}/blob"}}"#);
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .into_bytes()
+                    } else if first.starts_with("GET /blob ") {
+                        let mut out = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            data.len()
+                        )
+                        .into_bytes();
+                        out.extend_from_slice(&data);
+                        out
+                    } else {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    };
+                    let _ = stream.write_all(&resp).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let host_dir = TempDir::new("fetch_host");
+        fs::create_dir_all(host_dir.path().join("files")).unwrap();
+        fs::write(
+            host_dir.path().join("state.json"),
+            format!(r#"{{"core":"http://{addr}","token":"host-token","room":1}}"#),
+        )
+        .unwrap();
+
+        let fetch_server = FetchServer::start(host_dir.path().to_path_buf(), 50)
+            .await
+            .unwrap();
+
+        // Simulate the container slot's isolated view: no state.json, only work/ and read-only
+        // view of host files/.
+        let slot_dir = TempDir::new("fetch_slot");
+        symlink(host_dir.path().join("files"), slot_dir.path().join("files")).unwrap();
+        let slot_work = slot_dir.path().join("tasks/t1/work");
+        fs::create_dir_all(slot_work.join("clips")).unwrap();
+        let pointer = Pointer {
+            sha256,
+            size: payload.len() as u64,
+        };
+        fs::write(slot_work.join("clips/film.mp4"), pointer.bytes()).unwrap();
+        assert!(!slot_dir.path().join("state.json").exists());
+
+        // Reject wrong per-run token.
+        let denied = fetch_in(
+            &slot_work,
+            "clips/film.mp4",
+            50,
+            Some(&fetch_server.socket_path),
+            Some("wrong-token".to_owned()),
+        )
+        .await;
+        assert!(
+            matches!(denied, Err(FetchError::Host(msg)) if msg.contains("unauthorized")),
+            "expected unauthorized error"
+        );
+
+        // Fetch uncached pointer via host server.
+        fetch_in(
+            &slot_work,
+            "clips/film.mp4",
+            50,
+            Some(&fetch_server.socket_path),
+            Some(fetch_server.token.clone()),
+        )
+        .await
+        .unwrap();
+
+        let cached = host_dir.path().join("files").join(&sha_hex);
+        assert_eq!(fs::read(&cached).unwrap(), payload);
+        assert_eq!(
+            fs::metadata(&cached).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        let linked = slot_work.join("large/clips/film.mp4");
+        assert!(fs::symlink_metadata(&linked).unwrap().is_symlink());
+        assert_eq!(fs::read(&linked).unwrap(), payload);
+        assert_eq!(meta_calls.load(Ordering::SeqCst), 1);
+
+        // Second fetch by raw sha256 hits the host cache without hitting the core again.
+        fetch_in(
+            &slot_work,
+            &sha_hex,
+            50,
+            Some(&fetch_server.socket_path),
+            Some(fetch_server.token.clone()),
+        )
+        .await
+        .unwrap();
+        let linked_sha = slot_work.join("large").join(&sha_hex);
+        assert!(fs::symlink_metadata(&linked_sha).unwrap().is_symlink());
+        assert_eq!(fs::read(&linked_sha).unwrap(), payload);
+        assert_eq!(meta_calls.load(Ordering::SeqCst), 1);
+
+        let sock_dir = fetch_server.socket_dir.clone();
+        drop(fetch_server);
+        assert!(!sock_dir.exists());
+        server_task.abort();
+    }
 }

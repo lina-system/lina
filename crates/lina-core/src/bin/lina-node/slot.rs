@@ -30,6 +30,7 @@ use crate::owner::{
 pub const DEFAULT_SLOT_MEMORY_MIB: u64 = 4096;
 pub const DEFAULT_SLOT_CPUS: f64 = 2.0;
 pub const NODE_BIN_IN_CONTAINER: &str = "/run/lina-node-bin";
+pub const FETCH_SOCK_IN_CONTAINER: &str = "/run/lina-fetch.sock";
 
 const DEFAULT_RUNTIMES: [&str; 2] = ["docker", "podman"];
 const SYSTEM_BIN_DIRS: [&str; 6] = [
