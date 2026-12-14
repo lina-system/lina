@@ -609,11 +609,11 @@ export interface components {
                 at: number;
                 missed: number;
                 /**
-                 * @description The result reported by the routine. Absent if it reported neither outcome.
+                 * @description The run's result, set when the routine reports a failure or when a run that asked to finish quietly ends. Absent otherwise.
                  * @enum {string}
                  */
                 outcome?: "quiet" | "failed";
-                /** @description The reason the routine gave for a failed check. Only present for failed outcomes. */
+                /** @description The reason the routine gave for a failed check, or the call that failed or had no result. Only present for failed outcomes. */
                 reason?: string;
                 slot: number;
                 /** Format: uuid */

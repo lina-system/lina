@@ -2,12 +2,12 @@ use serde_json::{Value, json};
 
 use super::{Ctx, Needs, Step, Tools, err, refuse};
 use crate::permissions::redact;
-use crate::scheduler::{self, Outcome};
+use crate::scheduler::{self, Outcome, Recorded};
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "routine_no_update",
-        "Finish this routine quietly when the check succeeded and there is nothing to tell the person. A check that could not finish calls routine_report_failure instead.",
+        "Finish this routine quietly when the check succeeded and there is nothing to tell the person. The run is recorded as quiet only if every other call of this turn returns a result that did not fail. A check that could not finish calls routine_report_failure instead.",
         obj!({}, []),
         Step::Other,
         None,
@@ -40,10 +40,13 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
 async fn record(ctx: Ctx, outcome: Outcome) -> Result<Value, Value> {
     Ok(ctx
         .tx(async |tx| {
-            if !scheduler::record(tx, &ctx.agent, ctx.conv, ctx.turn, &outcome).await? {
-                return refuse("This routine has no pending result for this turn");
+            match scheduler::record(tx, &ctx.agent, ctx.conv, ctx.turn, &outcome).await? {
+                Recorded::Taken => Ok(json!({"recorded": true})),
+                Recorded::Hidden => {
+                    refuse("This run already reported a failure, so it stays failed")
+                }
+                Recorded::Refused => refuse("This routine has no pending result for this turn"),
             }
-            Ok(json!({"recorded": true}))
         })
         .await)
 }

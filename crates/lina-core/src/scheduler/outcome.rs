@@ -11,11 +11,26 @@ pub enum Outcome {
     Failed { reason: String },
 }
 
-const RECORD: &str = "UPDATE public.fires f SET outcome = $4, reason = $5
+/// What a routine turn's report did to its run.
+pub(crate) enum Recorded {
+    Taken,
+    /// A quiet request after a failure: the draft stays hidden and the failure stands.
+    Hidden,
+    /// The turn has no run to report on, or the run already has this kind of report.
+    Refused,
+}
+
+/// A quiet request hides the run's draft. The result is settled when the turn ends (talk.routine_settle, 0291).
+const ASK_QUIET: &str = "UPDATE public.fires f SET quiet = true
+    FROM public.routines r
+    WHERE r.routine_id = f.routine_id AND r.keeper = $1 AND r.conversation_id = $2
+        AND f.turn_id = $3 AND NOT f.quiet AND r.job IS NULL
+    RETURNING f.routine_id, f.outcome IS NULL";
+const FAIL: &str = "UPDATE public.fires f SET outcome = 'failed', reason = $4
     FROM public.routines r
     WHERE r.routine_id = f.routine_id AND r.keeper = $1 AND r.conversation_id = $2
         AND f.turn_id = $3 AND f.outcome IS NULL AND r.job IS NULL
-    RETURNING f.routine_id";
+    RETURNING f.routine_id, true";
 
 pub(crate) async fn record(
     tx: &Transaction<'_>,
@@ -23,21 +38,26 @@ pub(crate) async fn record(
     conversation: Uuid,
     turn: Uuid,
     outcome: &Outcome,
-) -> Result<bool, StoreError> {
+) -> Result<Recorded, StoreError> {
     lock(tx).await?;
-    let (state, reason) = match outcome {
-        Outcome::Quiet => ("quiet", None),
-        Outcome::Failed { reason } => ("failed", Some(reason)),
+    let agent = agent.as_str();
+    let row = match outcome {
+        Outcome::Quiet => {
+            tx.query_opt(ASK_QUIET, &[&agent, &conversation, &turn])
+                .await?
+        }
+        Outcome::Failed { reason } => {
+            tx.query_opt(FAIL, &[&agent, &conversation, &turn, reason])
+                .await?
+        }
     };
-    let Some(row) = tx
-        .query_opt(
-            RECORD,
-            &[&agent.as_str(), &conversation, &turn, &state, &reason],
-        )
-        .await?
-    else {
-        return Ok(false);
+    let Some(row) = row else {
+        return Ok(Recorded::Refused);
     };
     event(tx, row.get(0)).await?;
-    Ok(true)
+    Ok(if row.get(1) {
+        Recorded::Taken
+    } else {
+        Recorded::Hidden
+    })
 }
