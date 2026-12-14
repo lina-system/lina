@@ -19,6 +19,30 @@ const DECISION_COLS: &str =
     floor(extract(epoch FROM created_at))::bigint, pending_cross_agent";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct PendingOutsideGrounds {
+    pub source: String,
+    pub sender: String,
+    pub matched_rule: String,
+    pub strength: GroundStrength,
+    pub rule_version: String,
+    pub thread_key: Option<String>,
+}
+
+impl PendingOutsideGrounds {
+    pub(crate) fn for_goal(&self, goal_id: Uuid) -> GoalGrounds {
+        GoalGrounds {
+            goal_id,
+            source: self.source.clone(),
+            sender: self.sender.clone(),
+            matched_rule: self.matched_rule.clone(),
+            strength: self.strength,
+            rule_version: self.rule_version.clone(),
+            thread_key: self.thread_key.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum PendingCrossAgent {
     PrepGoal {
@@ -33,6 +57,8 @@ pub(crate) enum PendingCrossAgent {
         placement: Option<String>,
         #[serde(default)]
         pinned_node_id: Option<Uuid>,
+        #[serde(default)]
+        outside_grounds: Option<PendingOutsideGrounds>,
     },
     GoalDelivery {
         goal_agent: String,

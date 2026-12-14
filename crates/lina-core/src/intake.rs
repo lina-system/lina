@@ -626,6 +626,22 @@ pub async fn receive_with_model(
                              Needs the owner before any send, spend, delete, or publish action.",
                             todo_id.0
                         );
+                        let outside_grounds = (request.source == Source::Outside)
+                            .then(|| {
+                                matched_outside_rule.as_ref().map(
+                                    |(rule_name, strength, rule_version)| {
+                                        store::PendingOutsideGrounds {
+                                            source: outside_source_label.clone(),
+                                            sender: ctx.sender.clone(),
+                                            matched_rule: rule_name.clone(),
+                                            strength: *strength,
+                                            rule_version: rule_version.clone(),
+                                            thread_key: ctx.thread_key.clone(),
+                                        }
+                                    },
+                                )
+                            })
+                            .flatten();
                         if assignee.as_str() == agent.as_str() {
                             let Some(row) = talk::agent(tx, &agent).await? else {
                                 return Ok(Err(IntakeError::UnknownAgent(
@@ -652,6 +668,9 @@ pub async fn receive_with_model(
                                 pinned_node_id,
                             )
                             .await?;
+                            if let Some(grounds) = outside_grounds.as_ref() {
+                                store::record_goal_grounds(tx, &grounds.for_goal(prep.0)).await?;
+                            }
                             linked_goal_id = Some(prep.0);
                         } else {
                             pending_cross_agent = Some(store::PendingCrossAgent::PrepGoal {
@@ -662,6 +681,7 @@ pub async fn receive_with_model(
                                 work_size: Some(work_size.as_str().to_owned()),
                                 placement: placement.clone(),
                                 pinned_node_id,
+                                outside_grounds,
                             });
                         }
                     }
@@ -824,6 +844,7 @@ async fn complete_pending_cross_agent(
             work_size,
             placement,
             pinned_node_id,
+            outside_grounds,
         } => {
             let assignee_id = AgentId::new(&assignee);
             let goal_id = if let Some(existing_id) = decision.linked_goal_id {
@@ -835,6 +856,9 @@ async fn complete_pending_cross_agent(
                         if let Some(found) =
                             store::find_prep_goal(tx, &assignee_id, &title, &direction).await?
                         {
+                            if let Some(grounds) = outside_grounds.as_ref() {
+                                store::record_goal_grounds(tx, &grounds.for_goal(found)).await?;
+                            }
                             return Ok(Ok(found));
                         }
                         let Some(row) = talk::agent(tx, &assignee_id).await? else {
@@ -860,6 +884,9 @@ async fn complete_pending_cross_agent(
                             pinned_node_id,
                         )
                         .await?;
+                        if let Some(grounds) = outside_grounds.as_ref() {
+                            store::record_goal_grounds(tx, &grounds.for_goal(goal.0)).await?;
+                        }
                         Ok(Ok(goal.0))
                     })
                     .await??

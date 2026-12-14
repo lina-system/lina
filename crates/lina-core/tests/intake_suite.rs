@@ -2748,3 +2748,187 @@ async fn agent_attach_goal_does_not_wake_goal_session_or_create_pending_delivery
     assert!(payload.contains("> Incident handoff summary ready."));
     assert!(turn_count(alpha.clone(), pass_conv).await >= 1);
 }
+
+#[tokio::test]
+async fn outside_owner_todo_prep_goals_record_grounds_and_block_resume_when_rule_removed() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["operations", "contracts"]).await;
+
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "vendor-todo".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("vendor@example.com".into()),
+        contains: Some("renewal".into()),
+        route: Route::OwnerTodo,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::S),
+        enabled: true,
+    });
+
+    let save_intake_config = |cfg: &IntakeConfig| {
+        let store = store.clone();
+        let value = serde_json::to_value(cfg).unwrap();
+        async move {
+            let written = store
+                .shared(async |tx| {
+                    let existing = lina_core::settings::settings_read(tx).await?;
+                    let mut root = existing.body;
+                    let map = root
+                        .as_object_mut()
+                        .expect("settings body must be an object");
+                    map.insert("intake".to_owned(), value.clone());
+                    lina_core::settings::settings_write(tx, &existing.etag, &root).await
+                })
+                .await
+                .unwrap();
+            match written {
+                lina_core::settings::SettingsWrite::Written { .. } => {}
+                lina_core::settings::SettingsWrite::Stale { etag, .. } => {
+                    panic!("settings_write stale: {etag}")
+                }
+                lina_core::settings::SettingsWrite::Invalid(faults) => {
+                    panic!("settings_write invalid: {faults:?}")
+                }
+            }
+        }
+    };
+
+    save_intake_config(&config).await;
+
+    // 1. Same-agent prep goal path: operations receives a non-contract renewal notice.
+    let same_dec = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "outside-prep-same-1".into(),
+            agent: "operations".into(),
+            source: Source::Outside,
+            sender: "vendor@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "vendor@example.com".into(),
+                when: "2026-12-15T00:40:00Z".into(),
+                what: "Prepare ops license renewal checklist".into(),
+                source_id: "mail-renewal-ops".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-renewal-ops".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(same_dec.route, Route::OwnerTodo);
+    assert_eq!(same_dec.assigned_agent.as_deref(), Some("operations"));
+    let same_prep = GoalId(
+        same_dec
+            .linked_goal_id
+            .expect("same-agent owner_todo must open a linked prep goal"),
+    );
+
+    // 2. Cross-agent PendingCrossAgent::PrepGoal path: operations receives a contract renewal
+    // notice, assigning the to-do and prep goal to contracts.
+    let cross_dec = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "outside-prep-cross-1".into(),
+            agent: "operations".into(),
+            source: Source::Outside,
+            sender: "vendor@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "vendor@example.com".into(),
+                when: "2026-12-15T00:41:00Z".into(),
+                what: "Review vendor contract renewal terms".into(),
+                source_id: "mail-renewal-contract".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-renewal-contract".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cross_dec.route, Route::OwnerTodo);
+    assert_eq!(cross_dec.assigned_agent.as_deref(), Some("contracts"));
+    let cross_prep = GoalId(
+        cross_dec
+            .linked_goal_id
+            .expect("cross-agent owner_todo must open a linked prep goal"),
+    );
+
+    // Stop both prep goals and verify grounds are recorded and valid while the rule is enabled.
+    for prep in [same_prep, cross_prep] {
+        let check = store
+            .shared(async |tx| {
+                goals::goal_stop(tx, prep, "review outside grounds").await?;
+                intake::check_stored_resume_grounds(tx, prep).await
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(check, GroundsCheck::Valid(ref g) if g.matched_rule == "vendor-todo"),
+            "prep goal {prep:?} must carry valid vendor-todo grounds while enabled: {check:?}"
+        );
+    }
+
+    // 3. Disabling the originating outside rule blocks both check_stored_resume_grounds and
+    // resume_goal / goals::goal_resume for both same-agent and cross-agent prep goals.
+    config.outside_rules[0].enabled = false;
+    save_intake_config(&config).await;
+
+    for prep in [same_prep, cross_prep] {
+        let (stored_check, resume_err, goal_resumed) = store
+            .shared(async |tx| {
+                let stored = intake::check_stored_resume_grounds(tx, prep).await?;
+                let err = intake::resume_goal(tx, prep, &config).await.unwrap_err();
+                let resumed = goals::goal_resume(tx, prep).await?;
+                Ok((stored, err, resumed))
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(stored_check, GroundsCheck::Invalid { .. }),
+            "disabled rule must invalidate stored grounds for {prep:?}: {stored_check:?}"
+        );
+        assert!(matches!(resume_err, IntakeError::GroundsInvalid(_)));
+        assert!(!goal_resumed);
+    }
+
+    // 4. Removing the originating rule completely likewise blocks resume for both prep goals.
+    config.outside_rules.clear();
+    save_intake_config(&config).await;
+
+    for prep in [same_prep, cross_prep] {
+        let (stored_check, resume_err) = store
+            .shared(async |tx| {
+                let stored = intake::check_stored_resume_grounds(tx, prep).await?;
+                let err = intake::resume_goal(tx, prep, &config).await.unwrap_err();
+                Ok((stored, err))
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(stored_check, GroundsCheck::Invalid { .. }),
+            "removed rule must invalidate stored grounds for {prep:?}: {stored_check:?}"
+        );
+        assert!(matches!(resume_err, IntakeError::GroundsInvalid(_)));
+    }
+}
