@@ -36,6 +36,27 @@ pub(super) async fn report(
     }).await.unwrap();
 }
 
+/// Evidence on `todo` from one stored channel message, written as the store's owner: no agent writes it.
+pub(super) async fn evidence(database: &Database, todo: Uuid) {
+    let (owner, conn) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    let sql = "WITH account AS (
+            INSERT INTO memory.channel_accounts (channel, key, read_since)
+            VALUES ('mail', 'rin@example.test', now()) RETURNING account_id),
+        room AS (
+            INSERT INTO memory.channel_rooms (account_id, key)
+            SELECT account_id, 'lease' FROM account RETURNING room_id, account_id),
+        message AS (
+            INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+            SELECT room_id, 'sent', account_id, now(), 'Attached is the signed lease.', true FROM room
+            RETURNING message_id)
+        INSERT INTO goals.todo_evidence (todo_id, kind, source, line, agent)
+        SELECT $1, 'sent_mail', message_id, 'The signed lease went out.', 'alpha' FROM message";
+    owner.execute(sql, &[&todo]).await.unwrap();
+}
+
 pub(super) async fn revisions(database: &Database, settings: &[Value]) {
     let (owner, conn) = tokio_postgres::connect(&database.owner_dsn(), NoTls)
         .await

@@ -97,13 +97,16 @@ const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = 
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
 const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
 const DUE_DEFAULT: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1
+        AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
     ORDER BY auto_at, todo_id";
 /// The answer by default: the recommendation, the person's own word nowhere in it. With a time ($2), only a question
-/// still due then, and never one that already went ahead in its goal's session.
+/// still due then, and never one that already went ahead in its goal's session. Never one with evidence: only the person
+/// ends it (lina#56), so it is not due either.
 const DEFAULTED: &str =
     "UPDATE goals.todos SET state = 'done', answer = recommend, ended_by = 'core', state_at = now()
     WHERE todo_id = $1 AND state = 'open' AND recommend <> ''
         AND ($2::timestamptz IS NULL OR auto_at <= $2) AND NOT goals.went_ahead(todo_id)
+        AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
     RETURNING goal_id, what, recommend, once_key, created_at, judgement";
 const WENT_AHEAD: &str =
     "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)

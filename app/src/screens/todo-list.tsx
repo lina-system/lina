@@ -6,13 +6,13 @@ import type { Card } from "../model/card";
 import { reopenable, type GoalLine, type TodoGroup, type TodoRow } from "../model/items";
 import { back, navigate, openTodoPanel, parse, type TodoPanel } from "../router";
 import { dayLabel } from "../time";
-import { useActions } from "../ui/actions";
+import { CHECK_TOGETHER, useActions } from "../ui/actions";
 import { CardMark, useCards } from "../ui/card";
 import { AgentMark, agentName, Empty, ErrorLine, useApp } from "../ui/parts";
 import { QuickAddForm } from "../ui/quick-add";
 import { DueDate, MoreRow } from "../ui/rows";
 import { useOpen } from "../ui/side-nav";
-import { ROUND9_WORD, STATE_WORD, W } from "../words";
+import { ROUND9_WORD, SEP, STATE_WORD, W } from "../words";
 import { GoalScreen } from "./details";
 import { AgentTalk, TalkHead } from "./talk";
 
@@ -36,16 +36,24 @@ function TodoItemRow({ testid, id, mark, title, expanded, onClick, trail, error,
 
 export function TodoListScreen() {
   const { model, store } = useApp(), openItem = useOpen(), actions = useActions(), cardFor = useCards(), [opened, setOpened] = useState<string | null>(null);
-  const { agents, finished, groups } = model.todoList;
+  const { agents, finished, groups } = model.todoList, [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
+  const withEvidence = groups.flatMap((group) => group.rows).filter((row) => row.item.todo.evidence && row.item.todo.endable).map((row) => row.id), picked = withEvidence.filter((id) => !leftOut.has(id));
+  const pick = (id: string) => setLeftOut((left) => { const next = new Set(left); if (!next.delete(id)) next.add(id); return next; }), checkError = actions.error(CHECK_TOGETHER)?.line;
   if (store.version === 0 || store.unread()) return <Empty />;
   return (
     <div class="list" data-testid="screen-todos">
       <ul class="rows" aria-label={W.quickAdd}><li class="row quick-add-row" data-testid="todo-quick-add"><QuickAddForm /></li></ul>
+      {withEvidence.length ? (
+        <div class="row" data-testid="todo-evidence-bar">
+          <button type="button" class="text-button" disabled={!picked.length || actions.busy(CHECK_TOGETHER)} onClick={() => void actions.checkTogether(picked)} data-testid="todo-evidence-check">{W.checkEvidence(picked.length)}</button>
+          {checkError !== undefined ? <ErrorLine line={checkError} /> : null}
+        </div>
+      ) : null}
       {groups.map((group) => (
         <section key={group.id} class="list-section" data-testid={`todo-group-${group.id}`}>
           <h2 class="section-head"><span>{GROUP_WORD[group.id]}</span></h2>
           <ul class="rows" aria-label={GROUP_WORD[group.id]}>
-            {group.rows.map((row) => <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} />)}
+            {group.rows.map((row) => <TodoRowView key={row.id} row={row} card={cardFor(row.item)} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} picked={withEvidence.includes(row.id) ? !leftOut.has(row.id) : undefined} onPick={() => pick(row.id)} />)}
           </ul>
         </section>
       ))}
@@ -63,11 +71,12 @@ export function TodoListScreen() {
   );
 }
 
-function TodoRowView({ row, card, open, onToggle }: { row: TodoRow; card: Card; open: boolean; onToggle: () => void }) {
-  const { model } = useApp(), actions = useActions(), name = agentName(model, row.keeper), question = row.kind === "question";
+function TodoRowView({ row, card, open, onToggle, picked, onPick }: { row: TodoRow; card: Card; open: boolean; onToggle: () => void; picked?: boolean; onPick: () => void }) {
+  const { model } = useApp(), actions = useActions(), name = agentName(model, row.keeper), question = row.kind === "question", evidence = row.item.todo.evidence;
   return (
     <TodoItemRow testid="todo-row" id={row.id} mark={<CardMark card={card} />} title={row.title} expanded={question ? undefined : open} onClick={question ? () => openChat(row.keeper, row.id) : onToggle} error={actions.cardError(row.id)}
       trail={<>{row.due ? <DueDate day={row.due} /> : null}{row.goal ? <span class="tag todo-goal">{row.goal.title}</span> : null}<AgentMark id={row.keeper} /></>}>
+      {evidence && picked !== undefined ? <label class="sub" data-testid="todo-evidence"><input type="checkbox" checked={picked} onChange={onPick} aria-label={W.checkWith(row.title)} />{`${W.evidenceKind[evidence.kind]}${SEP}${evidence.line}`}</label> : null}
       {open && !question ? (
         <div class="decision-panel" data-testid="todo-open">
           {row.note ? <p class="box-text">{row.note}</p> : null}

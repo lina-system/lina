@@ -179,7 +179,10 @@ macro_rules! item_select {
                                   THEN jsonb_build_object('decision', substr(w.once_key, 10)::bigint)
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.approval IS NOT NULL THEN jsonb_build_object('approval', w.approval)
-                                  ELSE '{}'::jsonb END)::json
+                                  ELSE '{}'::jsonb END
+                          || coalesce((SELECT jsonb_build_object('evidence',
+                                           jsonb_build_object('kind', e.kind, 'line', e.line))
+                                       FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb))::json
                       FROM goals.todos w
                       LEFT JOIN goals.goals g ON g.goal_id = w.goal_id
                       WHERE w.todo_id = i.item_id)

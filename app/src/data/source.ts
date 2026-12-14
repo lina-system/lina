@@ -34,6 +34,7 @@ export interface ChangeSocket {
 export interface Source {
   read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>>;
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
+  check(ids: readonly string[]): Promise<WriteResult<Items>>;
   reopen(id: string): Promise<WriteResult<Item>>;
   /** The person takes a code task's branch to their own Mac, or hands it back at the commit they pushed it at (lina#600). */
   takeOver(id: string): Promise<WriteResult<Item>>;
