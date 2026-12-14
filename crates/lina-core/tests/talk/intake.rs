@@ -346,11 +346,12 @@ async fn ordinary_owner_chat_standalone_todo_returns_stored_message_id_in_histor
         user_messages[0]["id"].as_str().unwrap(),
         expected_message_id
     );
-    assert!(
-        said(&history)
-            .iter()
-            .any(|(_, content)| content.contains("Checked the standalone todo."))
-    );
+    assert!(history["messages"].as_array().unwrap().iter().any(|msg| {
+        msg["role"] == "assistant"
+            && msg["content"]
+                .as_str()
+                .is_some_and(|c| c.contains("Checked the standalone todo."))
+    }));
 
     // Retrying with the same client id must deduplicate with the identical message_id.
     let retry = sent(&core, &body).await;
