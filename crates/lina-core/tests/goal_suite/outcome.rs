@@ -9,6 +9,13 @@ const LINE: &str = "The work stands.";
 const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
+/// Client ids for messages after the first two, one per message.
+const MORE: [&str; 4] = [
+    "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
+    "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
+    "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
+    "3f6c8ba7-5c9d-4adf-8176-cdac9b8a7f65",
+];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
 /// A 1x1 PNG the engine decodes: a picture it cannot decode is left out of the request.
@@ -138,13 +145,53 @@ async fn a_closed_goal_delivers_its_result_once_with_its_finish() {
 }
 
 #[tokio::test]
-async fn a_question_on_a_closed_goal_opens_no_goal() {
+async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
     let (_db, s, _m, core, goal) = closed("outcome_question").await;
     let before = goal_count(&s).await;
-    correct(&core, goal, FIRST, "Which paint did you use?").await;
-    settle(&s, goal).await;
-    assert_eq!(followed_by(&core, goal).await, Vec::<Value>::new());
+    let said = [
+        "Which source did you use?",
+        "Which source did you use",
+        "Thanks!",
+        "어떤 자료 썼어",
+        "고마워요",
+    ];
+    let ids = [FIRST, SECOND].into_iter().chain(MORE);
+    for (id, words) in ids.zip(said) {
+        correct(&core, goal, id, words).await;
+        settle(&s, goal).await;
+        assert_eq!(
+            followed_by(&core, goal).await,
+            Vec::<Value>::new(),
+            "{words}"
+        );
+    }
     assert_eq!(goal_count(&s).await, before);
+    assert_eq!(goal_state(&s, goal).await, "done");
+}
+
+#[tokio::test]
+async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
+    let (_db, s, _m, core, goal) = closed("outcome_asked").await;
+    let before = goal_count(&s).await;
+    let april = "Could you change the title to April?";
+    for _ in 0..2 {
+        correct(&core, goal, FIRST, april).await;
+        settle(&s, goal).await;
+    }
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1, "{after:?}");
+    let next = next_goal(&core, &after[0]).await;
+    assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
+    assert!(
+        next["direction"].as_str().unwrap().contains(april),
+        "{next}"
+    );
+    assert_eq!(goal_count(&s).await, before + 1);
+    assert_eq!(goal_state(&s, goal).await, "done");
+
+    correct(&core, goal, SECOND, "제목을 4월로 바꿔 줄래?").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 2);
     assert_eq!(goal_state(&s, goal).await, "done");
 }
 

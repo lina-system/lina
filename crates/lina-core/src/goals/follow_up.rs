@@ -78,22 +78,65 @@ mod tests {
     use super::corrects;
 
     #[test]
-    fn a_question_corrects_nothing_and_other_words_correct() {
-        for question in [
+    fn questions_and_thanks_correct_nothing() {
+        for said in [
             "Which paint did you use?",
+            "Which source did you use",
+            "why is it blue",
+            "Did you check the April numbers",
+            "Is this the final version",
+            "Do you have the sources",
+            "Can I see the sources?",
+            "Could you tell me which source you used?",
+            "Please explain why you picked blue",
+            "Let me know where the file is",
+            "Would you mind showing me the sources",
+            "Thanks!",
+            "Thank you so much, looks great.",
+            "ok",
+            "LGTM 👍",
+            "🙏",
+            "Thanks! Which source did you use?",
             "어떤 페인트 썼어? ",
+            "어떤 자료 썼어",
+            "출처가 뭐야",
+            "왜 파란색으로 했어",
+            "이거 다 끝났나요",
+            "어디서 찾았는지 알려줘",
+            "출처 설명해 줄래?",
+            "고마워요",
+            "완벽해요 감사합니다!",
+            "오케이 ㅋㅋ",
             "どの色？",
             "ما اللون؟",
             "  ",
         ] {
-            assert!(!corrects(question), "{question:?}");
+            assert!(!corrects(said), "{said:?}");
         }
-        for correction in [
+    }
+
+    #[test]
+    fn what_is_still_wanted_corrects_even_asked_as_a_question() {
+        for said in [
+            "Could you change the title to April?",
+            "Could you change the title to April",
+            "can you please use the April numbers instead?",
+            "Would you mind making the door face north?",
+            "Can we make it green?",
+            "Please change the title to April.",
+            "Change the title to April",
             "The shed should be green.",
-            "문은 북쪽으로",
             "Why? It should be green",
+            "Thanks, but the title should say April.",
+            "Which paint did you use? The trim should be white.",
+            "제목을 4월로 바꿔 줄래?",
+            "제목 4월로 바꿔줄 수 있어?",
+            "초록색으로 해 주세요",
+            "4월로 하면 안 돼?",
+            "문은 북쪽으로",
+            "왜 파란색이야? 초록색이어야 해",
         ] {
-            assert!(corrects(correction), "{correction:?}");
+            assert!(corrects(said), "{said:?}");
         }
     }
 }
