@@ -39,6 +39,7 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 const RUN_ANSWER: Duration = Duration::from_secs(25);
 const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
 const HEADER_LIMIT: usize = 64 * 1024;
+const MAX_INFORMATIONAL_RESPONSES: usize = 16;
 const LISTEN: &str = "0A";
 
 /// Ports handed to runs on this node, so two runs never get the same one.
@@ -578,55 +579,73 @@ fn parse_http_response(
     limit: usize,
     request_method: &str,
 ) -> Option<ParsedHttpResponse> {
-    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    if header_end > HEADER_LIMIT {
-        return None;
-    }
-    let head = std::str::from_utf8(&raw[..header_end]).ok()?;
-    let mut lines = head.split("\r\n");
-    let status_line = lines.next()?;
-    let mut parts = status_line.split_whitespace();
-    let version = parts.next()?;
-    if !version.starts_with("HTTP/1.") {
-        return None;
-    }
-    let status: u16 = parts.next()?.parse().ok()?;
-    let mut headers = Vec::new();
-    let mut chunked = false;
-    let mut content_length: Option<usize> = None;
-    for line in lines {
-        if line.is_empty() {
+    let mut remaining = raw;
+    let mut total_header_bytes = 0usize;
+    let mut skipped = 0usize;
+
+    loop {
+        let header_end = remaining.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let block_len = header_end.checked_add(4)?;
+        total_header_bytes = total_header_bytes.saturating_add(block_len);
+        if header_end > HEADER_LIMIT || total_header_bytes > HEADER_LIMIT {
+            return None;
+        }
+        let head = std::str::from_utf8(&remaining[..header_end]).ok()?;
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next()?;
+        let mut parts = status_line.split_whitespace();
+        let version = parts.next()?;
+        if !version.starts_with("HTTP/1.") {
+            return None;
+        }
+        let status: u16 = parts.next()?.parse().ok()?;
+        let mut headers = Vec::new();
+        let mut chunked = false;
+        let mut content_length: Option<usize> = None;
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            let (name, value) = line.split_once(':')?;
+            let key = name.trim().to_ascii_lowercase();
+            let val = value.trim().to_owned();
+            if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            } else if key == "content-length" {
+                content_length = val.parse().ok();
+            }
+            headers.push((key, val));
+        }
+        let rest = &remaining[block_len..];
+        // Skip 1xx interim responses (100 Continue, 102 Processing, 103 Early Hints, etc.)
+        // until the final response. 101 Switching Protocols ends HTTP/1.x framing.
+        if matches!(status, 100..=199) && status != 101 {
+            skipped += 1;
+            if skipped > MAX_INFORMATIONAL_RESPONSES {
+                return None;
+            }
+            remaining = rest;
             continue;
         }
-        let (name, value) = line.split_once(':')?;
-        let key = name.trim().to_ascii_lowercase();
-        let val = value.trim().to_owned();
-        if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
-            chunked = true;
-        } else if key == "content-length" {
-            content_length = val.parse().ok();
-        }
-        headers.push((key, val));
+        let no_body =
+            request_method.eq_ignore_ascii_case("HEAD") || matches!(status, 101 | 204 | 304);
+        let body = if no_body {
+            Vec::new()
+        } else if chunked {
+            decode_chunked(rest, limit)?
+        } else if let Some(len) = content_length {
+            if len > limit || rest.len() < len {
+                return None;
+            }
+            rest[..len].to_vec()
+        } else {
+            if rest.len() > limit {
+                return None;
+            }
+            rest.to_vec()
+        };
+        return Some((status, headers, body));
     }
-    let rest = &raw[header_end + 4..];
-    let no_body =
-        request_method.eq_ignore_ascii_case("HEAD") || matches!(status, 100..=199 | 204 | 304);
-    let body = if no_body {
-        Vec::new()
-    } else if chunked {
-        decode_chunked(rest, limit)?
-    } else if let Some(len) = content_length {
-        if len > limit || rest.len() < len {
-            return None;
-        }
-        rest[..len].to_vec()
-    } else {
-        if rest.len() > limit {
-            return None;
-        }
-        rest.to_vec()
-    };
-    Some((status, headers, body))
 }
 
 fn decode_chunked(mut input: &[u8], limit: usize) -> Option<Vec<u8>> {
@@ -962,5 +981,55 @@ mod tests {
         let (st, _, body) = parse_http_response(not_modified, 1024, "GET").unwrap();
         assert_eq!(st, 304);
         assert!(body.is_empty());
+    }
+
+    #[test]
+    fn parse_http_response_skips_1xx_informational_responses() {
+        // (a) 103 Early Hints followed by 200 OK with Content-Length body.
+        let early_hints = b"HTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload; as=script\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 11\r\n\r\nhello world";
+        let (st, hdrs, body) = parse_http_response(early_hints, 1024, "GET").unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body, b"hello world");
+        assert!(
+            hdrs.iter()
+                .any(|(k, v)| k == "content-type" && v == "text/html")
+        );
+        assert!(!hdrs.iter().any(|(k, _)| k == "link"));
+
+        // (b) Multiple 1xx blocks (100 Continue + 103 Early Hints) followed by 200 OK.
+        let multi_1xx = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\ndone";
+        let (st, hdrs, body) = parse_http_response(multi_1xx, 1024, "POST").unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body, b"done");
+        assert!(
+            hdrs.iter()
+                .any(|(k, v)| k == "content-type" && v == "text/plain")
+        );
+
+        // (c) 1xx followed by chunked final response.
+        let chunked_after_1xx = b"HTTP/1.1 103 Early Hints\r\nLink: </m.js>; rel=modulepreload\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n chunk\r\n0\r\n\r\n";
+        let (st, _, body) = parse_http_response(chunked_after_1xx, 1024, "GET").unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body, b"hello chunk");
+
+        // 101 Switching Protocols terminates HTTP/1.x framing and returns immediately.
+        let switching =
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+        let (st, hdrs, body) = parse_http_response(switching, 1024, "GET").unwrap();
+        assert_eq!(st, 101);
+        assert!(body.is_empty());
+        assert!(hdrs.iter().any(|(k, v)| k == "upgrade" && v == "websocket"));
+
+        // Lone 1xx with no final response is rejected.
+        let lone_100 = b"HTTP/1.1 100 Continue\r\n\r\n";
+        assert!(parse_http_response(lone_100, 1024, "GET").is_none());
+
+        // Excess 1xx blocks hit the loop bound and are rejected.
+        let mut flooded = Vec::new();
+        for _ in 0..=MAX_INFORMATIONAL_RESPONSES {
+            flooded.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        flooded.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        assert!(parse_http_response(&flooded, 1024, "GET").is_none());
     }
 }

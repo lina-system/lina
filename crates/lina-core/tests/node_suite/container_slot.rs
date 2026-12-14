@@ -7,10 +7,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use lina_core::goals::{self, TaskKind};
+use sha2::{Digest as _, Sha256};
 
 use super::lina_node::{self, Runner, Scratch};
 use super::owner::{EXPIRES_LABEL, GOAL_LABEL, Ledger, NODE_LABEL, ObjectKind, RUN_LABEL, Runtime};
-use super::slot::{container_name, sweep_once, unix_now};
+use super::slot::{
+    FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, container_name, sweep_once, unix_now,
+};
+use super::support::s3::hex;
 use super::{Harness, LEASE, TaskOpts, eventually};
 
 fn write_executable(path: &Path, body: &str) {
@@ -71,7 +75,16 @@ case "$cmd" in
               ;;
           esac
           shift 2 ;;
-        --memory|--cpus|--user|--group-add|--gpus|--device|--mount|--pull) shift 2 ;;
+        --mount)
+          case "$2" in
+            *target={fetch_sock}*)
+              src="${{2#*source=}}"
+              src="${{src%%,*}}"
+              printf '%s\n' "$src" > "$STATE/.fetch_sock.$$"
+              ;;
+          esac
+          shift 2 ;;
+        --memory|--cpus|--user|--group-add|--gpus|--device|--pull) shift 2 ;;
         --pull=*|--init|--interactive|-i) shift ;;
         --) shift; break ;;
         -*) shift ;;
@@ -85,6 +98,9 @@ case "$cmd" in
     printf '%s\t%s\t%s\t%s\n' "$name" "$run_id" "$expires" "$node_id" > "$STATE/$name.meta"
     printf '%s\n' "$workdir" > "$STATE/$name.workdir"
     mv "$env_file" "$STATE/$name.env"
+    if [ -f "$STATE/.fetch_sock.$$" ]; then
+      mv "$STATE/.fetch_sock.$$" "$STATE/$name.fetch_sock"
+    fi
     : > "$STATE/$name.cmd"
     for c in "$@"; do
       printf '%s\n' "$c" >> "$STATE/$name.cmd"
@@ -107,6 +123,10 @@ case "$cmd" in
       v=${{kv#*=}}
       export "$k=$v"
     done < "$STATE/$name.env"
+    if [ -f "$STATE/$name.fetch_sock" ]; then
+      LINA_FETCH_SOCKET=$(cat "$STATE/$name.fetch_sock")
+      export LINA_FETCH_SOCKET
+    fi
     set --
     while IFS= read -r arg; do
       set -- "$@" "$arg"
@@ -152,7 +172,7 @@ case "$cmd" in
       pid=$(cat "$STATE/$name.pid")
       kill -9 "$pid" 2>/dev/null || true
     fi
-    rm -f "$STATE/$name.meta" "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd" "$STATE/$name.pid"
+    rm -f "$STATE/$name.meta" "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd" "$STATE/$name.pid" "$STATE/$name.fetch_sock"
     ;;
   volume|network)
     exit 0
@@ -164,6 +184,7 @@ esac
         run_lbl = RUN_LABEL,
         exp_lbl = EXPIRES_LABEL,
         node_lbl = NODE_LABEL,
+        fetch_sock = FETCH_SOCK_IN_CONTAINER,
     );
     write_executable(&bin, &script);
     bin
@@ -367,6 +388,198 @@ async fn container_slot_reclaims_after_node_sigkill_in_one_sweep() {
     assert!(!state_dir.join(format!("{cname}.meta")).exists());
     assert!(!node_dir.join("runs").join(run.0.to_string()).exists());
     assert!(ledger.read_all().unwrap().is_empty());
+}
+
+async fn wait_proven(
+    h: &Harness,
+    node_dir: &Path,
+    run: goals::RunId,
+    task: goals::TaskId,
+) -> (String, Option<i32>, Option<String>, Option<String>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let (now, cause, exit_code, result, head) = super::run_info(&h.store, run).await;
+        if now == "proven" {
+            return (cause, exit_code, result, head);
+        }
+        if matches!(now.as_str(), "unverified" | "rejected" | "stopped")
+            || std::time::Instant::now() >= deadline
+        {
+            let log = fs::read_to_string(node_dir.join(format!("tasks/{}/log.txt", task.0)))
+                .unwrap_or_else(|e| format!("<missing log.txt: {e}>"));
+            panic!(
+                "run {} did not reach proven: state={now} cause={cause:?} exit_code={exit_code:?} result={result:?}\n--- tasks/{}/log.txt ---\n{log}",
+                run.0, task.0
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn container_slot_fetches_uncached_large_file_via_host_for_external_and_engine() {
+    let scratch = Scratch::new("slot_large_fetch_rt");
+    let home = scratch.0.join("lina_home");
+    let payload_ext = b"external-tool container large file payload ".repeat(256);
+    let payload_eng = b"lina-engine container large file payload ".repeat(256);
+    let sha_ext = hex(&Sha256::digest(&payload_ext));
+    let sha_eng = hex(&Sha256::digest(&payload_eng));
+    fs::create_dir_all(home.join("large-files/files")).unwrap();
+    fs::write(home.join("large-files/files").join(&sha_ext), &payload_ext).unwrap();
+    fs::write(home.join("large-files/files").join(&sha_eng), &payload_eng).unwrap();
+
+    let home_str = home.to_string_lossy().into_owned();
+    let h = Harness::start("slot_large_fetch", |d, m| {
+        super::server::Core::launch(d, m, &[("LINA_HOME", &home_str)], &["--lease", LEASE])
+    })
+    .await;
+    let runner_bin = env!("CARGO_BIN_EXE_lina-node");
+    let engine_script = format!(
+        r#"#!/bin/sh
+set -eu
+case "${{1:-}}" in
+  --version) echo "lina-engine/test"; exit 0 ;;
+  lina) ;;
+  *) exit 1 ;;
+esac
+echo '{{"type":"hello","version":1}}'
+if ! read -r _open; then
+  exit 0
+fi
+if ! read -r _say; then
+  exit 0
+fi
+mkdir -p clips
+printf 'lina-large-file 1\nsha256 {sha_eng}\nsize {len_eng}\n' > clips/engine.bin
+"{runner_bin}" fetch --disk 50 clips/engine.bin
+cp large/clips/engine.bin fetched_engine.bin
+printf 'result: done\nstands: fetched\nnext: none\nartifacts: fetched_engine.bin\n\nFetched in engine container.\n' > RESULT.md
+echo '{{"type":"settled","says":1,"outcome":"completed"}}'
+read -r _close || exit 0
+"#,
+        len_eng = payload_eng.len(),
+    );
+    h.install("lina-engine", &engine_script);
+
+    let state_dir = scratch.0.join("rt_state");
+    let log_file = scratch.0.join("rt.log");
+    let rt_bin = fake_container_runtime(&scratch.0, &state_dir, &log_file);
+    let rt_str = rt_bin.to_string_lossy().into_owned();
+
+    let (_, token) = h.join("slot-fetch-box").await;
+    let _runner = h.runner(
+        "slot-fetch-node",
+        &token,
+        1,
+        &[
+            "--container-image",
+            "lina-slot:test",
+            "--container-runtime",
+            &rt_str,
+            "--slot-memory",
+            "4096",
+            "--slot-cpus",
+            "2",
+        ],
+    );
+
+    let ext_brief = format!(
+        "mkdir -p clips\n\
+         printf 'lina-large-file 1\\nsha256 {sha_ext}\\nsize {}\\n' > clips/ext.bin\n\
+         \"{runner_bin}\" fetch --disk 50 clips/ext.bin\n\
+         cp large/clips/ext.bin fetched_ext.bin\n\
+         printf 'result: done\\nstands: fetched\\nnext: none\\nartifacts: fetched_ext.bin\\n\\nFetched in external container.\\n' > RESULT.md\n",
+        payload_ext.len(),
+    );
+    let (_, task_ext, run_ext) = h
+        .queue_one(
+            "External container fetch",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["fetched_ext.bin"]}"#,
+                tool: Some("claude"),
+                brief: &ext_brief,
+                ..Default::default()
+            },
+        )
+        .await;
+    let node_dir = h.dir("slot-fetch-node");
+    let (cause, exit_code, _, _) = wait_proven(&h, &node_dir, run_ext, task_ext).await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+
+    let (_, task_eng, run_eng) = h
+        .queue_one(
+            "Engine container fetch",
+            TaskOpts {
+                kind: TaskKind::Other { doer: None },
+                done_when: r#"{"nonempty_files": ["fetched_engine.bin"]}"#,
+                tool: Some("lina-engine"),
+                brief: "Fetch clips/engine.bin inside lina-engine container.",
+                ..Default::default()
+            },
+        )
+        .await;
+    let (cause, exit_code, _, _) = wait_proven(&h, &node_dir, run_eng, task_eng).await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+
+    let ext_work = node_dir.join(format!("tasks/{}/work", task_ext.0));
+    let eng_work = node_dir.join(format!("tasks/{}/work", task_eng.0));
+    assert_eq!(
+        fs::read(ext_work.join("fetched_ext.bin")).unwrap(),
+        payload_ext
+    );
+    assert_eq!(
+        fs::read(eng_work.join("fetched_engine.bin")).unwrap(),
+        payload_eng
+    );
+
+    let files_dir = fs::canonicalize(node_dir.join("files")).unwrap();
+    for (sha, payload) in [(&sha_ext, &payload_ext), (&sha_eng, &payload_eng)] {
+        let cached = files_dir.join(sha);
+        assert_eq!(fs::read(&cached).unwrap(), *payload);
+        assert_eq!(
+            fs::metadata(&cached).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+    }
+
+    for task in [task_ext, task_eng] {
+        let brief =
+            fs::read_to_string(node_dir.join(format!("tasks/{}/brief.md", task.0))).unwrap();
+        assert!(
+            brief.contains(&format!("{NODE_BIN_IN_CONTAINER} fetch --disk 50")),
+            "{brief}"
+        );
+    }
+
+    let log = fs::read_to_string(&log_file).unwrap();
+    let files_mount = format!(
+        "type=bind,source={},target={},readonly",
+        files_dir.display(),
+        files_dir.display()
+    );
+    for run in [run_ext, run_eng] {
+        let cname = container_name(run.0);
+        let create_line = log
+            .lines()
+            .find(|l| l.starts_with("create ") && l.contains(&cname))
+            .expect("create invocation recorded");
+        assert!(!create_line.contains("state.json"), "{create_line}");
+        assert!(create_line.contains(&files_mount), "{create_line}");
+        assert!(
+            create_line.contains(&format!("target={FETCH_SOCK_IN_CONTAINER}")),
+            "{create_line}"
+        );
+        assert!(
+            create_line.contains(&format!("-e LINA_FETCH_SOCKET={FETCH_SOCK_IN_CONTAINER}")),
+            "{create_line}"
+        );
+        assert!(create_line.contains("-e LINA_FETCH_TOKEN"), "{create_line}");
+        assert!(
+            !create_line.contains("-e LINA_FETCH_TOKEN="),
+            "{create_line}"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
