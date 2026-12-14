@@ -53,7 +53,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
 
   const again = openedAgain();
   useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, [card, again]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
     if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
     const layout = host.closest<HTMLElement>(".stack") ?? host;
