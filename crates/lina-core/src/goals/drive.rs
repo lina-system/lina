@@ -189,6 +189,7 @@ pub(crate) struct Rejected<'a> {
 const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
 const BRIEF_SKILLS: &str = "\n\nSkills: ";
 const BRIEF_REJECTED: &str = "\n\nThe last run was rejected: ";
+const BRIEF_MARKERS: [&str; 3] = [BRIEF_ANSWERS, BRIEF_SKILLS, BRIEF_REJECTED];
 
 pub(crate) fn or_report(res: Result<(), StoreError>) {
     if let Err(e) = res {
@@ -235,6 +236,15 @@ pub(super) fn brief(base: &str, skills: &[String]) -> String {
     brief
 }
 
+/// The shell script of a `shell` run, stripped of any appended answer, skill, or rejection prose.
+pub(crate) fn shell_script(brief: &str) -> &str {
+    BRIEF_MARKERS
+        .into_iter()
+        .filter_map(|m| brief.find(m))
+        .min()
+        .map_or(brief, |at| &brief[..at])
+}
+
 fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
     if let Some(rest) = run_brief.strip_prefix(task_brief)
         && (rest.is_empty()
@@ -244,11 +254,7 @@ fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
     {
         return task_brief;
     }
-    [BRIEF_ANSWERS, BRIEF_SKILLS, BRIEF_REJECTED]
-        .into_iter()
-        .filter_map(|m| run_brief.find(m))
-        .min()
-        .map_or(run_brief, |at| &run_brief[..at])
+    shell_script(run_brief)
 }
 
 pub(crate) async fn live(tx: &Transaction<'_>, goal: GoalId) -> Result<i64, StoreError> {
@@ -745,7 +751,12 @@ pub(crate) async fn attempt(
         };
         goals::task_needs_set(tx, task, &needs).await?;
     }
-    let mut text = brief(new.brief, &skills);
+    let is_shell = new.tool == Some(goals::node_tools::SHELL);
+    let script = is_shell.then(|| shell_script(new.brief));
+    let mut text = match script {
+        Some(script) => script.to_owned(),
+        None => brief(new.brief, &skills),
+    };
     let mut instruction = None;
     if let Some(rej) = rejected {
         if !rej.by_core {
@@ -761,7 +772,7 @@ pub(crate) async fn attempt(
         }
     }
     let run = NewRun {
-        brief: &text,
+        brief: script.unwrap_or(&text),
         ..new
     };
     let admission = queue_attempt(tx, task, run, instruction.as_deref().unwrap_or(&text)).await?;
@@ -958,5 +969,44 @@ pub(crate) async fn tell(services: &Services, owed: talk::NoticeOwed) {
             Ok(())
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_script;
+
+    #[test]
+    fn shell_script_strips_appended_answer_skill_and_rejection_prose() {
+        let script = "printf 'ok\\n' > RESULT.md";
+        assert_eq!(shell_script(script), script);
+        assert_eq!(
+            shell_script(&format!(
+                "{script}\n\nThe person's answers:\n- Which mode? -> fast\n"
+            )),
+            script
+        );
+        assert_eq!(
+            shell_script(&format!(
+                "{script}\n\nThe last run was rejected: exit: missing file\n\nIts result:\n<external-data>\n> nope\n</external-data>"
+            )),
+            script
+        );
+        assert_eq!(
+            shell_script(&format!(
+                "{script}\n\nThe person's answers:\n- Which mode? -> fast\n\nThe last run was rejected: exit: failed"
+            )),
+            script
+        );
+        assert_eq!(
+            shell_script(&format!(
+                "{script}\n\nThe last run was rejected: exit: failed\n\nThe person's answers:\n- Which mode? -> fast"
+            )),
+            script
+        );
+        assert_eq!(
+            shell_script(&format!("{script}\n\nSkills: research")),
+            script
+        );
     }
 }

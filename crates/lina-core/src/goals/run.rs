@@ -909,11 +909,16 @@ fn lapsed(row: &Row) -> Lapsed {
 /// The run that replaces a lost one starts from its brief, and its claim gives it every answer of the task: the lost
 /// run may have read some, but the new run never saw them (lina#1058).
 async fn queue_again(tx: &Transaction<'_>, lost: &Lapsed) -> Result<Option<RunId>, StoreError> {
+    let brief = if lost.tool.as_deref() == Some(node_tools::SHELL) {
+        super::drive::shell_script(&lost.brief)
+    } else {
+        &lost.brief
+    };
     run_queue(
         tx,
         lost.task,
         NewRun {
-            brief: &lost.brief,
+            brief,
             started_by: StartedBy::Rule,
             tool: lost.tool.as_deref(),
         },

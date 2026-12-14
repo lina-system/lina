@@ -254,15 +254,18 @@ async fn give(
     };
     let engine = claimed.tool.as_deref() == Some(goals::node_tools::ENGINE);
     let shell = claimed.tool.as_deref() == Some(goals::node_tools::SHELL);
-    if shell && let Err(why) = permissions::policy::check_shell_command(&claimed.brief) {
+    let shell_script = shell.then(|| goals::shell_script(&claimed.brief));
+    if let Some(script) = shell_script
+        && let Err(why) = permissions::policy::check_shell_command(script)
+    {
         goals::run_unstarted(tx, claimed.run, claimed.claim, &format!("shell: {why}")).await?;
         return Ok(None);
     }
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
     let preview = super::preview::asked(tx, claimed.task.0).await?;
     let agent: String = tx.query_one(AGENT, &[&claimed.run.0]).await?.get(0);
-    let (brief, rule_receipts) = if shell {
-        (claimed.brief.clone(), Vec::new())
+    let (brief, rule_receipts) = if let Some(script) = shell_script {
+        (script.to_owned(), Vec::new())
     } else {
         let handoff = Handoff::of(tx, claimed.task).await?.brief();
         let agent_id = AgentId::new(agent.clone());
@@ -787,7 +790,9 @@ async fn poll(
         None => None,
     };
     let mut run = run;
-    if let Some(given) = &mut run {
+    if let Some(given) = &mut run
+        && given.tool.as_deref() != Some(goals::node_tools::SHELL)
+    {
         super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
         if let Some(worker) = &mut given.worker {
             worker.brief.clone_from(&given.brief);
