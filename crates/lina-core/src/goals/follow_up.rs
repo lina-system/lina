@@ -132,11 +132,11 @@ const OPENS_NO_INSTRUCTION: &str = "the a an this that these those my your our i
 const ACTS_ON: &str = "the a an it them this that these those my your our its their all";
 /// Verbs that, before `to`, ask for the result moved to something else (`and switch to the April report`).
 const TO_VERBS: &str = "switch change revert move go stick point convert default";
-/// First words of a question. `do`, `have`, `don't` and `haven't` open one only before who does it, since they also open
-/// an instruction (`Don't include cancelled orders`).
-const OPENS_QUESTION: &str = "what which who whom whose where when why how did does is are was were has had am can \
-    could would will should shall may might didn't doesn't isn't aren't wasn't weren't hasn't can't \
-    couldn't wouldn't won't shouldn't";
+/// Auxiliaries that open a question by themselves. `do`, `have`, `don't` and `haven't` open one only before who does
+/// it, since they also open an instruction (`Don't include cancelled orders`).
+const AUXILIARIES: &str = "did does is are was were has had am can could would will should shall may might didn't \
+    doesn't isn't aren't wasn't weren't hasn't can't couldn't wouldn't won't shouldn't";
+const WH: &str = "what which who whom whose where when why how";
 const WHO: &str = "you i we they it he she this that these those";
 /// Endings, written without spaces, that ask someone to do what comes before them.
 const KO_ASKS_FOR: &str = "줘 줘요 줘라 주라 주세요 주십시오 줄래 줄래요 주실래요 주시겠어요 주시겠습니까 줄수있어 줄수있어요 \
@@ -431,11 +431,38 @@ fn request_ko(compact: &str) -> Option<Says> {
     })
 }
 
+/// A question without a question mark: an auxiliary first, or a question word with a verb straight after it or its noun.
 fn question(words: &[&str]) -> bool {
     match skip_soft(words) {
         ["do" | "have" | "don't" | "haven't", who, ..] => listed(WHO, who),
-        [first, ..] => listed(OPENS_QUESTION, first),
-        [] => false,
+        [first, ..] if listed(AUXILIARIES, first) => true,
+        [first, ..] if first.strip_suffix("'s").is_some_and(|wh| listed(WH, wh)) => true,
+        [first, rest @ ..] if listed(WH, first) => wh_question(first, rest),
+        _ => false,
+    }
+}
+
+/// A question word asks when a verb comes straight after it or after its noun (`why is it blue`, `which source did you
+/// use`, `who approved this`). A subject straight after it opens a clause instead (`when you regenerate the chart, use
+/// April`, `what I need is the totals`), and so does a verb a later `is` answers (`what changed is the title`).
+fn wh_question(wh: &str, rest: &[&str]) -> bool {
+    let leads =
+        |w: &str| listed(AUXILIARIES, w) || matches!(w, "do" | "have" | "don't" | "haven't");
+    match rest {
+        [] | ["not" | "about", ..] => true,
+        [next, ..] if leads(*next) => true,
+        [next, ..] if listed(WHO, next) => false,
+        [next, after @ ..] if matches!(wh, "who" | "what") && inflected(next) => !after
+            .iter()
+            .any(|w| matches!(*w, "is" | "are" | "was" | "were")),
+        _ if matches!(wh, "which" | "what" | "whose" | "how") => {
+            let noun = rest
+                .iter()
+                .take_while(|&&w| !leads(w) && !listed(WHO, w))
+                .count();
+            (1..=3).contains(&noun) && rest.get(noun).is_some_and(|&w| leads(w))
+        }
+        _ => false,
     }
 }
 
