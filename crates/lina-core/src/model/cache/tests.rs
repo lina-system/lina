@@ -234,13 +234,25 @@ fn a_skipped_midnight_still_bounds_a_day() {
 }
 
 #[test]
-fn an_asked_day_is_a_date_with_a_next_day() {
-    assert_eq!(
-        asked_day(Tz::UTC, Some("2026-12-15")),
-        Ok(day("2026-12-15"))
-    );
-    for text in ["15/12/2026", "2026-12-15T00:00", "", "+262142-12-31"] {
-        assert_eq!(asked_day(Tz::UTC, Some(text)), Err(DATE_WRITTEN), "{text}");
+fn an_asked_day_is_a_date_of_a_four_digit_year() {
+    let seoul: Tz = "Asia/Seoul".parse().unwrap();
+    for text in ["0001-01-01", "2026-12-15", "9999-12-31"] {
+        let asked = asked_day(seoul, Some(text)).unwrap();
+        let (start, end) = day_bounds(seoul, asked);
+        assert_eq!(
+            (local_day(seoul, start), local_day(seoul, end - 1)),
+            (asked, asked)
+        );
+    }
+    // The last two are chrono's last and first dates: one has no next day, the other no instant at its midnight here.
+    for text in [
+        "15/12/2026",
+        "2026-12-15T00:00",
+        "",
+        "+262142-12-31",
+        "-262143-01-01",
+    ] {
+        assert_eq!(asked_day(seoul, Some(text)), Err(DATE_WRITTEN), "{text}");
     }
 }
 

@@ -13,7 +13,7 @@ mod tests;
 
 use std::collections::{BTreeMap, HashSet};
 
-use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
+use chrono::{DateTime, Datelike as _, NaiveDate, TimeZone as _, Utc};
 use chrono_tz::Tz;
 
 pub use read::{day_of, evidence, zone};
@@ -353,8 +353,9 @@ pub fn asked_day(zone: Tz, date: Option<&str>) -> Result<NaiveDate, &'static str
     };
     NaiveDate::parse_from_str(text, "%Y-%m-%d")
         .ok()
-        // A day is read up to the next midnight, so the last date there is cannot be one.
-        .filter(|d| d.succ_opt().is_some())
+        // Years of four digits, as written: chrono parses signed years out to its own limits, where a day has no next
+        // day or no instant at its midnight in an eastern zone, and reading it would panic.
+        .filter(|d| (1..=9999).contains(&d.year()))
         .ok_or(DATE_WRITTEN)
 }
 
