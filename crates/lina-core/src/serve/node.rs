@@ -254,7 +254,7 @@ async fn give(
     };
     let engine = claimed.tool.as_deref() == Some(goals::node_tools::ENGINE);
     let shell = claimed.tool.as_deref() == Some(goals::node_tools::SHELL);
-    let shell_script = shell.then(|| goals::shell_script(&claimed.brief));
+    let shell_script = shell.then(|| goals::shell_script(&claimed.task_brief, &claimed.brief));
     if let Some(script) = shell_script
         && let Err(why) = permissions::policy::check_shell_command(script)
     {

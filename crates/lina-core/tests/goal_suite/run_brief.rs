@@ -845,3 +845,93 @@ async fn shell_dispatch_strips_legacy_appended_prose_and_runs_in_sh() {
     let rendered = run_sh(&given.brief, "brief_shell_legacy_prose_sh");
     assert!(rendered.contains("stands: Clean."), "{rendered}");
 }
+
+#[tokio::test]
+async fn shell_preserves_heredoc_headings_across_retry_and_legacy_suffix() {
+    const HEREDOC_SCRIPT: &str = concat!(
+        "cat <<'EOF' > RESULT.md\n",
+        "result: done\n",
+        "stands: Report ready.\n",
+        "next: Read it.\n\n",
+        "Report\n\n",
+        "Skills: research\n\n",
+        "The person's answers:\n",
+        "- Mode? -> fast\n\n",
+        "The last run was rejected: none\n",
+        "EOF\n",
+        "printf 'tail-command-ran\\n' >> RESULT.md\n"
+    );
+    const REVISED_HEREDOC: &str = concat!(
+        "cat <<'EOF' > RESULT.md\n",
+        "result: done\n",
+        "stands: Revised report ready.\n",
+        "next: Read it.\n\n",
+        "Report\n\n",
+        "Skills: research\n\n",
+        "The person's answers:\n",
+        "- Mode? -> strict\n\n",
+        "The last run was rejected: none\n",
+        "EOF\n",
+        "printf 'revised-tail-ran\\n' >> RESULT.md\n"
+    );
+
+    let retry_args = json!({
+        "task": 1,
+        "verdict": "retry",
+        "note": "Retry with the revised heredoc shell script",
+        "brief": REVISED_HEREDOC
+    });
+    let m = keyed(vec![
+        ("goal", call("verify", retry_args)),
+        ("goal", text("Retried with the revised heredoc script.")),
+    ]);
+    let (db, s) = store("brief_shell_heredoc").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: HEREDOC_SCRIPT.into(),
+        tool: Some("shell".into()),
+        ..new_task("Run heredoc shell script", other())
+    };
+    let (_, conv, tasks) =
+        open_goal(&s, "alpha", "Run heredoc shell task", "do it well", &[spec]).await;
+    let core = driver(&db, &m);
+    let runner = Runner::shell(&core, &tok);
+
+    let first = runner.take().await;
+    assert_eq!(first.brief, HEREDOC_SCRIPT);
+    runner
+        .exit(
+            &first,
+            "result: done\nstands: Report ready.\nnext: Read it.\nartifacts: notes.md",
+        )
+        .await;
+    let cause = reaches(&s, tasks[0], first.run, "rejected").await;
+    assert!(cause.contains("notes.md was not uploaded"), "{cause}");
+
+    let second = runner.take().await;
+    assert_ne!(second.run, first.run);
+    assert_eq!(second.brief, HEREDOC_SCRIPT);
+    let second_out = run_sh(&second.brief, "brief_shell_heredoc_follow_up_sh");
+    assert!(second_out.contains("Skills: research"), "{second_out}");
+    assert!(second_out.contains("The person's answers:"), "{second_out}");
+    assert!(
+        second_out.contains("The last run was rejected: none"),
+        "{second_out}"
+    );
+    assert!(second_out.contains("tail-command-ran"), "{second_out}");
+
+    runner
+        .exit(&second, "result: blocked\nstands: Blocked.\nnext: Retry.")
+        .await;
+    reaches(&s, tasks[0], second.run, "unverified").await;
+    answered(&m, &s, conv, 2).await;
+
+    let third = runner.take().await;
+    assert_ne!(third.run, second.run);
+    assert_eq!(third.brief, REVISED_HEREDOC);
+    let third_out = run_sh(&third.brief, "brief_shell_heredoc_revised_sh");
+    assert!(third_out.contains("Skills: research"), "{third_out}");
+    assert!(third_out.contains("- Mode? -> strict"), "{third_out}");
+    assert!(third_out.contains("revised-tail-ran"), "{third_out}");
+}

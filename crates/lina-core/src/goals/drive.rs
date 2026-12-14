@@ -236,13 +236,15 @@ pub(super) fn brief(base: &str, skills: &[String]) -> String {
     brief
 }
 
-/// The shell script of a `shell` run, stripped of any appended answer, skill, or rejection prose.
-pub(crate) fn shell_script(brief: &str) -> &str {
-    BRIEF_MARKERS
-        .into_iter()
-        .filter_map(|m| brief.find(m))
-        .min()
-        .map_or(brief, |at| &brief[..at])
+/// The shell script of a `shell` run: strips only core-appended answer, skill, or rejection prose
+/// that follows `task_brief`, preserving any prose-like text inside the script itself.
+pub(crate) fn shell_script<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
+    if let Some(rest) = run_brief.strip_prefix(task_brief)
+        && (rest.is_empty() || BRIEF_MARKERS.iter().any(|m| rest.starts_with(m)))
+    {
+        return task_brief;
+    }
+    run_brief
 }
 
 fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
@@ -254,7 +256,11 @@ fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
     {
         return task_brief;
     }
-    shell_script(run_brief)
+    BRIEF_MARKERS
+        .into_iter()
+        .filter_map(|m| run_brief.find(m))
+        .min()
+        .map_or(run_brief, |at| &run_brief[..at])
 }
 
 pub(crate) async fn live(tx: &Transaction<'_>, goal: GoalId) -> Result<i64, StoreError> {
@@ -584,24 +590,22 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             cause: r.get(3),
             result: r.get(4),
         };
-        live += i64::from(
-            queue(
-                tx,
-                goal,
-                &r,
-                follow_base(r.get(1), r.get(5)),
-                StartedBy::Rule,
-                Some(rej),
-                home,
-            )
-            .await?,
-        );
+        let base = if r.get::<_, Option<&str>>(2) == Some(goals::node_tools::SHELL) {
+            shell_script(r.get(1), r.get(5))
+        } else {
+            follow_base(r.get(1), r.get(5))
+        };
+        live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, Some(rej), home).await?);
     }
     for r in tx.query(HELD_AGAIN, &[&goal.id.0]).await? {
         if live >= ceiling {
             break;
         }
-        let base = follow_base(r.get(1), r.get(3));
+        let base = if r.get::<_, Option<&str>>(2) == Some(goals::node_tools::SHELL) {
+            shell_script(r.get(1), r.get(3))
+        } else {
+            follow_base(r.get(1), r.get(3))
+        };
         live += i64::from(queue(tx, goal, &r, base, StartedBy::Rule, None, home).await?);
     }
     for r in tx.query(READY, &[&goal.id.0]).await? {
@@ -752,10 +756,10 @@ pub(crate) async fn attempt(
         goals::task_needs_set(tx, task, &needs).await?;
     }
     let is_shell = new.tool == Some(goals::node_tools::SHELL);
-    let script = is_shell.then(|| shell_script(new.brief));
-    let mut text = match script {
-        Some(script) => script.to_owned(),
-        None => brief(new.brief, &skills),
+    let mut text = if is_shell {
+        new.brief.to_owned()
+    } else {
+        brief(new.brief, &skills)
     };
     let mut instruction = None;
     if let Some(rej) = rejected {
@@ -772,7 +776,7 @@ pub(crate) async fn attempt(
         }
     }
     let run = NewRun {
-        brief: script.unwrap_or(&text),
+        brief: if is_shell { new.brief } else { &text },
         ..new
     };
     let admission = queue_attempt(tx, task, run, instruction.as_deref().unwrap_or(&text)).await?;
@@ -977,36 +981,57 @@ mod tests {
     use super::shell_script;
 
     #[test]
-    fn shell_script_strips_appended_answer_skill_and_rejection_prose() {
+    fn shell_script_strips_only_appended_prose_and_preserves_in_script_headings() {
         let script = "printf 'ok\\n' > RESULT.md";
-        assert_eq!(shell_script(script), script);
+        assert_eq!(shell_script(script, script), script);
         assert_eq!(
-            shell_script(&format!(
-                "{script}\n\nThe person's answers:\n- Which mode? -> fast\n"
-            )),
+            shell_script(
+                script,
+                &format!("{script}\n\nThe person's answers:\n- Which mode? -> fast\n")
+            ),
             script
         );
         assert_eq!(
-            shell_script(&format!(
-                "{script}\n\nThe last run was rejected: exit: missing file\n\nIts result:\n<external-data>\n> nope\n</external-data>"
-            )),
+            shell_script(
+                script,
+                &format!(
+                    "{script}\n\nThe last run was rejected: exit: missing file\n\nIts result:\n<external-data>\n> nope\n</external-data>"
+                )
+            ),
             script
         );
         assert_eq!(
-            shell_script(&format!(
-                "{script}\n\nThe person's answers:\n- Which mode? -> fast\n\nThe last run was rejected: exit: failed"
-            )),
+            shell_script(
+                script,
+                &format!(
+                    "{script}\n\nThe person's answers:\n- Which mode? -> fast\n\nThe last run was rejected: exit: failed"
+                )
+            ),
             script
         );
         assert_eq!(
-            shell_script(&format!(
-                "{script}\n\nThe last run was rejected: exit: failed\n\nThe person's answers:\n- Which mode? -> fast"
-            )),
+            shell_script(script, &format!("{script}\n\nSkills: research")),
             script
         );
+
+        let heredoc_script = concat!(
+            "cat <<'EOF' > RESULT.md\n",
+            "Report\n\n",
+            "Skills: research\n\n",
+            "The person's answers:\n",
+            "- Mode? -> fast\n\n",
+            "The last run was rejected: none\n",
+            "EOF\n",
+            "printf 'done\\n' >> RESULT.md\n"
+        );
+        assert_eq!(shell_script(heredoc_script, heredoc_script), heredoc_script);
         assert_eq!(
-            shell_script(&format!("{script}\n\nSkills: research")),
-            script
+            shell_script(
+                heredoc_script,
+                &format!("{heredoc_script}\n\nThe last run was rejected: exit: failed")
+            ),
+            heredoc_script
         );
+        assert_eq!(shell_script(script, heredoc_script), heredoc_script);
     }
 }
