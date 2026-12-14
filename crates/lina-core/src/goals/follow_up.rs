@@ -87,19 +87,17 @@ const THANKS: &str = "thanks thank you thx ty tysm so very much a lot ok okay k 
     yes yep yeah sure noted understood love cheers \
     고마워 고마워요 고맙습니다 감사 감사해 감사해요 감사합니다 감사드립니다 땡큐 좋아 좋아요 좋네 좋네요 좋습니다 오케이 ㅇㅋ \
     알겠어 알겠어요 알겠습니다 알았어 알았어요 확인했어 확인했어요 확인했습니다 넵 네 예 응 굿 완벽해 완벽해요 최고 최고야 \
-    최고예요 수고했어 수고했어요 수고하셨습니다 잘했어 잘했어요 훌륭해 훌륭해요 멋져 멋져요 정말 진짜 너무 아주 완전";
+    최고예요 수고했어 수고했어요 수고하셨습니다 잘했어 잘했어요 훌륭해 훌륭해요 멋져 멋져요 정말 진짜 너무 아주 완전 really";
 /// Words before what a sentence asks or says, which change neither.
-const SOFT: &str = "please pls kindly just also so and then ok okay hey oh actually now mind";
+const SOFT: &str = "please pls kindly just also so and then ok okay hey oh actually now mind possibly perhaps maybe really";
 /// Modals that, with `you` or `we` after them, may ask for something to be done.
 const MODALS: &str = "could can would will couldn't can't wouldn't won't";
-/// Verbs that, after `could you` or `can we`, ask for the result to change. Any other verb there asks about it
-/// (`Can we trust these numbers?`, `Could you have used an outdated source?`).
-const CHANGES: &str = "change make use fix update redo rewrite write replace add remove delete drop move rename switch \
-    edit correct adjust set put turn swap include exclude try do revise shorten lengthen cut trim expand translate convert \
-    format reorder sort split merge apply reword retitle recolor paint resize rerun repeat undo revert restore rebuild \
-    simplify";
+/// Verbs that, after `could you` or `can we`, ask what is or was rather than for something to be done
+/// (`Can we trust these numbers?`, `Could you have used an outdated source?`, `Would you recommend April?`).
+const STATES: &str = "have has had be been know see remember recall think believe trust rely expect assume guess \
+    understand mean agree recommend suggest prefer like want need confirm verify";
 /// Verbs that ask to be told something rather than for the result to change.
-const TELLS: &str = "tell telling explain explaining show showing describe describing clarify clarifying remind reminding";
+const TELLS: &str = "tell explain show describe clarify remind list summarize summarise share say";
 /// First words of a question. `do` and `have` open one only before who does it, since they also open an instruction.
 const OPENS_QUESTION: &str = "what which who whom whose where when why how did does is are was were has had am can \
     could would will should shall may might didn't doesn't don't isn't aren't wasn't weren't hasn't haven't can't \
@@ -122,50 +120,69 @@ fn listed(list: &str, word: &str) -> bool {
 /// A message corrects the result when one of its sentences says what is still wanted of it. Thanks and questions,
 /// with a question mark or without one, leave it as it is; a request to change it does not, however it is asked.
 fn corrects(typed: &str) -> bool {
-    sentences(typed).any(|(sentence, asked)| says(sentence, asked) == Says::Wants)
+    sentences(typed)
+        .into_iter()
+        .any(|(sentence, asked)| says(sentence, asked) == Says::Wants)
 }
 
-/// Each sentence, and whether it ends in a question mark.
-fn sentences(text: &str) -> impl Iterator<Item = (&str, bool)> {
-    let mut cuts: Vec<usize> = text
-        .char_indices()
-        .filter_map(|(at, c)| {
-            let after = at + c.len_utf8();
-            ends_sentence(c, text[after..].chars().next()).then_some(after)
-        })
-        .collect();
-    cuts.push(text.len());
+/// Each sentence, and whether it ends in a question mark. A full-width mark ends a sentence where it stands. Any other
+/// mark ends one only before a space, another mark or the end, so `docs.python.org` and `1.2` stay inside their
+/// sentence. A line break ends one only before a blank line or after a line of thanks, so a question written across
+/// lines stays one question.
+fn sentences(text: &str) -> Vec<(&str, bool)> {
+    let mut found = Vec::new();
     let mut start = 0;
-    cuts.into_iter().filter_map(move |cut| {
-        let piece = &text[start..cut];
-        start = cut;
-        let asked = piece.trim_end().ends_with(QUESTION);
-        let sentence = piece.trim_matches(|c: char| c.is_whitespace() || ENDS.contains(&c));
-        (!sentence.is_empty()).then_some((sentence, asked))
-    })
-}
-
-/// A full-width mark or a line break ends a sentence where it stands. Any other mark ends one only before a space,
-/// another mark or the end, so `docs.python.org` and `1.2` stay inside their sentence.
-fn ends_sentence(mark: char, next: Option<char>) -> bool {
-    match mark {
-        '。' | '！' | '？' | '\n' => true,
-        '?' | '!' | '.' | '؟' => next.is_none_or(|n| n.is_whitespace() || ENDS.contains(&n)),
-        _ => false,
+    for (at, c) in text.char_indices() {
+        let after = at + c.len_utf8();
+        let next = text[after..].chars().next();
+        let ends = match c {
+            '。' | '！' | '？' => true,
+            '?' | '!' | '.' | '؟' => next.is_none_or(|n| n.is_whitespace() || ENDS.contains(&n)),
+            '\n' => {
+                text[after..]
+                    .trim_start_matches([' ', '\t', '\r'])
+                    .starts_with('\n')
+                    || thanks(&words(&text[start..at]))
+            }
+            _ => false,
+        };
+        if ends {
+            found.extend(sentence(&text[start..after]));
+            start = after;
+        }
     }
+    found.extend(sentence(&text[start..]));
+    found
 }
 
-fn says(sentence: &str, asked: bool) -> Says {
-    let words: Vec<String> = sentence
+fn sentence(piece: &str) -> Option<(&str, bool)> {
+    let asked = piece.trim_end().ends_with(QUESTION);
+    let sentence = piece.trim_matches(|c: char| c.is_whitespace() || ENDS.contains(&c));
+    (!sentence.is_empty()).then_some((sentence, asked))
+}
+
+fn words(sentence: &str) -> Vec<String> {
+    sentence
         .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
         .map(|w| w.replace('’', "'").trim_matches('\'').to_lowercase())
         .filter(|w| !w.is_empty())
-        .collect();
-    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        .collect()
+}
+
+/// Words that only thank or accept, or none at all.
+fn thanks(words: &[String]) -> bool {
     let laughs = |w: &str| w.chars().all(|c| matches!(c, 'ㅋ' | 'ㅎ'));
-    if words.iter().all(|&w| listed(THANKS, w) || laughs(w)) {
+    words
+        .iter()
+        .all(|w| listed(THANKS, w) || laughs(w.as_str()))
+}
+
+fn says(sentence: &str, asked: bool) -> Says {
+    let words = words(sentence);
+    if thanks(&words) {
         return Says::Thanks;
     }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let compact = words.concat();
     if let Some(says) = request(&words).or_else(|| request_ko(&compact)) {
         return says;
@@ -182,34 +199,28 @@ fn skip_soft<'a, 'w>(words: &'a [&'w str]) -> &'a [&'w str] {
     &words[soft..]
 }
 
-/// `could you ...`, `can we ...`, and an instruction to tell: asking for the result to change wants it, asking for
-/// anything else asks.
+/// `could you ...`, `can we ...`, and an instruction to tell. Asking to be told something, or what is or was, asks;
+/// asking `you` or `we` to do anything else wants it. A modal before any other subject asks (`Can it handle April?`).
 fn request(words: &[&str]) -> Option<Says> {
     let (modal, verb) = match skip_soft(words) {
         [modal, "you" | "we", rest @ ..] if listed(MODALS, modal) => (true, skip_soft(rest)),
         rest => (false, rest),
     };
-    let tells = match verb {
-        ["let", "me", "know", ..] => true,
-        [verb, ..] => listed(TELLS, verb),
-        [] => false,
-    };
-    match (modal, tells) {
-        (_, true) => Some(Says::Asks),
-        (true, false) => Some(match verb {
-            [verb, ..] if changes(verb) => Says::Wants,
-            _ => Says::Asks,
-        }),
-        (false, false) => None,
+    match verb {
+        ["let", "me", "know", ..] => Some(Says::Asks),
+        [verb, ..] if verb_in(TELLS, verb) => Some(Says::Asks),
+        [verb, ..] if modal && verb_in(STATES, verb) => Some(Says::Asks),
+        _ if modal => Some(Says::Wants),
+        _ => None,
     }
 }
 
-/// `changing` reads as `change`, `fixing` as `fix`.
-fn changes(verb: &str) -> bool {
-    listed(CHANGES, verb)
+/// A verb of `list`, also in its `-ing` form: `telling` reads as `tell`, `having` as `have`.
+fn verb_in(list: &str, verb: &str) -> bool {
+    listed(list, verb)
         || verb
             .strip_suffix("ing")
-            .is_some_and(|stem| listed(CHANGES, stem) || listed(CHANGES, &format!("{stem}e")))
+            .is_some_and(|stem| listed(list, stem) || listed(list, &format!("{stem}e")))
 }
 
 /// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something asks, asking for anything else wants it.
