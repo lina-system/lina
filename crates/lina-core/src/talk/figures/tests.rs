@@ -430,3 +430,53 @@ unicode \u{2212}USD 15 [span:1].";
         ("15", "USD")
     );
 }
+
+#[test]
+fn recognizes_space_separated_percentage_and_currency_symbols() {
+    let figs = extract_figures("Margin 12.5 % [calc:1] and cost 100 $ [span:1].");
+    assert_eq!(figs.len(), 2, "{figs:?}");
+    assert_eq!(
+        (
+            figs[0].text.as_str(),
+            figs[0].quantity.value.as_str(),
+            figs[0].quantity.unit.as_str(),
+            &figs[0].link
+        ),
+        ("12.5 %", "12.5", "%", &Some(Link::Calc("1".to_owned())))
+    );
+    assert_eq!(
+        (
+            figs[1].text.as_str(),
+            figs[1].quantity.value.as_str(),
+            figs[1].quantity.unit.as_str(),
+            &figs[1].link
+        ),
+        ("100 $", "100", "USD", &Some(Link::Span("1".to_owned())))
+    );
+
+    // Source containing `12.5 %` verifies answer `12.5% [span:1]`.
+    let spans = vec![span(1, "Operating margin: 12.5 %.")];
+    let answer_fig = &extract_figures("Operating margin was 12.5% [span:1].")[0];
+    assert_eq!(
+        check_passage(Some(1), 0, answer_fig, "1", &spans).status,
+        CheckStatus::Matched
+    );
+
+    // Adjacent `10 $20` keeps `$` on `$20` rather than swallowing it onto `10`.
+    let adj = extract_figures("Row 10 $20");
+    assert_eq!(adj.len(), 2, "{adj:?}");
+    assert_eq!(
+        (
+            adj[0].quantity.value.as_str(),
+            adj[0].quantity.unit.as_str()
+        ),
+        ("10", "")
+    );
+    assert_eq!(
+        (
+            adj[1].quantity.value.as_str(),
+            adj[1].quantity.unit.as_str()
+        ),
+        ("20", "USD")
+    );
+}

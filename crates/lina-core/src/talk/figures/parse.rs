@@ -629,7 +629,17 @@ fn scan_figure_at(text: &str, start: usize, end: usize) -> ScanOutcome {
     };
 
     // Optional trailing unit (attached or space-separated known unit).
-    let fig_end = scan_trailing_unit(text, last_end, end, had_scale);
+    let fig_end = {
+        let candidate = scan_trailing_unit(text, last_end, end, had_scale);
+        if has_leading_currency
+            && candidate > last_end
+            && parse_printed_quantity(&text[start..candidate]).is_err()
+        {
+            last_end
+        } else {
+            candidate
+        }
+    };
 
     // Reject if jammed directly against an unrecognized ASCII letter/digit/underscore (e.g., "10px", "3rd", "1e5").
     if !valid_after_boundary(text, fig_end, end) {
@@ -785,8 +795,12 @@ fn scan_number_token(text: &str, start: usize, end: usize) -> Option<usize> {
 }
 
 fn skip_inline_spaces(text: &str, mut pos: usize, end: usize) -> usize {
-    while pos < end && text.as_bytes()[pos] == b' ' {
-        pos += 1;
+    while let Some(ch) = text[pos..end].chars().next() {
+        if matches!(ch, ' ' | '\t' | '\u{00a0}') {
+            pos += ch.len_utf8();
+        } else {
+            break;
+        }
     }
     pos
 }
@@ -796,24 +810,23 @@ fn match_scale(slice: &str) -> Option<&'static str> {
 }
 
 fn scan_trailing_unit(text: &str, num_end: usize, end: usize, had_scale: bool) -> usize {
-    let attached = &text[num_end..end];
-    if !had_scale && attached.starts_with('%') {
-        return num_end + 1;
-    }
-    if attached.starts_with('$') {
-        return num_end + 1;
-    }
-    if attached.starts_with('\u{20a9}') {
-        return num_end + '\u{20a9}'.len_utf8();
-    }
-    if attached.starts_with('\u{c6d0}') {
-        return num_end + '\u{c6d0}'.len_utf8();
-    }
-
     let spaced = skip_inline_spaces(text, num_end, end);
     let rest = &text[spaced..end];
+    if !had_scale && rest.starts_with('%') {
+        return spaced + 1;
+    }
     if rest.starts_with('\u{c6d0}') {
         return spaced + '\u{c6d0}'.len_utf8();
+    }
+    for symbol in ["$", "\u{20a9}"] {
+        if let Some(after) = rest.strip_prefix(symbol) {
+            let attached = spaced == num_end;
+            let followed_by_amount =
+                starts_number(after) || strip_sign(after).is_some_and(|(_, s)| starts_number(s));
+            if attached || !followed_by_amount {
+                return spaced + symbol.len();
+            }
+        }
     }
     for &word in TRAILING_CI_UNITS {
         if had_scale && matches!(word, "\u{d37c}\u{c13c}\u{d2b8}" | "percent" | "pct") {
