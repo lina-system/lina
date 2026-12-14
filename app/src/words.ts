@@ -145,6 +145,8 @@ export const AUTOMATION = {
   history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };
 
+export const WORK_GROUP = { goal: W.goals, todo: "내 할 일", idea: "아이디어", task: W.cards, card: "카드", result: "작업 결과", file: "파일" } as const;
+
 export const GOAL_ASK = {
   state: { stuck: "문제 생김", stopped: "한도 도달" } as Readonly<Record<string, string>>,
   choice: { continue: "계속하기", change: "방향 바꾸기", stop: "그만두기" } as Readonly<Record<string, string>>,

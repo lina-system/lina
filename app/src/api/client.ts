@@ -3,6 +3,8 @@ import type { components as Goals, paths as GoalsPaths } from "./goals.generated
 import type { components as World, paths as WorldPaths } from "./world.generated";
 import type { components as Platform, paths as PlatformPaths } from "./platform.generated";
 
+export type WorkSearch = Json<GoalsPaths["/goals/search"]["post"]>;
+export type WorkMatch = WorkSearch["matches"][number];
 export type WorkState = "planned" | "in_progress" | "waiting" | "done" | "stopped";
 export type SourceError = Platform["schemas"]["SourceError"];
 export type ChangeEvent = Platform["schemas"]["ChangeEvent"]; export type ChangeBatch = Platform["schemas"]["ChangeBatch"];
