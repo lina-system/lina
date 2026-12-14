@@ -872,6 +872,7 @@ async fn launch(
             ..subagent::LIMITS
         },
         agents: Vec::new(),
+        compaction: false,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());

@@ -9,7 +9,7 @@ interface ScriptedCall { name: string; arguments: Record<string, unknown> }
 export type ScriptedReply =
 	| { text: string; promptTokens?: number }
 	| { toolCall: ScriptedCall }
-	| { parts: Array<{ text: string } | { toolCall: ScriptedCall }> }
+	| { parts: Array<{ text: string } | { toolCall: ScriptedCall }>; promptTokens?: number }
 	| { neverEnds: string }
 	| { cut: true }
 	| { status: number; body: string; headers?: Record<string, string> };

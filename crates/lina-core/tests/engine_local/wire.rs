@@ -103,6 +103,7 @@ fn core_frame(kind: &str) -> ToEngine {
                     prompt: "You check one claim.".into(),
                     route: None,
                 }],
+                compaction: false,
             }),
         },
         "say" => ToEngine::Say {
