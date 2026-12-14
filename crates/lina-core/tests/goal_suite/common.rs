@@ -317,6 +317,8 @@ pub fn new_task(title: &str, kind: TaskKind) -> NewTask {
         after: Vec::new(),
         needs: Default::default(),
         secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
     }
 }
 pub fn new_todo<'a>(goal: Option<GoalId>, what: &'a str) -> NewTodo<'a> {
@@ -390,7 +392,7 @@ pub async fn reviewed_goal(s: &Store, title: &str) -> (GoalId, Uuid) {
     .await;
     let report = "result: done\nstands: Work complete.\nnext: Review the work.";
     assert!(end_run(s, cl.run, cl.claim, Some(report)).await);
-    goals::verify::one(s, cl.run).await.unwrap();
+    goals::verify::one(s, cl.run, None).await.unwrap();
     assert!(
         shared(s, async |tx| {
             goals::run_verdict(
@@ -691,10 +693,14 @@ pub fn stand_in_engine(home: &Path) -> PathBuf {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     script
 }
+fn node_facts() -> Value {
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true})
+}
 pub struct Runner {
     client: reqwest::Client,
     base: String,
     token: String,
+    tools: &'static [&'static str],
 }
 pub struct Given {
     pub run: RunId,
@@ -704,11 +710,20 @@ pub struct Given {
     pub repo: Option<String>,
 }
 impl Runner {
+    /// A node that offers an outside coding app only: it takes work queued on that app and work that names no tool.
     pub fn new(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["claude"])
+    }
+    /// A node that offers the worker engine only: it takes the work a plan saves, which names the engine.
+    pub fn engine(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["lina-engine"])
+    }
+    fn offering(core: &Core, token: &str, tools: &'static [&'static str]) -> Self {
         Self {
             client: http(),
             base: format!("{}/node", api(core)),
             token: token.to_owned(),
+            tools,
         }
     }
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -717,8 +732,7 @@ impl Runner {
             .bearer_auth(&self.token)
     }
     pub async fn poll(&self) -> Option<Given> {
-        let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true});
-        let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
+        let body = json!({"room": 1, "tools": self.tools, "claims": [], "facts": node_facts()});
         let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
         assert_eq!(r.status(), StatusCode::OK);
         let run = &r.json::<Value>().await.unwrap()["run"];
@@ -730,6 +744,18 @@ impl Runner {
             brief: run["brief"].as_str().unwrap().into(),
             repo: run["repo"].as_str().map(str::to_owned),
         })
+    }
+    /// One poll that holds `given`'s claim and takes no new run, as a node polls while the run runs: the notes it
+    /// hands that run.
+    pub async fn notes(&self, given: &Given) -> Vec<Value> {
+        let held = json!([{"run": given.run.0, "claim": given.claim}]);
+        let body = json!({"room": 0, "tools": self.tools, "claims": held, "facts": node_facts()});
+        let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let answer = r.json::<Value>().await.unwrap();
+        let run = json!(given.run.0);
+        let notes = answer["notes"].as_array().unwrap().iter();
+        notes.filter(|n| n["run"] == run).cloned().collect()
     }
     pub async fn take(&self) -> Given {
         let mut given = None;

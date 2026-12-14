@@ -147,6 +147,26 @@ pub(crate) async fn scope(
     Ok(())
 }
 
+/// Runs `work` in `agent`'s scope, then puts back the scope the transaction had, on an error too, so nothing the
+/// transaction does after it reads or writes as that agent.
+pub(crate) async fn within<R>(
+    transaction: &Transaction<'_>,
+    agent: &AgentId,
+    work: impl AsyncFnOnce() -> Result<R, StoreError>,
+) -> Result<R, StoreError> {
+    let current = "SELECT current_setting('lina.agent_id', true)";
+    let was: Option<String> = transaction.query_one(current, &[]).await?.get(0);
+    scope(transaction, agent).await?;
+    let done = work().await;
+    let back = "SELECT set_config('lina.agent_id', $1, true)";
+    let put_back = transaction
+        .query_one(back, &[&was.unwrap_or_default()])
+        .await;
+    let done = done?;
+    put_back?;
+    Ok(done)
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: Pool,

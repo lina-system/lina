@@ -226,7 +226,12 @@ export type Provider = string;
 /** Token budgets for each thinking level (token-based providers only) */
 export type ThinkingBudgets = { [key in Effort]?: number };
 
+export type TokenField = "input" | "output" | "cache_read" | "cache_write";
+
 export interface Usage {
+	promptTokens?: number;
+	provided?: TokenField[];
+	measured?: boolean;
 	/** Non-cached conversation input tokens (matches the bucket the provider bills as new input). */
 	input: number;
 	/** Total conversation output tokens for the turn, including thinking, assistant text, and tool-call argument tokens. */

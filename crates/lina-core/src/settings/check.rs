@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-const BUILT_IN_RUNNER: &str = "claude";
+use crate::settings::{BUILT_IN_RUNNER, PRIOR_RUNNER};
 const ACCESS: &[&str] = &["read-only", "workspace-write", "full"];
 const SECRETS: &[&str] = &["key", "token", "secret", "password"];
 
@@ -74,6 +74,14 @@ const WORKER: Object = obj!(true, [], [
 const DEVICES: Object =
     obj!(true, [], ["nodes" => Shape::Names(&Shape::Fields(&DEVICE), Some(128))]);
 const TODOS: Object = obj!(true, [], ["ceiling" => Shape::Whole(Some(1)), "times" => Shape::List(&Shape::Clock, Some(24))]);
+const DND: Object = obj!(true, [], [
+    "enabled" => Shape::Bool,
+    "until" => Shape::Filled,
+    "daily_start" => Shape::Clock,
+    "daily_end" => Shape::Clock,
+    "zone" => Shape::Filled,
+    "override_until_next_window" => Shape::Filled,
+]);
 const CHOICE: Object = obj!(true, ["model", "reasoning_effort"], [
     "model" => Shape::Filled,
     "reasoning_effort" => Shape::Word(crate::world::agent::EFFORTS),
@@ -84,9 +92,31 @@ const SUBAGENT: Object = obj!(true, [], [
 const MODEL_USES: Object = obj!(true, [], [
     "goal" => Shape::Fields(&CHOICE), "subagent" => Shape::Fields(&SUBAGENT),
 ]);
+const CHANNEL_READER: Object = obj!(true, ["item"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+]);
+const DISCORD_READER: Object = obj!(true, ["item", "account"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+    "account" => Shape::Filled,
+]);
+const MAIL_READER: Object = obj!(true, ["item"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+    "shared_mailboxes" => Shape::List(&Shape::Filled, Some(128)),
+]);
+const CHANNEL_READERS: Object = obj!(true, [], [
+    "discord" => Shape::Fields(&DISCORD_READER),
+    "mail" => Shape::Fields(&MAIL_READER),
+    "slack" => Shape::Fields(&CHANNEL_READER),
+]);
 const SETTINGS: Object = obj!(true, [], [
     "model_uses" => Shape::Fields(&MODEL_USES),
-    "channels" => Shape::Names(&Shape::Bool, None), "devices" => Shape::Fields(&DEVICES),
+    "channels" => Shape::Names(&Shape::Bool, None),
+    "channel_readers" => Shape::Fields(&CHANNEL_READERS),
+    "devices" => Shape::Fields(&DEVICES),
+    "dnd" => Shape::Fields(&DND),
     "todos" => Shape::Fields(&TODOS), "worker" => Shape::Fields(&WORKER),
 ]);
 
@@ -95,6 +125,7 @@ pub(super) fn check(settings: &Value) -> Vec<(String, String)> {
     walk(&Shape::Fields(&SETTINGS), settings, "", &mut faults);
     runners_named(settings, &mut faults);
     times_named(settings, &mut faults);
+    dnd_named(settings, &mut faults);
     faults
 }
 
@@ -208,8 +239,11 @@ fn runners_named(settings: &Value, faults: &mut Vec<(String, String)>) {
     let runners = settings
         .pointer("/worker/runners")
         .and_then(Value::as_object);
-    let known =
-        |name: &str| name == BUILT_IN_RUNNER || runners.is_some_and(|r| r.contains_key(name));
+    let known = |name: &str| {
+        name == BUILT_IN_RUNNER
+            || name == PRIOR_RUNNER
+            || runners.is_some_and(|r| r.contains_key(name))
+    };
     let default = settings
         .pointer("/worker/default_runner")
         .map(|n| ("worker.default_runner".to_owned(), n));
@@ -238,6 +272,17 @@ fn times_named(settings: &Value, faults: &mut Vec<(String, String)>) {
         .is_some_and(Vec::is_empty)
     {
         faults.push(("todos.times".to_owned(), "at least one time".to_owned()));
+    }
+}
+
+fn dnd_named(settings: &Value, faults: &mut Vec<(String, String)>) {
+    let Some(dnd_val) = settings.get("dnd") else {
+        return;
+    };
+    if let Ok(state) = serde_json::from_value::<crate::outgoing::DndState>(dnd_val.clone())
+        && let Err(msg) = state.validate()
+    {
+        faults.push(("dnd".to_owned(), msg));
     }
 }
 

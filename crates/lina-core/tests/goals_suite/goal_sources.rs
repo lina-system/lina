@@ -258,7 +258,7 @@ async fn one_instruction_survives_a_refused_push_and_links_only_the_committed_re
         head: None,
     };
     assert!(sh! { &d.s, |tx| goals::run_end(tx, run, claim, end).await });
-    goals::verify::one(&d.s, run).await.unwrap();
+    goals::verify::one(&d.s, run, None).await.unwrap();
     let git = forge::Git::new(
         &format!("file://{}/{{repo}}.git", d.forge.display()),
         &d.core.home,

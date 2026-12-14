@@ -10,7 +10,7 @@ use std::{
 };
 
 use lina_core::{
-    goals::{self, EndedBy, NewRun, StartedBy},
+    goals::{self, EndedBy, NewRun, NewTask, StartedBy, TaskKind},
     nodes, permissions,
     scheduler::{RoutineChange, cron},
     store::{AgentId, Store},
@@ -166,7 +166,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     database.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let (packed, _) = goal(&store, "alpha", "Pack the bags").await;
     let (goal, conv) = goal(&store, "alpha", "Plan the trip").await;
-    let book = plan(&store, goal, &[task("Book the train", None)]).await[0];
+    // A code task the person takes over and hands back (lina#600).
+    let fix = NewTask {
+        kind: TaskKind::Code {
+            repo: "/srv/git/site.git".into(),
+            base: None,
+        },
+        ..task("Fix the site", None)
+    };
+    let planned = plan(&store, goal, &[task("Book the train", None), fix]).await;
+    let (book, fix) = (planned[0], planned[1]);
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
     let reopen = todo(&store, "alpha", None, "Buy stamps").await;
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
@@ -178,6 +187,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     seq! {
         todo(&store, "alpha", Some(packed), "Which bag?").await;
         report(&store, "alpha", "rep_000000000001", Some(goal.0), false, &[("Trip", "The plan.", "Take the train.")]).await;
+        super::store::picture(&store, "rep_000000000001", 1, b"map").await;
         revisions(&database, &[json!({"worker": {"default_runner": "claude"}})]).await;
     }
     let sha256 = lina_core::artifacts::sha256(b"the notes");
@@ -321,6 +331,36 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             }
         })
     };
+    // The lens node answers each probe it is given, so the probe row's call returns a pass within one poll.
+    let probing = {
+        let (poll, probes) = (url(&core, "/node/poll"), url(&core, "/node/probes"));
+        let body = json!({
+            "room": 0, "tools": ["claude"], "claims": [{"run": serving.run.0, "claim": serving.claim.0}],
+            "facts": {"os": "linux", "arch": "x86_64", "cpus": 4, "memory": 8192, "slots": 1, "steady": true, "fast_link": true},
+        });
+        tokio::spawn(async move {
+            loop {
+                if let Ok(answer) = client()
+                    .post(&poll)
+                    .bearer_auth(LENS)
+                    .json(&body)
+                    .send()
+                    .await
+                    && let Ok(answer) = answer.json::<Value>().await
+                    && let Some(probe) = answer["probe"]["probe"].as_str()
+                {
+                    let report = json!({"passed": true, "reason": null, "elapsed_ms": 1});
+                    let _ = client()
+                        .post(format!("{probes}/{probe}/end"))
+                        .bearer_auth(LENS)
+                        .json(&report)
+                        .send()
+                        .await;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+    };
     let listed = serving.run.0.to_string();
     let deadline = Instant::now() + WAIT;
     while !send(
@@ -340,6 +380,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
     let (g, p, t, ro, s) = (goal.0, packed.0, open_todo.0, reopen.0, silent.0);
     let (r, n, y, z) = (run.0, notice.0, yearly.0, NO_ITEM);
+    let (code, plain, pushed) = (fix.0, book.0, "0123456789abcdef0123456789abcdef01234567");
     let (dp, f1, f2, bus) = (desk::PLAN, &forge.first, &forge.second, b"Take the bus.\n");
     // An allowance names the file the owner's screen showed, so the row sends what the read answered.
     let shown = get(
@@ -361,6 +402,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
         "platform" "GET /usage/agents" => to("/usage/agents");
         "platform" "GET /nodes" => to("/nodes");
+        "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
         "world" "GET /person/avatar" => to("/person/avatar");
@@ -382,6 +424,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
         "goals" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
         "goals" "POST /goals/items/{id}/reopen" => to(format!("/goals/items/{ro}/reopen")), to(format!("/goals/items/{z}/reopen"));
+        "goals" "POST /goals/items/{id}/take-over" => to(format!("/goals/items/{code}/take-over")), to(format!("/goals/items/{plain}/take-over"));
+        "goals" "POST /goals/items/{id}/hand-back" => with(format!("/goals/items/{code}/hand-back"), json!({"head": pushed})), with(format!("/goals/items/{code}/hand-back"), json!({"head": "main"}));
         "goals" "GET /previews" => to("/previews");
         "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
@@ -391,11 +435,17 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "POST /notices/read" => with("/notices/read", json!({"through": n})), with("/notices/read", json!({"through": z}));
         "goals" "GET /reports" => to(format!("/reports?item={g}"));
         "goals" "GET /reports/{id}" => to("/reports/rep_000000000001"), to("/reports/rep_0000000000ff");
+        "goals" "GET /reports/{id}/images/{position}" => to("/reports/rep_000000000001/images/0"), to("/reports/rep_000000000001/images/1");
         "goals" "GET /runs/{run}/artifacts/{name}" => to(format!("/runs/{r}/artifacts/notes.md")), to(format!("/runs/{r}/artifacts/none.md"));
         "platform" "GET /settings" => to("/settings");
         "platform" "GET /settings/history" => to("/settings/history?limit=5"), to("/settings/history?limit=0");
         "platform" "GET /settings/history/{rev}" => to("/settings/history/r1"), to("/settings/history/r9");
         "platform" "POST /settings/route" => with("/settings/route", json!({"labels": ["docs"], "size": "S"})), with("/settings/route", json!({"labels": "docs"}));
+        "platform" "GET /settings/dnd" => to("/settings/dnd");
+        "platform" "PUT /settings/dnd" => with("/settings/dnd", json!({"enabled": false, "zone": "UTC"})), with("/settings/dnd", json!({"daily_start": "23:00"}));
+        "platform" "GET /outgoing/released" => to("/outgoing/released?limit=10"), to("/outgoing/released?limit=0");
+        "platform" "GET /outgoing/badge" => to("/outgoing/badge");
+        "platform" "POST /outgoing/seen" => with("/outgoing/seen", json!({"item_kind": "todo", "item_id": t.to_string()})), with("/outgoing/seen", json!({"item_kind": "", "item_id": ""}));
         "platform" "GET /quota" => to("/quota");
         "platform" "GET /usage" => to("/usage?range=30d"), to("/usage?range=year");
         "platform" "GET /models/state" => to("/models/state");
@@ -412,8 +462,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "POST /push/subscriptions" => with("/push/subscriptions", sub(ep)), with("/push/subscriptions", sub("https://push.example.com/synthetic"));
         "platform" "POST /push/subscriptions/remove" => with("/push/subscriptions/remove", json!({"endpoint": ep})), with("/push/subscriptions/remove", json!({}));
         "platform" "POST /nodes/invites" => with("/nodes/invites", json!({"name": "laptop"})), with("/nodes/invites", json!({"name": " "}));
+        "platform" "PATCH /nodes/{name}" => with("/nodes/laptop", json!({"keeper": "alpha"})), with("/nodes/nowhere", json!({"name": "desk"}));
+        "platform" "POST /nodes/{name}/probe" => to("/nodes/lens/probe"), to("/nodes/nowhere/probe");
+        "platform" "POST /nodes/{name}/remove" => with("/nodes/laptop/remove", json!({"renew": true})), with("/nodes/nowhere/remove", json!({}));
         "platform" "POST /nodes/{name}/restart" => with("/nodes/box/restart", json!({"service": "worker"})), with("/nodes/nowhere/restart", json!({"service": "worker"}));
         "platform" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"tool": "claude"})), with("/nodes/box/sign-in", json!({"tool": "nothing"}));
+        "goals" "GET /runs/{run}/activity" => to(format!("/runs/{r}/activity")), to(format!("/runs/{z}/activity"));
         "goals" "GET /desk/tree" => to("/desk/tree");
         "goals" "GET /desk/file" => to(format!("/desk/file?repo=inbox&path={dp}&commit={f1}")), to("/desk/file?repo=inbox&path=none.md");
         "goals" "GET /desk/history" => to(format!("/desk/history?repo=inbox&path={dp}")), to("/desk/history?repo=inbox&path=none.md");
@@ -453,6 +507,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         for row in &rows { run_row(&core, row, &mut answers).await; }
         assert!(magpie.requests().iter().any(|r| r.headers["authorization"] == format!("Bearer {KEY}")));
         offering.abort();
+        probing.abort();
         drop(core);
         fs::remove_dir_all(work).unwrap();
     }

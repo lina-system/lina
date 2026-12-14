@@ -222,6 +222,7 @@ export function formatTruncationMetaNotice(truncation: TruncationMeta, source?: 
 
 /** Describe an incomplete artifact capture. */
 export function formatArtifactErrorNotice(error: OutputArtifactError): string {
+	if (error === "not-kept") return "The full output was not kept: only what is shown here remains";
 	return `Full output was not saved completely (artifact ${error} failed)`;
 }
 

@@ -1,6 +1,6 @@
 import type { ComponentChildren, RefObject } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
+import { agentFinalItems, conversationItems, reportKey, SETTINGS_HISTORY } from "./api/client";
 import { HttpSource, type AppLabel } from "./data/http-source";
 import { LIVE_SETTLE_MS, startLive } from "./data/live";
 import { nextSeen, readSeen, writeSeen } from "./data/seen";
@@ -67,7 +67,7 @@ function itemWants(id: string, store: Store): Want {
     ["item", id],
     ...(item?.kind === "todo" && item.task_id ? ([["item", item.task_id]] as const) : []),
     ...(item?.conversation_id ? ([["items", conversationItems(item.conversation_id)]] as const) : []),
-    ...(!WORK_ONLY && item?.kind === "task" ? ([["reports", id]] as const) : []),
+    ...(!WORK_ONLY && (item?.kind === "task" || item?.kind === "goal") ? ([["reports", id]] as const) : []),
     ...(item?.kind === "task" ? ([["previews"]] as const) : []),
   ];
 }
@@ -76,6 +76,8 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "goal" || route.name === "item") return itemWants(route.id, store);
   if (route.name === "todos" && route.panel?.kind === "detail") return itemWants(route.panel.id, store);
   if (WORK_ONLY) return [];
+  if (route.name === "talk" && route.side?.kind === "agent") return [["items", agentFinalItems(route.id)], ["automations", route.id]];
+  if (route.name === "talk" && route.side?.kind === "automation") return [["automations", route.id]];
   if (route.name === "talk") return route.side?.kind === "item" ? itemWants(route.side.id, store) : route.side?.kind === "report" ? [["report", reportKey(route.side.id, route.side.version)]] : [];
   if (route.name === "report") return [["report", reportKey(route.id, route.version)]];
   if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];

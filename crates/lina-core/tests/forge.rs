@@ -236,6 +236,8 @@ impl Ctx {
                     after: vec![],
                     needs: Default::default(),
                     secrets: vec![],
+                    proof: Vec::new(),
+                    outward: Vec::new(),
                 };
                 let task = goals::plan_change(tx, goal, &[t], &[]).await?[0];
                 let nr = NewRun {
@@ -268,7 +270,7 @@ impl Ctx {
             self.shared(async |tx| goals::run_end(tx, cl.run, cl.claim, end).await)
                 .await
         );
-        verify::one(&self.store, cl.run).await.unwrap();
+        verify::one(&self.store, cl.run, None).await.unwrap();
         let st: String = self
             .shared(async |tx| {
                 Ok(tx

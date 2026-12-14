@@ -35,7 +35,7 @@ fn core_frame(kind: &str) -> ToEngine {
     match kind {
         "open" => ToEngine::Open {
             version: 1,
-            open: Open {
+            open: Box::new(Open {
                 system_prompt: "You are the build helper.".into(),
                 tools: vec![Tool {
                     name: "search".into(),
@@ -88,6 +88,8 @@ fn core_frame(kind: &str) -> ToEngine {
                     "DEPLOY_TOKEN".into(),
                     "invented-token".into(),
                 )])),
+                write: None,
+                round_limit: None,
                 subagents: Subagents {
                     models: BTreeMap::new(),
                     depth: 1,
@@ -99,8 +101,9 @@ fn core_frame(kind: &str) -> ToEngine {
                     name: "checker".into(),
                     description: "Checks one claim against the notes.".into(),
                     prompt: "You check one claim.".into(),
+                    route: None,
                 }],
-            },
+            }),
         },
         "say" => ToEngine::Say {
             text: "Is the build green?".into(),
@@ -157,6 +160,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Unasked(_) => "unasked",
         FromEngine::Mask { .. } => "mask",
         FromEngine::Piece { .. } => "piece",
+        FromEngine::ReportCard(_) => "report_card",
         FromEngine::Usage(_) => "usage",
         FromEngine::Read(_) => "read",
         FromEngine::Settled(_) => "settled",
@@ -168,7 +172,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 12);
+    assert_eq!(engine.len(), 13);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()
@@ -213,7 +217,7 @@ fn open() -> Open {
     let ToEngine::Open { open, .. } = core_frame("open") else {
         unreachable!()
     };
-    open
+    *open
 }
 
 fn folder(name: &str) -> PathBuf {

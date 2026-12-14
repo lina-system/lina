@@ -80,7 +80,7 @@ describe("a running run's web result at one short-lived address (lina#601)", () 
   });
 
   test("a preview that opens or closes reloads the list of previews, not the items", () => {
-    const store = { readIds: () => [] as string[] };
+    const store = { readIds: () => [] as string[], wantedIds: () => [] as string[] };
     expect(routesFor([{ source: "goals", kind: "preview", id: "r-1", at: 0 }], store)).toEqual([["previews"]]);
   });
 });

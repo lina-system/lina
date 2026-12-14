@@ -143,6 +143,7 @@ describe("a turn crosses the wire", () => {
 		expect(usages).toHaveLength(2);
 		expect(usages.at(-1)).toEqual({
 			type: "usage", model: "recorded-model", input: 11, output: 3, cache_read: 0, cache_write: 0,
+			provided: ["input", "output"], measured: true, prompt_tokens: 11,
 			started_at: expect.any(Number), duration_ms: expect.any(Number), first_token_ms: expect.any(Number), failed: false,
 		});
 		expect(engine.framesOf("line").map(f => JSON.parse(String(f.line))).some(l => l.type === "message" && l.message?.role === "user")).toBe(true);
@@ -350,9 +351,10 @@ describe("a turn crosses the wire", () => {
 		};
 		const masked: string[] = [];
 		engine.masks = texts => { masked.push(...texts); return texts.map(t => t.replace(/RAW/g, "MASKED")); };
-		await turn("seq 1 400000");
-		const plan = path.join(path.dirname(await saved("0.log")), "plan.md");
+		// Written before any call, so no pass takes it for a call's write: only being named by a result could mask it.
+		const plan = path.join(layout.engineHome, "sessions", "conversation-1", "local", "plan.md");
 		await Bun.write(plan, "RAW-PLAN-TEXT\n");
+		await turn("seq 1 400000");
 		const long = "printf RA; echo W-LONG-OUTPUT; seq 1 400000; echo see local://plan.md";
 		await turn(long);
 		expect(nthToolJson(h.recorder.chatBodies.length - 1)).toContain("local://1.log");
@@ -365,7 +367,7 @@ describe("a turn crosses the wire", () => {
 		expect(masked.join("\n")).not.toContain("PLAN-TEXT");
 		engine.masks = undefined;
 		await turn(long);
-		expect(await Bun.file(await saved("2.log")).text()).toBe("This output is not kept: the core did not redact it.\n");
+		expect((await listTree(layout.engineHome)).filter(f => f.endsWith(path.join("local", "2.log")))).toEqual([]);
 		expect(await Bun.file(plan).text()).toBe("RAW-PLAN-TEXT\n");
 	}, 120_000);
 

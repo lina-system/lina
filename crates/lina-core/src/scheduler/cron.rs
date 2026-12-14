@@ -8,6 +8,9 @@ use crate::scheduler::{self, RoutineChange, RoutineId};
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk;
 
+pub(super) const MINUTES: u16 = 15;
+pub(super) const MAX_ROUTINES: i64 = 20;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RoutineError {
     #[error("bad cron expression {0:?}: {1}")]
@@ -18,6 +21,12 @@ pub enum RoutineError {
     Incomplete,
     #[error("no agent {0}")]
     Agent(String),
+    #[error("routine runs must be at least {MINUTES} minutes apart")]
+    TooOften,
+    #[error("an agent can have at most {MAX_ROUTINES} routines, including paused routines")]
+    Full,
+    #[error("use a reference instead of a secret in a routine")]
+    Secret,
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.
@@ -26,26 +35,58 @@ pub fn next_slot(
     zone: &str,
     after: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, RoutineError> {
+    slot(&parse(cron)?, zone, after)
+}
+
+pub(super) fn checked_slot(
+    cron: &str,
+    zone: &str,
+    after: DateTime<Utc>,
+) -> Result<DateTime<Utc>, RoutineError> {
+    let parsed = parse(cron)?;
+    let next = slot(&parsed, zone, after)?;
+    let minutes = parsed.pattern.minutes.values();
+    let hours = parsed.pattern.hours.values();
+    let close = minutes.windows(2).any(|pair| pair[1] - pair[0] < MINUTES);
+    let wraps = 60 + minutes[0] - minutes[minutes.len() - 1] < MINUTES;
+    if close
+        || (wraps
+            && (hours.windows(2).any(|pair| pair[1] == pair[0] + 1)
+                || (hours.first() == Some(&0) && hours.last() == Some(&23))))
+    {
+        return Err(RoutineError::TooOften);
+    }
+    Ok(next)
+}
+
+fn parse(cron: &str) -> Result<croner::Cron, RoutineError> {
     let bad = |why: String| RoutineError::Cron(cron.to_owned(), why);
     // croner expands an @nickname to five fields before it counts the fields.
     if cron.contains('@') {
         return Err(bad("a nickname is not a five-field expression".to_owned()));
     }
-    let pattern = CronParser::builder()
+    CronParser::builder()
         .seconds(Seconds::Disallowed)
         .year(Year::Disallowed)
         // FixedTimeRule::NoWildcard matches Vixie cron (one pass at 01:30 on fall-back day).
         .fixed_time_rule(FixedTimeRule::NoWildcard)
         .build()
         .parse(cron)
-        .map_err(|e| bad(e.to_string()))?;
+        .map_err(|e| bad(e.to_string()))
+}
+
+fn slot(
+    pattern: &croner::Cron,
+    zone: &str,
+    after: DateTime<Utc>,
+) -> Result<DateTime<Utc>, RoutineError> {
     let tz: Tz = zone
         .parse()
         .map_err(|_| RoutineError::Zone(zone.to_owned()))?;
     pattern
         .find_next_occurrence(&after.with_timezone(&tz), false)
         .map(|slot| slot.with_timezone(&Utc))
-        .map_err(|e| bad(e.to_string()))
+        .map_err(|e| RoutineError::Cron(pattern.to_string(), e.to_string()))
 }
 
 /// Sets the agent's routine `name` in its app conversation, creating one when the agent has none.

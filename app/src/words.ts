@@ -38,6 +38,7 @@ export const W = {
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
   byDefault: "기본값", ownerWords: "내 말", todos: "할 일", cards: "작업", runs: "실행", todo: "할 일",
+  plan: "계획", noPlan: "계획 없음", evidence: "근거",
   preview: "미리보기", previewOpen: "미리보기 열기", previewClosed: "미리보기가 닫혀 있음",
   stoppedCount: (n: number) => `중단됨 ${n}`,
   spend: (spend: { budget: string; used: string; left: string }) => [`예산 ${spend.budget}`, `사용 ${spend.used}`, `남음 ${spend.left}`].join(SEP),
@@ -52,6 +53,9 @@ export const W = {
   errOpenTodos: "열린 할 일 있음", errUndoExpired: "10분 지나 되돌릴 수 없음", errNotOwnersMark: "되돌릴 완료 표시 없음",
   errNotReopenable: "직접 완료한 할 일만 다시 열 수 있음", errNoDecision: "열린 결정 없음", errClosed: "이미 닫힌 항목",
   errNoText: "글 없음", errTextLength: "글은 2000자까지", errTooMany: "쓰기가 너무 많음", errSignInRunning: "로그인 진행 중",
+  branch: "브랜치", branchHead: (commit: string) => `마지막 커밋 ${commit}`, branchNoHead: "올린 커밋 없음", branchCopy: "열기 명령 복사",
+  branchYours: "내가 맡는 중 · 실행 없음", branchStartCopy: "시작 명령 복사", takeOver: "내가 넘겨받기", handBack: "돌려주기", errBranchNotHeld: "지금은 넘기거나 돌려줄 수 없음",
+  branchUnconfirmed: (commit: string) => `보고 안 된 커밋 ${commit} · origin에 있으면 시작 명령이 거기서 시작`, handBackCommit: "올린 커밋 ID", handingBack: "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치",
   approvalReject: "거절", approvalApprove: "승인", approvalAsked: "승인",
   restorable: "복원 가능",
   talk: "대화", talkField: "메시지", talkStop: "중단", afterThis: "이 다음에", replying: "답하는 중",
@@ -109,6 +113,7 @@ export const W = {
   nodeValid: (time: string) => `${time} 동안 유효`, toolFailed: (tool: string, why: string) => `${tool} ${why}`,
   osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,
   errNodeName: "이름이 올바르지 않음", errNodeExists: "이미 참여한 이름", errNoKeeper: "맡을 에이전트 없음",
+  nodeKeeper: "맡은 에이전트", nodeRenew: "토큰 교체", nodeRemove: "노드 제거", errNameTaken: "이미 있는 이름", errNoAgent: "없는 에이전트",
   connected: "연결됨", statusOnly: "상태만 봅니다", concurrency: "동시 작업",
   fewer: (what: string) => `${what} 줄이기`, moreOf: (what: string) => `${what} 늘리기`,
   repoWork: "저장소 작업", fastMachine: "빠른 머신", models: "모델", modelsOn: (n: number) => `켜진 모델 ${n}개`,
@@ -123,6 +128,11 @@ export const W = {
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
   // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
   progressUnknown: "진행률 미상", progressPercent: (part: number) => `${part > 0 && part < 1 ? Math.min(99, Math.max(1, Math.round(part * 100))) : Math.round(part * 100)}%`,
+};
+
+export const AUTOMATION = {
+  title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
+  history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };
 
 export const GOAL_ASK = {

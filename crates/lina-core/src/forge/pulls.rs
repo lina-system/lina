@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::{Branches, ForgeError, Git, ScratchDir, git, line};
 use crate::goals::drive::shared_or;
-use crate::goals::run_result::RunResult;
-use crate::goals::verify::{self, Found};
+use crate::goals::verify::code;
 use crate::goals::{self, Checked, CodeRun, Opened, RunId};
 use crate::store::{Store, StoreError};
 
@@ -155,7 +154,7 @@ enum Unsettled {
 }
 
 async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result<(), Unsettled> {
-    let branch = goals::run_branch(run.task);
+    let branch = &run.branch;
     let listed = forge.branches(repo).await?;
     let base = run
         .base
@@ -163,19 +162,11 @@ async fn settle(store: &Store, forge: &Git, run: &CodeRun, repo: &str) -> Result
         .or_else(|| listed.default.clone())
         .ok_or(Unsettled::NoBase)?;
     // The checks run whatever the run reported, so a run that waits for a verdict has them to be judged by.
-    let (checks, red) = hooks(forge, repo, &listed, &branch, run, &base).await?;
-    let report = run.result.as_deref().and_then(RunResult::parse);
-    let found = match (verify::settled(&run.cause, run.exit_code, report), red) {
-        (Err(found), _) => found,
-        (Ok(_), Some(name)) => Found::Rejected(format!("required check red: {name}")),
-        (Ok(_), None) => Found::Unverified(format!(
-            "{}: the pushed branch passed its checks and needs review",
-            run.cause
-        )),
-    };
+    let (checks, red) = hooks(forge, repo, &listed, branch, run, &base).await?;
+    let found = code::checked_branch(run, red);
     let opened = Opened {
         repo,
-        branch: &branch,
+        branch,
         base: &base,
     };
     store

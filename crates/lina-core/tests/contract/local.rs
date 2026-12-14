@@ -108,16 +108,16 @@ async fn the_status_read_and_version_flag_report_one_version() {
 async fn the_devices_are_the_machines_of_the_record_not_removed_with_their_cap_and_tools() {
     let (db, store) = setup_store("contract_devices").await;
     let (alpha, lease) = (AgentId::new("alpha"), Duration::from_secs(60));
-    let (box_m, gone) = sh! { store, |tx|
+    let box_m = sh! { store, |tx|
         let kept = nodes::machine_invite(tx, "box", &alpha, "code-1", lease).await?.unwrap();
-        let gone = nodes::machine_invite(tx, "gone", &alpha, "code-2", lease).await?.unwrap();
+        nodes::machine_invite(tx, "gone", &alpha, "code-2", lease).await?.unwrap();
         seq! { nodes::machine_invite(tx, "quiet", &alpha, "code-3", lease).await?; nodes::machine_join(tx, "code-1", "token-1").await?; }
-        Ok((kept, gone))
+        Ok(kept)
     };
     let (goal, _) = open_goal(&store, "alpha", "Ship it").await;
     let first = plan(&store, goal, &[task("Write it", None)]).await[0];
     seq! {
-        sh! { store, |tx| nodes::machine_remove(tx, gone).await?; let ts = ["codex".to_owned(), "claude".to_owned()]; nodes::machine_seen(tx, box_m, &ts, &facts_with(nodes::Os::Linux, &[], 2, 1, false, false)).await };
+        sh! { store, |tx| nodes::machine_remove(tx, "gone", false).await?; let ts = ["codex".to_owned(), "claude".to_owned()]; nodes::machine_seen(tx, box_m, &ts, &facts_with(nodes::Os::Linux, &[], 2, 1, false, false)).await };
         queue_run(&store, first, None).await; claim_run(&store, box_m, &["codex"], &[], lease).await.expect("the machine takes the run");
     }
     let (_m, core) = start_local(&db, &home("devices"), &[]);

@@ -90,3 +90,157 @@ describe("join a node", () => {
     expect(view.queryByTestId("node-sheet")).toBeNull();
   });
 });
+
+const device = (name: string) => `#/settings/device/${encodeURIComponent(name)}`;
+async function openNode(name: string, source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) {
+  const view = await openApp(device(name), { source });
+  await waitFor(() => expect(view.getByTestId("node-name").textContent).toContain(name));
+  return { view, source };
+}
+const sheetOf = (view: Awaited<ReturnType<typeof openNode>>["view"]) => view.getByTestId("node-action-sheet");
+const typeName = (view: Awaited<ReturnType<typeof openNode>>["view"], name: string) => typeText(within(sheetOf(view)).getByLabelText(W.nodeName) as HTMLInputElement, name);
+
+describe("change a node from its page", () => {
+  test("a new name is saved trimmed and the page moves to the new name's address", async () => {
+    const { view, source } = await openNode("솔방울");
+    const spy = vi.spyOn(source, "updateNode");
+    fireEvent.click(view.getByTestId("node-rename"));
+    typeName(view, " 잣송이 ");
+    fireEvent.click(view.getByTestId("node-save"));
+    await waitFor(() => expect(window.location.hash).toBe(device("잣송이")));
+    expect(spy).toHaveBeenCalledExactlyOnceWith("솔방울", { name: "잣송이" });
+    await waitFor(() => expect(view.getByTestId("node-name").textContent).toContain("잣송이"));
+    expect(view.queryByTestId("node-action-sheet")).toBeNull();
+  });
+
+  test("a new name with a slash opens that node's page, not the page of a node named like its first part", async () => {
+    const { view } = await openNode("솔방울");
+    fireEvent.click(view.getByTestId("node-rename"));
+    typeName(view, "모래톱/둘");
+    fireEvent.click(view.getByTestId("node-save"));
+    await waitFor(() => expect(view.getByTestId("node-name").textContent).toContain("모래톱/둘"));
+    expect([view.getAllByTestId("node-name"), view.container.querySelector(".detail-title")?.textContent]).toEqual([[expect.anything()], "모래톱/둘"]);
+  });
+
+  test.each(["모래톱/", "/둘//셋"])("a new name %s keeps its slashes in the address, the page and the list's link", async (name) => {
+    const { view } = await openNode("솔방울");
+    fireEvent.click(view.getByTestId("node-rename"));
+    typeName(view, name);
+    fireEvent.click(view.getByTestId("node-save"));
+    await waitFor(() => expect(window.location.hash).toBe(device(name)));
+    await waitFor(() => expect(view.container.querySelector(".detail-title")?.textContent).toBe(name));
+    expect(view.getByTestId("node-name").textContent).toContain(name);
+    await act(async () => { window.location.hash = "#/nodes"; });
+    await waitFor(() => expect(view.getAllByTestId("node-row").flatMap((r) => [...r.querySelectorAll("a")].map((a) => a.getAttribute("href")))).toContain(device(name)));
+  });
+
+  test("Escape closes a sheet over the node's page and leaves the page open", async () => {
+    const { view } = await openNode("솔방울");
+    fireEvent.click(view.getByTestId("node-remove"));
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(view.queryByTestId("node-action-sheet")).toBeNull());
+    expect([window.location.hash, view.queryByTestId("node-name") !== null]).toEqual([device("솔방울"), true]);
+  });
+
+  test("while the core has not answered, the sheet does not close and sends nothing twice", async () => {
+    const { view, source } = await openNode("솔방울");
+    let answer!: () => void;
+    const gate = new Promise<void>((resolve) => { answer = resolve; }), real = source.removeNode.bind(source);
+    const spy = vi.spyOn(source, "removeNode").mockImplementation(async (name, renew) => { await gate; return real(name, renew); });
+    fireEvent.click(view.getByTestId("node-renew"));
+    typeName(view, "솔방울");
+    await act(async () => { fireEvent.click(view.getByTestId("node-confirm")); });
+    fireEvent.keyDown(document, { key: "Escape" });
+    fireEvent.click(view.getByTestId("node-confirm"));
+    expect([(view.getByTestId("node-close") as HTMLButtonElement).disabled, view.getByTestId("node-action-sheet").dataset.step, spy.mock.calls.length]).toEqual([true, "renew", 1]);
+    await act(async () => answer());
+    await waitFor(() => expect(view.getByTestId("node-command").textContent).toBe(COMMAND));
+  });
+
+  test("the keeper is chosen from the agents and the row shows the chosen agent", async () => {
+    const { view, source } = await openNode("솔방울");
+    const node = source.scene.devices.nodes.find((n) => n.name === "솔방울")!, other = source.scene.agents.agents.find((a) => a.id !== node.keeper)!;
+    fireEvent.click(view.getByTestId("node-keeper-edit"));
+    fireEvent.click(within(sheetOf(view)).getByRole("radio", { name: other.name }));
+    await waitFor(() => expect(view.queryByTestId("node-action-sheet")).toBeNull());
+    expect(view.getByTestId("node-keeper").textContent).toBe(`${W.nodeKeeper}${other.name}${W.edit}`);
+    expect(node.keeper).toBe(other.id);
+  });
+
+  test("a new token waits for the node's name, then shows the single-use join command until the node joins again", async () => {
+    const { view, source } = await openNode("솔방울");
+    const spy = vi.spyOn(source, "removeNode");
+    fireEvent.click(view.getByTestId("node-renew"));
+    expect(view.getByTestId("node-confirm-text").textContent).toBe(`솔방울 · ${W.nodeRenew}`);
+    const confirm = view.getByTestId("node-confirm") as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    typeName(view, "솔방");
+    expect(confirm.disabled).toBe(true);
+    typeName(view, "솔방울");
+    fireEvent.click(confirm);
+    await waitFor(() => expect(view.getByTestId("node-command").textContent).toBe(COMMAND));
+    expect(spy).toHaveBeenCalledExactlyOnceWith("솔방울", true);
+    await waitFor(() => expect(view.getByTestId("node-sheet").dataset.step).toBe("invited"));
+    await act(async () => source.nodeJoins("솔방울"));
+    await waitFor(() => expect(view.getByTestId("node-sheet").dataset.step).toBe("joined"));
+  });
+
+  test("removal waits for the node's name and returns to the nodes list without the node", async () => {
+    const { view, source } = await openNode("솔방울");
+    const spy = vi.spyOn(source, "removeNode");
+    fireEvent.click(view.getByTestId("node-remove"));
+    expect(view.getByTestId("node-confirm-text").textContent).toBe(`솔방울 · ${W.nodeRemove}`);
+    expect((view.getByTestId("node-confirm") as HTMLButtonElement).disabled).toBe(true);
+    typeName(view, "솔방울");
+    fireEvent.click(view.getByTestId("node-confirm"));
+    await waitFor(() => expect(window.location.hash).toBe("#/nodes"));
+    expect(spy).toHaveBeenCalledExactlyOnceWith("솔방울", false);
+    await waitFor(() => expect(view.getAllByTestId("node-row")).toHaveLength(2));
+    expect(nodeRows(view).some((r) => r?.startsWith("솔방울"))).toBe(false);
+  });
+
+  test("a node waiting to join opens from the list and offers the same changes", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const node = source.scene.devices.nodes.find((n) => n.name === "모래톱")!;
+    node.joined = false;
+    const view = await openApp("#/nodes", { source });
+    await waitFor(() => expect(nodeRows(view)).toContain(`모래톱${W.nodeWaiting}`));
+    fireEvent.click(view.getAllByTestId("node-row").find((r) => r.textContent?.startsWith("모래톱"))!.querySelector("a")!);
+    expect(window.location.hash).toBe(device("모래톱"));
+    await waitFor(() => expect(view.getByTestId("node-name").textContent).toContain("모래톱"));
+    expect(["node-rename", "node-keeper-edit", "node-renew", "node-remove"].map((id) => (view.getByTestId(id) as HTMLButtonElement).disabled)).toEqual([false, false, false, false]);
+  });
+
+  test.each([
+    ["403 not_owner_device", W.settingsReadOnly, (s: SyntheticSource) => { Object.assign(s.scene.settings, { writable: false }); }, "잣송이"],
+    ["404 node_not_found", W.notFound, (s: SyntheticSource) => { s.scene.devices.nodes = s.scene.devices.nodes.filter((n) => n.name !== "솔방울"); }, "잣송이"],
+    ["409 node_exists", W.errNameTaken, () => undefined, "모래톱"],
+    ["400 invalid_name", W.errNodeName, () => undefined, "가".repeat(65)],
+  ])("a rename the core refuses with %s says so in words and stays on the page", async (_, words, refuse, name) => {
+    const { view, source } = await openNode("솔방울");
+    refuse(source);
+    fireEvent.click(view.getByTestId("node-rename"));
+    typeName(view, name);
+    fireEvent.click(view.getByTestId("node-save"));
+    await waitFor(() => expect(within(sheetOf(view)).getByTestId("write-error").textContent).toBe(words));
+    expect(window.location.hash).toBe(device("솔방울"));
+  });
+
+  test("a keeper the core does not know answers 400 invalid_keeper in words", async () => {
+    const { view, source } = await openNode("솔방울");
+    vi.spyOn(source, "updateNode").mockResolvedValue({ ok: false, status: 400, detail: "no agent has this keeper ID", code: "invalid_keeper" });
+    fireEvent.click(view.getByTestId("node-keeper-edit"));
+    fireEvent.click(within(sheetOf(view)).getAllByRole("radio").find((r) => r.getAttribute("aria-checked") === "false")!);
+    await waitFor(() => expect(within(sheetOf(view)).getByTestId("write-error").textContent).toBe(W.errNoAgent));
+  });
+
+  test("a removal of a node already gone answers 404 in words and the sheet stays open", async () => {
+    const { view, source } = await openNode("솔방울");
+    fireEvent.click(view.getByTestId("node-remove"));
+    source.scene.devices.nodes = source.scene.devices.nodes.filter((n) => n.name !== "솔방울");
+    typeName(view, "솔방울");
+    fireEvent.click(view.getByTestId("node-confirm"));
+    await waitFor(() => expect(within(sheetOf(view)).getByTestId("write-error").textContent).toBe(W.notFound));
+    expect(window.location.hash).toBe(device("솔방울"));
+  });
+});

@@ -48,6 +48,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
 function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | undefined {
   if (rest.length === 1 && rest[0] === "settings") return { kind: "agent-settings" };
   if (rest.length === 1 && (rest[0] === "me" || rest[0] === "activity")) return { kind: rest[0] === "me" ? "agent" : "activity" };
+  if (rest.length === 2 && rest[0] === "automations") return { kind: "automation", id: rest[1] };
   if (rest.length === 2 && rest[0] === "items") return { kind: "item", id: rest[1] };
   if (rest.length === 2 && rest[0] === "reports") return { kind: "report", id: rest[1], ...versionOf(query) };
   if (rest.length >= 3 && rest[0] === "runs") return { kind: "result", run: rest[1], path: rest.slice(2).join("/") };
@@ -61,6 +62,7 @@ function sidePath(side: SideItem): { path: string; query: Record<string, string>
   if (side.kind === "agent") return { path: "/me", query: {} };
   if (side.kind === "agent-settings") return { path: "/settings", query: {} };
   if (side.kind === "activity") return { path: "/activity", query: {} };
+  if (side.kind === "automation") return { path: `/automations/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "item") return { path: `/items/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "report") return { path: `/reports/${encodeURIComponent(side.id)}`, query: side.version ? { v: String(side.version) } : {} };
   return { path: `/runs/${segs(side.run, ...side.path.split("/"))}`, query: {} };
@@ -69,7 +71,8 @@ function sidePath(side: SideItem): { path: string; query: Record<string, string>
 export function href(route: Route): string {
   switch (route.name) {
     case "home": return "#/";
-    case "setting": return `#/settings/${segs(...route.page.split("/"))}`;
+    // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
+    case "setting": return route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
     case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;

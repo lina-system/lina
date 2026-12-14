@@ -9,13 +9,16 @@ export const backoffMs = (attempt: number, random: () => number) =>
 export const SETTINGS_ROUTES: Want = [["settings"], ["settingsHistory", SETTINGS_HISTORY.recent], ["settingsHistory", SETTINGS_HISTORY.all]];
 export const SETTINGS_REVISED: Want = [...SETTINGS_ROUTES, ["settingsModels"]];
 
-export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "readIds">): Want {
+export function routesFor(events: readonly ChangeEvent[], store: Pick<Store, "readIds" | "wantedIds">): Want {
   const routes: (readonly [Parameters<Store["get"]>[0], string?])[] = [];
   for (const event of events) {
     if (event.source === "goals") {
       if (event.kind === "preview") routes.push(["previews"]);
       else if (event.kind === "notice") routes.push(["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const));
-      else routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id], ...(event.kind === "machine" ? ([["devices"]] as const) : []));
+      else if (event.kind === "routine") routes.push(...store.readIds("automations").map((agent) => ["automations", agent] as const));
+      else routes.push(["items"], ...store.readIds("items").map((id) => ["items", id] as const), ["item", event.id], ...(event.kind === "machine" ? ([["devices"]] as const) : []),
+        // A run event names the run, not its task: a new attempt reaches an open task's detail only by reading it again.
+        ...(event.kind === "run" ? store.wantedIds("item").map((id) => ["item", id] as const) : []));
     } else if (event.source === "settings") routes.push(...SETTINGS_REVISED);
     else if (event.source === "talk" || event.source === "agents") routes.push(["agents"]);
     else if (event.source === "reports") {
@@ -130,6 +133,11 @@ export class Live {
     this.cursor = message.cursor;
     if ("resync" in message) { this.store.talkChanged(); this.store.reportsChanged(); }
     else if (fromTail || opened) this.store.talkTailed();
+    if (opened || "resync" in message) this.store.runsChanged();
+    else {
+      const runs = new Set(message.events.filter((e) => e.source === "goals" && e.kind === "run").map((e) => e.id));
+      if (runs.size) this.store.runsChanged(runs);
+    }
     if ("resync" in message || fromTail) void this.store.refresh();
     else {
       const routes = routesFor(message.events, this.store), agents = talkAgents(message.events);

@@ -1,4 +1,4 @@
-import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeInvite, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { ActivityLine, AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
@@ -33,11 +33,15 @@ export interface Source {
   read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>>;
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
   reopen(id: string): Promise<WriteResult<Item>>;
+  /** The person takes a code task's branch to their own Mac, or hands it back at the commit they pushed it at (lina#600). */
+  takeOver(id: string): Promise<WriteResult<Item>>;
+  handBack(id: string, head: string): Promise<WriteResult<Item>>;
   rename(id: string, body: NewTitle): Promise<WriteResult<Item>>;
   markNoticeRead(id: string): Promise<WriteResult<Notice>>;
   markNoticesRead(through: string): Promise<WriteResult<NoticeUnread>>;
   openPreview(run: string): Promise<WriteResult<PreviewAddress>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
+  changeAutomation(agent: string, id: string, action: AutomationAction): Promise<WriteResult<Automation>>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
@@ -55,7 +59,9 @@ export interface Source {
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
   signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>>;
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
-  reportImage(id: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
+  updateNode(name: string, change: NodeUpdate): Promise<WriteResult<NodeDetails>>;
+  removeNode(name: string, renew: boolean): Promise<WriteResult<NodeChange>>;
+  reportImage(id: string, position: number, shownVersion: number, signal?: AbortSignal): Promise<ReportImage>;
   picture(path: string, signal?: AbortSignal): Promise<ReportImage>;
   readonly deskVersions?: import("./desk-versions").VersionSource;
   goalSources(goal: string, instruction?: string, signal?: AbortSignal): Promise<ReadResult<GoalSources>>;
@@ -68,6 +74,8 @@ export interface Source {
   deskAccess(file: DeskRef): Promise<AccessRead>;
   allowAccess(file: DeskRef, shown: string, agent: string, can: AccessCan): Promise<AccessWrite>;
   revokeAccess(file: DeskRef, agent: string): Promise<AccessWrite>;
+  runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>>;
+  cancelRun(run: string): Promise<WriteResult<null>>;
   runFile(run: string, name: string): Promise<DeskFile>;
 }
 

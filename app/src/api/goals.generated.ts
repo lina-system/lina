@@ -331,6 +331,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/hand-back": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person hands a branch they hold back at head, the commit they pushed it at (lina#600): one new run is queued, started by the person. The branch stays theirs until that run finds it on origin at exactly head; at any other commit the run ends and they hand it back again. 400 invalid_head unless head is 40 or 64 lowercase hex digits; 409 branch_not_held when the person does not hold it, a run of the task is still live, the task is no longer planned or its goal not open, or the goal's agent has no model to run with. */
+        post: operations["handBackBranch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/{id}/reopen": {
         parameters: {
             query?: never;
@@ -358,6 +375,23 @@ export interface paths {
         get: operations["getGoalSources"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/items/{id}/take-over": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person takes a code task's branch over (lina#600): its live run is cancelled, and while the person holds the branch no run is queued for the task and no run may push to it. Every take-over gives the person a new branch name, so no earlier run can write to it. 409 branch_not_held when the task has no repository, is not planned, or the person holds it already. */
+        post: operations["takeOverBranch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -429,6 +463,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/reports/{id}/images/{position}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The picture at a zero-based position in this version, or the newest version when omitted. */
+        get: operations["getReportImage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/runs/{run}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The rows of a run's activity with a seq above after, in seq order. A run with no rows answers an empty array. */
+        get: operations["getRunActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/runs/{run}/artifacts/{name}": {
         parameters: {
             query?: never;
@@ -454,7 +522,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post: operations["cancelSilentRun"];
+        /** @description Stop a running task on the next node poll. The stop does not start another attempt, even when the node is silent. */
+        post: operations["cancelRun"];
         delete?: never;
         options?: never;
         head?: never;
@@ -482,6 +551,197 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /**
+         * Format: int64
+         * @description Unix seconds.
+         */
+        ActivityAt: number;
+        ActivityCommand: {
+            command: string;
+            /**
+             * Format: int32
+             * @description Null while the command still runs.
+             */
+            exit_code: number | null;
+            /** @description The last lines the command printed. */
+            tail: string[];
+        };
+        ActivityCommandLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivityCommand"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "command";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        /** Format: int64 */
+        ActivityCount: number;
+        ActivityEnd: {
+            branch: string | null;
+            files: string[];
+            numbers: components["schemas"]["ActivityNumber"][];
+            pictures: string[];
+            /** @description The internal path recorded by the core for this run and commit. It may be present before a verdict. Send null when reporting activity. */
+            pull_request: string | null;
+        };
+        ActivityEndLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivityEnd"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "end";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        ActivityFile: {
+            added: components["schemas"]["ActivityCount"];
+            path: string;
+            removed: components["schemas"]["ActivityCount"];
+        };
+        ActivityFileLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivityFile"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "file";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        /** @description One row of a run's activity. The kind says which shape data has. */
+        ActivityLine: components["schemas"]["ActivityStepLine"] | components["schemas"]["ActivityFileLine"] | components["schemas"]["ActivityCommandLine"] | components["schemas"]["ActivityTestLine"] | components["schemas"]["ActivitySourceLine"] | components["schemas"]["ActivitySubagentLine"] | components["schemas"]["ActivityRetryLine"] | components["schemas"]["ActivityTextLine"] | components["schemas"]["ActivityUsageLine"] | components["schemas"]["ActivityEndLine"];
+        ActivityNumber: {
+            source: string;
+            value: string;
+        };
+        /** @enum {string} */
+        ActivityPhase: "start" | "end";
+        ActivityRetry: {
+            from: string;
+            /** @description The subagent whose model changed. */
+            id: string;
+            /** @enum {string} */
+            reason: "unavailable" | "check_failed" | "low_confidence";
+            to: string;
+        };
+        ActivityRetryLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivityRetry"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "retry";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        /**
+         * Format: int64
+         * @description The place of the row in its run. The first row is 1. Numbers can skip, because a text row replaces the earlier row of the same message.
+         */
+        ActivitySeq: number;
+        ActivitySource: {
+            address: string;
+            /**
+             * Format: int64
+             * @description Unix seconds.
+             */
+            read_at: number;
+            title: string;
+        };
+        ActivitySourceLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivitySource"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "source";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        ActivityStep: {
+            /** @description Null until the step ends. */
+            failed: boolean | null;
+            id: string;
+            intent: string | null;
+            name: string;
+            phase: components["schemas"]["ActivityPhase"];
+        };
+        ActivityStepLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivityStep"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "step";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        ActivitySubagent: {
+            agent: string;
+            id: string;
+            /** @description The requested model ID. It does not identify the model that served the request. */
+            model: string;
+            /** @enum {string} */
+            state: "start" | "end" | "failed";
+            tokens: components["schemas"]["ActivityCount"];
+        };
+        ActivitySubagentLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivitySubagent"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "subagent";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        ActivityTest: {
+            failed: components["schemas"]["ActivityCount"];
+            passed: components["schemas"]["ActivityCount"];
+        };
+        ActivityTestLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivityTest"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "test";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        ActivityText: {
+            /** @description The message this text belongs to. Newer text of the same message replaces the older row. */
+            message: string;
+            text: string;
+        };
+        ActivityTextLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivityText"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "text";
+            seq: components["schemas"]["ActivitySeq"];
+        };
+        /** @description The tokens are the total for this model so far in the run, not the part since the last row. */
+        ActivityUsage: {
+            model: string;
+            tokens: components["schemas"]["ActivityCount"];
+        };
+        ActivityUsageLine: {
+            at: components["schemas"]["ActivityAt"];
+            data: components["schemas"]["ActivityUsage"];
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "usage";
+            seq: components["schemas"]["ActivitySeq"];
+        };
         Answer: {
             option: string;
         } | {
@@ -547,6 +807,34 @@ export interface components {
             title: string;
             updatedAt: number;
             version: number;
+        };
+        /** @description The core queued the task again after its node went quiet or its token was revoked. */
+        DecisionNodeRecovery: {
+            /** @enum {string} */
+            kind: "node_quiet" | "node_revoked";
+            quiet_seconds?: number;
+            /** Format: uuid */
+            task: string;
+        };
+        /** @description The core's verdict on the person's words for a vault item that task `n` names. */
+        DecisionSecretGrounds: {
+            item: string;
+            /** @enum {string} */
+            kind: "secret_grounds";
+            n: number;
+            /** @enum {string} */
+            verdict: "allowed" | "held";
+        };
+        /** @description The agent added, changed or archived a vault item. */
+        DecisionVaultWrite: {
+            /** @enum {string} */
+            action: "add" | "change" | "archive";
+            fields?: string[];
+            /** @enum {string} */
+            kind: "vault_write";
+            restorable?: boolean;
+            title: string;
+            vault: string;
         };
         DeskAccept: {
             path: string;
@@ -681,6 +969,13 @@ export interface components {
                 message: string;
             };
         };
+        FinishTask: {
+            done_when: string;
+            n: number;
+            /** Format: uuid */
+            task: string;
+            title: string;
+        };
         ForgeBranch: {
             head: components["schemas"]["CommitId"];
             name: string;
@@ -701,14 +996,8 @@ export interface components {
                 area: string | null;
                 decided: string[];
                 decisions: {
-                    data: {
-                        /** @enum {string} */
-                        action: "add" | "change" | "archive";
-                        fields?: string[];
-                        restorable?: boolean;
-                        title: string;
-                        vault: string;
-                    } | null;
+                    /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
+                    data: (components["schemas"]["DecisionVaultWrite"] | components["schemas"]["DecisionSecretGrounds"] | components["schemas"]["DecisionNodeRecovery"] | null) | null;
                     /**
                      * Format: uuid
                      * @description The original question has not been shown. Reveal this entry only when the person opens it.
@@ -721,11 +1010,34 @@ export interface components {
                     tier: 1 | 2 | 3 | null;
                 }[];
                 direction: string;
+                expected: string | null;
+                /** @description The finish of a done goal as data, null until the goal is done. `proven` lists each done task whose run the core proved, `not_proven` each done task whose run the goal's agent accepted; a task its sub-goal ended is in neither. `result` is the line the agent ended the goal with, null when the person ended it. `decisions` are the goal's decisions not made by the person. */
+                finish: {
+                    decisions: {
+                        /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
+                        data: (components["schemas"]["DecisionVaultWrite"] | components["schemas"]["DecisionSecretGrounds"] | components["schemas"]["DecisionNodeRecovery"] | null) | null;
+                        decision: number;
+                        /** @enum {string} */
+                        origin: "agent" | "default";
+                        sentence: string | null;
+                    }[];
+                    expected: string | null;
+                    not_proven: components["schemas"]["FinishTask"][];
+                    proven: components["schemas"]["FinishTask"][];
+                    result: string | null;
+                } | null;
                 /**
                  * @description Set only when something is wrong, the first that holds of: a limit was hit (limit), the goal stopped or a task's last run was rejected or cancelled and nothing takes it up again (stopped), wakes changed nothing (stuck), a due day of the goal or of an open to-do of it is before the person's own date, in the time zone of their LINA agent or UTC when none is set (overdue), a run is left unverified (check_left). Time without news never sets it.
                  * @enum {string|null}
                  */
                 flag: "limit" | "stopped" | "stuck" | "overdue" | "check_left" | null;
+                /** @description The goals that follow this one, oldest first. */
+                followed_by: string[];
+                /**
+                 * Format: uuid
+                 * @description The done goal this goal follows (lina#54): a goal is never opened again, a new one is opened that names it.
+                 */
+                follows: string | null;
                 /** @description The line the goal's agent wrote, while the goal is running, waiting or stuck; null when it wrote none or the goal is not under way. The core writes no words of its own. */
                 nowLine: string | null;
                 purpose: string | null;
@@ -762,10 +1074,12 @@ export interface components {
                 waits: {
                     doer?: string;
                     /** @enum {string} */
-                    kind: "running" | "queued" | "checks" | "to_start" | "handed" | "todo";
+                    kind: "running" | "queued" | "checks" | "to_start" | "handed" | "owner" | "todo";
                     node?: string;
                     task?: string;
                     todo?: string;
+                    /** @description Scheduled usage limit reset in Unix seconds while the run waits. */
+                    until?: number;
                 }[];
                 /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is null while the record keeps no kit per run. */
                 workers: {
@@ -852,6 +1166,12 @@ export interface components {
         NewTitle: {
             title: string;
         };
+        OwnerBranch: {
+            name: string;
+            start: string | null;
+            start_command: string | null;
+            unconfirmed: string | null;
+        } | null;
         Prepared: {
             at: number;
             by: string;
@@ -942,6 +1262,9 @@ export interface components {
             artifacts: string[];
             at: number;
             attempt: number;
+            branch: components["schemas"]["RunBranch"];
+            /** @description Usage limit reset in Unix seconds during a wait or after the wait budget runs out. */
+            limit_until?: number | null;
             line: string | null;
             no_node: boolean;
             node: string | null;
@@ -953,6 +1276,12 @@ export interface components {
             /** @enum {string} */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
         };
+        RunBranch: {
+            head: string | null;
+            name: string;
+            open_command: string | null;
+            repository: string | null;
+        } | null;
         TaskItem: {
             agent: string;
             /** Format: uuid */
@@ -977,8 +1306,11 @@ export interface components {
             state: "not_started" | "running" | "waiting" | "stopped" | "stuck" | "done" | "dropped";
             task: {
                 after: number[];
+                /** @enum {string} */
+                branch_holder: "run" | "owner";
                 done_when: string;
                 n: number;
+                owner_branch: components["schemas"]["OwnerBranch"];
                 purpose: string | null;
                 runs: components["schemas"]["Run"][];
             };
@@ -1797,6 +2129,7 @@ export interface operations {
                 agent?: string;
                 conversation?: string;
                 final?: boolean;
+                kind?: "goal" | "task" | "todo";
                 limit?: number;
                 on_person?: boolean;
             };
@@ -2038,6 +2371,38 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    handBackBranch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    head: string;
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     reopenItem: {
         parameters: {
             query?: never;
@@ -2087,6 +2452,31 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    takeOverBranch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
@@ -2194,6 +2584,72 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    getReportImage: {
+        parameters: {
+            query?: {
+                version?: number;
+            };
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+                position: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_image: no visible report, version or image at this position. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getRunActivity: {
+        parameters: {
+            query?: {
+                after?: number;
+            };
+            header?: never;
+            path: {
+                run: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityLine"][];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     getRunArtifact: {
         parameters: {
             query?: never;
@@ -2222,9 +2678,12 @@ export interface operations {
             503: components["responses"]["ErrorResponse"];
         };
     };
-    cancelSilentRun: {
+    cancelRun: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Recover a node silent past the hold period by queuing a replacement attempt. Refuse recovery while the node is active. */
+                retry_silent?: boolean;
+            };
             header?: never;
             path: {
                 run: string;

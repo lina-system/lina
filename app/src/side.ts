@@ -2,6 +2,7 @@ export type SideItem =
   | { readonly kind: "agent" }
   | { readonly kind: "agent-settings" }
   | { readonly kind: "activity" }
+  | { readonly kind: "automation"; readonly id: string }
   /** A goal, a to-do, or a card: the one item screen. */
   | { readonly kind: "item"; readonly id: string }
   | { readonly kind: "report"; readonly id: string; readonly version?: number }
@@ -15,8 +16,9 @@ const AGENT_PAGE: SideItem = { kind: "agent" };
 export function sameSide(a: SideItem | undefined, b: SideItem | undefined): boolean {
   if (!a || !b || a.kind !== b.kind) return a === b;
   switch (a.kind) {
+    case "automation":
     case "item":
-      return a.id === (b as typeof a).id;
+      return b.kind === a.kind && a.id === b.id;
     case "report":
       return a.id === (b as typeof a).id && a.version === (b as typeof a).version;
     case "result":

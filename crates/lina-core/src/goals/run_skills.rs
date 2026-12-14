@@ -51,6 +51,8 @@ pub enum GatherError {
     Missing(String),
     #[error("the skill {0} is not one the agent's role may start")]
     Role(String),
+    #[error("the skill {0} is for a machine's human user and is never given to a run")]
+    Withheld(String),
     #[error("the core's skills folder holds more than one skill {0}")]
     Ambiguous(String),
     #[error("the core's skills folder was not read: {0}")]
@@ -74,6 +76,10 @@ impl Folder {
             version: version(&all),
             all,
         })
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.all.keys().map(String::as_str)
     }
 
     pub(crate) fn requirements(
@@ -207,14 +213,9 @@ pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeed
         if !front["needs"].is_null() {
             let needs = serde_norway::from_value::<Needs>(front["needs"].clone())
                 .map_err(|e| format!("the needs of the skill {}: {e}", skill.name))?;
-            joined = joined.with(&needs).map_err(|(held, os)| {
-                format!(
-                    "the skill {} needs os {}, and the task already needs os {}",
-                    skill.name,
-                    os.as_str(),
-                    held.as_str()
-                )
-            })?;
+            joined = joined
+                .with(&needs)
+                .map_err(|conflict| conflict.describe(&format!("the skill {}", skill.name)))?;
         }
     }
     Ok(TaskNeeds {

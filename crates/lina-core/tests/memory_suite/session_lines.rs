@@ -85,6 +85,8 @@ impl Fx {
             tool_limit: 0,
             result_max: lina_core::RESULT_MAX,
             env: CommandEnv::default(),
+            write: None,
+            round_limit: None,
             subagents: lina_core::talk::subagent::LIMITS,
             agents: vec![],
         };

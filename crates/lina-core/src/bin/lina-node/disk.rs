@@ -12,6 +12,9 @@ use lina_core::large_files::Sha256;
 
 use crate::folder::LOG;
 
+pub const FETCH_PINS_DIR: &str = "fetch-pins";
+pub const FETCH_PIN_LOCK: &str = "lock";
+
 const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 #[derive(Debug, thiserror::Error)]
@@ -60,11 +63,34 @@ fn size(path: &Path) -> io::Result<u64> {
     }
 }
 
-fn running(task: &Path) -> bool {
+fn locked(path: &Path) -> bool {
     // Unlock explicitly rather than on drop: a concurrent process spawn can inherit the fd across
     // fork and retain the flock, making a sweep mistake its probe for a running task (lina#2001).
-    File::open(task.join(LOG))
-        .is_ok_and(|log| log.try_lock().map_or(true, |()| log.unlock().is_err()))
+    File::open(path).is_ok_and(|file| file.try_lock().map_or(true, |()| file.unlock().is_err()))
+}
+
+fn running(task: &Path) -> bool {
+    locked(&task.join(LOG))
+}
+
+fn pinned(folder: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
+    for pin_dir in entries(&folder.join(FETCH_PINS_DIR))? {
+        if !present(fs::symlink_metadata(&pin_dir))?.is_some_and(|m| m.is_dir()) {
+            continue;
+        }
+        if locked(&pin_dir.join(FETCH_PIN_LOCK)) {
+            for entry in entries(&pin_dir)? {
+                if let Some(name) = entry.file_name()
+                    && name.to_str().is_some_and(|n| n.parse::<Sha256>().is_ok())
+                {
+                    names.insert(name.to_owned());
+                }
+            }
+        } else {
+            let _ = present(fs::remove_dir_all(&pin_dir));
+        }
+    }
+    Ok(())
 }
 
 fn linked(path: &Path, names: &mut HashSet<OsString>) -> io::Result<()> {
@@ -93,6 +119,7 @@ pub fn sweep(folder: &Path, limit: u64, extra: u64, partials: bool) -> io::Resul
             idle.push(task);
         }
     }
+    pinned(folder, &mut kept)?;
     let over = |used: u64| used.saturating_add(extra) > limit;
     let used = size(&tasks)? + size(&files)?;
     let used = drop_files(&files, &kept, partials, used, over)?;

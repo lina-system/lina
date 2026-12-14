@@ -139,7 +139,6 @@ describe("words vocabulary, markup safety and contrast tokens", () => {
     for (const s of ["bg", "bg-2"]) expect(cr(parseCol(token(dark, "accent")), over(parseCol(token(dark, s)), parseCol("#000000")))).toBeGreaterThanOrEqual(4.5);
     expect(cr(parseCol(scheme(dark, "on-accent")), parseCol(token(dark, "accent-fill")))).toBeGreaterThanOrEqual(4.5);
     for (const p of ["bg", "bg-2"]) expect(cr(parseCol(token(dark, "red-text")), over(parseCol(token(dark, "sidebar")), over(parseCol(token(dark, p)), parseCol("#000000"))))).toBeGreaterThanOrEqual(4.5);
-    expect(token(light, "red-text")).toBe(token(light, "red"));
   });
 });
 

@@ -450,9 +450,11 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     const g1 = secSrc.scene.rows.find((r): r is GoalItem => r.id === "G1" && r.kind === "goal")!;
     g1.goal.decisions = [
       { sentence: "스테이징 키를 새로 만든다", data: null, origin: "person", tier: 1 },
-      { sentence: null, data: { action: "add", title: "Staging DB", fields: ["username", "password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
-      { sentence: null, data: { action: "change", title: "Staging DB", fields: ["password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
-      { sentence: null, data: { action: "archive", title: "Old DB", vault: "Team Ops", restorable: true }, origin: "agent", tier: 2 },
+      { sentence: null, data: { kind: "vault_write", action: "add", title: "Staging DB", fields: ["username", "password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
+      { sentence: null, data: { kind: "vault_write", action: "change", title: "Staging DB", fields: ["password"], vault: "Team Ops" }, origin: "agent", tier: 2 },
+      { sentence: null, data: { kind: "vault_write", action: "archive", title: "Old DB", vault: "Team Ops", restorable: true }, origin: "agent", tier: 2 },
+      { sentence: null, data: { kind: "secret_grounds", n: 1, item: "portal", verdict: "held" }, origin: "agent", tier: null },
+      { sentence: null, data: { kind: "node_quiet", task: "T1", quiet_seconds: 90 }, origin: "default", tier: null },
     ];
     const vSec = await openApp("#/items/G1", { source: secSrc });
     const boxSec = await waitFor(() => vSec.getByTestId("item-decided"));

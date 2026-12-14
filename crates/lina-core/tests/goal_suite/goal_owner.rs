@@ -12,6 +12,18 @@ const BECAUSE: &str = "The buyer asked for a hard finish.";
 const SHELF: &str = "The shelf holds the books.";
 const REFUSAL: &str = "a decided entry by the person needs the message they said it in";
 const JUDGEMENT: &str = "a judgement is the person's to answer";
+const SAND: &str = "Sand the top";
+const VARNISH: &str = "Varnish the top";
+const MEASURE: &str = "Measure the room";
+
+fn task(title: &str) -> Value {
+    json!({"title": title, "purpose": title, "done_when": format!("{title}: RESULT.md names notes.md"),
+        "proof": [{"kind": "file", "what": "notes.md"}], "kind": "other", "brief": format!("{title}, and upload notes.md.")})
+}
+async fn task_id(s: &Store, goal: GoalId, title: &str) -> TaskId {
+    let sql = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND title = $2";
+    TaskId(q1(s, sql, &[&goal.0, &title]).await)
+}
 
 fn tool_results_count(req: &Request) -> usize {
     messages(req)
@@ -84,7 +96,8 @@ async fn run_until_told(o: &Opened, mut replies: Vec<(&'static str, Reply)>) -> 
 }
 
 #[tokio::test]
-async fn a_person_s_entry_cites_their_message_and_opens_no_to_do() {
+async fn a_person_s_entry_cites_their_message_and_opens_no_to_do_while_an_agent_s_tier_3_entry_opens_one()
+ {
     let o = seed("goal_owner_person").await;
     let e1 = json!({"said": OAK, "tier": 3, "by": "person", "message": o.said});
     let e2 = json!({"said": LACQUER, "tier": 3, "why": BECAUSE});
@@ -102,6 +115,85 @@ async fn a_person_s_entry_cites_their_message_and_opens_no_to_do() {
     assert_eq!(decisions(&o.store, o.goal).await, exp);
     let tsql = "SELECT what FROM goals.todos ORDER BY created_at";
     assert_eq!(col1::<String>(&o.store, tsql, &[]).await, [LACQUER]);
+}
+
+#[tokio::test]
+async fn an_agent_s_tier_3_entry_holds_the_tasks_of_its_call_until_the_person_answers() {
+    let o = seed("goal_owner_held").await;
+    let person = json!({"decided": [{"said": OAK, "tier": 3, "by": "person", "message": o.said}], "add": [task(SAND)]});
+    let agent = json!({"decided": [{"said": LACQUER, "tier": 3, "why": BECAUSE}, {"said": HANDLE, "tier": 1}],
+        "add": [task(VARNISH)]});
+    let plain = json!({"decided": [{"said": SHELF, "tier": 1}], "add": [task(MEASURE)]});
+    let mut replies = vec![
+        ("goal", call("plan", person)),
+        ("goal", call("plan", agent)),
+        ("goal", call("plan", plain)),
+    ];
+    replies.extend((0..4).map(|_| ("goal", text("The person decides the finish."))));
+    let m = keyed(replies);
+    let core = driver(&o.db, &m);
+    let open =
+        "SELECT todo_id FROM goals.todos WHERE goal_id = $1 AND judgement AND state = 'open'";
+    let todo = wait_id(
+        &o.store,
+        "the agent's tier 3 entry opened no to-do",
+        open,
+        o.goal.0,
+    )
+    .await;
+    // The fourth request carries the third call's result: all three calls are saved.
+    wait_asked(&m, "goal", 4).await;
+    let s = &o.store;
+    let sand = task_id(s, o.goal, SAND).await;
+    let varnish = task_id(s, o.goal, VARNISH).await;
+    let measure = task_id(s, o.goal, MEASURE).await;
+    wait_runs(s, sand, 1).await;
+    wait_runs(s, measure, 1).await;
+    assert!(
+        runs(s, varnish).await.is_empty(),
+        "the pass that queued a later task left the held one"
+    );
+
+    let sql = "SELECT what, why, recommend, judgement, opened_by, shown_at IS NOT NULL FROM goals.todos WHERE goal_id = $1";
+    let rows = query(s, sql, &[&o.goal.0]).await;
+    assert_eq!(rows.len(), 1, "the person's own entry opens no to-do");
+    let r = &rows[0];
+    let card: (String, String, String, bool, String, bool) =
+        (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5));
+    let want = (
+        LACQUER.into(),
+        BECAUSE.into(),
+        String::new(),
+        true,
+        "agent".into(),
+        true,
+    );
+    assert_eq!(card, want);
+    let item = "SELECT state, detail FROM goals.items WHERE item_id = $1";
+    let (state, detail): (String, Vec<String>) = row2(s, item, &[&varnish.0]).await;
+    assert_eq!(
+        (state.as_str(), detail.as_slice()),
+        ("waiting", [LACQUER.to_owned()].as_slice())
+    );
+    let waits: String = q1(
+        s,
+        "SELECT waits::text FROM goals.goal_stand WHERE goal_id = $1",
+        &[&o.goal.0],
+    )
+    .await;
+    let waits: Value = serde_json::from_str(&waits).unwrap();
+    let waits = waits.as_array().unwrap();
+    assert!(
+        waits
+            .iter()
+            .any(|w| w["kind"] == "todo" && w["todo"] == LACQUER),
+        "{waits:?}"
+    );
+    assert!(!waits.iter().any(|w| w["task"] == VARNISH), "{waits:?}");
+
+    answer_item(&core, todo, "Yes, lacquer it.").await;
+    wait_runs(s, varnish, 1).await;
+    assert_eq!(todo_state(s, todo).await, "done");
 }
 
 #[tokio::test]
