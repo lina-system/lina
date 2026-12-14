@@ -45,14 +45,14 @@ use upkeep::{AssignedGpu, Every, Kept, Note, ProbedGpu};
 const USAGE: &str = "\
 usage: lina-node --version
        lina-node join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
-                        [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
+                        [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>]
                         [--container-image <image>] [--container-runtime <path>]
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
                         [--mac-account-home-root <path>]
        lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
-                        [--container-image <image>] [--container-runtime <path>]
+                        [--os-only] [--container-image <image>] [--container-runtime <path>]
                         [--slot-memory <MiB>] [--slot-cpus <n>]
                         [--mac-account-slots] [--mac-account-helper <path>]
                         [--mac-account-home-root <path>]
@@ -107,6 +107,8 @@ struct State {
     #[serde(default)]
     unconfined: bool,
     #[serde(default)]
+    os_only: bool,
+    #[serde(default)]
     gpus: Option<Vec<u32>>,
     #[serde(default = "one")]
     gpu_slots: u32,
@@ -123,7 +125,7 @@ fn one() -> u32 {
     1
 }
 
-fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool) -> Facts {
+fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool, os_only: bool) -> Facts {
     // SAFETY: sysconf takes a name and touches no memory of ours.
     let sys = |name| u64::try_from(unsafe { libc::sysconf(name) }).unwrap_or_default();
     Facts {
@@ -144,6 +146,7 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool) -> Fact
         steady,
         fast_link,
         hostname: hostname(),
+        os_only,
     }
 }
 
@@ -693,7 +696,7 @@ impl MacAccountFlags {
 
 fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> {
     let (mut room, mut folder) = (DEFAULT_ROOM, None);
-    let (mut steady, mut fast_link, mut unconfined) = (true, true, false);
+    let (mut steady, mut fast_link, mut unconfined, mut os_only) = (true, true, false, false);
     let (mut gpus, mut gpu_slots) = (None, None);
     let mut container = ContainerFlags::default();
     let mut mac_account = MacAccountFlags::default();
@@ -716,6 +719,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
             "--unsteady" => steady = false,
             "--slow-link" => fast_link = false,
             "--unconfined" => unconfined = true,
+            "--os-only" => os_only = true,
             "--folder" => folder = Some(PathBuf::from(it.next()?)),
             "--container-image" => container.image = Some(it.next()?.clone()),
             "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
@@ -742,12 +746,40 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         steady,
         fast_link,
         unconfined,
+        os_only,
         gpus,
         gpu_slots: gpu_slots.unwrap_or_else(one),
         container,
         mac_account,
     };
     Some((state, folder))
+}
+
+fn parse_run(flags: &[String]) -> Option<(Limits, Every, ContainerFlags, MacAccountFlags, bool)> {
+    let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
+    let mut container = ContainerFlags::default();
+    let mut mac_account = MacAccountFlags::default();
+    let mut os_only = false;
+    let mut it = flags.iter();
+    while let Some(flag) = it.next() {
+        match flag.as_str() {
+            "--disk" => limits.disk = gib(it.next()?)?,
+            "--push-every" => limits.push_every = seconds(it.next()?)?,
+            "--wall" => limits.wall = seconds(it.next()?)?,
+            "--update-every" => every.update = seconds(it.next()?)?,
+            "--retry-every" => every.retry = seconds(it.next()?)?,
+            "--os-only" => os_only = true,
+            "--container-image" => container.image = Some(it.next()?.clone()),
+            "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
+            "--slot-memory" => container.memory_mib = Some(gib(it.next()?)?),
+            "--slot-cpus" => container.cpus = Some(positive_f64(it.next()?)?),
+            "--mac-account-slots" => mac_account.enabled = true,
+            "--mac-account-helper" => mac_account.helper = Some(PathBuf::from(it.next()?)),
+            "--mac-account-home-root" => mac_account.home_root = Some(PathBuf::from(it.next()?)),
+            _ => return None,
+        }
+    }
+    Some((limits, every, container, mac_account, os_only))
 }
 
 async fn dispatch(args: &[String]) -> Result<(), Error> {
@@ -761,57 +793,9 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
                 [folder, flags @ ..] if !folder.starts_with("--") => (PathBuf::from(folder), flags),
                 flags => (home_folder()?, flags),
             };
-            let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
-            let mut container = ContainerFlags::default();
-            let mut mac_account = MacAccountFlags::default();
-            let mut it = flags.iter();
-            while let Some(flag) = it.next() {
-                match flag.as_str() {
-                    "--disk" => {
-                        let val = it.next().ok_or(Error::Usage)?;
-                        limits.disk = gib(val).ok_or(Error::Usage)?;
-                    }
-                    "--push-every" => {
-                        let val = it.next().ok_or(Error::Usage)?;
-                        limits.push_every = seconds(val).ok_or(Error::Usage)?;
-                    }
-                    "--wall" => {
-                        let val = it.next().ok_or(Error::Usage)?;
-                        limits.wall = seconds(val).ok_or(Error::Usage)?;
-                    }
-                    "--update-every" => {
-                        let val = it.next().ok_or(Error::Usage)?;
-                        every.update = seconds(val).ok_or(Error::Usage)?;
-                    }
-                    "--retry-every" => {
-                        let val = it.next().ok_or(Error::Usage)?;
-                        every.retry = seconds(val).ok_or(Error::Usage)?;
-                    }
-                    "--container-image" => {
-                        container.image = Some(it.next().ok_or(Error::Usage)?.clone());
-                    }
-                    "--container-runtime" => {
-                        container.runtime = Some(PathBuf::from(it.next().ok_or(Error::Usage)?));
-                    }
-                    "--slot-memory" => {
-                        let val = it.next().ok_or(Error::Usage)?;
-                        container.memory_mib = Some(gib(val).ok_or(Error::Usage)?);
-                    }
-                    "--slot-cpus" => {
-                        let val = it.next().ok_or(Error::Usage)?;
-                        container.cpus = Some(positive_f64(val).ok_or(Error::Usage)?);
-                    }
-                    "--mac-account-slots" => mac_account.enabled = true,
-                    "--mac-account-helper" => {
-                        mac_account.helper = Some(PathBuf::from(it.next().ok_or(Error::Usage)?));
-                    }
-                    "--mac-account-home-root" => {
-                        mac_account.home_root = Some(PathBuf::from(it.next().ok_or(Error::Usage)?));
-                    }
-                    _ => return Err(Error::Usage),
-                }
-            }
-            run(&folder, limits, every, container, mac_account).await
+            let (limits, every, container, mac_account, os_only) =
+                parse_run(flags).ok_or(Error::Usage)?;
+            run(&folder, limits, every, container, mac_account, os_only).await
         }
         [cmd, flags @ .., target] if cmd == "fetch" => {
             let disk = match flags {
@@ -902,6 +886,7 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
         DEFAULT_EVERY,
         ContainerFlags::default(),
         MacAccountFlags::default(),
+        false,
     )
     .await
 }
@@ -912,6 +897,7 @@ async fn run(
     every: Every,
     container_flags: ContainerFlags,
     mac_account_flags: MacAccountFlags,
+    os_only_flag: bool,
 ) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let container = container_flags
@@ -934,7 +920,13 @@ async fn run(
     let runner = Runner {
         folder: folder.to_owned(),
         core: Arc::new(Core::new(&state.core, state.token)?),
-        facts: read_facts(state.room, state.gpu_slots, state.steady, state.fast_link),
+        facts: read_facts(
+            state.room,
+            state.gpu_slots,
+            state.steady,
+            state.fast_link,
+            state.os_only || os_only_flag,
+        ),
         probed_gpus: Vec::new(),
         offered: state.gpus,
         limits,
@@ -1072,10 +1064,29 @@ mod tests {
 
     #[test]
     fn slots_and_stopped_gpu_release() {
-        let facts = read_facts(4, 3, true, true);
+        let facts = read_facts(4, 3, true, true, false);
         for (held, exp) in [(vec![None, None], 2), (vec![Some(0)], 1), (vec![None, Some(0)], 0), (vec![Some(0), Some(1)], 0)] {
             assert_eq!(room(&facts, held.into_iter()), exp);
         }
+    }
+
+    #[test]
+    fn join_and_run_parse_os_only_and_legacy_state_defaults_false() {
+        let flags = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let (default_state, _) = parse_join("http://core.local", &flags(&[])).unwrap();
+        assert!(!default_state.os_only);
+        let (restricted_state, _) = parse_join("http://core.local", &flags(&["--os-only"])).unwrap();
+        assert!(restricted_state.os_only);
+
+        let (_, _, _, _, run_default) = parse_run(&flags(&["--disk", "20"])).unwrap();
+        assert!(!run_default);
+        let (limits, _, _, _, run_restricted) = parse_run(&flags(&["--os-only", "--disk", "20"])).unwrap();
+        assert!(run_restricted);
+        assert_eq!(limits.disk, 20);
+        assert!(parse_run(&flags(&["--disk"])).is_none());
+
+        let legacy: State = serde_json::from_str(r#"{"core":"http://core.local","token":"t","room":2}"#).unwrap();
+        assert!(!legacy.os_only);
     }
 
     #[tokio::test]

@@ -1091,3 +1091,87 @@ async fn gpu_vendor_and_memory_needs_match_the_same_gpu_on_single_and_mixed_vend
     eq! { (cl_any.run, cl_any.gpu), (run_any, Some(0)) };
     ok! { r.end(run_any, cl_any.claim).await };
 }
+
+#[tokio::test]
+async fn os_only_node_skips_generic_and_mismatched_tasks_and_takes_matching_os_tasks() {
+    let r = Rec::new("work_node_os_only", 2).await;
+    let mac_only = r.see("mac-only", Os::Macos, "codex", vec![]).await;
+    sh! { &r.s, |tx| nodes::machine_join(tx, "mac-only", "tok-mac-only").await }
+        .expect("join mac-only");
+    sh! { &r.s, |tx| nodes::machine_update(tx, "mac-only", None, None, Some(true)).await }
+        .expect("set os_only on mac-only");
+
+    // A heartbeat with facts.os_only = false must not clear server-side os_only = true.
+    let plain_mac_facts = facts(Os::Macos, vec![], 1, 4, 16_000);
+    sh! { &r.s, |tx| nodes::machine_seen(tx, mac_only, &["codex".into()], &plain_mac_facts).await };
+    let listed = sh! { &r.s, |tx| nodes::machines(tx).await };
+    ok! { listed.iter().find(|m| m.name == "mac-only").unwrap().os_only };
+
+    // A node advertising os_only via facts (lina-node --os-only) also restricts itself without server node set.
+    let mac_flag = r.see("mac-flag", Os::Macos, "codex", vec![]).await;
+    sh! { &r.s, |tx| nodes::machine_join(tx, "mac-flag", "tok-mac-flag").await }
+        .expect("join mac-flag");
+    let mut flag_facts = facts(Os::Macos, vec![], 1, 4, 16_000);
+    flag_facts.os_only = true;
+    sh! { &r.s, |tx| nodes::machine_seen(tx, mac_flag, &["codex".into()], &flag_facts).await };
+
+    let goal = r.goal("os-only").await;
+    let generic = new_task("generic-work", &[]);
+    let mut mac_task = new_task("macos-work", &[]);
+    mac_task.needs = goals::TaskNeeds::own(goals::Needs {
+        os: Some(Os::Macos),
+        ..Default::default()
+    });
+    let mut linux_task = new_task("linux-work", &[]);
+    linux_task.needs = goals::TaskNeeds::own(goals::Needs {
+        os: Some(Os::Linux),
+        ..Default::default()
+    });
+    let ts = r.add(goal, &[generic, mac_task, linux_task]).await;
+
+    // With only os_only nodes alive, a generic task is skipped and reports no_node.
+    let run_generic = r.q0(ts[0]).await;
+    eq! { r.c_opt(mac_only, "codex", &[], LEASE).await, None };
+    eq! { r.c_opt(mac_flag, "codex", &[], LEASE).await, None };
+    eq! { r.item(ts[0].0, LEASE).await["task"]["runs"][0]["no_node"], json!(true) };
+
+    // A mismatched OS task (linux) is rejected by macOS os_only nodes.
+    let run_linux = r.q0(ts[2]).await;
+    eq! { r.c_opt(mac_only, "codex", &[], LEASE).await, None };
+    eq! { r.c_opt(mac_flag, "codex", &[], LEASE).await, None };
+
+    // A matching OS task (macos) is claimed by an os_only macOS node.
+    let run_mac = r.q0(ts[1]).await;
+    let cl_mac = r
+        .c_opt(mac_only, "codex", &[], LEASE)
+        .await
+        .expect("mac-only claims macos task");
+    eq! { cl_mac.run, run_mac };
+    ok! { r.end(run_mac, cl_mac.claim).await };
+
+    // An unrestricted Linux node claims generic and linux tasks, and silent generic runs are not taken by os_only nodes.
+    let linux_general = r.see("linux-general", Os::Linux, "codex", vec![]).await;
+    sh! { &r.s, |tx| nodes::machine_join(tx, "linux-general", "tok-linux-general").await }
+        .expect("join linux-general");
+    eq! { r.item(ts[0].0, LEASE).await["task"]["runs"][0]["no_node"], json!(false) };
+    let cl_generic = r
+        .c_opt(linux_general, "codex", &[], LEASE)
+        .await
+        .expect("linux-general claims generic task");
+    eq! { cl_generic.run, run_generic };
+
+    // Even if linux-general goes silent with an expired lease, os_only nodes must not take over the generic run.
+    ex! { &r.s, "UPDATE goals.runs SET lease_until = now() - interval '2 hours' WHERE run_id = $1", run_generic.0 };
+    ex! { &r.s, "UPDATE public.nodes SET seen_at = now() - interval '2 hours' WHERE node_id = $1", linux_general.0 };
+    let taken =
+        sh! { &r.s, |tx| goals::run_take(tx, mac_only, &["codex".into()], &[], HOLD, LEASE).await };
+    eq! { taken, None };
+
+    ok! { r.end(run_generic, cl_generic.claim).await };
+    let cl_linux = r
+        .c_opt(linux_general, "codex", &[], LEASE)
+        .await
+        .expect("linux-general claims linux task");
+    eq! { cl_linux.run, run_linux };
+    ok! { r.end(run_linux, cl_linux.claim).await };
+}

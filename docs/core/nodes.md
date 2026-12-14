@@ -106,21 +106,23 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
    Asking again for a name that never joined replaces its unused code, so a code that ran out leaves nothing to clean up. A name in use by a joined node is refused (`409 node_exists` from the route, an error from the command). The node shows in `GET /nodes` with `joined: false` from the moment the invite opens.
 2. On the work machine, join and start the daemon:
    ```sh
-   lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
-   lina-node run [--folder <path>]
+   lina-node join <url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>] [--unsteady] [--slow-link] [--unconfined] [--os-only] [--folder <path>]
+   lina-node run [<folder>] [--os-only]
    ```
    `join` writes `state.json` (`0600`) under `~/.lina-node` (an older `~/.lina-runner` folder is moved to `~/.lina-node` on first start). Edit `state.json` and restart to adjust flags without re-joining. `lina-node run` polls every third of the lease (5m timeout on poll, 30s on other requests).
 
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
 
 Every `POST /api/lina/node/poll` reports:
-- `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (Linux NVIDIA via `nvidia-smi` and AMD ROCm via `amd-smi`, `rocm-smi`, or `/sys/class/drm`, or Apple silicon index 0; each entry reports `index`, `memory`, and `vendor`), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself). Changes update `public.nodes.facts` and emit a `machine` event.
+- `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (Linux NVIDIA via `nvidia-smi` and AMD ROCm via `amd-smi`, `rocm-smi`, or `/sys/class/drm`, or Apple silicon index 0; each entry reports `index`, `memory`, and `vendor`), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself), and optional `os_only` (default `false`; set to `true` by `lina-node join --os-only`, `state.json`, or `lina-node run --os-only`). Changes update `public.nodes.facts` and emit a `machine` event.
 - `free_gpus`: node-wide GPU indexes with no active batch run or lingering process group. On mixed-vendor Linux hosts, each probed GPU gets a unique node-wide `index` while retaining its vendor-local device index so claimed runs inject `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES` for NVIDIA GPUs and `ROCR_VISIBLE_DEVICES=<device_index>` with `HIP_VISIBLE_DEVICES=0` (relative to the single ROCR-filtered device) for AMD GPUs.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
 
-## Changing a node's name or keeper
+## Changing a node's name, keeper, or OS-only policy
 
-Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with `{"name":"desk","keeper":"alpha"}`. Supply either field or both. Both interfaces return the final `name` and `keeper`. In the app, the node's page (`#/settings/device/<name>`, opened from the nodes screen) edits both and moves to the new name's address. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.
+Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>] [--os-only true|false]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with any non-empty subset of `{"name":"desk","keeper":"alpha","os_only":true}`. Both interfaces return the final `name`, `keeper`, and `os_only` (default `false`). In the app, the node's page (`#/settings/device/<name>`, opened from the nodes screen) edits name and keeper and moves to the new name's address. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.
+
+When `os_only` is `true` on `public.nodes` or `facts.os_only` is `true` from `lina-node --os-only`, the node accepts only tasks whose joined `needs.os` explicitly matches the node's OS. Generic tasks without `needs.os` skip the node and never fall back to it; if no unrestricted node can take them, they stay queued and report `no_node`. Node heartbeats update `facts` without overwriting the server-side `public.nodes.os_only` column, so a server-side `os_only: true` stays active across reconnects until cleared via `node set` or `PATCH /api/lina/nodes/{name}`. `GET /api/lina/nodes` exposes the effective policy as `osOnly`.
 
 The core trims the new name and accepts 1 to 64 characters. The keeper must be an existing agent. The route returns `400 invalid_keeper` for an unknown agent, `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_exists` for a name another active node uses. A pending invite also reserves its name.
 
@@ -184,7 +186,7 @@ The node places the kit next to `work/` under `skills-<version>/`. It keeps sibl
 
 ## Placement, skills, and secrets
 
-- **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has` plus `gpu_vendor` matching) and `free_gpus` (smallest fitting GPU matching `gpu_memory` and `gpu_vendor`, requiring at least one free slot and deducting `gpu_slots`).
+- **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`, `gpu_vendor` matching, and `os_only` filtering so restricted nodes take only tasks whose joined `needs.os` matches the node's OS) and `free_gpus` (smallest fitting GPU matching `gpu_memory` and `gpu_vendor`, requiring at least one free slot and deducting `gpu_slots`).
 - **Work-kit skills.** Missing skills or a changed `LINA_HOME/skills` digest re-sync on poll. Skills render into `.lina-node`-marked `lina-<name>` folders inside the tool's skills directory; conflicts with tracked directories abort setup.
 - **The code kit.** `goals::kit::code` gives a `code` run every skill in `LINA_HOME/skills` except the lists in `library/kits/code/manifest.yaml` and the entry skills of the other kits in `library/kits`, whatever the goal agent's role and whether or not a skill carries `disable-model-invocation`. `arena`, `swarm` and `interrogate` come only when the task names them; a skill meant for a machine's human user is refused even when named. The worker prompt carries `follow-playbook` and then the kit's adapter page (`library/kits/code/adapter.md`), which wins where they differ: a question ends the run as `blocked`, an outward step runs only when the brief allows it, and the run ends with the `RESULT.md` memo.
 - **Upstream artifacts.** `after` task files mount read-only under `work/after/<task>/<name>`.
