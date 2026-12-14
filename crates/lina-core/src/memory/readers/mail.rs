@@ -29,12 +29,16 @@ const MAX_RESULTS: usize = 50;
 /// Continuation state for a mail drain cycle so partial fetches never advance past unfetched IDs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MailState {
+    #[serde(default)]
+    pub watermark: Option<i64>,
+    #[serde(default)]
     pub drain: Option<MailDrain>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MailDrain {
     pub after: Option<i64>,
+    pub before: i64,
     pub label_index: usize,
     pub page_token: Option<String>,
     pub pending_ids: VecDeque<String>,
@@ -45,6 +49,7 @@ enum Call {
     ListMessages {
         label: &'static str,
         after: Option<i64>,
+        before: i64,
         page_token: Option<String>,
     },
     GetMessage(String),
@@ -58,14 +63,18 @@ impl Call {
             Self::ListMessages {
                 label,
                 after,
+                before,
                 page_token,
             } => {
                 let mut qs = Serializer::new(String::new());
                 qs.append_pair("labelIds", label);
                 qs.append_pair("maxResults", &MAX_RESULTS.to_string());
-                if let Some(ts) = after {
-                    qs.append_pair("q", &format!("after:{ts}"));
-                }
+                let upper = before.saturating_add(1);
+                let q = match after {
+                    Some(ts) => format!("after:{} before:{upper}", ts.saturating_sub(1)),
+                    None => format!("before:{upper}"),
+                };
+                qs.append_pair("q", &q);
                 if let Some(token) = page_token {
                     qs.append_pair("pageToken", token);
                 }
@@ -194,7 +203,8 @@ struct PartBody {
 }
 
 /// Reads new inbox and sent messages from the account's mail API, skipping shared mailboxes.
-/// Preserves pending IDs and the previous `after` watermark in `state` until both labels drain.
+/// Bounds each drain cycle by a shared `(after, before]` window across `INBOX` and `SENT` and
+/// advances `state.watermark` to `drain.before` only when both labels and all pending IDs finish.
 pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
@@ -202,6 +212,7 @@ pub async fn read_pass(
     cursor: &ChannelCursor,
     state: &mut MailState,
     max_calls: usize,
+    now: DateTime<Utc>,
 ) -> Result<Vec<ChannelMessage>, ReadError> {
     let mut reader = Reader {
         client: http_client()?,
@@ -225,8 +236,11 @@ pub async fn read_pass(
         return Ok(Vec::new());
     }
 
+    let lower = state.watermark.or(cursor.latest_ts_secs);
+    let upper = now.timestamp().max(lower.unwrap_or(i64::MIN));
     let drain = state.drain.get_or_insert_with(|| MailDrain {
-        after: cursor.latest_ts_secs,
+        after: lower,
+        before: upper,
         label_index: 0,
         page_token: None,
         pending_ids: VecDeque::new(),
@@ -239,6 +253,7 @@ pub async fn read_pass(
             .get::<MessageList>(Call::ListMessages {
                 label,
                 after: drain.after,
+                before: drain.before,
                 page_token: drain.page_token.clone(),
             })
             .await?
@@ -282,6 +297,7 @@ pub async fn read_pass(
     }
 
     if drain.label_index >= LABELS.len() && drain.pending_ids.is_empty() {
+        state.watermark = Some(drain.before);
         state.drain = None;
     }
 

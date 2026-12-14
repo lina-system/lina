@@ -380,6 +380,7 @@ async fn run_channel(
                 &cursor,
                 &mut next_state.mail,
                 max_calls,
+                now,
             )
             .await
         }

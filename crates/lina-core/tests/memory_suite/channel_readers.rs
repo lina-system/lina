@@ -1637,3 +1637,216 @@ async fn mail_reader_skips_permanently_deleted_pending_messages_and_finishes_dra
     };
     eq! { keys, vec!["m-alive"] };
 }
+
+#[derive(Clone)]
+struct BoundedMailMock {
+    calls: Arc<Mutex<Vec<RecordedCall>>>,
+    late_inbox_arrived: Arc<Mutex<bool>>,
+}
+
+fn parse_mail_bounds(q: Option<&str>) -> (Option<i64>, Option<i64>) {
+    let mut after = None;
+    let mut before = None;
+    for part in q.unwrap_or("").split_whitespace() {
+        if let Some(v) = part.strip_prefix("after:") {
+            after = v.parse().ok();
+        } else if let Some(v) = part.strip_prefix("before:") {
+            before = v.parse().ok();
+        }
+    }
+    (after, before)
+}
+
+fn handle_bounded_mail(
+    State(state): State<BoundedMailMock>,
+    method: Method,
+    uri: Uri,
+    _headers: HeaderMap,
+    query: HashMap<String, String>,
+) -> Response {
+    state.calls.lock().unwrap().push(RecordedCall {
+        method,
+        path: uri.path().to_owned(),
+        query: uri.query().map(str::to_owned),
+    });
+    // Cycle 1 starts at 1764590000 (2026-12-01T11:53:20Z).
+    // - m-in-early: 1764589900 (INBOX, before cycle 1 upper bound)
+    // - m-in-late:  1764590005 (INBOX, arrives after INBOX was listed in cycle 1)
+    // - m-sent-new: 1764590010 (SENT, newer than m-in-late)
+    let (after, before) = parse_mail_bounds(query.get("q").map(String::as_str));
+    let in_window =
+        |secs: i64| after.is_none_or(|lo| secs > lo) && before.is_none_or(|hi| secs < hi);
+    match uri.path() {
+        "/gmail/v1/users/me/profile" => {
+            axum::Json(json!({"emailAddress": "rin@example.test"})).into_response()
+        }
+        "/gmail/v1/users/me/messages" => match query.get("labelIds").map(String::as_str) {
+            Some("INBOX") => {
+                let mut ids = Vec::new();
+                if in_window(1764589900) {
+                    ids.push(json!({"id": "m-in-early"}));
+                }
+                if *state.late_inbox_arrived.lock().unwrap() && in_window(1764590005) {
+                    ids.push(json!({"id": "m-in-late"}));
+                }
+                axum::Json(json!({"messages": ids})).into_response()
+            }
+            Some("SENT") => {
+                // Return m-sent-new even if server clock skew or ordering includes it during cycle 1,
+                // as well as when inside the window, to prove watermark advances to drain.before
+                // instead of the maximum ingested timestamp.
+                let mut ids = Vec::new();
+                if after.is_none() || in_window(1764590010) {
+                    ids.push(json!({"id": "m-sent-new"}));
+                }
+                axum::Json(json!({"messages": ids})).into_response()
+            }
+            _ => axum::Json(json!({"messages": []})).into_response(),
+        },
+        "/gmail/v1/users/me/messages/m-in-early" => axum::Json(json!({
+            "id": "m-in-early",
+            "threadId": "t-1",
+            "labelIds": ["INBOX"],
+            "internalDate": "1764589900000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Mira <mira@example.test>"},
+                    {"name": "Subject", "value": "Early"}
+                ],
+                "body": {"data": URL_SAFE_NO_PAD.encode("Early inbox message")}
+            }
+        }))
+        .into_response(),
+        "/gmail/v1/users/me/messages/m-in-late" => axum::Json(json!({
+            "id": "m-in-late",
+            "threadId": "t-2",
+            "labelIds": ["INBOX"],
+            "internalDate": "1764590005000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Tavi <tavi@example.test>"},
+                    {"name": "Subject", "value": "Late arrival"}
+                ],
+                "body": {"data": URL_SAFE_NO_PAD.encode("Arrived after INBOX listing")}
+            }
+        }))
+        .into_response(),
+        "/gmail/v1/users/me/messages/m-sent-new" => axum::Json(json!({
+            "id": "m-sent-new",
+            "threadId": "t-3",
+            "labelIds": ["SENT"],
+            "internalDate": "1764590010000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Rin <rin@example.test>"},
+                    {"name": "Subject", "value": "Newer sent"}
+                ],
+                "body": {"data": URL_SAFE_NO_PAD.encode("Sent after late inbox message")}
+            }
+        }))
+        .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn mail_reader_bounds_drain_cycle_with_shared_upper_watermark() {
+    let db = support::database("channel_reader_mail_bounded");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"mail": true},
+            "channel_readers": {"mail": {"item": "Mail Reader"}}
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[("Mail Reader", "credential", "mail-oauth-token-12345")]).await;
+    let mock = BoundedMailMock {
+        calls: Arc::new(Mutex::new(Vec::new())),
+        late_inbox_arrived: Arc::new(Mutex::new(false)),
+    };
+    let endpoints = Endpoints {
+        mail: start_mock(mock.clone(), handle_bounded_mail).await,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+
+    let t1 = DateTime::<Utc>::from_timestamp(1_764_590_000, 0).unwrap();
+    let t2 = DateTime::<Utc>::from_timestamp(1_764_590_600, 0).unwrap();
+    let t3 = DateTime::<Utc>::from_timestamp(1_764_591_200, 0).unwrap();
+
+    // Pass 1 (budget 2): Profile + INBOX list only. Records shared upper bound `before = t1`.
+    let r1 =
+        readers::run_once_with_budget(&s, &os, Some(&vault), &endpoints, &mut state, 2, t1).await;
+    eq! { (r1[0].messages, r1[0].written, r1[0].error_code), (0, 0, None) };
+    eq! { state.mail.drain.as_ref().map(|d| d.before), Some(1_764_590_000) };
+
+    // An INBOX message arrives at t1 + 5 after INBOX listing finished.
+    *mock.late_inbox_arrived.lock().unwrap() = true;
+
+    // Pass 2 (at t2): finishes cycle 1 (SENT list + GetMessage for m-in-early and m-sent-new).
+    // SENT must still be queried with cycle 1's `before:(t1 + 1)`, and completing cycle 1 must
+    // advance `watermark` to `t1` rather than m-sent-new's timestamp (t1 + 10).
+    let r2 =
+        readers::run_once_with_budget(&s, &os, Some(&vault), &endpoints, &mut state, 10, t2).await;
+    eq! { (r2[0].messages, r2[0].written, r2[0].error_code), (2, 2, None) };
+    assert!(state.mail.drain.is_none());
+    eq! { state.mail.watermark, Some(1_764_590_000) };
+
+    {
+        let calls = mock.calls.lock().unwrap();
+        let list_queries: Vec<String> = calls
+            .iter()
+            .filter(|call| call.path == "/gmail/v1/users/me/messages")
+            .filter_map(|call| call.query.clone())
+            .collect();
+        eq! { list_queries.len(), 2 };
+        for q in &list_queries {
+            assert!(
+                q.contains("before%3A1764590001"),
+                "expected shared cycle 1 upper bound in query: {q}"
+            );
+        }
+    }
+
+    // Pass 3 (cycle 2 at t3): starts from `after:(t1 - 1)` so m-in-late (t1 + 5) is not skipped
+    // even though m-sent-new (t1 + 10) was already stored in cycle 1.
+    mock.calls.lock().unwrap().clear();
+    let r3 =
+        readers::run_once_with_budget(&s, &os, Some(&vault), &endpoints, &mut state, 10, t3).await;
+    eq! { (r3[0].messages, r3[0].written, r3[0].error_code), (1, 1, None) };
+    eq! { state.mail.watermark, Some(1_764_591_200) };
+    {
+        let calls = mock.calls.lock().unwrap();
+        let list_queries: Vec<String> = calls
+            .iter()
+            .filter(|call| call.path == "/gmail/v1/users/me/messages")
+            .filter_map(|call| call.query.clone())
+            .collect();
+        eq! { list_queries.len(), 2 };
+        for q in &list_queries {
+            assert!(
+                q.contains("after%3A1764589999") && q.contains("before%3A1764591201"),
+                "expected cycle 2 bounds in query: {q}"
+            );
+        }
+    }
+
+    let keys: Vec<String> = rows! {
+        c,
+        "SELECT m.key FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         WHERE own.channel = 'mail' ORDER BY m.ts"
+    };
+    eq! { keys, vec!["m-in-early", "m-in-late", "m-sent-new"] };
+}
