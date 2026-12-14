@@ -651,8 +651,9 @@ async fn pass_and_attach_goal_deliver_messages_and_queue_turns_in_target_session
     .unwrap();
     assert_eq!(aside_dec.route, Route::Aside);
 
+    let alpha = AgentId::new("alpha");
     let (msg_count_after_aside, turn_count_after_aside): (i64, i64) = store
-        .shared(async |tx| {
+        .scoped(&alpha, async |tx| {
             let msgs: i64 = tx
                 .query_one(
                     "SELECT count(*) FROM talk.messages WHERE agent_id = 'alpha'",
@@ -710,7 +711,7 @@ async fn pass_and_attach_goal_deliver_messages_and_queue_turns_in_target_session
     assert_eq!(agent_pass.target_id, Some(app_conv));
 
     let (app_msgs, app_turns): (Vec<(String, String)>, i64) = store
-        .shared(async |tx| {
+        .scoped(&alpha, async |tx| {
             let rows = tx
                 .query(
                     "SELECT speaker, content FROM talk.messages
@@ -818,7 +819,7 @@ async fn pass_and_attach_goal_deliver_messages_and_queue_turns_in_target_session
     assert_eq!(attached.target_id, Some(goal_id));
 
     let (goal_msgs, goal_turns): (Vec<(String, String)>, i64) = store
-        .shared(async |tx| {
+        .scoped(&alpha, async |tx| {
             let rows = tx
                 .query(
                     "SELECT speaker, content FROM talk.messages
