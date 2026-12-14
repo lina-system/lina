@@ -30,6 +30,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
+use crate::answers::{self, Answers};
 use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
@@ -230,8 +231,9 @@ async fn say_note(inp: &mut ChildStdin, words: &str) -> io::Result<()> {
     inp.write_all(format!("{msg}\n").as_bytes()).await
 }
 
-/// Writes the brief, then each note, into the tool's input until its result. The answer a note carries counts as read
-/// once the note is written, and only then.
+/// Writes the brief, then each note, into the tool's input until its result. The answer a note hands is in the
+/// answers file before the note is written, and counts as read once the note is written, and only then: a note whose
+/// answer the file could not take is not handed, and the answer stays unread.
 async fn hand_notes(
     mut input: ChildStdin,
     brief: String,
@@ -239,6 +241,7 @@ async fn hand_notes(
     mut result: oneshot::Receiver<()>,
     log: File,
     read: Arc<Mutex<Vec<Uuid>>>,
+    mut answers: Answers,
 ) {
     if say_note(&mut input, &brief).await.is_err() {
         return;
@@ -249,6 +252,13 @@ async fn hand_notes(
             biased;
             _ = &mut result => break,
             Some(noted) = notes.recv() => {
+                if let Some(answer) = noted.answered
+                    && let Err(error) = answers.take(answer)
+                {
+                    let why = format!("the answers file did not take a note's answer: {error}");
+                    note(&log, format_args!("{why}; the note was not handed"));
+                    continue;
+                }
                 if say_note(&mut input, &noted.words).await.is_err() { return; }
                 if let Some(answer) = noted.answer {
                     read.lock().unwrap_or_else(PoisonError::into_inner).push(answer);
@@ -712,8 +722,9 @@ async fn start(
     let (folder, run_temp) = (dirs.folder, dirs.temp);
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
+    let answer_file = Answers::write(&run_temp.root, std::mem::take(&mut given.answers))?;
     let prepared = folder
-        .prepare(given, tool, disk, dirs.container.is_some())
+        .prepare(given, tool, disk, dirs.container.is_some(), &answer_file)
         .await?;
     if let Some(at) = given.branch_at.as_deref() {
         let held = Held {
@@ -799,6 +810,7 @@ async fn start(
         if let Some(m) = slot::node_binary_mount() {
             mounts.push(m);
         }
+        mounts.push(answers::mount(&run_temp.root));
         let mut container_env = vec![
             ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
             ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
@@ -872,6 +884,7 @@ async fn start(
         let work_for_grant = task_work.clone();
         let tmp_for_grant = run_tmp.clone();
         let allowed_for_grant = allowed_real.clone();
+        let answers_for_grant = answers::dir(&run_temp.root);
         let mac_slot = tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
             let slot =
                 MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
@@ -881,6 +894,8 @@ async fn start(
                 grant_paths.push(extra.as_path());
             }
             slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+            slot.grant_read(&answers_for_grant)
+                .map_err(io::Error::other)?;
             Ok(slot)
         })
         .await
@@ -982,6 +997,7 @@ async fn start(
             resulted,
             writer_log,
             Arc::clone(&read),
+            answer_file,
         ));
     }
     let group = child_group(&child);

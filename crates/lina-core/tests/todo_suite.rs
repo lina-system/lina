@@ -1946,11 +1946,22 @@ async fn held_on_the_person(s: &Store, g: GoalId, t: TaskId) {
     .await;
     assert!(item_state(s, t.0).await == "waiting" && runs(s, t).await == 0);
 }
+/// The run of `task` starts with `answer` in what its claim gives, apart from its brief (lina#573).
+async fn starts_with_answer(s: &Store, task: TaskId, answer: &str) {
+    let line = format!("{WHAT} -> {answer}");
+    let brief: String = one_id(s, "SELECT brief FROM goals.runs WHERE task_id = $1", task.0).await;
+    assert!(!brief.contains(&line), "{brief}");
+    let given = shared(s, async |tx| goals::task_answers(tx, task).await).await;
+    let given: Vec<String> = given
+        .iter()
+        .map(|a| format!("{} -> {}", a.question, a.answer))
+        .collect();
+    assert!(given.contains(&line), "{given:?}");
+}
 async fn answered_to_the_goal(s: &Store, m: &Magpie, goal: GoalId, task: TaskId) {
     let app_asked = asked(m, "app").len();
     until("released", async || runs(s, task).await == 1).await;
-    let brief: String = one_id(s, "SELECT brief FROM goals.runs WHERE task_id = $1", task.0).await;
-    assert!(brief.contains(&format!("{WHAT} -> {LATER}")), "{brief}");
+    starts_with_answer(s, task, LATER).await;
     let dq = "SELECT string_agg(sentence, '|') FROM goals.decisions WHERE goal_id = $1";
     let decided: String = one_id(s, dq, goal.0).await;
     assert!(decided.contains(&format!("{WHAT} -> {LATER}")), "{decided}");
@@ -2026,13 +2037,7 @@ async fn a_goal_naming_its_agents_decision_the_same_makes_it_the_goals_one_card(
         runs(&s, task).await == 1
     })
     .await;
-    let brief: String = one_id(
-        &s,
-        "SELECT brief FROM goals.runs WHERE task_id = $1",
-        task.0,
-    )
-    .await;
-    assert!(brief.contains(&format!("{WHAT} -> {EARLIER}")), "{brief}");
+    starts_with_answer(&s, task, EARLIER).await;
     answer(&c, todo, json!({"option": LATER})).await;
     let dq = "SELECT coalesce(string_agg(sentence || ' / ' || coalesce(why, ''), '|'), '') FROM goals.decisions WHERE goal_id = $1";
     let corrected = format!("{WHAT} -> {LATER} / corrects the default: {EARLIER}");
@@ -2529,13 +2534,7 @@ async fn a_goal_question_that_goes_ahead_lets_its_task_start_with_the_recommenda
     let m = Magpie::keyed(session, vec![("goal", text("Going on."))]);
     let _c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
     until("the task started", async || runs(&s, task).await == 1).await;
-    let brief: String = one_id(
-        &s,
-        "SELECT brief FROM goals.runs WHERE task_id = $1",
-        task.0,
-    )
-    .await;
-    assert!(brief.contains(&format!("{WHAT} -> {EARLIER}")), "{brief}");
+    starts_with_answer(&s, task, EARLIER).await;
     assert_eq!(
         item_state(&s, todo).await,
         "waiting",

@@ -20,6 +20,7 @@ use uuid::Uuid;
 use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
+use crate::answers;
 use crate::folder::Prepared;
 use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
 use crate::preview;
@@ -203,6 +204,7 @@ impl Session {
             if let Some(m) = slot::node_binary_mount() {
                 mounts.push(m);
             }
+            mounts.push(answers::mount(&dirs.temp.root));
             let mut container_env = vec![
                 (
                     "HOME".to_owned(),
@@ -278,6 +280,7 @@ impl Session {
             let work_for_grant = task_work.clone();
             let tmp_for_grant = run_tmp.clone();
             let allowed_for_grant = allowed.clone();
+            let answers_for_grant = answers::dir(&dirs.temp.root);
             let mac_slot =
                 tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
                     let slot = MacAccountSlot::create(&node_root, &cfg, &owner)
@@ -288,6 +291,8 @@ impl Session {
                         grant_paths.push(extra.as_path());
                     }
                     slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+                    slot.grant_read(&answers_for_grant)
+                        .map_err(io::Error::other)?;
                     Ok(slot)
                 })
                 .await

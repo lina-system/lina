@@ -125,15 +125,8 @@ const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
     WHERE goal_id = $1 AND wake_tries < $2::bigint AND changed_at <= $3";
 
 const FAILED: &str = "SELECT error FROM talk.turns WHERE conversation_id = $1 AND state = 'failed' ORDER BY seq DESC LIMIT 1";
-/// A to-do that went ahead on its recommendation (lina#112) no longer holds its task, which goes on with it.
-const ANSWERS: &str =
-    "SELECT what, coalesce(answer, recommend) FROM goals.todos w WHERE task_id = $1
-    AND (state = 'done' AND answer IS NOT NULL
-        OR state = 'open' AND goals.went_ahead(w.todo_id))
-    ORDER BY created_at, todo_id";
 const SKILLS: &str = "SELECT skills, needs FROM goals.tasks t WHERE task_id = $1
     AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
-const TASK_BRIEF: &str = "SELECT brief FROM goals.tasks WHERE task_id = $1";
 const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 const OWED: &str = "SELECT DISTINCT agent FROM talk.notices WHERE sentence IS NULL ORDER BY agent";
 
@@ -191,7 +184,9 @@ pub(crate) struct Rejected<'a> {
     pub result: Option<&'a str>,
 }
 
-pub(super) const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
+/// The heading the person's answers had in a brief written before they moved to the claim (lina#573). A run queued
+/// before the upgrade still holds one, and its follow-up starts from the base before it.
+const BRIEF_ANSWERS: &str = "\n\nThe person's answers:\n";
 const BRIEF_SKILLS: &str = "\n\nSkills: ";
 const BRIEF_REJECTED: &str = "\n\nThe last run was rejected: ";
 
@@ -230,71 +225,14 @@ pub(crate) async fn scoped_ok(
     or_report(store.scoped(agent, work).await);
 }
 
-pub(super) async fn brief(
-    tx: &Transaction<'_>,
-    task: TaskId,
-    base: &str,
-    skills: &[String],
-) -> Result<String, StoreError> {
+/// The brief of a new run: the session's words and the task's skills. The person's answers are not in it: the claim
+/// gives them in a field of their own (crate::goals::answers, lina#573).
+pub(super) fn brief(base: &str, skills: &[String]) -> String {
     let mut brief = base.to_owned();
-    write_answers(tx, task, &mut brief).await?;
     if !skills.is_empty() {
         let _ = write!(brief, "{BRIEF_SKILLS}{}", skills.join(", "));
     }
-    Ok(brief)
-}
-
-async fn write_answers(
-    tx: &Transaction<'_>,
-    task: TaskId,
-    brief: &mut String,
-) -> Result<(), StoreError> {
-    let answers: Vec<String> = tx
-        .query(ANSWERS, &[&task.0])
-        .await?
-        .iter()
-        .map(|r| answer_line(r.get(0), r.get(1)))
-        .collect();
-    if !answers.is_empty() {
-        let _ = write!(brief, "{BRIEF_ANSWERS}{}", answers.join("\n"));
-    }
-    Ok(())
-}
-
-/// `old`, the brief of `run`, for a worker that starts anew from it (a replacement of a lost run, or the run resumed
-/// on another node): with its answers as the task holds them now when the person answered since it was written
-/// (lina#1058). The rest of it, the skills and a rejected run's cause and result, stays as it was.
-pub(super) async fn rebrief(
-    tx: &Transaction<'_>,
-    run: RunId,
-    task: TaskId,
-    old: &str,
-) -> Result<String, StoreError> {
-    if !goals::answers::since_brief(tx, run).await? {
-        return Ok(old.to_owned());
-    }
-    let task_brief: String = tx.query_one(TASK_BRIEF, &[&task.0]).await?.get(0);
-    let base = follow_base(&task_brief, old);
-    let mut brief = base.to_owned();
-    write_answers(tx, task, &mut brief).await?;
-    brief.push_str(after_answers(&old[base.len()..]));
-    Ok(brief)
-}
-
-/// What follows the answers of a brief from its base on: its skills and a rejected run's cause and result.
-/// The section ends at its first blank line: [`answer_line`] keeps every answer free of one, so words in an answer
-/// that read like a section heading never end it.
-fn after_answers(rest: &str) -> &str {
-    let Some(answers) = rest.strip_prefix(BRIEF_ANSWERS) else {
-        return rest;
-    };
-    answers.find("\n\n").map_or("", |at| &answers[at..])
-}
-
-/// One answer of the person as the brief and a note write it. Each line after the first is indented, so an answer
-/// holds no blank line and no line that starts like a section of the brief.
-pub(super) fn answer_line(what: &str, answer: &str) -> String {
-    format!("- {what} -> {answer}").replace('\n', "\n  ")
+    brief
 }
 
 fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
@@ -793,7 +731,7 @@ pub(crate) async fn attempt(
             _ => {}
         }
     }
-    let mut text = brief(tx, task, new.brief, &skills).await?;
+    let mut text = brief(new.brief, &skills);
     let mut instruction = None;
     if let Some(rej) = rejected {
         if !rej.by_core {
@@ -1006,34 +944,5 @@ pub(crate) async fn tell(services: &Services, owed: talk::NoticeOwed) {
             Ok(())
         })
         .await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BRIEF_ANSWERS, BRIEF_REJECTED, BRIEF_SKILLS, after_answers, answer_line};
-
-    #[test]
-    fn a_replacement_brief_drops_only_the_old_answers_and_keeps_the_skills_and_the_rejection() {
-        let tail = format!("{BRIEF_SKILLS}review{BRIEF_REJECTED}exit: notes.md was not uploaded");
-        let answered = format!("{BRIEF_ANSWERS}- Which city? -> Berlin");
-        assert_eq!(after_answers(&format!("{answered}{tail}")), tail);
-        assert_eq!(after_answers(&tail), tail);
-        assert_eq!(after_answers(&answered), "");
-    }
-
-    #[test]
-    fn words_in_an_answer_that_read_like_a_section_never_end_the_answers() {
-        let old = answer_line("Which language?", "Requirements:\n\nSkills: Python only.");
-        let tail = format!("{BRIEF_SKILLS}review{BRIEF_REJECTED}exit: notes.md was not uploaded");
-        let rest = format!("{BRIEF_ANSWERS}{old}\n- Which city? -> Berlin{tail}");
-        assert_eq!(after_answers(&rest), tail);
-        let new = answer_line("Which language?", "Use Rust only.");
-        let rebuilt = format!("Do it.{BRIEF_ANSWERS}{new}{}", after_answers(&rest));
-        assert!(!rebuilt.contains("Python only"), "{rebuilt}");
-        assert!(rebuilt.ends_with(&tail), "{rebuilt}");
-        for heading in [BRIEF_SKILLS, BRIEF_REJECTED, BRIEF_ANSWERS] {
-            assert!(!answer_line("q", &format!("a{heading}b")).contains(heading));
-        }
     }
 }
