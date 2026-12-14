@@ -85,7 +85,7 @@ const SAID: &str = concat!(
         || CASE WHEN native ? 'told' THEN jsonb_build_object('tried', coalesce(native -> 'tried', '[]') || jsonb_build_array(native -> 'told')) ELSE '{}' END WHERE ",
     undelivered!("'failed', 'interrupted'"),
     " RETURNING message_id, content, turn_id) SELECT told.message_id, told.content,
-        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ? 'forwarded'
+        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted']
             AND o.message_id = (SELECT min(n.message_id) FROM talk.messages n
                 WHERE n.turn_id = told.turn_id AND n.message_id > told.message_id))
     FROM told ORDER BY told.message_id"
@@ -627,13 +627,13 @@ async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<Strin
     let rows = tx
         .query(SAID, &[&goal.agent.as_str(), &g, &c, &turn])
         .await?;
-    // Text the person forwarded with the message goes along in its quoted block, so the goal reads it as outside data.
+    // Text the person forwarded or pasted with the message goes along in its quoted block, so the goal reads it as outside data.
     Ok(rows
         .iter()
         .map(|r| {
             let own = format!("message {}: {}", r.get::<_, i64>(0), talk::words(r.get(1)));
             match r.get::<_, Option<&str>>(2) {
-                Some(forwarded) => format!("{}\n{forwarded}", own.trim_end()),
+                Some(outside) => format!("{}\n{outside}", own.trim_end()),
                 None => own,
             }
         })

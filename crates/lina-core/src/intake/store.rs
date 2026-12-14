@@ -127,6 +127,19 @@ pub(crate) async fn lock_request_key(
     Ok(())
 }
 
+pub(crate) async fn lock_cross_agent(
+    tx: &Transaction<'_>,
+    decision_id: Uuid,
+) -> Result<(), StoreError> {
+    let key = format!("intake_cross_agent:{decision_id}");
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        &[&key],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn find_by_request_key(
     tx: &Transaction<'_>,
     request_key: &str,

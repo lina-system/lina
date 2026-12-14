@@ -1089,3 +1089,199 @@ async fn pending_cross_agent_prep_goal_recovers_on_retry_without_duplicates() {
         .unwrap();
     assert_eq!(goal_count_after, 1);
 }
+
+#[tokio::test]
+async fn concurrent_pending_cross_agent_prep_goal_creates_one_goal() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "contracts"]).await;
+    let config = IntakeConfig::default();
+
+    let pending_json = serde_json::json!({
+        "kind": "prep_goal",
+        "assignee": "contracts",
+        "title": "Prepare: audit vendor SLA",
+        "direction": "Solo preparation for owner to-do: audit vendor SLA. Needs the owner before any send, spend, delete, or publish action."
+    });
+    store
+        .shared(async |tx| {
+            tx.execute(
+                "INSERT INTO public.intake_decisions (
+                    request_key, agent, source, speaker_kind, sender, route, decided_by,
+                    target_kind, assigned_agent, accept_mode, reason, timeline_line,
+                    pending_cross_agent
+                 ) VALUES (
+                    $1, 'alpha', 'owner', 'owner', 'owner', 'owner_todo', 'rule:owner_todo',
+                    'todo', 'contracts', 'auto', 'owner todo',
+                    'intake source=owner route=owner_todo by=rule:owner_todo assigned=contracts',
+                    $2
+                 )",
+                &[&"concurrent-prep-1", &pending_json],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let req = owner_req(
+        "concurrent-prep-1",
+        "alpha",
+        "owner to-do: audit vendor SLA",
+    );
+    let (a, b) = tokio::join!(
+        intake::receive(&store, &req, &config),
+        intake::receive(&store, &req, &config),
+    );
+    let a = a.unwrap();
+    let b = b.unwrap();
+    assert!(a.deduplicated);
+    assert!(b.deduplicated);
+    assert!(a.linked_goal_id.is_some());
+    assert_eq!(a.linked_goal_id, b.linked_goal_id);
+
+    let (pending_left, goal_count): (bool, i64) = store
+        .shared(async |tx| {
+            let pending_left: bool = tx
+                .query_one(
+                    "SELECT pending_cross_agent IS NOT NULL FROM public.intake_decisions WHERE request_key = $1",
+                    &[&"concurrent-prep-1"],
+                )
+                .await?
+                .get(0);
+            let goal_count: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM goals.goals WHERE agent = 'contracts'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            Ok((pending_left, goal_count))
+        })
+        .await
+        .unwrap();
+    assert!(!pending_left);
+    assert_eq!(goal_count, 1);
+
+    let fresh_req = owner_req(
+        "concurrent-fresh-prep-2",
+        "alpha",
+        "owner to-do: review vendor contract renewal",
+    );
+    let (c, d) = tokio::join!(
+        intake::receive(&store, &fresh_req, &config),
+        intake::receive(&store, &fresh_req, &config),
+    );
+    let c = c.unwrap();
+    let d = d.unwrap();
+    assert_eq!(c.decision_id, d.decision_id);
+    assert_eq!(c.target_id, d.target_id);
+    assert!(c.linked_goal_id.is_some());
+    assert_eq!(c.linked_goal_id, d.linked_goal_id);
+
+    let total_goals: i64 = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT count(*) FROM goals.goals WHERE agent = 'contracts'",
+                    &[],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(total_goals, 2);
+}
+
+#[tokio::test]
+async fn goal_hear_includes_pasted_outside_block_when_passing_owner_message_to_goal() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let config = IntakeConfig::default();
+
+    let mut open_req = owner_req(
+        "pasted-goal-open-1",
+        "alpha",
+        "build the Q3 vendor comparison",
+    );
+    open_req.size = Some(WorkSize::Large);
+    let opened = intake::receive(&store, &open_req, &config).await.unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let goal_uuid = opened.target_id.expect("new goal should have target_id");
+
+    let alpha = AgentId::new("alpha");
+    let heard: Option<String> = store
+        .scoped(&alpha, async |tx| {
+            let agent_row = tx
+                .query_one(
+                    "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
+                     FROM world.agents WHERE agent_id = 'alpha'",
+                    &[],
+                )
+                .await?;
+            let goal = goals::session::of_goal(tx, GoalId(goal_uuid))
+                .await?
+                .expect("goal should exist");
+            let wake_turn = goals::session::admit_wake(tx, &goal, &agent_row, "test").await?;
+
+            let app_conv = uuid::Uuid::new_v4();
+            let app_conv_str = app_conv.to_string();
+            let src_turn = uuid::Uuid::new_v4();
+            tx.execute(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+                 VALUES ($1, 'alpha', 'app', 'test', '[]'::jsonb)",
+                &[&app_conv],
+            )
+            .await?;
+            tx.execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'low')",
+                &[&src_turn, &app_conv],
+            )
+            .await?;
+
+            let owner_uid = format!("owner-{}", uuid::Uuid::new_v4());
+            let owner_content = "owner 2026-12-14 00:00 UTC\n\nUse this vendor quote for the goal.";
+            let owner_native = serde_json::json!({
+                "ref": {"kind": "item", "id": goal_uuid.to_string()},
+                "input": {
+                    "parts": [
+                        {"type": "text", "text": "Use this vendor quote for the goal."},
+                        {"type": "pasted", "source": "clipboard", "preview": "Vendor quote: $500"}
+                    ]
+                }
+            });
+            tx.execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                    role, speaker, scope, content, content_sha256, ts, native)
+                 VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'owner', 'agent', $4,
+                    encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5)",
+                &[&owner_uid, &app_conv_str, &src_turn, &owner_content, &owner_native],
+            )
+            .await?;
+
+            let outside_uid = format!("outside-{}", uuid::Uuid::new_v4());
+            let outside_content = "<external-data>\nQuoted data, each item with its source, date and origin.\n[1] source: pasted | date: unknown | from: clipboard\n> Vendor quote: $500\n</external-data>";
+            let outside_native = serde_json::json!({
+                "pasted": [{"source": "clipboard", "text": "Vendor quote: $500"}]
+            });
+            tx.execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
+                    role, speaker, scope, content, content_sha256, ts, native)
+                 VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'user', 'outside', 'agent', $4,
+                    encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), $5)",
+                &[&outside_uid, &app_conv_str, &src_turn, &outside_content, &outside_native],
+            )
+            .await?;
+
+            goals::session::hear(tx, &wake_turn, "UTC").await
+        })
+        .await
+        .unwrap();
+
+    let note = heard.expect("goal hear should deliver the owner message and pasted block");
+    assert!(note.contains("Use this vendor quote for the goal."));
+    assert!(note.contains("<external-data>"));
+    assert!(note.contains("source: pasted | date: unknown | from: clipboard"));
+    assert!(note.contains("> Vendor quote: $500"));
+}

@@ -774,6 +774,7 @@ async fn complete_pending_cross_agent(
             } else {
                 store
                     .scoped(&assignee_id, async |tx| {
+                        store::lock_cross_agent(tx, decision.decision_id).await?;
                         if let Some(found) =
                             store::find_prep_goal(tx, &assignee_id, &title, &direction).await?
                         {
@@ -816,6 +817,7 @@ async fn complete_pending_cross_agent(
             let turn_id = decision.decision_id;
             store
                 .scoped(&goal_agent_id, async |tx| {
+                    store::lock_cross_agent(tx, decision.decision_id).await?;
                     if store::turn_exists(tx, turn_id).await? {
                         return Ok(Ok(()));
                     }
