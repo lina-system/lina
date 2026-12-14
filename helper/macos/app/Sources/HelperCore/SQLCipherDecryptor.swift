@@ -3,9 +3,23 @@ import Darwin
 import Foundation
 
 /// Pure-CommonCrypto SQLCipher v4 page decryptor and KakaoTalk key derivation.
+/// Implements SQLCipher v4 defaults: 4096-byte pages, PBKDF2-HMAC-SHA512 (256,000 rounds for
+/// passphrases; 2 rounds with salt XOR 0x3a for HMAC keys), and per-page HMAC-SHA512.
 /// Keys exist only in memory for the duration of a pass and are wiped via `zeroBytes`.
 public enum SQLCipherDecryptor {
+    public enum KeyMode: Equatable, Sendable {
+        /// Pre-derived 32-byte encryption key (`PRAGMA key = "x'<64-hex>'"`).
+        /// Used directly as the AES-256-CBC key; the HMAC key is derived via PBKDF2-HMAC-SHA512.
+        case rawKey
+        /// Passphrase bytes (`PRAGMA key = '...'`).
+        /// Derived via PBKDF2-HMAC-SHA512 (`iterations` defaults to SQLCipher v4's 256,000).
+        case passphrase(iterations: UInt32 = SQLCipherDecryptor.v4KDFIterations)
+    }
+
     public static let defaultPageSize = 4096
+    public static let v4KDFIterations: UInt32 = 256_000
+    public static let v4FastKDFIterations: UInt32 = 2
+    public static let hmacSaltMask: UInt8 = 0x3a
     public static let kakaoKDFRounds: UInt32 = 100_000
     public static let keyLength = 32
     public static let saltLength = 16
@@ -20,7 +34,8 @@ public enum SQLCipherDecryptor {
         guard !hardwareUUID.isEmpty, !userID.isEmpty else {
             throw ChannelReadError.keyMismatch
         }
-        return try pbkdf2SHA256(
+        return try pbkdf2(
+            algorithm: CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
             password: Array(hardwareUUID.utf8),
             salt: Array(userID.utf8),
             rounds: kakaoKDFRounds,
@@ -44,10 +59,10 @@ public enum SQLCipherDecryptor {
         mainData: Data,
         walData: Data? = nil,
         key: [UInt8],
+        keyMode: KeyMode = .rawKey,
         pageSize: Int = defaultPageSize
     ) throws -> Data {
-        guard key.count == keyLength,
-              pageSize >= 512,
+        guard pageSize >= 512,
               pageSize % 512 == 0,
               mainData.count >= pageSize,
               mainData.count % pageSize == 0 else {
@@ -55,11 +70,11 @@ public enum SQLCipherDecryptor {
         }
 
         let salt = Array(mainData[0..<saltLength])
-        var encKey = try pbkdf2SHA256(password: key, salt: salt, rounds: 1, length: keyLength)
-        defer { zeroBytes(&encKey) }
-        let hmacSalt = salt.map { $0 ^ 0x3a }
-        var hmacKey = try pbkdf2SHA256(password: encKey, salt: hmacSalt, rounds: 2, length: keyLength)
-        defer { zeroBytes(&hmacKey) }
+        var (encKey, hmacKey) = try derivePageKeys(key: key, salt: salt, keyMode: keyMode)
+        defer {
+            zeroBytes(&encKey)
+            zeroBytes(&hmacKey)
+        }
 
         let pageCount = mainData.count / pageSize
         var plain = Data(capacity: mainData.count)
@@ -107,20 +122,20 @@ public enum SQLCipherDecryptor {
         plainSQLite: Data,
         key: [UInt8],
         salt: Data,
+        keyMode: KeyMode = .rawKey,
         pageSize: Int = defaultPageSize
     ) throws -> Data {
-        guard key.count == keyLength,
-              salt.count == saltLength,
+        guard salt.count == saltLength,
               plainSQLite.count >= pageSize,
               plainSQLite.count % pageSize == 0 else {
             throw ChannelReadError.storeUnreadable
         }
         let saltBytes = Array(salt)
-        var encKey = try pbkdf2SHA256(password: key, salt: saltBytes, rounds: 1, length: keyLength)
-        defer { zeroBytes(&encKey) }
-        let hmacSalt = saltBytes.map { $0 ^ 0x3a }
-        var hmacKey = try pbkdf2SHA256(password: encKey, salt: hmacSalt, rounds: 2, length: keyLength)
-        defer { zeroBytes(&hmacKey) }
+        var (encKey, hmacKey) = try derivePageKeys(key: key, salt: saltBytes, keyMode: keyMode)
+        defer {
+            zeroBytes(&encKey)
+            zeroBytes(&hmacKey)
+        }
 
         let pageCount = plainSQLite.count / pageSize
         var out = Data(capacity: plainSQLite.count)
@@ -146,19 +161,19 @@ public enum SQLCipherDecryptor {
         plainWAL: Data,
         key: [UInt8],
         salt: Data,
+        keyMode: KeyMode = .rawKey,
         pageSize: Int = defaultPageSize
     ) throws -> Data {
-        guard key.count == keyLength,
-              salt.count == saltLength,
+        guard salt.count == saltLength,
               plainWAL.count >= 32 else {
             throw ChannelReadError.storeUnreadable
         }
         let saltBytes = Array(salt)
-        var encKey = try pbkdf2SHA256(password: key, salt: saltBytes, rounds: 1, length: keyLength)
-        defer { zeroBytes(&encKey) }
-        let hmacSalt = saltBytes.map { $0 ^ 0x3a }
-        var hmacKey = try pbkdf2SHA256(password: encKey, salt: hmacSalt, rounds: 2, length: keyLength)
-        defer { zeroBytes(&hmacKey) }
+        var (encKey, hmacKey) = try derivePageKeys(key: key, salt: saltBytes, keyMode: keyMode)
+        defer {
+            zeroBytes(&encKey)
+            zeroBytes(&hmacKey)
+        }
 
         var out = Data(capacity: plainWAL.count)
         out.append(plainWAL[plainWAL.startIndex..<(plainWAL.startIndex + 32)])
@@ -328,7 +343,49 @@ public enum SQLCipherDecryptor {
         return mac
     }
 
-    private static func pbkdf2SHA256(
+    private static func derivePageKeys(
+        key: [UInt8],
+        salt: [UInt8],
+        keyMode: KeyMode
+    ) throws -> (encKey: [UInt8], hmacKey: [UInt8]) {
+        var encKey: [UInt8]
+        switch keyMode {
+        case .rawKey:
+            guard key.count == keyLength else {
+                throw ChannelReadError.keyMismatch
+            }
+            encKey = key
+        case .passphrase(let iterations):
+            guard !key.isEmpty, iterations >= 1 else {
+                throw ChannelReadError.keyMismatch
+            }
+            encKey = try pbkdf2(
+                algorithm: CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA512),
+                password: key,
+                salt: salt,
+                rounds: iterations,
+                length: keyLength
+            )
+        }
+
+        let hmacSalt = salt.map { $0 ^ hmacSaltMask }
+        do {
+            let hmacKey = try pbkdf2(
+                algorithm: CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA512),
+                password: encKey,
+                salt: hmacSalt,
+                rounds: v4FastKDFIterations,
+                length: keyLength
+            )
+            return (encKey, hmacKey)
+        } catch {
+            zeroBytes(&encKey)
+            throw error
+        }
+    }
+
+    private static func pbkdf2(
+        algorithm: CCPseudoRandomAlgorithm,
         password: [UInt8],
         salt: [UInt8],
         rounds: UInt32,
@@ -343,7 +400,7 @@ public enum SQLCipherDecryptor {
                     password.count,
                     saltPtr.baseAddress?.assumingMemoryBound(to: UInt8.self),
                     salt.count,
-                    CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                    algorithm,
                     rounds,
                     &derived,
                     length

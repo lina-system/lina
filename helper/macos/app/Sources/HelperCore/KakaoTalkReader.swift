@@ -27,17 +27,20 @@ public struct KakaoTalkStoreConfig: Sendable {
     public let storePath: String
     public let userID: String
     public let pageSize: Int
+    public let keyMode: SQLCipherDecryptor.KeyMode
     public let hardwareUUIDProvider: @Sendable () -> String?
 
     public init(
         storePath: String,
         userID: String,
         pageSize: Int = SQLCipherDecryptor.defaultPageSize,
+        keyMode: SQLCipherDecryptor.KeyMode = .rawKey,
         hardwareUUIDProvider: @escaping @Sendable () -> String? = HardwareIdentity.platformUUID
     ) {
         self.storePath = storePath
         self.userID = userID
         self.pageSize = pageSize
+        self.keyMode = keyMode
         self.hardwareUUIDProvider = hardwareUUIDProvider
     }
 }
@@ -80,6 +83,7 @@ public enum KakaoTalkReader {
                 mainData: mainData,
                 walData: walData,
                 key: key,
+                keyMode: config.keyMode,
                 pageSize: config.pageSize
             )
             return try queryInMemory(

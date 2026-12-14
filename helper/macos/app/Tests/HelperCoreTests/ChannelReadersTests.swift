@@ -651,4 +651,107 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(hugeMessages[1].text, "after huge")
         XCTAssertEqual(hugeCursors.cursor(for: "kakao"), 2)
     }
+
+    func testGenuineSQLCipherV4FixturesDecryptInPassphraseAndRawKeyWALModes() throws {
+        guard let fixturesDir = Bundle.module.url(forResource: "Fixtures", withExtension: nil) else {
+            XCTFail("Missing Fixtures bundle resource")
+            return
+        }
+
+        // 1. Genuine SQLCipher 4.6.1 passphrase-mode DB (default kdf_iter=256000, PBKDF2-HMAC-SHA512, HMAC-SHA512).
+        let passURL = fixturesDir.appendingPathComponent("sqlcipher-v4-passphrase.db")
+        let passData = try Data(contentsOf: passURL)
+        let plainPassDB = try SQLCipherDecryptor.decryptDatabase(
+            mainData: passData,
+            key: Array("lina-v4-test-passphrase".utf8),
+            keyMode: .passphrase()
+        )
+        XCTAssertEqual(plainPassDB.prefix(16), Data("SQLite format 3\0".utf8))
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(":memory:", &db), SQLITE_OK)
+        guard let db else { throw ChannelReadError.storeUnreadable }
+        defer { sqlite3_close(db) }
+        let size = Int64(plainPassDB.count)
+        guard let rawMem = sqlite3_malloc64(UInt64(size)) else {
+            throw ChannelReadError.storeUnreadable
+        }
+        plainPassDB.withUnsafeBytes { src in
+            if let base = src.baseAddress {
+                memcpy(rawMem, base, plainPassDB.count)
+            }
+        }
+        XCTAssertEqual(
+            sqlite3_deserialize(
+                db,
+                "main",
+                rawMem.assumingMemoryBound(to: UInt8.self),
+                size,
+                size,
+                UInt32(SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY)
+            ),
+            SQLITE_OK
+        )
+        var stmt: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT ZLOGID, ZMESSAGE FROM NTChatMessage;", -1, &stmt, nil), SQLITE_OK)
+        defer { sqlite3_finalize(stmt) }
+        XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int64(stmt, 0), 701)
+        XCTAssertEqual(String(cString: sqlite3_column_text(stmt, 1)), "Passphrase SQLCipher v4")
+
+        XCTAssertThrowsError(
+            try SQLCipherDecryptor.decryptDatabase(
+                mainData: passData,
+                key: Array("wrong-passphrase".utf8),
+                keyMode: .passphrase()
+            )
+        ) { error in
+            XCTAssertEqual(error as? ChannelReadError, .keyMismatch)
+        }
+
+        // 2. Genuine SQLCipher 4.6.1 raw-key + WAL-mode DB + active uncheckpointed -wal frames.
+        let dir = try makeTempDir()
+        let hwUUID = "44444444-5555-6666-7777-888888888888"
+        let userID = "900400"
+
+        let activeDB = dir.appendingPathComponent("real-v4-wal.db")
+        let activeWAL = URL(fileURLWithPath: activeDB.path + "-wal")
+        try FileManager.default.copyItem(
+            at: fixturesDir.appendingPathComponent("sqlcipher-v4-rawkey-wal.db"),
+            to: activeDB
+        )
+        try FileManager.default.copyItem(
+            at: fixturesDir.appendingPathComponent("sqlcipher-v4-rawkey-wal.db-wal"),
+            to: activeWAL
+        )
+
+        let activeResult = try KakaoTalkReader.readNew(
+            config: KakaoTalkStoreConfig(
+                storePath: activeDB.path,
+                userID: userID,
+                hardwareUUIDProvider: { hwUUID }
+            ),
+            afterRowID: 0
+        )
+        XCTAssertEqual(activeResult.nextRowID, 802)
+        XCTAssertEqual(activeResult.messages.map(\.roomName), ["RawKey WAL Room", "RawKey WAL Room"])
+        XCTAssertEqual(activeResult.messages.map(\.text), ["Checkpointed SQLCipher v4", "Active WAL SQLCipher v4"])
+
+        // 3. Same genuine SQLCipher 4.6.1 WAL-mode DB without -wal (verifies WAL header normalization).
+        let checkpointedDB = dir.appendingPathComponent("real-v4-checkpointed.db")
+        try FileManager.default.copyItem(
+            at: fixturesDir.appendingPathComponent("sqlcipher-v4-rawkey-wal.db"),
+            to: checkpointedDB
+        )
+        let checkpointedResult = try KakaoTalkReader.readNew(
+            config: KakaoTalkStoreConfig(
+                storePath: checkpointedDB.path,
+                userID: userID,
+                hardwareUUIDProvider: { hwUUID }
+            ),
+            afterRowID: 0
+        )
+        XCTAssertEqual(checkpointedResult.nextRowID, 801)
+        XCTAssertEqual(checkpointedResult.messages.map(\.text), ["Checkpointed SQLCipher v4"])
+    }
 }
