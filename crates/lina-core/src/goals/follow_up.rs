@@ -127,8 +127,11 @@ const GROUNDS: &str =
 const OPENS_NO_INSTRUCTION: &str = "the a an this that these those my your our its their his her it them all both each \
     every in on of for to with from by about as at not no more less other another some any i you we they he she me us is are \
     am was were has had does did can could would will should shall may might must";
-/// Words that, second after a verb, show it acts on something (`and update the chart`, `and switch to April`).
-const ACTS_ON: &str = "the a an it them this that these those my your our its their all to";
+/// Words that, second after a verb, show it acts on something (`and update the chart`). None of them can follow a noun
+/// joined by `and` (`March and April instead of May`, `March and April to compute it`).
+const ACTS_ON: &str = "the a an it them this that these those my your our its their all";
+/// Verbs that, before `to`, ask for the result moved to something else (`and switch to the April report`).
+const TO_VERBS: &str = "switch change revert move go stick point convert default";
 /// First words of a question. `do`, `have`, `don't` and `haven't` open one only before who does it, since they also open
 /// an instruction (`Don't include cancelled orders`).
 const OPENS_QUESTION: &str = "what which who whom whose where when why how did does is are was were has had am can \
@@ -307,7 +310,8 @@ fn instructs(clause: &[&str]) -> bool {
         {
             false
         }
-        [_, second, ..] => listed(ACTS_ON, second) || clause.contains(&"instead"),
+        [verb, "to", ..] => verb_in(TO_VERBS, verb),
+        [_, second, ..] => listed(ACTS_ON, second),
         _ => false,
     }
 }
