@@ -1,4 +1,4 @@
-"""Folds changelog.d/<issue>.md fragments into CHANGELOG.md and deletes them (docs/versioning.md)."""
+"""Folds changelog.d/<issue>.md fragments into CHANGELOG.md and deletes them (docs/development/versioning.md)."""
 
 from __future__ import annotations
 

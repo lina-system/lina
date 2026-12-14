@@ -6,6 +6,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::goals::session::one_line;
+use crate::memory::trust;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const RULES_CAP: usize = 4_000;
@@ -28,7 +29,7 @@ const MARKED: &str = "SELECT slug, compiled_truth, to_char(compiled_at AT TIME Z
     FROM memory.pages WHERE type = 'person' AND marked_person = 'owner' AND path IS NOT NULL ORDER BY slug";
 const OWN_PAGE: &str =
     "SELECT slug, compiled_truth FROM memory.pages WHERE person = 'owner' AND agent_id <> '*'";
-const LINES: &str = "SELECT '- ' || text || ' (' || at || CASE WHEN grade = 'external' THEN ', from someone else, line:' ELSE ', line:' END || line_id || ')'
+const LINES: &str = "SELECT line_id, text, at::text, grade, state, contested_with
     FROM memory.lines WHERE page_slug = ANY ($1) AND (grade IN ('owner', 'agent') OR grade = 'external' AND confirmed)
         AND state IN ('current', 'contested') AND strpos(memory.fold($2), memory.fold(text)) = 0 ORDER BY at DESC, line_id DESC LIMIT $3";
 const SHARED_PAGE: &str = "person:owner";
@@ -301,10 +302,44 @@ async fn card(
     let room = cap.saturating_sub(above.chars().count() + 2);
     let limit = i64::try_from(room / SHORTEST_LINE).unwrap_or(i64::MAX);
     let newest = tx.query(LINES, &[&pages, &said, &limit]).await?;
-    let mut size = 0;
-    let mut lines: Vec<&str> = newest
+    let contested_ids: Vec<i64> = newest
         .iter()
-        .map(|r| r.get::<_, &str>(0))
+        .filter(|r| r.get::<_, &str>(4) == "contested")
+        .map(|r| r.get(0))
+        .collect();
+    let verdicts = trust::verdicts_among(tx, &contested_ids).await?;
+    let rendered: Vec<String> = newest
+        .iter()
+        .map(|r| {
+            let id: i64 = r.get(0);
+            let text: &str = r.get(1);
+            let at: &str = r.get(2);
+            let grade: &str = r.get(3);
+            let ext = if grade == "external" {
+                ", from someone else"
+            } else {
+                ""
+            };
+            if let Some((other, verdict)) = verdicts.get(&id) {
+                let mut meta = format!("{at}{ext}, line:{id}, contested with line:{other}");
+                match verdict.trusted_ref() {
+                    Some(trusted) => {
+                        meta.push_str(&format!(", trusts {trusted}: {}", verdict.reason));
+                    }
+                    None => {
+                        meta.push_str(&format!(", neither side preferred: {}", verdict.reason));
+                    }
+                }
+                format!("- {text} ({meta})")
+            } else {
+                format!("- {text} ({at}{ext}, line:{id})")
+            }
+        })
+        .collect();
+    let mut size = 0;
+    let mut lines: Vec<&str> = rendered
+        .iter()
+        .map(String::as_str)
         .take_while(|l| {
             size += l.chars().count() + usize::from(size > 0);
             size <= room

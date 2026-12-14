@@ -1,15 +1,15 @@
 # Routine results
 
-> Architecture: [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
 
-A scheduled check and a run started from the automation controls use the same routine tools. Each tool reports on the current run. The core supplies the agent, conversation, and turn. The first valid report wins.
+A scheduled check and a run started from the automation controls use the same routine tools. Each tool reports on the current run. The core supplies the agent, conversation, and turn. The first failure report wins, and a quiet request never replaces a failure.
 
 | Tool | When to call it | What the person sees |
 | --- | --- | --- |
-| `routine_no_update {}` | The check finished and has nothing to report. | The run appears as `quiet` in the automation history. The conversation and its unread mark stay unchanged, even if the model adds a sentence or the turn is stopped, cut off, or fails afterwards. |
-| `routine_report_failure {"reason":"The source timed out."}` | The check could not finish. Give a short explanation without private values. | The history shows `failed` and the reason, even when the engine finishes normally. A reply remains visible. |
+| `routine_no_update {}` | The check finished and has nothing to report. | The conversation and its unread mark stay unchanged, even if the model adds a sentence, the run fails, or the turn is stopped, cut off, or fails afterwards. When the turn ends, the run appears as `quiet` in the automation history only if every other call of the turn returned a result that did not fail. Otherwise it appears as `failed`, and the reason names the first call that failed or had no result. |
+| `routine_report_failure {"reason":"The source timed out."}` | The check could not finish. Give a short explanation without private values. | The history shows `failed` and the reason, even when the engine finishes normally or the run asked to finish quietly. A reply remains visible unless the run asked to finish quietly. |
 
-A routine that has news can reply as usual. A person who writes during the check gets a separate turn. A routine's reply does not answer the person's earlier messages: a message that no reply followed is carried by the person's next turn. A quiet report leaves approval requests in place. Work one agent returns to another stays in the linked goal. The agent responsible for the main goal can still report its result.
+A routine that has news can reply as usual. A person who writes during the check gets a separate turn. A routine's reply does not answer the person's earlier messages: a message that no reply followed is carried by the person's next turn. A quiet request leaves approval requests in place. Work one agent returns to another stays in the linked goal. The agent responsible for the main goal can still report its result.
 
 ## Monitors
 

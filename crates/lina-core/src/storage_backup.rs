@@ -53,7 +53,7 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
 }
 
 /// `pg_dump` of this machine, or with `container` the one in the store's container: an install whose store runs in
-/// Docker has no PostgreSQL tools on the host (docs/install.md, Upgrade).
+/// Docker has no PostgreSQL tools on the host (docs/operations/install.md, Upgrade).
 async fn dump(config: &Config, container: Option<&str>, file: &Path) -> Result<(), Error> {
     let mut cmd = match container {
         Some(name) => {

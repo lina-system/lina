@@ -470,6 +470,78 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { schemas, ["goals", "learning", "memory", "permissions", "public", "talk", "world"] };
 }
 
+#[tokio::test]
+async fn a_dump_restored_into_a_fresh_cluster_gives_lina_app_rights_on_every_schema() {
+    let source = support::unmigrated();
+    source.migrate("lina");
+    let src = connect_pg(&source.owner_dsn("lina")).await;
+    batch! { src, "INSERT INTO world.agents (agent_id, model) VALUES ('ada', 'test-model'), ('ben', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+            ('00000000-0000-4000-8000-0000000000a1', 'ada', 'app', 'You are ada.');
+        INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('ada:m1', 'agent', 'ada', '00000000-0000-4000-8000-0000000000a1', 'user', 'owner', 'agent', 'Meet at noon.', 'x', now());
+        INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES
+            ('peach', 'ada', 'concept', 'Peach', 'A fruit.'),
+            ('plum', 'ben', 'concept', 'Plum', 'Another fruit.'),
+            ('shared-note', '*', 'concept', 'Shared', 'Visible to every agent.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+            ('00000000-0000-4000-8000-0000000000b1', 'ada', '00000000-0000-4000-8000-0000000000a1', 'Chairs', 'Find chairs');
+        INSERT INTO public.settings (rev, by, base, settings) VALUES (1, '{\"agent\": \"ada\"}', 0, '{\"theme\": \"dark\"}')" };
+    drop(src);
+    let dump = source.dump("lina");
+
+    // Brand-new cluster initialized only by 10-lina-store.sh: never migrated, so only lina and lina_app exist.
+    let target = support::unmigrated();
+    let fresh = connect_pg(&target.owner_dsn("lina")).await;
+    let fresh_roles: Vec<String> = rows! { fresh, "SELECT rolname::text FROM pg_roles WHERE rolname NOT LIKE 'pg\\_%' ORDER BY 1" };
+    eq! { fresh_roles, ["lina", "lina_app"] };
+    drop(fresh);
+
+    target.restore("lina", &dump);
+
+    let owner = connect_pg(&target.owner_dsn("lina")).await;
+    let schema_rights: Vec<(String, bool)> = rows! { owner, "SELECT nspname::text, has_schema_privilege('lina_app', nspname, 'USAGE')
+        FROM pg_namespace
+        WHERE nspname NOT IN ('pg_catalog', 'information_schema') AND nspname NOT LIKE 'pg\\_%'
+        ORDER BY 1" => |r| (r.get(0), r.get(1)) };
+    eq! {
+        schema_rights,
+        [
+            ("goals".to_owned(), true),
+            ("learning".to_owned(), true),
+            ("memory".to_owned(), true),
+            ("permissions".to_owned(), true),
+            ("public".to_owned(), true),
+            ("talk".to_owned(), true),
+            ("world".to_owned(), true),
+        ]
+    };
+    drop(owner);
+
+    let app = Store::connect(&target.app_dsn("lina"), 2).await.unwrap();
+    let ada_pages: Vec<String> =
+        srows! { &app, "ada", "SELECT slug FROM memory.pages ORDER BY slug" };
+    eq! { ada_pages, ["peach", "shared-note"] };
+    let ada_messages: Vec<String> =
+        srows! { &app, "ada", "SELECT uid FROM talk.messages ORDER BY uid" };
+    eq! { ada_messages, ["ada:m1"] };
+    let ben_messages: Vec<String> =
+        srows! { &app, "ben", "SELECT uid FROM talk.messages ORDER BY uid" };
+    eq! { ben_messages, Vec::<String>::new() };
+    let ada_agents: Vec<String> =
+        srows! { &app, "ada", "SELECT agent_id FROM world.agents ORDER BY agent_id" };
+    eq! { ada_agents, ["ada"] };
+    let (shared_agents, goals, settings, decisions, reviews): (i64, i64, i64, i64, i64) = sh! { &app, |tx| {
+        let shared_agents: i64 = tx.query_one("SELECT count(*) FROM world.agents", &[]).await?.get(0);
+        let goals: i64 = tx.query_one("SELECT count(*) FROM goals.goals", &[]).await?.get(0);
+        let settings: i64 = tx.query_one("SELECT count(*) FROM public.settings", &[]).await?.get(0);
+        let decisions: i64 = tx.query_one("SELECT count(*) FROM permissions.decisions", &[]).await?.get(0);
+        let reviews: i64 = tx.query_one("SELECT count(*) FROM learning.reviews", &[]).await?.get(0);
+        Ok((shared_agents, goals, settings, decisions, reviews))
+    }};
+    eq! { (shared_agents, goals, settings, decisions, reviews), (0, 1, 1, 0, 0) };
+}
+
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
 const PLATFORM_TABLES: [&str; 10] = [
@@ -633,7 +705,7 @@ const PLATFORM_ROWS: &str = "
 
 const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
 /// The constraint and index a later migration adds to a moved table (lina#672), left out of the comparison like a later column.
-const ADDED_AFTER_MOVE: [&str; 2] = ["fire_outcome", "fires_turn"];
+const ADDED_AFTER_MOVE: [&str; 3] = ["fire_outcome", "fire_quiet", "fires_turn"];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
 /// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding
@@ -910,8 +982,9 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
             CASE WHEN p = 'subagent' THEN 'explicit' END
         FROM unnest(ARRAY['turn', 'goal_turn', 'summary', 'extraction', 'promotion', 'consolidation',
             'person', 'sentence', 'subagent', 'comparison', 'index', 'search', 'probe', 'worker', 'judge']) p"# };
-    let rows =
-        "SELECT jsonb_agg(to_jsonb(c) - 'digest' ORDER BY call_id) FROM public.model_calls c";
+    // Later migrations add columns of their own, null on these rows.
+    let rows = "SELECT jsonb_agg(to_jsonb(c) - 'digest' - 'conversation_id' - 'cache_evidence' ORDER BY call_id)
+        FROM public.model_calls c";
     let before: Value = q1! { c, rows };
     eq! { before.as_array().unwrap().len(), 15 };
     store.migrate("lina");
@@ -931,6 +1004,119 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
         let error = c.execute(insert, &[&purpose, &digest]).await.unwrap_err();
         eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_digest_check") };
     }
+}
+
+#[tokio::test]
+async fn the_cache_evidence_migration_keeps_every_call_and_only_conversation_rows_take_evidence() {
+    let (store, c) = store_below(&number_of("_model_call_cache_evidence.sql")).await;
+    batch! { c, r#"INSERT INTO public.model_calls (purpose, turn_id, model, usage, started_at, duration_ms, failed)
+        SELECT p, CASE WHEN p IN ('turn', 'goal_turn', 'subagent') THEN gen_random_uuid() END, 'test-model',
+            '{"total_tokens": 12, "prompt_tokens_details": {"cached_tokens": 3}}', now(), 10, false
+        FROM unnest(ARRAY['turn', 'goal_turn', 'subagent', 'summary', 'judge']) p"# };
+    let rows = "SELECT jsonb_agg(to_jsonb(c) ORDER BY call_id) FROM public.model_calls c";
+    let before: Value = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    let kept: Vec<Value> = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            let row = row.as_object_mut().unwrap();
+            eq! { (row.remove("conversation_id"), row.remove("cache_evidence")), (Some(Value::Null), Some(Value::Null)) };
+            Value::Object(row.clone())
+        })
+        .collect();
+    eq! { Value::Array(kept), before };
+    let insert = "INSERT INTO public.model_calls
+            (purpose, turn_id, model, started_at, duration_ms, failed, conversation_id, cache_evidence)
+        VALUES ($1, $2, 'test-model', now(), 10, false, $3, $4)";
+    let (turn, conversation) = (Some(Uuid::new_v4()), Some(Uuid::new_v4()));
+    let evidence = Some(serde_json::json!({"eligible_prefix_tokens": 8192}));
+    for purpose in ["turn", "goal_turn", "subagent"] {
+        eq! { c.execute(insert, &[&purpose, &turn, &conversation, &evidence]).await.unwrap(), 1 };
+    }
+    let none: Option<Uuid> = None;
+    for (purpose, turn, conversation, evidence, constraint) in [
+        (
+            "summary",
+            turn,
+            conversation,
+            None,
+            "model_calls_conversation_check",
+        ),
+        (
+            "turn",
+            none,
+            conversation,
+            None,
+            "model_calls_conversation_check",
+        ),
+        (
+            "turn",
+            turn,
+            none,
+            evidence.clone(),
+            "model_calls_cache_evidence_check",
+        ),
+        (
+            "turn",
+            turn,
+            conversation,
+            Some(serde_json::json!([])),
+            "model_calls_cache_evidence_check",
+        ),
+    ] {
+        let error = c
+            .execute(insert, &[&purpose, &turn, &conversation, &evidence])
+            .await
+            .unwrap_err();
+        eq! { error.as_db_error().unwrap().constraint(), Some(constraint) };
+    }
+}
+
+#[tokio::test]
+async fn a_conversation_keeps_each_placement_of_its_prefix_from_the_cache_evidence_migration_on() {
+    let (store, c) = store_below(&number_of("_model_call_cache_evidence.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, summary, after_turn)
+        VALUES ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'app', 'You help.', 'Earlier.', 4)" };
+    let row = "SELECT jsonb_build_object('prompt', system_prompt, 'summary', summary, 'after', after_turn,
+        'stale', stale) FROM talk.conversations";
+    let before: Value = q1! { c, row };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, row };
+    eq! { after, before };
+    let placed = "SELECT cardinality(compacted_at) FROM talk.conversations";
+    let mut want = 0;
+    for (update, places) in [
+        (
+            "SET system_prompt = 'You help more.', prompt_rules = '[]'",
+            false,
+        ),
+        ("SET summary = 'Earlier, shorter.', after_turn = 6", true),
+        ("SET summary = NULL, stale = true", false),
+        ("SET system_prompt = 'You help.'", false),
+        ("SET stale = false", true),
+        ("SET after_turn = 9, stale = false", true),
+        (
+            "SET summary = summary, after_turn = after_turn, stale = false",
+            false,
+        ),
+    ] {
+        batch! { c, &format!("UPDATE talk.conversations {update}") };
+        want += i32::from(places);
+        let kept: i32 = q1! { c, placed };
+        eq! { kept, want, "{update}" };
+    }
+    let ordered: bool = q1! { c, "SELECT compacted_at[1] < compacted_at[2] AND compacted_at[2] < compacted_at[3]
+    FROM talk.conversations" };
+    ok! { ordered };
 }
 
 #[tokio::test]

@@ -568,20 +568,23 @@ MANIFESTO_NEEDED = ("manifesto-approved",)
 ARCH_NEEDED = ("architecture-approved",)
 # files, labels, then None for success or the labels the failure must name.
 FREEZE = {
-    "no frozen file": ([_file("README.md"), _file("docs/MANIFESTO.md"), _file("docs/ARCHITECTURE.md")], frozenset(), None),
-    "modified, no label": ([_file("MANIFESTO.md")], frozenset({"bug"}), MANIFESTO_NEEDED),
-    "korean copy removed, no label": ([_file("MANIFESTO.ko.md", "removed")], frozenset(), MANIFESTO_NEEDED),
-    "renamed away, no label": ([_file("docs/old.md", "renamed", previous="MANIFESTO.md")], frozenset(), MANIFESTO_NEEDED),
-    "renamed onto it, no label": ([_file("MANIFESTO.ko.md", "renamed", previous="x.md")], frozenset(), MANIFESTO_NEEDED),
-    "modified with the label": ([_file("MANIFESTO.md"), _file("MANIFESTO.ko.md")], APPROVED, None),
-    "architecture modified, no label": ([_file("ARCHITECTURE.md")], frozenset({"documentation"}), ARCH_NEEDED),
-    "architecture modified with the label": ([_file("ARCHITECTURE.md")], ARCH_APPROVED, None),
-    "korean architecture added, no label": ([_file("ARCHITECTURE.ko.md", "added")], frozenset(), ARCH_NEEDED),
-    "korean architecture added with the label": ([_file("ARCHITECTURE.ko.md", "added")], ARCH_APPROVED, None),
-    "architecture with the manifesto label": ([_file("ARCHITECTURE.md")], APPROVED, ARCH_NEEDED),
-    "both changed, only the architecture label": ([_file("MANIFESTO.md"), _file("ARCHITECTURE.ko.md")], ARCH_APPROVED, MANIFESTO_NEEDED),
-    "both changed, no label": ([_file("MANIFESTO.ko.md"), _file("ARCHITECTURE.md")], frozenset(), MANIFESTO_NEEDED + ARCH_NEEDED),
-    "both changed, both labels": ([_file("MANIFESTO.md"), _file("ARCHITECTURE.md")], APPROVED | ARCH_APPROVED, None),
+    "no frozen file": ([_file("README.md"), _file("docs/AGENT-ROLES.md"), _file("docs/AGENT-ROLES.ko.md"),
+                        _file("docs/WORKFLOWS.md"), _file("docs/WORKFLOWS.ko.md")], frozenset(), None),
+    "root copies restored": ([_file("MANIFESTO.md"), _file("ARCHITECTURE.ko.md")], frozenset(), MANIFESTO_NEEDED + ARCH_NEEDED),
+    "move into docs": ([_file("docs/ARCHITECTURE.md", "renamed", previous="ARCHITECTURE.md")], frozenset(), ARCH_NEEDED),
+    "modified, no label": ([_file("docs/MANIFESTO.md")], frozenset({"bug"}), MANIFESTO_NEEDED),
+    "korean copy removed, no label": ([_file("docs/MANIFESTO.ko.md", "removed")], frozenset(), MANIFESTO_NEEDED),
+    "renamed away, no label": ([_file("docs/old.md", "renamed", previous="docs/MANIFESTO.md")], frozenset(), MANIFESTO_NEEDED),
+    "renamed onto it, no label": ([_file("docs/MANIFESTO.ko.md", "renamed", previous="x.md")], frozenset(), MANIFESTO_NEEDED),
+    "modified with the label": ([_file("docs/MANIFESTO.md"), _file("docs/MANIFESTO.ko.md")], APPROVED, None),
+    "architecture modified, no label": ([_file("docs/ARCHITECTURE.md")], frozenset({"documentation"}), ARCH_NEEDED),
+    "architecture modified with the label": ([_file("docs/ARCHITECTURE.md")], ARCH_APPROVED, None),
+    "korean architecture added, no label": ([_file("docs/ARCHITECTURE.ko.md", "added")], frozenset(), ARCH_NEEDED),
+    "korean architecture added with the label": ([_file("docs/ARCHITECTURE.ko.md", "added")], ARCH_APPROVED, None),
+    "architecture with the manifesto label": ([_file("docs/ARCHITECTURE.md")], APPROVED, ARCH_NEEDED),
+    "both changed, only the architecture label": ([_file("docs/MANIFESTO.md"), _file("docs/ARCHITECTURE.ko.md")], ARCH_APPROVED, MANIFESTO_NEEDED),
+    "both changed, no label": ([_file("docs/MANIFESTO.ko.md"), _file("docs/ARCHITECTURE.md")], frozenset(), MANIFESTO_NEEDED + ARCH_NEEDED),
+    "both changed, both labels": ([_file("docs/MANIFESTO.md"), _file("docs/ARCHITECTURE.md")], APPROVED | ARCH_APPROVED, None),
 }
 
 
@@ -608,7 +611,7 @@ def test_the_pull_request_files_decide_the_freeze_end_to_end(monkeypatch):
         if path == f"repos/{REPO}/pulls/195":
             return json.dumps(pull)
         if path.startswith(f"repos/{REPO}/pulls/195/files"):
-            return json.dumps(_file("MANIFESTO.md"))
+            return json.dumps(_file("docs/MANIFESTO.md"))
         return ""
 
     monkeypatch.setattr(gate, "_call_gh", fake_gh)
@@ -657,7 +660,7 @@ def test_a_frozen_files_label_counts_only_when_the_owner_set_it_last(monkeypatch
         if path == f"repos/{REPO}/pulls/760":
             return json.dumps(pull)
         if path.startswith(f"repos/{REPO}/pulls/760/files"):
-            return json.dumps(_file("ARCHITECTURE.md")) + "\n" + json.dumps(_file("MANIFESTO.md"))
+            return json.dumps(_file("docs/ARCHITECTURE.md")) + "\n" + json.dumps(_file("docs/MANIFESTO.md"))
         if path.startswith(f"repos/{REPO}/issues/760/events"):
             return "\n".join(json.dumps(event) for event in events)
         if path.startswith(f"repos/{REPO}/collaborators/"):

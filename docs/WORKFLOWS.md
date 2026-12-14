@@ -2,9 +2,9 @@
 
 **A workflow library for goals and tasks**
 
-[한국어](WORKFLOWS.ko.md) · [Sessions and execution flow](ARCHITECTURE.md#sessions-and-execution-flow) · [Built-in library](ARCHITECTURE.md#built-in-library)
+[한국어](WORKFLOWS.ko.md) · [Agent roles](AGENT-ROLES.md) · [Sessions and execution flow](ARCHITECTURE.md#sessions-and-execution-flow) · [Built-in library](ARCHITECTURE.md#built-in-library)
 
-*Design proposal. The examples below describe intended product behavior. LINA checks support for each service before any action runs.*
+These design principles describe how LINA takes on work, hands it off, and verifies the result. The examples illustrate intended behavior. LINA checks support for each service before any action runs.
 
 "Is there a train I can take on Friday evening?"
 
@@ -44,7 +44,7 @@ Only one person or agent writes to a given output at a time. Independent attempt
 
 ## What belongs in the library
 
-Every run has today's specific items and constraints. The library keeps the part that still holds when those details change. See the [library authoring guide](library/LIBRARY-GUIDE.md) when you add or combine entries.
+Every run has today's specific items and constraints. The library keeps the part that still holds when those details change. See the [library authoring guide](../library/LIBRARY-GUIDE.md) when you add or combine entries.
 
 | Reusable part | Question it answers | Train ticket example |
 |---|---|---|

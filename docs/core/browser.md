@@ -224,4 +224,4 @@ To serve `POST /v1/tasks`, name the engine and a model: `--engine <lina-engine> 
 - A target that does nothing fails every task.
 - An unreachable host fails every task with the reason, and the report still holds every task.
 
-CI runs the type check and the self-tests in the `Browser task suite` job when `tests/browser/` changes ([ci.md](../ci.md)).
+CI runs the type check and the self-tests in the `Browser task suite` job when `tests/browser/` changes ([ci.md](../development/ci.md)).

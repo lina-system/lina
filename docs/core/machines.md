@@ -1,6 +1,6 @@
 # The person's machines: roles, live capacity, baseline and upkeep
 
-> Architecture: [Device and execution boundaries](../../ARCHITECTURE.md#device-and-execution-boundaries)
+> Architecture: [Device and execution boundaries](../ARCHITECTURE.md#device-and-execution-boundaries)
 
 A person who runs LINA may own one laptop or a rack of machines. LINA gives every machine one or more of five **roles**. A role says what the machine is for. **Live capacity** says how much more work the machine can take right now, and its node measures it on every poll. A **baseline** says what must be installed, what must not be there, and how to check both. LINA keeps each machine at its baseline. The person does not check machines by hand, and no agent has to remember why a program is there.
 
@@ -41,7 +41,7 @@ One installation cleaned up its machines by hand over one day ([#1018](https://g
 
 | Role | What it is for | What LINA runs there | Node mode | Must not be there |
 | --- | --- | --- | --- | --- |
-| **User computer** | The computer the person works on | The owner client, the helper, local model access. No worker runs: a daily device never runs `lina-node` ([ARCHITECTURE.md](../../ARCHITECTURE.md#device-and-execution-boundaries)). | Not a node | Services other machines depend on, `lina-node` |
+| **User computer** | The computer the person works on | The owner client, the helper, local model access. No worker runs: a daily device never runs `lina-node` ([ARCHITECTURE.md](../ARCHITECTURE.md#device-and-execution-boundaries)). | Not a node | Services other machines depend on, `lina-node` |
 | **Linux build server** | Development, builds and tests | LINA Worker runs: agents, builds, tests, each in its own container slot | Container slots | State outside slots: databases, services or files left by finished runs |
 | **Mac build machine** | Work that needs Apple platforms: building, signing, simulators | LINA Worker runs on the host | Whole device | The same, and the person's personal accounts |
 | **GPU server** | Accelerator work, and build work if it has room | GPU runs, each holding one whole physical GPU, plus Linux build runs | Container slots | The same as a Linux build server |
@@ -156,6 +156,8 @@ Throughput stopped rising at 2, where the rule stops. Memory never bound: CPU di
 On four build machines a transition placer used the same checks with a CPU pressure limit of 5 (PSI `some avg10`). With a limit of 50, one machine reached pressure 8.5 and answered five times slower. With a limit of 5, a burst of 12 heavy and 12 light runs finished with no failures, no out-of-memory kills and no swap.
 
 ### Where a run goes
+
+Eligibility comes before node preference. A node is a candidate only when it satisfies the run's required tool, OS, `os_only`, GPU, memory, and permission requirements. Any node preference or pin (such as an intake slot preference or a limit-resume pin) holds a run only while the preferred node is active and eligible for that run; when the preferred node cannot run it, any eligible node claims it immediately without waiting for the pin hold to expire.
 
 Among the nodes where the run fits, the core picks in this order.
 

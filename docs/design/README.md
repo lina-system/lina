@@ -22,7 +22,7 @@ Keep the root `AGENTS.md` short and limited to judgment rules that no script can
 
 ## Current notes
 
-- [How agents work together](agent-roles.md) ([한국어](agent-roles.ko.md)) proposes how agents share evidence and keep track of responsibility. [Assignment examples](agent-roles-guide.md) ([한국어](agent-roles-guide.ko.md)) show what to ask a colleague and what to verify in the final answer.
+- [How agents work together](../AGENT-ROLES.md) ([한국어](../AGENT-ROLES.ko.md)) explains who contributes evidence and who remains responsible for the result. [Assignment examples](agent-roles-guide.md) ([한국어](agent-roles-guide.ko.md)) show what to ask a colleague and what to verify in the final answer.
 
 - [Web app design and M4 review](web-app.md) defines the shared [design tokens](tokens.json), the role of each screen, and the evidence needed before M4 closes.
 

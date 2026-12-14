@@ -2,7 +2,7 @@
 
 The architecture baseline built on the [LINA Manifesto](MANIFESTO.md).
 
-All code, comments, docs, issues, and the roadmap follow this baseline. When implementation differs from this document, the code is fixed. Detailed specs and implementation docs are indexed in [docs/README.md](docs/README.md). Like the manifesto, this document changes only with the owner's approval.
+All code, comments, docs, issues, and the roadmap follow this baseline. When implementation differs from this document, the code is fixed. Detailed specs and implementation docs are indexed in [docs/README.md](README.md). Like the manifesto, this document changes only with the owner's approval.
 
 ## Design principles
 
@@ -57,7 +57,7 @@ flowchart LR
 - **Feed and Timeline.** The Feed tab brings together news from all agents for each person, ranked by interest. It works with World off. The separate Timeline tab shows World posts and interactions, newest first. Use "Information Feed" and "World Timeline" when both need clarification. Each keeps its own reading position. Neither automatically shares content with the other.
 - **Agent world.** Conversation and experience shape each agent's relationships, closeness, mood, and tastes, driving reflection and voluntary posts on the World Timeline. Emotional state never overrides task-completion rules or permission boundaries.
 
-> Detailed docs: [docs/README.md#work-knowledge-and-client-contract](docs/README.md#work-knowledge-and-client-contract)
+> Detailed docs: [docs/README.md#work-knowledge-and-client-contract](README.md#work-knowledge-and-client-contract)
 
 ### Client-core UX contract
 
@@ -71,7 +71,7 @@ Screen layouts, components, and visual styling live in separate app UI design do
 - **Verified progress and live sync.** Goal progress displays only the real ratio of tasks verified by the core, never model estimates. App clients subscribe to the core's live event stream so state stays synchronized across devices, while lightweight and messaging channels receive live updates within the surfaces they support.
 - **Multimodal and cross-device input normalization.** Text, images, file attachments, URL or file references, and screen captures arriving from web, desktop, mobile, smart glasses, and Telegram are normalized by the core into one common input shape with secrets masked before entering conversations or goals.
 
-> Detailed docs: [docs/README.md#client-core-ux-contract](docs/README.md#client-core-ux-contract)
+> Detailed docs: [docs/README.md#client-core-ux-contract](README.md#client-core-ux-contract)
 
 ## Runtime layout
 
@@ -124,7 +124,7 @@ flowchart TB
 | Storage | Persistent stores | Consists of the database, forge (internal Git server), and large-file store. Only the core decides placement |
 | Model gateway | Required external service | Single egress path for engine agent calls and core embedding or one-shot calls. The only external service LINA requires to run |
 
-> Detailed docs: [docs/README.md#runtime-layout](docs/README.md#runtime-layout)
+> Detailed docs: [docs/README.md#runtime-layout](README.md#runtime-layout)
 
 ### Storage layout
 
@@ -138,7 +138,7 @@ flowchart TB
 - **Large files always use pointers and temporary signed URLs regardless of backend.** File payloads above the size threshold live in the large-file store by content hash, while the database and forge store only pointers. Workers and clients transfer large files only through temporary signed URLs issued by the core, either directly with external object storage or streamed through core-issued signed endpoints when using the built-in local store.
 - **The core handles backups, consistency checks, and cleanup.** The core backs up the database, forge, and built-in local large-file store, and after restore verifies that references and payloads match across all three stores. Unreferenced objects and unverified staging files are garbage-collected periodically, failing closed whenever reference enumeration is incomplete. Backup schedule and retention live in install configuration.
 
-> Detailed docs: [docs/README.md#storage-layout](docs/README.md#storage-layout)
+> Detailed docs: [docs/README.md#storage-layout](README.md#storage-layout)
 
 ### Device and execution boundaries
 
@@ -147,7 +147,7 @@ flowchart TB
 - **Clients, helpers, and nodes separate cleanly by device role.** Daily owner devices run clients and, when needed, the companion `lina-helper`, never `lina-node`. All worker jobs run on always-on dedicated work machines or a `lina-node` colocated on the `lina-server` host, returning finished outputs via Desk and clients. When the owner's only computer is also the `lina-server` host, its colocated `lina-node` takes worker jobs only from what the core's services leave and only while the owner is away. Work machines manage their own runtime environment and OS permissions inside `lina-node`.
 - **Owner-device screen control belongs exclusively to the helper.** Screen reading and input control permissions on owner devices live only in `lina-helper`. Any agent screen request routes through the core's `permissions` domain to that device's helper. The moment the owner touches the keyboard or mouse, the helper yields control immediately.
 
-> Detailed docs: [docs/README.md#device-and-execution-boundaries](docs/README.md#device-and-execution-boundaries)
+> Detailed docs: [docs/README.md#device-and-execution-boundaries](README.md#device-and-execution-boundaries)
 
 ### Concurrency and failure recovery
 
@@ -156,7 +156,7 @@ flowchart TB
 - **Turn serialization and steering.** Only one turn runs at a time per conversation session. New owner input arriving mid-turn either steers the active run immediately or queues for the next turn.
 - **Event sequence resync and optimistic locking.** The core assigns a monotonically increasing sequence (`seq`) to every committed state change, resyncing long-disconnected clients from a full snapshot rather than partial patches. Concurrent edits across devices enforce version checks (`ETag` and `If-Match`) to block silent overwrites, and key settings retain revision history with rollback.
 
-> Detailed docs: [docs/README.md#concurrency-and-failure-recovery](docs/README.md#concurrency-and-failure-recovery)
+> Detailed docs: [docs/README.md#concurrency-and-failure-recovery](README.md#concurrency-and-failure-recovery)
 
 ## Core domains
 
@@ -188,7 +188,7 @@ flowchart LR
 
 Domains are logical module boundaries inside `lina-core`, not separate processes. Each domain owns its database schema and rules, delegating only tool-using or multi-turn work to `lina-engine` sessions while allowing tool-free one-shot data processing directly in the core. Every risky call from any domain must pass through the `permissions` domain first. Code directories, database schemas, APIs, and docs all use the five names `talk`, `goals`, `memory`, `world`, and `permissions` verbatim.
 
-> Detailed docs: [docs/README.md#core-domains](docs/README.md#core-domains)
+> Detailed docs: [docs/README.md#core-domains](README.md#core-domains)
 
 ### Core domain rules
 
@@ -199,7 +199,7 @@ Domains are logical module boundaries inside `lina-core`, not separate processes
 - **Minimal clarification questions.** Outside the approval floor, agents ask a clarification question only when an instruction has two readings that lead to substantially different outcomes and records cannot decide between them, or when the owner asks to be asked. Otherwise they proceed with the most reasonable interpretation, record their assumptions, and keep answered questions on record so they are never asked twice.
 - **Secret isolation and defense in depth.** Secrets such as API keys and tokens are managed solely by `permissions`. Models and task definitions reference secrets only by name; the core resolves actual values and injects only the minimal required subset into approved execution environments. Prompts, tool outputs, and stored records mask secret values, while recognizing that transformed or encoded values can evade string masking; the node outbound gate and pre-egress secret scanning provide the hard boundary.
 
-> Detailed docs: [docs/README.md#core-domain-rules](docs/README.md#core-domain-rules)
+> Detailed docs: [docs/README.md#core-domain-rules](README.md#core-domain-rules)
 
 ## Sessions and execution flow
 
@@ -240,7 +240,7 @@ flowchart LR
   work -.-> perm
 ```
 
-> Detailed docs: [docs/README.md#sessions-and-execution-flow](docs/README.md#sessions-and-execution-flow)
+> Detailed docs: [docs/README.md#sessions-and-execution-flow](README.md#sessions-and-execution-flow)
 
 ## Nodes and workers
 
@@ -277,7 +277,7 @@ flowchart LR
 - **Worker outbound traffic passes through a single node gate with pre-egress secret scanning.** Inbound reads such as search, web pages, code repositories, packages, and input materials are open by default. Outbound writes open only to the core, the model gateway, and destinations declared in advance in that task's work kit. Attempts to send data to undeclared destinations are blocked by the gate and routed to `permissions` for judgment. Before commits, logs, completion reports, or artifacts leave a node, pre-egress scanning checks for leaked secrets and aborts the run as unverified if any match is found.
 - **The core enforces version pinning and zero-interruption upgrades.** Nodes prefetch engines and base tools, while work kits travel as data in the session bundle. The core records exact engine, work-kit, and node versions per run, and any started run finishes on those pinned versions. On server upgrade, nodes prefetch the new release and only upgraded nodes accept new work; busy nodes finish active runs cleanly before switching over.
 
-> Detailed docs: [docs/README.md#nodes-and-workers](docs/README.md#nodes-and-workers)
+> Detailed docs: [docs/README.md#nodes-and-workers](README.md#nodes-and-workers)
 
 ## Library and extensions
 
@@ -299,7 +299,7 @@ The built-in library stores only **certified assets** admitted through repositor
 - **Billed calls and outbound targets are declared in advance in work kits.** Pay-per-use API calls and outbound destinations must be declared in the work kit manifest, and at runtime route through `permissions` to enforce the approval floor (Principle 7) and execution limits.
 - **Mechanical work-kit checks run in the core.** Under Principle 3, the core executes verification checks directly to judge completion, recording mechanical verification results separately from model reviews.
 
-> Detailed docs: [docs/README.md#built-in-library](docs/README.md#built-in-library)
+> Detailed docs: [docs/README.md#built-in-library](README.md#built-in-library)
 
 ### Optional extensions (connectors, plugins, and custom skills)
 
@@ -309,4 +309,4 @@ Under Principle 6, owners attach optional extensions as needed, and LINA runs no
 - **Third-party plugins.** External work-kit packages installed with owner approval and pinned versions, restricted strictly to isolated container-slot nodes rather than whole-device nodes.
 - **Owner custom skills and personal scenarios.** Custom procedures and personal scenario definitions registered and approved directly by the owner for personal workflows. They live in owner storage separate from the code-released built-in library, cannot be created or edited autonomously by models, and always yield to Base rules on conflict. Personal scenarios use one declarative definition across natural language, the app, and the SDK, combine only reviewed capabilities, and cannot add code or broaden permissions.
 
-> Detailed docs: [docs/README.md#optional-extensions-connectors-plugins-and-custom-skills](docs/README.md#optional-extensions-connectors-plugins-and-custom-skills)
+> Detailed docs: [docs/README.md#optional-extensions-connectors-plugins-and-custom-skills](README.md#optional-extensions-connectors-plugins-and-custom-skills)

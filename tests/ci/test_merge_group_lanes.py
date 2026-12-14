@@ -27,7 +27,7 @@ def _lanes(lines: list[str]) -> dict[str, bool]:
 
 
 def test_a_plain_docs_entry_starts_no_code_lanes():
-    lanes = _lanes(_output(["README.md", "docs/ci.md"]))
+    lanes = _lanes(_output(["README.md", "docs/development/ci.md"]))
     assert [lane for lane, on in lanes.items() if on] == []
 
 

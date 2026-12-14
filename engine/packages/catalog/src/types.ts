@@ -228,7 +228,24 @@ export type ThinkingBudgets = { [key in Effort]?: number };
 
 export type TokenField = "input" | "output" | "cache_read" | "cache_write";
 
+/**
+ * What a gateway reported about the prompt cache for one request. An absent field was not reported;
+ * none is ever derived from counts or prices.
+ */
+export interface CacheEvidence {
+	/** The provider the gateway routed this request to. */
+	provider?: string;
+	/** Size of this request's leading context that a later request can reuse. */
+	eligiblePrefixTokens?: number;
+	/** The part of this request's cache writes that belongs to new material. */
+	newSuffixWriteTokens?: number;
+	writeMicroUsdPerMtok?: number;
+	/** Epoch milliseconds. */
+	expiresAt?: number;
+}
+
 export interface Usage {
+	cache?: CacheEvidence;
 	promptTokens?: number;
 	provided?: TokenField[];
 	measured?: boolean;

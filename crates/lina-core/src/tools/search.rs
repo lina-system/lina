@@ -9,6 +9,7 @@ use super::{Needs, Step, Tools, arg_str, store_err};
 use crate::memory::reads;
 use crate::memory::recall::{Hit, Session};
 use crate::memory::reembed;
+use crate::memory::trust;
 use crate::model::{self, Embed as _, EmbedFor, Embedding, SearchSource};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
@@ -39,7 +40,7 @@ const CHANNELS: &str =
     FROM memory.search_channels($1, $2, $3, $4)";
 
 const LINES: &str = "SELECT l.line_id, 'page:' || l.page_slug, CASE WHEN l.agent_id = '*' THEN 'shared' ELSE 'own' END,
-        l.who, l.state, 'line:' || l.contested_with,
+        l.who, l.state, l.contested_with,
         ARRAY(SELECT 'span:' || s.span_id FROM memory.line_sources AS s
               WHERE s.line_id = l.line_id AND s.span_id IS NOT NULL ORDER BY s.span_id)
     FROM memory.lines AS l
@@ -52,7 +53,8 @@ struct Line {
     who: Option<String>,
     /// `current` or `contested`: search returns no other.
     state: String,
-    contested_with: Option<String>,
+    contested_with: Option<i64>,
+    trust: Option<trust::Verdict>,
     spans: Vec<String>,
 }
 
@@ -66,6 +68,7 @@ impl Line {
             who: row.get(3),
             state: row.get(4),
             contested_with: row.get(5),
+            trust: None,
             spans: row.get(6),
         }
     }
@@ -75,8 +78,12 @@ impl Line {
             (hit["page"], hit["whose"]) = (json!(page), json!(whose));
         }
         hit["state"] = json!(self.state);
-        if let Some(with) = &self.contested_with {
-            hit["contested_with"] = json!(with);
+        if let Some(with) = self.contested_with {
+            hit["contested_with"] = json!(format!("line:{with}"));
+        }
+        if let Some(verdict) = &self.trust {
+            hit["trusted"] = verdict.trusted_ref().map_or(Value::Null, |t| json!(t));
+            hit["trust_reason"] = json!(verdict.reason);
         }
         if !self.spans.is_empty() {
             hit["spans"] = json!(self.spans);
@@ -89,8 +96,23 @@ impl Line {
             (Some((page, _)), _) => format!("line of {page}"),
             (None, who) => format!("line about {}", who.as_deref().unwrap_or_default()),
         };
-        match &self.contested_with {
-            Some(with) => origin.push_str(&format!(", contested with {with}")),
+        match self.contested_with {
+            Some(with) => {
+                origin.push_str(&format!(", contested with line:{with}"));
+                if let Some(verdict) = &self.trust {
+                    match verdict.trusted_ref() {
+                        Some(trusted) => {
+                            origin.push_str(&format!(", trusts {trusted} ({})", verdict.reason));
+                        }
+                        None => {
+                            origin.push_str(&format!(
+                                ", neither side preferred ({})",
+                                verdict.reason
+                            ));
+                        }
+                    }
+                }
+            }
             None => origin.push_str(&format!(", {}", self.state)),
         }
         if !self.spans.is_empty() {
@@ -190,7 +212,7 @@ pub(super) async fn search(
                     .query(HITS, &[&terms, &vector, &model, &MAX_LIMIT])
                     .await?;
                 let ids: Vec<i64> = hits.iter().filter_map(line_id).collect();
-                let lines: HashMap<i64, Line> = if ids.is_empty() {
+                let mut lines: HashMap<i64, Line> = if ids.is_empty() {
                     HashMap::new()
                 } else {
                     tx.query(LINES, &[&ids])
@@ -199,6 +221,18 @@ pub(super) async fn search(
                         .map(|r| (r.get(0), Line::of(r)))
                         .collect()
                 };
+                let contested_pairs: Vec<(i64, i64)> = lines
+                    .iter()
+                    .filter_map(|(&id, line)| line.contested_with.map(|partner| (id, partner)))
+                    .collect();
+                if !contested_pairs.is_empty() {
+                    let verdicts = trust::verdicts(tx, &contested_pairs).await?;
+                    for (id, verdict) in verdicts {
+                        if let Some(line) = lines.get_mut(&id) {
+                            line.trust = Some(verdict);
+                        }
+                    }
+                }
                 let uids: Vec<&str> = hits
                     .iter()
                     .filter(|r| quoted::external(r.get(1), r.get(3)))

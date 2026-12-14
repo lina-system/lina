@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { buildVersion, cargoVersion, readVersion, VERSION_PATTERN } from "./version";
 
-describe("the version a build reports (docs/versioning.md)", () => {
+describe("the version a build reports (docs/development/versioning.md)", () => {
   test("the app and the Rust workspace carry one version, in the release form", () => {
     expect(readVersion()).toMatch(VERSION_PATTERN);
   });

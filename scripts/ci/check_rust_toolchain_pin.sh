@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # rust-toolchain.toml is the one place that names the Rust compiler version. A `cargo +1.x`
-# or a `rustup toolchain install 1.x` in a workflow or script would override it (docs/ci.md).
+# or a `rustup toolchain install 1.x` in a workflow or script would override it (docs/development/ci.md).
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

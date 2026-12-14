@@ -1,4 +1,4 @@
-"""Fails a release tag that docs/versioning.md does not allow yet.
+"""Fails a release tag that docs/development/versioning.md does not allow yet.
 
 Usage: milestone_closed.py <version> --tags <file> --notes <file> < milestones.json
 

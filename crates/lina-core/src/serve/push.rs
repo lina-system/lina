@@ -29,6 +29,7 @@ use sha2_0_11::{Digest as _, Sha256};
 use tokio::time::{self, Instant};
 use url::{Host, Url};
 
+use super::magpie::cache_breaks;
 use super::{App, AppState, Caller, JsonRes, Refusal, json_body, tagged};
 use crate::goals::drive;
 use crate::outgoing;
@@ -54,6 +55,8 @@ const RECORD_SIZE: u32 = 4096;
 const IDLE: Duration = Duration::from_secs(3);
 const RETRY: Duration = Duration::from_secs(60);
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
+/// How often the dispatcher reads the day's prompt-cache breaks while their alert is on (lina#20).
+const CACHE_ALERT_EVERY: Duration = Duration::from_secs(60);
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -201,6 +204,7 @@ async fn unsubscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) 
 pub(super) async fn dispatcher(app: Arc<App>) {
     let mut wake = app.services.store.subscribe();
     let mut cursor = None;
+    let mut cache_checked: Option<Instant> = None;
     loop {
         let should_run = match cursor {
             None => {
@@ -236,6 +240,11 @@ pub(super) async fn dispatcher(app: Arc<App>) {
             {
                 app.services.store.notify();
             }
+        }
+        // The alert reads every agent's day, so it runs here, apart from any turn, at most once a minute.
+        if cache_checked.is_none_or(|at| at.elapsed() >= CACHE_ALERT_EVERY) {
+            cache_checked = Some(Instant::now());
+            read(cache_breaks::alert(&app.services.store).await);
         }
         tokio::select! {
             _ = wake.changed() => {}

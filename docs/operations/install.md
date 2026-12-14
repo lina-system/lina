@@ -30,7 +30,7 @@ in steps. Each step looks at what is already there and acts only when it is not:
 | First message | Sends one message to LINA and prints the answer. | The conversation with `lina` already holds an answer. A first message that failed is sent again. |
 
 It ends by saying whether anything changed, then prints the address of the app, where the app token is, how to join
-a node ([docs/core/nodes.md](core/nodes.md)), and as its last line how to register your own device (below). It never
+a node ([docs/core/nodes.md](../core/nodes.md)), and as its last line how to register your own device (below). It never
 asks for a Tailscale sign-in or a device name. A second run on an installed server changes nothing and says so.
 
 The command stops, with one line and no partial work, when the machine is not Linux x86_64 or arm64, when
@@ -74,7 +74,7 @@ The store's data is in the Docker volume `lina-server-pgdata`.
 `systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once.
 
 Changes from the app (settings, answers, to-dos) are taken only from your own devices on a Tailscale network
-([docs/core/README.md](core/README.md#owner-client-gate)), so a new install reads and talks and takes no other change
+([docs/core/README.md](../core/README.md#owner-client-gate)), so a new install reads and talks and takes no other change
 from the app. To name your devices, or to give `lina-core serve` any other flag, put the flags on the
 `LINA_SERVE_FLAGS` line of `~/lina-server/env` and restart the service:
 
@@ -86,8 +86,8 @@ The install command never rewrites `env`, so the line stays through later runs.
 
 ## Upgrade
 
-Manual upgrade steps for `lina-server` ([docs/core/storage.md](core/storage.md),
-[docs/core/engine.md](core/engine.md#cut-over-a-database), [docs/core/README.md](core/README.md)). A shipped
+Manual upgrade steps for `lina-server` ([docs/core/storage.md](../core/storage.md),
+[docs/core/engine.md](../core/engine.md#cut-over-a-database), [docs/core/README.md](../core/README.md)). A shipped
 upgrade command with automated rollback is tracked in #554.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
@@ -128,7 +128,7 @@ upgrade command with automated rollback is tracked in #554.
 3. Clear `~/lina-server/skills` and `~/lina-server/app`, unpack the new `lina-server` archive into `~/lina-server`,
    apply pending migrations, and backfill session lines for any conversation that has none
    yet (`data lines` skips conversations that already have session lines; see
-   [Cut over a database](core/engine.md#cut-over-a-database)):
+   [Cut over a database](../core/engine.md#cut-over-a-database)):
 
    ```sh
    rm -rf ~/lina-server/skills ~/lina-server/app
@@ -156,7 +156,7 @@ upgrade command with automated rollback is tracked in #554.
    `data read-back` starts the engine from a folder in `TMPDIR` (`/tmp` when unset); where `/tmp` does not allow
    programs to run (`noexec`), the engine never starts and every agent fails with `no_hello`, so run it with
    `TMPDIR=~/lina-server/tmp` (make the folder first). If a check fails unexpectedly, or
-   if the new release does not serve as expected, follow [The way back](core/engine.md#the-way-back): stop
+   if the new release does not serve as expected, follow [The way back](../core/engine.md#the-way-back): stop
    `lina-core`, drop the database, restore `<backup folder>/<UTC date>/db.dump` with
    `pg_restore --create --dbname postgres <backup>` as the owner role (never pass `--no-owner`), with the store's
    container's own tools when the machine has none:
@@ -177,14 +177,14 @@ upgrade command with automated rollback is tracked in #554.
    Then run `./lina-core storage check --forge "file://$HOME/lina-server/repos/{repo}.git"`, put back the previous
    release binaries, `skills/`, and `app/`, and start the previous build. A dump taken before store migration `0204` names a
    database role that the migration drops: run `CREATE ROLE honcho NOLOGIN` in the database server before restoring it
-   ([docs/store.md](store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-engine` on each
+   ([docs/store.md](../store.md)). Otherwise start `lina-server` and upgrade `lina-node` and `lina-engine` on each
    node.
 
 ### Upgrading from `v0.0.1-alpha.1`
 
 The release after `v0.0.1-alpha.1` gives the store, the node program, the token header and some routes the names of
 [ARCHITECTURE.md](../ARCHITECTURE.md), and nothing answers an old name: the server and its nodes are upgraded together.
-[docs/upgrade-domain-names.md](upgrade-domain-names.md) lists what to do once with the steps above: stop the
+[docs/operations/upgrade-domain-names.md](upgrade-domain-names.md) lists what to do once with the steps above: stop the
 nodes, back up the store, compare every table's row count before and after, check a live chat, then upgrade each node.
 
 ### Moving an older install (`~/lina` and `lina-db`)
@@ -203,7 +203,7 @@ an empty database. Choose one path:
   `./lina-core storage backup <backup folder> --forge "file://$HOME/lina/forge/{repo}.git"`, and start the new Postgres
   container on `lina-server-pgdata`. On the new cluster, create the roles an older dump names and the first-start
   script does not make: `lina_refiner` for a dump taken before store migration `0205`, and `honcho` for one taken
-  before `0204` ([docs/store.md](store.md)). Then drop the empty `lina` database, and restore `db.dump` as the
+  before `0204` ([docs/store.md](../store.md)). Then drop the empty `lina` database, and restore `db.dump` as the
   owner role (never `--no-owner`):
 
   ```sh
@@ -219,4 +219,4 @@ an empty database. Choose one path:
   `data report --before`, `data read-back`, and `storage check`).
 
 The core's other flags and variables (large files, secrets, push, channels) are in
-[docs/core/README.md](core/README.md).
+[docs/core/README.md](../core/README.md).

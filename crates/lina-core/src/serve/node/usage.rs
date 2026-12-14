@@ -124,6 +124,7 @@ impl Payload {
             failed: self.failed,
             subagent: self.subagent,
             compaction: self.compaction,
+            cache: None,
             reasoning_effort: self.reasoning_effort.clone(),
             selection: self.selection.clone(),
             cost: self.cost,
@@ -184,7 +185,7 @@ pub(super) async fn record(
                 request: call.request_id,
                 call: kind,
             };
-            model::record(tx, purpose, &call.model, &course, choice)
+            model::record(tx, purpose, &call.model, &course, choice, None)
                 .await
                 .map(Some)
         })

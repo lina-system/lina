@@ -1,6 +1,6 @@
 # Work kits
 
-> Architecture: [Built-in library](../../ARCHITECTURE.md#built-in-library)
+> Architecture: [Built-in library](../../docs/ARCHITECTURE.md#built-in-library)
 
 A work kit is what a LINA Worker run is given for its task's kind of work. Each kit is one folder, `library/kits/<kind>/`, with four parts.
 

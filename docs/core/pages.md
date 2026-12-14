@@ -1,8 +1,8 @@
 # Memory, Brain, briefing, and refiners
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Core domains](../ARCHITECTURE.md#core-domains), [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
 
-The `memory` domain stores two layers ([ARCHITECTURE.md](../../ARCHITECTURE.md#work-knowledge-and-client-contract)):
+The `memory` domain stores two layers ([ARCHITECTURE.md](../ARCHITECTURE.md#work-knowledge-and-client-contract)):
 - **Raw-memory layer:** conversation turns, external channel intake (`channel_*`), raw sources/spans, and agent-private memories in PostgreSQL.
 - **Brain layer:** shared knowledge and compiled truths (`memory.pages`, `memory.lines`, `memory.line_sources`, `memory.aliases`) synced between the `brain` Forge Git repository (`*.md`) and database indexes, plus database-only person/relationship pages.
 
@@ -77,6 +77,18 @@ Each chat call of a refiner is one request through `Magpie::complete` (`crates/l
 
 Each request that goes out leaves one row in `public.model_calls` with its purpose. A request goes out when the HTTP client first reads its body to write it to an open connection, which it does only once the connection is made; one refused, or stopped before that, leaves no row. Going out is not the gateway receiving it: when the connection ends after the body was read and before a reply, the gateway may or may not have the request, and the row records a failed attempt with no usage, not a receipt or a charge. A request the caller stops waiting for after it went out, such as the summary of a turn the person stops during compaction, leaves the same failed row. `Magpie::complete` does not send it again, and its HTTP client is set up with automatic retries off. The row is written on a task of its own that the call waits for, so it is there when the call returns; a caller that stops during that write does not stop it, and an answered request keeps its usage. A row the store refuses is logged as not written, and a process that ends before the write leaves none. A refiner never holds a turn: a turn whose conversation is due for compaction sends its own summary requests. With the gateway slow on a background summary, the turn still answers, and the same range can be asked twice: two requests and two rows, and one stored summary.
 
+## Contested facts
+
+`memory.lines.subject_key` optionally names the fact subject on a page so conflicting values for the same thing reconcile in `memory.write_line`:
+- **Ordered dates:** when two lines on the same page share a normalized `subject_key` with different values and different dates, the strictly earlier-dated line ends with `state = 'ended'` and `end_reason = 'superseded'` (unless the earlier line is protected as `owner` or `in_file` without owner speech, which records a `refused` event instead).
+- **Same date:** when both lines carry the same date, both stay in `state = 'contested'`, each pointing to the other through `contested_with` and logging a `contested` event in `memory.line_events`.
+- **Trust order (`crates/lina-core/src/memory/trust.rs`):** for any contested pair, `memory.line_trust_evidence` supplies the inputs and the core computes the trusted side and plain-language reason in deterministic order (the default fallback for the fast judge):
+  1. line grade (`owner` > `agent` > `external`),
+  2. source standing (`official` > `first_hand` > `secondary` > `anonymous` > unclassified),
+  3. recency (line date `at`, then source `published_on`),
+  4. count of distinct independent sources.
+- **Briefing, search, and answers:** `briefing`, `search`, and `open` carry the trusted side and its reason for every contested line. An answer that uses a contested fact states both versions and names the trusted one with its reason. A disagreement opens no to-do in `goals.todos`, whether on the person's own ground or elsewhere.
+
 ## Search
 
 `search` returns up to six matching memory records per call. A message, page or line can take up to 2,400 characters and a summary up to 500. The complete JSON result, including quotes, references and any partial search notice, fits in 9,000 characters and stays below the tool output limit of 32,000 UTF-8 bytes. Records that do not fit are skipped.
@@ -85,7 +97,7 @@ A memory needs a matching term or positive cosine similarity with the query. No 
 
 An app conversation tracks returned memory references until the core restarts. Each goal wake starts with fresh context and tracks only the references returned during that wake. A memory appears at most once in that context, even across different queries. `open` can still read a known reference. Goals, to-dos and decisions can appear again.
 
-`memory.search` fuses a term leg and a vector leg over messages, summaries, lines, pages and the work record. Both legs return only `current` and `contested` lines. A line is left out when any of its source messages is forgotten (`forgotten_at`), as it is removed when any of them is deleted. The `search` tool marks each line hit with its `state`. A contested hit names the other line as `contested_with`, and a hit that cites passages lists them as `spans` (`span:<span_id>`). An `external` line is a quoted item, so its origin carries the same state and passages.
+`memory.search` fuses a term leg and a vector leg over messages, summaries, lines, pages and the work record. Both legs return only `current` and `contested` lines. A line is left out when any of its source messages is forgotten (`forgotten_at`), as it is removed when any of them is deleted. The `search` tool marks each line hit with its `state`. A contested hit names the other line as `contested_with`, carries `trusted` and `trust_reason`, and a hit that cites passages lists them as `spans` (`span:<span_id>`). An `external` line is a quoted item, so its origin carries the same state, trusted side with reason, and passages.
 
 ## Turn and run receipts (`memory.reads`)
 
