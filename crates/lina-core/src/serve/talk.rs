@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::response::sse::{KeepAlive, Sse};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures_util::stream;
 use serde::Deserialize;
 use serde_json::json;
@@ -26,7 +26,8 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::large_files::{self, Ask, check_or_upload, store_for};
-use super::{App, AppState, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
+use super::{App, AppState, Caller, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
+use crate::events::{Revocation, wait_revoked};
 use crate::goals;
 use crate::goals::drive;
 use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
@@ -185,6 +186,7 @@ async fn ask_file(State(app): AppState, Json(ask): Json<Ask>) -> Res {
 
 async fn talk(
     State(app): AppState,
+    Extension(caller): Extension<Caller>,
     client: Client,
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
@@ -196,7 +198,16 @@ async fn talk(
         conversation: None,
         item: None,
     };
-    said(&app, AgentId::new(agent), target, client, None, body).await
+    said(
+        &app,
+        caller,
+        AgentId::new(agent),
+        target,
+        client,
+        None,
+        body,
+    )
+    .await
 }
 
 async fn sources(State(app): AppState, Path(agent): Path<String>) -> Res {
@@ -210,6 +221,7 @@ async fn sources(State(app): AppState, Path(agent): Path<String>) -> Res {
 
 async fn item_talk(
     State(app): AppState,
+    Extension(caller): Extension<Caller>,
     client: Client,
     device: Option<Device>,
     Path(id): Path<String>,
@@ -228,7 +240,7 @@ async fn item_talk(
         conversation,
         item: Some(item),
     };
-    said(&app, agent, target, client, device, body).await
+    said(&app, caller, agent, target, client, device, body).await
 }
 
 async fn item_history(State(app): AppState, Path(id): Path<String>) -> JsonRes<History> {
@@ -260,6 +272,7 @@ async fn item_place(app: &App, id: &str) -> Result<(Uuid, AgentId, Option<Uuid>)
 
 async fn said(
     app: &Arc<App>,
+    caller: Caller,
     agent: AgentId,
     target: Target,
     client: Client,
@@ -354,10 +367,24 @@ async fn said(
             enqueue(app, agent, target, input, pin, posting, stops).await?
         }
     };
-    let events = stream::unfold((receiver, envelope), |(mut rx, mut env)| async move {
-        let frame = rx.recv().await?;
-        Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env)))
-    });
+    let revoked = app.revocation(caller);
+    let events = stream::unfold(
+        (receiver, envelope, revoked),
+        |(mut rx, mut env, mut revoked)| async move {
+            if revoked.as_ref().is_some_and(Revocation::is_revoked) {
+                return None;
+            }
+            let frame = tokio::select! {
+                biased;
+                () = wait_revoked(&mut revoked) => return None,
+                frame = rx.recv() => frame?,
+            };
+            if revoked.as_ref().is_some_and(Revocation::is_revoked) {
+                return None;
+            }
+            Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env, revoked)))
+        },
+    );
     let keepalive = KeepAlive::new().interval(KEEPALIVE).text("keepalive");
     Ok((
         [("x-accel-buffering", "no")],

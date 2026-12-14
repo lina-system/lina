@@ -9,7 +9,7 @@ use tokio_postgres::types::{Json, ToSql};
 use crate::outgoing::{
     self, Class, DigestEntry, InterruptionLevel, Kind, OutgoingRow, Released, interruption_level,
 };
-use crate::permissions::words;
+use crate::permissions::{PairingId, words};
 use crate::store::{StoreError, Transaction};
 
 /// What waits on the owner, one push for each: its tag, its item, since when, and what the message says of it.
@@ -74,11 +74,11 @@ fn address(item_kind: Option<&str>, item_id: Option<&str>, agent: &str) -> Strin
 }
 
 const SUBSCRIBE: &str =
-    "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, expires_at)
-    VALUES (left(encode(sha256(convert_to($1, 'UTF8')), 'hex'), 32), $1, $2, $3, $4)
+    "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, expires_at, pairing_id)
+    VALUES (left(encode(sha256(convert_to($1, 'UTF8')), 'hex'), 32), $1, $2, $3, $4, $5)
     ON CONFLICT (endpoint) DO NOTHING RETURNING subscription_id";
 const REFRESH: &str =
-    "UPDATE public.push_subscriptions SET p256dh = $2, auth = $3, expires_at = $4, updated_at = now()
+    "UPDATE public.push_subscriptions SET p256dh = $2, auth = $3, expires_at = $4, pairing_id = $5, updated_at = now()
     WHERE endpoint = $1 RETURNING subscription_id";
 /// Seed a new device with already-open items so it only gets changes from now on.
 const SEED: &str = concat!(
@@ -86,6 +86,7 @@ const SEED: &str = concat!(
     "INSERT INTO public.pushes (subscription_id, tag, message) SELECT $1, tag, message FROM wanted"
 );
 const UNSUBSCRIBE: &str = "DELETE FROM public.push_subscriptions WHERE endpoint = $1";
+const REMOVE_PAIRING: &str = "DELETE FROM public.push_subscriptions WHERE pairing_id = $1";
 const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= now()";
 /// A device is not shown a wait again when only its badge or its address changed, so a core that starts sending
 /// addresses does not ring every open wait once more.
@@ -288,8 +289,10 @@ pub async fn push_subscribe(
     p256dh: &[u8],
     auth: &[u8],
     expires: Option<SystemTime>,
+    pairing: Option<PairingId>,
 ) -> Result<(String, bool), StoreError> {
-    let values: [&(dyn ToSql + Sync); 4] = [&endpoint, &p256dh, &auth, &expires];
+    let pairing_id = pairing.map(|p| p.0);
+    let values: [&(dyn ToSql + Sync); 5] = [&endpoint, &p256dh, &auth, &expires, &pairing_id];
     if let Some(row) = tx.query_opt(SUBSCRIBE, &values).await? {
         let id: String = row.get(0);
         let (tags, messages) = wanted(tx).await?;
@@ -301,6 +304,13 @@ pub async fn push_subscribe(
 
 pub async fn push_unsubscribe(tx: &Transaction<'_>, endpoint: &str) -> Result<bool, StoreError> {
     Ok(tx.execute(UNSUBSCRIBE, &[&endpoint]).await? > 0)
+}
+
+pub async fn push_remove_pairing(
+    tx: &Transaction<'_>,
+    pairing: PairingId,
+) -> Result<u64, StoreError> {
+    Ok(tx.execute(REMOVE_PAIRING, &[&pairing.0]).await?)
 }
 
 pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {

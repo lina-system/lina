@@ -574,6 +574,7 @@ async fn fire_from_talk(name: &str, fire: Vec<Reply>) -> Fired {
             &[0; 65],
             &[0; 16],
             None,
+            None,
         )
         .await
     })

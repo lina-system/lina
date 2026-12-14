@@ -131,7 +131,7 @@ impl Device {
             format!("{}/{}", svc.origin, self.name),
             self.key.public_key().to_sec1_point(false),
         );
-        sh! { s, |tx| push::push_subscribe(tx, &ep, pk.as_bytes(), &self.auth, None).await };
+        sh! { s, |tx| push::push_subscribe(tx, &ep, pk.as_bytes(), &self.auth, None, None).await };
     }
     fn read(&self, pushed: &Pushed) -> Value {
         eq! { pushed.device, self.name };

@@ -16,6 +16,7 @@ pub mod words;
 pub mod write_grant;
 
 pub use pairing::{
-    Pairing, PairingId, pairing_by_token, pairing_redeem, pairing_remove, pairing_start, pairings,
+    Pairing, PairingId, pairing_active, pairing_by_token, pairing_redeem, pairing_remove,
+    pairing_start, pairings,
 };
 pub use secrets::{SecretAction, SecretBy, SecretUse, connection_read, secret_use};

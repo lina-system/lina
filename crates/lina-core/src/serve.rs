@@ -26,7 +26,7 @@ mod views;
 mod work_search;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher as _},
     io,
     net::SocketAddr,
@@ -49,7 +49,7 @@ use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq as _;
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, Notify, broadcast},
+    sync::{Mutex, Notify, broadcast, watch},
     time::Instant,
 };
 use tokio_postgres::types::ToSql;
@@ -121,6 +121,8 @@ struct App {
     owner_store: OwnerStore,
     previews: preview::Previews,
     push_key: Option<String>,
+    /// Pairings removed during this core process; open streams watch it and close immediately.
+    revoked: watch::Sender<HashSet<PairingId>>,
     services: Services,
     spool: Option<PathBuf>,
     stall: crate::goals::Stall,
@@ -170,6 +172,18 @@ impl App {
                 .collect())
         })
         .await
+    }
+    fn revocation(&self, caller: Caller) -> Option<events::Revocation> {
+        match caller {
+            Caller::App => None,
+            Caller::Paired(id) => Some(events::Revocation::new(id, self.revoked.subscribe())),
+        }
+    }
+    fn is_revoked(&self, caller: Caller) -> bool {
+        match caller {
+            Caller::App => false,
+            Caller::Paired(id) => self.revoked.borrow().contains(&id),
+        }
     }
 }
 
@@ -263,6 +277,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         owner_store: core.owner_store,
         previews: preview::Previews::new(core.preview_life),
         push_key: vapid.as_ref().map(|v| v.public.clone()),
+        revoked: watch::Sender::new(HashSet::new()),
         services: Services {
             app_tools: AppTools::All,
             embed: model.embedding(),
@@ -395,7 +410,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     .await
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Caller {
     App,
     Paired(PairingId),
@@ -433,14 +448,17 @@ async fn require_token(State(app): AppState, mut request: Request, next: Next) -
         .headers()
         .get("x-lina-token")
         .map(HeaderValue::as_bytes);
-    match admits(&app, token).await {
-        Ok(Some(caller)) => {
+    let caller = match admits(&app, token).await {
+        Ok(Some(caller)) => Some(caller),
+        Ok(None) => app.tickets.redeem(ticket.as_deref()).await,
+        Err(error) => return Refusal::store(error).into_response(),
+    };
+    match caller {
+        Some(caller) if !app.is_revoked(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
         }
-        Ok(None) if app.tickets.redeem(ticket.as_deref()).await => next.run(request).await,
-        Ok(None) => Refusal::unauthorized().into_response(),
-        Err(error) => Refusal::store(error).into_response(),
+        _ => Refusal::unauthorized().into_response(),
     }
 }
 
@@ -584,9 +602,13 @@ impl Tickets {
         }
     }
 
-    async fn redeem(&self, ticket: Option<&str>) -> bool {
-        let Some(ticket) = ticket else { return false };
-        matches!(self.open.lock().await.remove(ticket), Some(entry) if Instant::now() < entry.expires)
+    async fn redeem(&self, ticket: Option<&str>) -> Option<Caller> {
+        let ticket = ticket?;
+        let entry = self.open.lock().await.remove(ticket)?;
+        (Instant::now() < entry.expires).then_some(match entry.pairing {
+            Some(id) => Caller::Paired(id),
+            None => Caller::App,
+        })
     }
 
     async fn revoke(&self, pairing: PairingId) {
@@ -608,9 +630,17 @@ async fn issue_ticket(
     Json(app.tickets.issue(pairing).await)
 }
 
-async fn changes(State(app): AppState, uri: Uri, upgrade: WebSocketUpgrade) -> Response {
+async fn changes(
+    State(app): AppState,
+    Extension(caller): Extension<Caller>,
+    uri: Uri,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     let since = query(&uri, "since");
-    upgrade.on_upgrade(async move |socket| events::stream(socket, &app.services.store, since).await)
+    let revoked = app.revocation(caller);
+    upgrade.on_upgrade(async move |socket| {
+        events::stream(socket, &app.services.store, since, revoked).await
+    })
 }
 
 #[cfg(test)]
@@ -629,9 +659,12 @@ mod tests {
             tickets.issue(None).await.ticket,
         );
         tickets.revoke(first).await;
-        assert!(!tickets.redeem(Some(&t1)).await);
-        assert!(tickets.redeem(Some(&t2)).await);
-        assert!(!tickets.redeem(Some(&t2)).await);
-        assert!(tickets.redeem(Some(&t_app)).await);
+        assert_eq!(tickets.redeem(Some(&t1)).await, None);
+        assert_eq!(
+            tickets.redeem(Some(&t2)).await,
+            Some(Caller::Paired(second))
+        );
+        assert_eq!(tickets.redeem(Some(&t2)).await, None);
+        assert_eq!(tickets.redeem(Some(&t_app)).await, Some(Caller::App));
     }
 }

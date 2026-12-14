@@ -12,7 +12,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
@@ -29,9 +29,10 @@ use sha2_0_11::{Digest as _, Sha256};
 use tokio::time::{self, Instant};
 use url::{Host, Url};
 
-use super::{App, AppState, JsonRes, Refusal, json_body, tagged};
+use super::{App, AppState, Caller, JsonRes, Refusal, json_body, tagged};
 use crate::goals::drive;
 use crate::outgoing;
+use crate::permissions;
 use crate::push::{self, Owed};
 use crate::store::{self, StoreError};
 
@@ -132,7 +133,11 @@ fn known_push_service(endpoint: &str) -> bool {
         && (PUSH_HOSTS.contains(&host) || PUSH_HOST_SUFFIXES.iter().any(|s| host.ends_with(s)))
 }
 
-async fn subscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) -> JsonRes {
+async fn subscribe(
+    State(app): AppState,
+    Extension(caller): Extension<Caller>,
+    body: Result<Bytes, BytesRejection>,
+) -> JsonRes {
     if app.push_key.is_none() {
         return Err(Refusal::unavailable(
             "push_off",
@@ -160,9 +165,25 @@ async fn subscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) ->
         Some(ms) if ms <= LATEST_EXPIRY_MS => Some(UNIX_EPOCH + Duration::from_millis(ms)),
         Some(_) => return Err(invalid_subscription("expirationTime is not a time")),
     };
-    let (id, created) = app
-        .shared(async |tx| push::push_subscribe(tx, &req.endpoint, &p256dh, &auth, expires).await)
-        .await?;
+    let pairing = match caller {
+        Caller::App => None,
+        Caller::Paired(id) => Some(id),
+    };
+    let Some((id, created)) = app
+        .shared(async |tx| {
+            if let Some(pairing) = pairing
+                && !permissions::pairing_active(tx, pairing).await?
+            {
+                return Ok(None);
+            }
+            Ok(Some(
+                push::push_subscribe(tx, &req.endpoint, &p256dh, &auth, expires, pairing).await?,
+            ))
+        })
+        .await?
+    else {
+        return Err(Refusal::unauthorized());
+    };
     Ok(Json(json!({"ok": true, "id": id, "created": created})))
 }
 
