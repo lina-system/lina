@@ -287,6 +287,11 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     .await
     .unwrap();
     eq!(msg_out.forgotten, vec!["msg:a:m1".to_owned()]);
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        alice_msg_turn
+    );
 
     let msg_forgotten: bool = q1!(
         c,

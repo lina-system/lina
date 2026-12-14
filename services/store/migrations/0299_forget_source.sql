@@ -434,7 +434,7 @@ BEGIN
         RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    IF row_line.in_file AND actor_person <> 'owner' THEN
+    IF row_line.in_file AND actor_person NOT IN ('owner', 'person:owner') THEN
         RETURN QUERY SELECT 'unauthorized'::text, NULL::text, NULL::text, false, NULL::bigint, NULL::text;
         RETURN;
     END IF;
@@ -520,7 +520,7 @@ BEGIN
             RETURN QUERY SELECT 'unauthorized'::text, NULL::uuid, '{}'::bigint[];
             RETURN;
         END IF;
-    ELSIF actor_person <> 'owner' THEN
+    ELSIF actor_person NOT IN ('owner', 'person:owner') THEN
         RETURN QUERY SELECT 'unauthorized'::text, NULL::uuid, '{}'::bigint[];
         RETURN;
     END IF;
@@ -604,7 +604,7 @@ BEGIN
     SELECT coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) INTO owner_person
     FROM talk.messages AS m WHERE m.message_id = row_src.message_id AND m.speaker = 'owner';
     IF (owner_person IS NOT NULL AND owner_person <> actor_person)
-       OR (owner_person IS NULL AND actor_person <> 'owner') THEN
+       OR (owner_person IS NULL AND actor_person NOT IN ('owner', 'person:owner')) THEN
         RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
         RETURN;
     END IF;
@@ -675,7 +675,7 @@ BEGIN
     SELECT coalesce(nullif(btrim(m.speaker_ref), ''), m.speaker) INTO owner_person
     FROM talk.messages AS m WHERE m.message_id = row_span.message_id AND m.speaker = 'owner';
     IF (owner_person IS NOT NULL AND owner_person <> actor_person)
-       OR (owner_person IS NULL AND actor_person <> 'owner') THEN
+       OR (owner_person IS NULL AND actor_person NOT IN ('owner', 'person:owner')) THEN
         RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
         RETURN;
     END IF;
@@ -735,7 +735,7 @@ BEGIN
         RETURN;
     END IF;
 
-    IF (row_page.agent_id = '*' OR row_page.path IS NOT NULL) AND actor_person <> 'owner' THEN
+    IF (row_page.agent_id = '*' OR row_page.path IS NOT NULL) AND actor_person NOT IN ('owner', 'person:owner') THEN
         RETURN QUERY SELECT 'unauthorized'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
@@ -776,7 +776,7 @@ BEGIN
     IF NOT memory.forget_check_order(order_message, actor_person) THEN
         RETURN 'unauthorized';
     END IF;
-    IF actor_person <> 'owner' THEN
+    IF actor_person NOT IN ('owner', 'person:owner') THEN
         RETURN 'unauthorized';
     END IF;
 
@@ -819,7 +819,7 @@ BEGIN
         RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
         RETURN;
     END IF;
-    IF actor_person <> 'owner' THEN
+    IF actor_person NOT IN ('owner', 'person:owner') THEN
         RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
         RETURN;
     END IF;
