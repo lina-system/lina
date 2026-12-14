@@ -783,7 +783,11 @@ async fn plan_refuses_the_tool_subagent_whole_and_names_the_two_ways_left() {
 }
 
 async fn gpu_machine(s: &Store, name: &str, tools: &[String]) -> MachineId {
-    let g = |index, memory| nodes::Gpu { index, memory };
+    let g = |index, memory| nodes::Gpu {
+        index,
+        memory,
+        vendor: None,
+    };
     let gpus = vec![g(0, 4000), g(1, 16_000)];
     let facts = nodes::Facts {
         os: nodes::Os::Linux,

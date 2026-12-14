@@ -38,6 +38,7 @@ use crate::protocol::{
 };
 use crate::secrets::{self, Search};
 use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
+use crate::upkeep::AssignedGpu;
 use crate::{PAUSE, check};
 
 const GRACE: Duration = Duration::from_secs(5);
@@ -712,7 +713,8 @@ async fn start(
         handed(core, held, at, &folder.log).await?;
     }
     if tool.name == ENGINE {
-        let session = engine::Session::start(core, dirs, given, &binary, &prepared, port).await?;
+        let session =
+            engine::Session::start(core, dirs, given, ties.gpu, &binary, &prepared, port).await?;
         if let Some(group) = session.group() {
             let _ = ties.led.set(group);
         }
@@ -791,7 +793,14 @@ async fn start(
             ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
             ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
         ];
-        container_env.extend(slot::container_gpu_env(given.gpu));
+        let container_gpu = ties.gpu.and_then(AssignedGpu::container_nvidia_device);
+        if let Some(gpu) = ties.gpu {
+            if container_gpu.is_some() {
+                container_env.extend(slot::container_gpu_env(container_gpu));
+            } else {
+                container_env.extend(gpu.env_vars().into_iter().map(|(k, v)| (k.to_owned(), v)));
+            }
+        }
         for (k, v) in preview::variables(port, given.run) {
             container_env.push((k.to_owned(), v));
         }
@@ -822,7 +831,7 @@ async fn start(
             mounts,
             env: container_env,
             secret_env,
-            gpu: given.gpu,
+            gpu: container_gpu,
             user: Some(slot::current_uid_gid()),
             command: argv,
         };
@@ -862,11 +871,8 @@ async fn start(
             .env("TMP", &run_temp.tmp)
             .process_group(0)
             .stdin(stdin);
-        if let Some(gpu) = given.gpu {
-            // Index is nvidia-smi's PCI bus order, which can differ from CUDA's default order.
-            command
-                .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-                .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+        if let Some(gpu) = ties.gpu {
+            command.envs(gpu.env_vars());
         }
         command.envs(preview::variables(port, given.run));
         (command, None)
@@ -1049,6 +1055,7 @@ pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
     pub reported: &'a mpsc::UnboundedSender<Uuid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
+    pub gpu: Option<AssignedGpu>,
     pub container: Option<&'a ContainerConfig>,
 }
 

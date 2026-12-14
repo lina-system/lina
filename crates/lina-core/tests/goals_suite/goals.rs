@@ -90,6 +90,7 @@ impl Rec {
             vec![Gpu {
                 index: idx,
                 memory: 24_000,
+                vendor: Some(nodes::GpuVendor::Nvidia),
             }],
         )
         .await
@@ -960,4 +961,133 @@ async fn a_late_stop_reaches_only_the_replacement_named_in_the_recovery_decision
         assert_eq!(r.rst(unrelated).await, "running");
         assert!(sh! { &r.s, |tx| goals::run_cancel(tx, unrelated).await });
     }
+}
+
+#[tokio::test]
+async fn gpu_vendor_and_memory_needs_match_the_same_gpu_on_single_and_mixed_vendor_nodes() {
+    let r = Rec::new("work_gpu_vendor_match", 2).await;
+    let mixed = r
+        .see(
+            "mixed",
+            Os::Linux,
+            "codex",
+            vec![
+                Gpu {
+                    index: 0,
+                    memory: 24_000,
+                    vendor: Some(nodes::GpuVendor::Nvidia),
+                },
+                Gpu {
+                    index: 1,
+                    memory: 16_000,
+                    vendor: Some(nodes::GpuVendor::Amd),
+                },
+            ],
+        )
+        .await;
+    let legacy = r
+        .see(
+            "legacy",
+            Os::Linux,
+            "codex",
+            vec![Gpu {
+                index: 0,
+                memory: 32_000,
+                vendor: None,
+            }],
+        )
+        .await;
+    let mac = r
+        .see(
+            "mac",
+            Os::Macos,
+            "codex",
+            vec![Gpu {
+                index: 0,
+                memory: 64_000,
+                vendor: Some(nodes::GpuVendor::Apple),
+            }],
+        )
+        .await;
+    let goal = r.goal("gpu-vendor").await;
+
+    let mut amd_fit = new_task("amd-fit", &[]);
+    amd_fit.needs = goals::TaskNeeds::own(goals::Needs {
+        gpu_memory: Some(8_000),
+        gpu_vendor: Some(nodes::GpuVendor::Amd),
+        ..Default::default()
+    });
+    let mut amd_too_big = new_task("amd-too-big", &[]);
+    amd_too_big.needs = goals::TaskNeeds::own(goals::Needs {
+        gpu_memory: Some(20_000),
+        gpu_vendor: Some(nodes::GpuVendor::Amd),
+        ..Default::default()
+    });
+    let mut nvidia_only = new_task("nvidia-only", &[]);
+    nvidia_only.needs = goals::TaskNeeds::own(goals::Needs {
+        gpu_vendor: Some(nodes::GpuVendor::Nvidia),
+        ..Default::default()
+    });
+    let mut apple_only = new_task("apple-only", &[]);
+    apple_only.needs = goals::TaskNeeds::own(goals::Needs {
+        gpu_vendor: Some(nodes::GpuVendor::Apple),
+        ..Default::default()
+    });
+    let mut any_vendor = new_task("any-vendor", &[]);
+    any_vendor.needs = goals::TaskNeeds::own(goals::Needs {
+        gpu_memory: Some(8_000),
+        ..Default::default()
+    });
+
+    let ts = r
+        .add(
+            goal,
+            &[amd_fit, amd_too_big, nvidia_only, apple_only, any_vendor],
+        )
+        .await;
+
+    // Task needing AMD >= 8000 MiB is rejected by legacy (no vendor) and mac (Apple), and claims index 1 (AMD) on mixed.
+    let run_amd = r.q0(ts[0]).await;
+    eq! { r.c_opt(legacy, "codex", &[0], LEASE).await, None };
+    eq! { r.c_opt(mac, "codex", &[0], LEASE).await, None };
+    let cl_amd = r
+        .c_opt(mixed, "codex", &[0, 1], LEASE)
+        .await
+        .expect("mixed claims amd_fit");
+    eq! { (cl_amd.run, cl_amd.gpu), (run_amd, Some(1)) };
+
+    // While AMD index 1 is busy, nvidia_only claims index 0 on mixed.
+    let run_nv = r.q0(ts[2]).await;
+    let cl_nv = r
+        .c_opt(mixed, "codex", &[0], LEASE)
+        .await
+        .expect("mixed claims nvidia_only");
+    eq! { (cl_nv.run, cl_nv.gpu), (run_nv, Some(0)) };
+    ok! { r.end(run_amd, cl_amd.claim).await };
+    ok! { r.end(run_nv, cl_nv.claim).await };
+
+    // Task needing AMD >= 20000 MiB cannot match mixed's 24000 MiB NVIDIA GPU or 16000 MiB AMD GPU.
+    let _run_big = r.q0(ts[1]).await;
+    eq! { r.c_opt(mixed, "codex", &[0, 1], LEASE).await, None };
+    eq! { r.c_opt(legacy, "codex", &[0], LEASE).await, None };
+    eq! { r.item(ts[1].0, LEASE).await["task"]["runs"][0]["no_node"], json!(true) };
+
+    // Task needing Apple GPU claims mac only.
+    let run_apple = r.q0(ts[3]).await;
+    eq! { r.c_opt(mixed, "codex", &[0, 1], LEASE).await, None };
+    let cl_apple = r
+        .c_opt(mac, "codex", &[0], LEASE)
+        .await
+        .expect("mac claims apple_only");
+    eq! { (cl_apple.run, cl_apple.gpu), (run_apple, Some(0)) };
+    ok! { r.end(run_apple, cl_apple.claim).await };
+
+    // Task needing gpu_memory without gpu_vendor still matches legacy nodes without a vendor field.
+    let run_any = r.q0(ts[4]).await;
+    let cl_any = r
+        .c_opt(legacy, "codex", &[0], LEASE)
+        .await
+        .expect("legacy claims any_vendor");
+    eq! { (cl_any.run, cl_any.gpu), (run_any, Some(0)) };
+    ok! { r.end(run_any, cl_any.claim).await };
 }

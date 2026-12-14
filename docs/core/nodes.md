@@ -12,7 +12,7 @@ This section describes the target. For the current host tools and slot counts, s
 
 | Source | Report |
 | --- | --- |
-| `lina-node` measures at join and refreshes on polls | `os` (`linux` or `macos`), `arch`, logical `cpus`, `memory` in MiB, and each GPU's `index` and `memory` in MiB. Linux in a virtual machine reports Linux. Windows is outside the supported set. |
+| `lina-node` measures at join and refreshes on polls | `os` (`linux` or `macos`), `arch`, logical `cpus`, `memory` in MiB, and each GPU's `index`, `memory` in MiB, and `vendor` (`nvidia`, `amd`, or `apple`). Linux in a virtual machine reports Linux. Windows is outside the supported set. |
 | The person grants rights in the OS | `permissions` lists the grants the daemon actually holds. On a Mac, `screen_recording` and `accessibility` belong to `lina-node` on the work machine. |
 | The person sets marks at join | **Unsteady** sets `facts.steady` to false. **Slow link** sets `facts.fast_link` to false. Both facts default to true. |
 | The node checks tools and capacity | `tools` lists tools that passed proof. `failing` lists failed proofs. The node reports the confirmed mode and layout, free slots, free GPUs and whole-device load as applicable. |
@@ -23,7 +23,7 @@ The **Nodes** screen shows the last report, when it arrived, and the difference 
 
 The planning agent sets the task's `needs`. Each skill can supply `needs` in its front matter, and the tool declares the same fields. For example, a planner can request `{"needs":{"memory":12288,"fast_link":true}}` for a large build with large inputs.
 
-For `memory` (RAM) and `gpu_memory` (one GPU), the core takes the highest minimum in MiB across all sources. It combines all named `permissions`, requires each of `steady` and `fast_link` requested by any source, and rejects conflicting `os` values. A batch GPU tool always requires `steady`. Use `steady` for work that takes hours and `fast_link` for large transfers. These are hard requirements. A short task without them can start on an unsteady machine with a slow link without waiting for a better one.
+For `memory` (RAM) and `gpu_memory` (one GPU), the core takes the highest minimum in MiB across all sources. It combines all named `permissions`, requires each of `steady` and `fast_link` requested by any source, and rejects conflicting `os` or `gpu_vendor` (`nvidia`, `amd`, or `apple`) values. A batch GPU tool always requires `steady`. Use `steady` for work that takes hours and `fast_link` for large transfers. These are hard requirements. A short task without them can start on an unsteady machine with a slow link without waiting for a better one.
 
 If no joined node offers both the proven tool and a matching allocation, the run stays queued. The [item read](../api/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
 
@@ -114,8 +114,8 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
 A node polls when it starts, again as soon as a proof changes the tools it offers, and otherwise every third of the lease. A run queued just after a poll is given at the next one, 30 s later with the default 90 s lease.
 
 Every `POST /api/lina/node/poll` reports:
-- `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (`nvidia-smi` or Apple silicon index 0), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself). Changes update `public.nodes.facts` and emit a `machine` event.
-- `free_gpus`: GPU indexes with no active batch run or lingering process group.
+- `facts`: `os`, `arch`, `cpus`, `memory` (MiB), `slots`, `steady`, `fast_link`, `permissions` (`screen_recording`, `accessibility` probed on macOS), `gpus` (Linux NVIDIA via `nvidia-smi` and AMD ROCm via `amd-smi`, `rocm-smi`, or `/sys/class/drm`, or Apple silicon index 0; each entry reports `index`, `memory`, and `vendor`), `gpu_slots`, `unconfined`, `user_setup`, `hostname` (the name the machine gives itself). Changes update `public.nodes.facts` and emit a `machine` event.
+- `free_gpus`: node-wide GPU indexes with no active batch run or lingering process group. On mixed-vendor Linux hosts, each probed GPU gets a unique node-wide `index` while retaining its vendor-local device index so claimed runs inject `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES` for NVIDIA GPUs and `ROCR_VISIBLE_DEVICES=<device_index>` with `HIP_VISIBLE_DEVICES=0` (relative to the single ROCR-filtered device) for AMD GPUs.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
 
 ## Changing a node's name or keeper
@@ -184,7 +184,7 @@ The node places the kit next to `work/` under `skills-<version>/`. It keeps sibl
 
 ## Placement, skills, and secrets
 
-- **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has`) and `free_gpus` (smallest fitting GPU for `gpu_memory` runs, requiring at least one free slot and deducting `gpu_slots`).
+- **Placement.** `machine_can_take` (`crates/lina-core/src/goals/run.rs`) matches task needs (`goals.node_has` plus `gpu_vendor` matching) and `free_gpus` (smallest fitting GPU matching `gpu_memory` and `gpu_vendor`, requiring at least one free slot and deducting `gpu_slots`).
 - **Work-kit skills.** Missing skills or a changed `LINA_HOME/skills` digest re-sync on poll. Skills render into `.lina-node`-marked `lina-<name>` folders inside the tool's skills directory; conflicts with tracked directories abort setup.
 - **The code kit.** `goals::kit::code` gives a `code` run every skill in `LINA_HOME/skills` except the lists in `library/kits/code/manifest.yaml` and the entry skills of the other kits in `library/kits`, whatever the goal agent's role and whether or not a skill carries `disable-model-invocation`. `arena`, `swarm` and `interrogate` come only when the task names them; a skill meant for a machine's human user is refused even when named. The worker prompt carries `follow-playbook` and then the kit's adapter page (`library/kits/code/adapter.md`), which wins where they differ: a question ends the run as `blocked`, an outward step runs only when the brief allows it, and the run ends with the `RESULT.md` memo.
 - **Upstream artifacts.** `after` task files mount read-only under `work/after/<task>/<name>`.

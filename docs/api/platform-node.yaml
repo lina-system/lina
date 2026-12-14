@@ -173,7 +173,7 @@ components:
         permissions: {type: array, items: {type: string, enum: [screen_recording, accessibility]}}
         unconfined: {type: array, items: {type: string}}
         user_setup: {type: array, items: {type: string}}
-        gpus: {type: array, items: {type: object, required: [index, memory], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}}}}
+        gpus: {type: array, items: {type: object, required: [index, memory], properties: {index: {type: integer, minimum: 0}, memory: {type: integer, minimum: 0}, vendor: {type: string, enum: [nvidia, amd, apple]}}}}
         gpu_slots: {type: integer, minimum: 1}
         slots: {type: integer, minimum: 0}
         steady: {type: boolean}

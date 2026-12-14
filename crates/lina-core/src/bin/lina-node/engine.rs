@@ -23,6 +23,7 @@ use crate::folder::Prepared;
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
 use crate::slot::{self, SlotContainer, SlotMount, SlotSpec};
+use crate::upkeep::AssignedGpu;
 use crate::{secrets, skills};
 
 fn verdict(server: Option<&str>) -> Verdict {
@@ -81,6 +82,7 @@ impl Session {
         core: &Core,
         dirs: RunDirs<'_>,
         given: &mut Given,
+        gpu: Option<AssignedGpu>,
         program: &Path,
         prepared: &Prepared,
         port: Option<&preview::Port>,
@@ -216,7 +218,15 @@ impl Session {
             for (k, v) in preview::variables(port, given.run) {
                 container_env.push((k.to_owned(), v));
             }
-            container_env.extend(slot::container_gpu_env(given.gpu));
+            let container_gpu = gpu.and_then(AssignedGpu::container_nvidia_device);
+            if let Some(gpu) = gpu {
+                if container_gpu.is_some() {
+                    container_env.extend(slot::container_gpu_env(container_gpu));
+                } else {
+                    container_env
+                        .extend(gpu.env_vars().into_iter().map(|(k, v)| (k.to_owned(), v)));
+                }
+            }
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),
@@ -226,7 +236,7 @@ impl Session {
                 mounts,
                 env: container_env,
                 secret_env: Vec::new(),
-                gpu: given.gpu,
+                gpu: container_gpu,
                 user: Some(slot::current_uid_gid()),
                 command: vec![cmd_bin, "lina".to_owned()],
             };
@@ -265,9 +275,8 @@ impl Session {
                 variables.push(("TEMP", tmp.to_owned()));
                 variables.push(("TMP", tmp.to_owned()));
             }
-            if let Some(gpu) = given.gpu {
-                variables.push(("CUDA_DEVICE_ORDER", "PCI_BUS_ID".into()));
-                variables.push(("CUDA_VISIBLE_DEVICES", gpu.to_string()));
+            if let Some(gpu) = gpu {
+                variables.extend(gpu.env_vars());
             }
             let worker = Worker::start_with_env(
                 program,
