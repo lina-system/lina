@@ -253,7 +253,7 @@ fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
         .filter_map(|stop| rest.find(stop))
         .min()
         .unwrap_or(rest.len());
-    Some(&rest[..end])
+    Some(rest[..end].trim_end())
 }
 
 pub fn holds_rules(stored: &str, rules: &str) -> bool {

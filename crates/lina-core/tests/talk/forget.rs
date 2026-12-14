@@ -96,13 +96,21 @@ async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
     const WITHDRAWN_FACT: &str = "Rowan keeps velvet bees on the west roof.";
     const KEPT_FACT: &str = "Rowan prefers jasmine tea in the morning.";
     const COMPILED: &str = "Rowan lives near the harbor.";
+    const MARKED_FILE: &str = "people/rowan-vale";
 
     let (db, m, core) = start_alpha(
         "talk_forget_briefing_fresh",
         rs! { says("Hello."), says("Still here."), says("Updated."), says("Cleared.") },
     );
     let own = owner(&db).await;
-    page(&db, PAGE, "*", COMPILED).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.pages (slug, agent_id, path, type, title, compiled_truth, content_sha256, marked_person, compiled_at)
+         VALUES ($1, '*', 'people/rowan-vale.md', 'person', 'Rowan', $2, 'sha1', 'owner', '2026-11-20 12:00+00')",
+        &[&MARKED_FILE, &COMPILED],
+    )
+    .await;
+    page(&db, PAGE, "*", "").await;
     let withdrawn_id = line(&db, PAGE, "agent", WITHDRAWN_FACT).await;
     let kept_id = line(&db, PAGE, "agent", KEPT_FACT).await;
 
@@ -152,7 +160,7 @@ async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
     // Compiled-text-only change within the idle hour -> pre-dispatch briefing::fresh returns false and re-renders.
     own.execute(
         "UPDATE memory.pages SET compiled_truth = '' WHERE slug = $1",
-        &[&PAGE],
+        &[&MARKED_FILE],
     )
     .await
     .unwrap();

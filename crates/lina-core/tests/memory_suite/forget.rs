@@ -24,36 +24,32 @@ async fn insert_turn_msg(
     c: &Client,
     conv: Uuid,
     agent: &str,
-    seq: i32,
     state: &str,
     uid: &str,
-    speaker: &str,
     speaker_ref: Option<&str>,
     content: &str,
-) -> (Uuid, i64) {
+) -> (Uuid, i64, i64) {
     let turn_id = Uuid::new_v4();
-    ex!(
+    let seq: i64 = q1!(
         c,
-        "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, seq, state) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state) VALUES ($1, $2, $3, $4) RETURNING seq",
         turn_id,
         conv,
         agent,
-        seq,
         state
     );
     let msg_id: i64 = q1!(
         c,
         "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, speaker, speaker_ref, scope, content, content_sha256, ts)
-         VALUES ($1, 'agent', $2, $3, CASE WHEN $4 = 'agent' THEN 'assistant' ELSE 'user' END, $4, $5, 'agent', $6, md5($6), now())
+         VALUES ($1, 'agent', $2, $3, 'user', 'owner', $4, 'agent', $5, md5($5), now())
          RETURNING message_id",
         uid,
         agent,
         turn_id,
-        speaker,
         speaker_ref,
         content
     );
-    (turn_id, msg_id)
+    (turn_id, msg_id, seq)
 }
 
 #[tokio::test]
@@ -78,14 +74,12 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
         page_id
     );
 
-    let (src_turn_id, src_msg_id) = insert_turn_msg(
+    let (src_turn_id, src_msg_id, src_seq) = insert_turn_msg(
         &c,
         conv_a,
         "a",
-        1,
         "done",
         "a:m1",
-        "owner",
         Some("person:alice"),
         "I keep honeybees on the roof and I like green tea.",
     )
@@ -113,19 +107,18 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     ex!(
         c,
         "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
-         VALUES ('a', $1, 0, 1, 1, 'Alice mentioned honeybees and tea.')",
-        conv_a
+         VALUES ('a', $1, 0, $2, $2, 'Alice mentioned honeybees and tea.')",
+        conv_a,
+        src_seq
     );
 
     // 1. Different person sharing the same agent cannot forget Alice's shared line even when readable.
-    let (bob_turn, _) = insert_turn_msg(
+    let (bob_turn, _, _) = insert_turn_msg(
         &c,
         conv_a,
         "a",
-        2,
         "running",
         "a:m2",
-        "owner",
         Some("person:bob"),
         &format!("Forget line:{bees_line}"),
     )
@@ -151,14 +144,12 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     );
 
     // 2. Read request and negated request are refused; stale turn is refused.
-    let (read_turn, _) = insert_turn_msg(
+    let (read_turn, _, _) = insert_turn_msg(
         &c,
         conv_a,
         "a",
-        3,
         "running",
         "a:m3",
-        "owner",
         Some("person:alice"),
         &format!("Show me line:{bees_line}"),
     )
@@ -182,14 +173,12 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     );
 
     // 3. Same person across another agent (b) can forget her shared line; private source message and other line remain intact.
-    let (alice_b_turn, _) = insert_turn_msg(
+    let (alice_b_turn, _, _) = insert_turn_msg(
         &c,
         conv_b,
         "b",
-        1,
         "running",
         "b:m1",
-        "owner",
         Some("person:alice"),
         &format!("Please forget line:{bees_line}."),
     )
@@ -263,14 +252,12 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     // 4. Explicit msg: deletion removes source message, drops covering summaries, clears compiled text,
     //    bumps refinement_heads.generation (#762), records opaque ledger without copying deleted text,
     //    and preserves the requesting order message.
-    let (alice_msg_turn, order_msg_id) = insert_turn_msg(
+    let (alice_msg_turn, order_msg_id, _) = insert_turn_msg(
         &c,
         conv_a,
         "a",
-        4,
         "running",
         "a:m4",
-        "owner",
         Some("person:alice"),
         "Delete msg:a:m1 from memory.",
     )
@@ -354,14 +341,12 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
         "re-inserting a forgotten message uid must fail"
     );
 
-    let (_, later_msg_id) = insert_turn_msg(
+    let (_, later_msg_id, _) = insert_turn_msg(
         &c,
         conv_a,
         "a",
-        5,
         "done",
         "a:m5",
-        "owner",
         Some("person:alice"),
         "I keep honeybees again this summer.",
     )
@@ -380,14 +365,12 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
     );
 
     // 6. Kept source and span deletion (#1899).
-    let (kept_turn, kept_msg_id) = insert_turn_msg(
+    let (kept_turn, kept_msg_id, _) = insert_turn_msg(
         &c,
         conv_a,
         "a",
-        6,
         "done",
         "a:m5b",
-        "owner",
         Some("person:alice"),
         "Attached tax file.",
     )
@@ -408,14 +391,12 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
         kept_source,
         sha64
     );
-    let (src_turn, _) = insert_turn_msg(
+    let (src_turn, _, _) = insert_turn_msg(
         &c,
         conv_a,
         "a",
-        7,
         "running",
         "a:m6",
-        "owner",
         Some("person:alice"),
         &format!("Forget source:{kept_source}."),
     )
@@ -447,7 +428,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     let root = tmp_dir("forget-brain");
     let forge = repository(&root);
 
-    let secret_v1 = b"---\ntitle: Secret Note\nperson: owner\n---\n\nFirst draft of secret.\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
+    let secret_v1 = b"---\ntitle: Secret Note\nperson: owner\n---\n\nFirst draft of secret.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
     let keep_v1 = b"---\ntitle: Keep Me\n---\n\nUnrelated page version one.\n".to_vec();
     forge
         .commit(
@@ -462,7 +443,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         .await
         .unwrap();
 
-    let secret_v2 = b"---\ntitle: Secret Note\nperson: owner\n---\n\nSecond draft of secret.\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
+    let secret_v2 = b"---\ntitle: Secret Note\nperson: owner\n---\n\nSecond draft of secret.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n- 2026-11-02 | Keepable fact two\n".to_vec();
     let keep_v2 = b"---\ntitle: Keep Me\n---\n\nUnrelated page version two.\n".to_vec();
     forge
         .commit(
@@ -503,14 +484,12 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         c,
         "SELECT line_id FROM memory.lines WHERE page_slug = 'people/secret-note' AND text = 'Secret fact one'"
     );
-    let (line_turn, _) = insert_turn_msg(
+    let (line_turn, _, _) = insert_turn_msg(
         &c,
         conv,
         "a",
-        1,
         "running",
         "a:l1",
-        "owner",
         Some("person:owner"),
         &format!("Forget line:{line_one}"),
     )
@@ -541,14 +520,12 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     );
 
     // 2. Requesting page_and_history without asking for history is refused.
-    let (no_hist_turn, _) = insert_turn_msg(
+    let (no_hist_turn, _, _) = insert_turn_msg(
         &c,
         conv,
         "a",
-        2,
         "running",
         "a:p1",
-        "owner",
         Some("person:owner"),
         "Delete page:people/secret-note.",
     )
@@ -573,14 +550,12 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
 
     // 3. Explicit page + history deletion removes the file and Refinements/<page_id>.md from HEAD
     //    and every reachable commit, while preserving people/keep-me.md and both of its revisions.
-    let (purge_turn, _) = insert_turn_msg(
+    let (purge_turn, _, _) = insert_turn_msg(
         &c,
         conv,
         "a",
-        3,
         "running",
         "a:p2",
-        "owner",
         Some("person:owner"),
         "Delete page:people/secret-note and all its history.",
     )
@@ -635,7 +610,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     eq!(cnt!(c, "memory.pages WHERE slug = 'people/secret-note'"), 0);
 
     // 4. Restoring or re-indexing a prior version of the forgotten page cannot recreate it in the store.
-    let restored = b"---\ntitle: Secret Note\nperson: owner\n---\n\nRestored draft.\n\n## Timeline\n- 2026-11-01 | Secret fact one\n".to_vec();
+    let restored = b"---\ntitle: Secret Note\nperson: owner\n---\n\nRestored draft.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret fact one\n".to_vec();
     forge
         .commit(
             BRAIN,
@@ -661,8 +636,8 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
 
     ex!(
         c,
-        "INSERT INTO memory.pages (slug, agent_id, path, type, title, compiled_truth, content_sha256, marked_person)
-         VALUES ('people/rowan', '*', 'people/rowan.md', 'person', 'Rowan', 'Rowan keeps bees.', 'sha1', 'owner')"
+        "INSERT INTO memory.pages (slug, agent_id, path, type, title, compiled_truth, content_sha256, marked_person, compiled_at)
+         VALUES ('people/rowan', '*', 'people/rowan.md', 'person', 'Rowan', 'Rowan keeps bees.', 'sha1', 'owner', '2026-11-20 12:00+00')"
     );
     ex!(
         c,
@@ -679,7 +654,13 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
     let agent = AgentId::new("a");
     let stored = sc! { &s, "a", |tx| {
         let b = briefing::render(tx, &agent).await?;
-        Ok(format!("{}\n\nYou are Alpha, a LINA agent.", b.sections().join("\n\n")))
+        let body = b
+            .sections()
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        Ok(format!("{body}\n\nYou are Alpha, a LINA agent."))
     } };
 
     // 1. Unchanged -> fresh.
