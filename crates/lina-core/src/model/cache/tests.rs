@@ -216,6 +216,8 @@ fn a_fixed_point_price_sums_without_rounding() {
     let one = Picodollars(4_097 * 3_750_000);
     let three = Picodollars(one.0 * 3);
     assert_eq!(three.micro_text(), "46091.25");
+    assert_eq!(three.usd_text(), "0.04609125");
+    assert_eq!(Picodollars::of_micro(2_000_000).usd_text(), "2");
     assert!(three > Picodollars::of_micro(46_091));
     assert!(three < Picodollars::of_micro(46_092));
 }
@@ -229,6 +231,17 @@ fn a_skipped_midnight_still_bounds_a_day() {
     assert_eq!(local_day(zone, start - 1), day("2032-09-04"));
     assert_eq!(local_day(zone, end), day("2032-09-06"));
     assert_eq!(end - start, 23 * 3_600_000);
+}
+
+#[test]
+fn an_asked_day_is_a_date_with_a_next_day() {
+    assert_eq!(
+        asked_day(Tz::UTC, Some("2026-12-15")),
+        Ok(day("2026-12-15"))
+    );
+    for text in ["15/12/2026", "2026-12-15T00:00", "", "+262142-12-31"] {
+        assert_eq!(asked_day(Tz::UTC, Some(text)), Err(DATE_WRITTEN), "{text}");
+    }
 }
 
 fn field(name: &str) -> TokenField {
