@@ -2,11 +2,12 @@ import type { ComponentChildren } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
+import type { Store } from "../data/store";
 import { readJson, writeJson } from "../data/storage";
 import { Markdown, plainLine } from "../markdown";
 import { storedTitle } from "../model";
 import { type Arrival, flush, type Paced, pace } from "../model/pace";
-import { openTodos } from "../model/todos";
+import { answerLabel, openTodos } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { ViewCard } from "../views/view-route";
@@ -17,7 +18,7 @@ import { PanelIcon } from "../ui/icons";
 import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { GoalSourcePicker } from "./goal-sources";
-import { setTalkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
+import { setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../words";
 import { DoingLine } from "./doing-line";
 import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
@@ -509,6 +510,7 @@ function withKeptDraft(lines: ThreadLine[], history: AgentTalkHistory, agent: st
 const drawsOwnDraft = (turns: readonly Sent[]) => turns.some((t) => t.state === "streaming" || t.bubbles.some((b) => b.draft));
 
 export interface Sent {
+  readonly question?: string;
   readonly key: string; readonly message: string; readonly attached?: Attached; error?: string; bubbles: readonly TalkBubble[];
   state: "sending" | "unsent" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
   readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null; readonly quote?: Quoted; readonly overPrior?: true;
@@ -517,8 +519,8 @@ export interface Sent {
   /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
   request?: TalkRequest;
 }
-interface Refusal { readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly overPrior?: true; readonly goal?: TalkTarget; }
-interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(refusal: Refusal): void; }
+interface Refusal { readonly question?: string; readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly overPrior?: true; readonly goal?: TalkTarget; }
+interface TalkWindow { closed(question: string): void; redraw(): void; failed(line?: string): void; reread(): void; refused(refusal: Refusal): void; }
 interface Outbox { draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
@@ -735,18 +737,26 @@ function finalizeTurn(source: Source, agent: string, box: Outbox, turn: Sent, me
 }
 
 /** Posts a message and follows its stream. A request that gets no answer, or a stream that ends before any frame, leaves the message in the thread, not sent. */
-async function deliver(source: Source, agent: string, box: Outbox, turn: Sent, request: TalkRequest): Promise<void> {
+async function deliver(store: Store, agent: string, box: Outbox, turn: Sent, request: TalkRequest): Promise<void> {
+  const { source } = store, { question } = turn;
   const held = box.hasHeld ? box.heldLine : box.lastLine, message = turn.message;
   if (message) keepLastLine(source, agent, firstLine(message));
   const rowAt = box.revision;
-  let result = await source.agentTalk(agent, request);
-  if (!result.ok && result.code === "id_in_use") result = await source.agentTalk(agent, (turn.request = { ...request, id: newMessageId() }));
+  const post = (body: TalkRequest) => question ? source.talk(question, body) : source.agentTalk(agent, body);
+  let result = await post(request);
+  if (!result.ok && result.code === "id_in_use") result = await post((turn.request = { ...request, id: newMessageId() }));
   if (!result.ok) {
     if (result.status === 0) { turn.state = "unsent"; box.window?.redraw(); box.window?.reread(); return; }
     box.turns.splice(box.turns.indexOf(turn), 1);
     if (box.revision === rowAt) keepLastLine(source, agent, held);
+    if (question && result.code === "not_open") {
+      box.window?.closed(question); box.window?.redraw(); box.window?.reread();
+      store.ensure([["item", question]]);
+      await store.invalidate([["items"], ["item", question]]);
+      return;
+    }
     const refusal = talkError(result), attached = turn.attached ?? NO_ATTACHED, quote = turn.quote ? { ...turn.quote, gone: result.code === "source_unavailable" } : null;
-    const refused: Refusal = { line: refusal, message, attached, quote, ...(turn.overPrior ? { overPrior: true } : {}) };
+    const refused: Refusal = { question, line: refusal, message, attached, quote, ...(turn.overPrior ? { overPrior: true } : {}) };
     if (box.window) box.window.refused(refused); else box.refusal = refused;
     box.window?.redraw(); return;
   }
@@ -759,6 +769,13 @@ async function deliver(source: Source, agent: string, box: Outbox, turn: Sent, r
   catch (reason) { state.failed = true; console.warn("agent talk stream ended early", reason); }
   if (!heard) { Object.assign(turn, { state: "unsent", bubbles: [], from: null }); box.window?.redraw(); box.window?.reread(); return; }
   finalizeTurn(source, agent, box, turn, message, state.failed, state.cancelled);
+}
+
+export function prepareTalkDraft(store: Store, agent: string, text: string) {
+  const box = outbox(store.source, agent), priorTarget = talkTarget(store, agent);
+  box.draft = box.draft === EMPTY_DRAFT && !priorTarget ? { ...EMPTY_DRAFT, text } : { ...EMPTY_DRAFT, text, prior: box.draft, priorTarget };
+  if (priorTarget) setTalkTarget(store, agent, null);
+  box.window?.redraw();
 }
 
 export function TalkHead({ agent }: { agent: string }) {
@@ -837,9 +854,19 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null), [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false), [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
-  const box = outbox(store.source, agent), { text, attached, afterThis, quote: quoted, prior } = box.draft;
+  const box = outbox(store.source, agent), { text, attached, afterThis, quote: quoted, prior, priorTarget } = box.draft;
   const edit = (change: (draft: Draft) => Draft) => { box.draft = change(box.draft); redraw((c) => c + 1); };
-  const setText = (text: string) => edit((draft) => ({ ...draft, text })), setAttached = (attached: Attached) => edit((draft) => ({ ...draft, attached }));
+  const usedCard = useRef<string | undefined>(undefined), [closed, setClosed] = useState<string>();
+  const outcome = closed ? store.item(closed) : undefined;
+  useEffect(() => { usedCard.current = undefined; setClosed(undefined); }, [agent, card]);
+  const setText = (text: string) => edit((draft) => {
+    if (!text.trim()) return { ...draft, text, question: undefined };
+    if (draft.text.trim() || draft.prior || target || !card || usedCard.current === card) return { ...draft, text };
+    const item = store.listed().find((row) => row.id === card) ?? store.get("item", card);
+    const question = item?.kind === "todo" && item.agent === agent && item.todo.clarification && !item.todo.approval && openTodos([item]).length ? card : undefined;
+    return { ...draft, text, question };
+  });
+  const setAttached = (attached: Attached) => edit((draft) => ({ ...draft, attached }));
   // A message to one goal (lina#793): kept in the agent's outbox until the history holds it, so a send that did not
   // reach the core keeps its line and its resend when the chat is left and opened again. Its reply stays in the goal.
   const target = useTalkTarget(store, agent), goalBox = outbox(store.source, agent);
@@ -899,12 +926,12 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   useEffect(() => {
     const boxNow = outbox(store.source, agent);
     const open: TalkWindow = {
-      redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0),
-      refused: ({ line, message, attached: kept, quote, overPrior, goal }) => {
+      closed: setClosed, redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0),
+      refused: ({ question, line, message, attached: kept, quote, overPrior, goal }) => {
         setError(quote?.gone && !boxNow.draft.quote ? null : line);
-        const next = afterRefusal(boxNow.draft, message, kept, quote, !!overPrior);
+        const next = afterRefusal(boxNow.draft, message, kept, quote, !!overPrior, talkTarget(store, agent));
         // A saved page goes only to the agent, so a quote that comes back takes the place of a goal chosen meanwhile.
-        if (next !== boxNow.draft) { edit(() => next); if (goal || next.quote) setTalkTarget(store, agent, goal ?? null); }
+        if (next !== boxNow.draft) { edit(() => ({ ...next, question })); if (goal || question || next.quote || overPrior) setTalkTarget(store, agent, goal ?? null); }
       },
     };
     boxNow.window = open; tellRows(); opened.current += 1;
@@ -949,11 +976,15 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     catch (reason) { console.warn("goal talk stream ended early", reason); }
     void read(false);
   };
+  const restoreDraft = () => {
+    edit(restore);
+    if (target || priorTarget) setTalkTarget(store, agent, priorTarget ?? null);
+  };
   const sendToGoal = (to: TalkTarget) => {
     const message = text.trim(), sentAttached = attached;
     if (to.source && (to.source.kind !== "ready" || !message)) return;
     if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
-    showComplete(); setError(null); edit(restore); setTalkTarget(store, agent, null);
+    showComplete(); setError(null); restoreDraft();
     const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId(), ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last, ...(prior ? { overPrior: true as const } : {}) };
     goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
@@ -961,13 +992,15 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   };
   const send = () => {
     if (target) return sendToGoal(target);
-    const message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
+    const question = box.draft.question, message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
     if ((quoted ? !message || quoted.gone : !message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
-    showComplete(); setError(null); edit(restore);
+    showComplete(); setError(null); restoreDraft();
     const sentAt = Date.now() / 1000, request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id: newMessageId(), ...(quoted ? { source_quote: quoted.source.reference } : {}) };
-    const turn: Sent = { key: `t${++sentKeys}`, message, ...(quoted ? { quote: quoted } : {}), ...(prior ? { overPrior: true as const } : {}), ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
+    setClosed(undefined);
+    if (question) usedCard.current = question;
+    const turn: Sent = { key: `t${++sentKeys}`, message, question, ...(quoted ? { quote: quoted } : {}), ...(prior ? { overPrior: true as const } : {}), ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
     boxNow.turns.push(turn); boxNow.window?.redraw();
-    return deliver(store.source, agent, boxNow, turn, request);
+    return deliver(store, agent, boxNow, turn, request);
   };
   const resend = (key: string) => {
     const toGoal = goalBox.goalSends.find((each) => each.key === key && each.state === "unsent");
@@ -975,15 +1008,15 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     const turn = box.turns.find((t) => t.state === "unsent" && mineKey(t) === key);
     if (!turn?.request || posting) return;
     showComplete(); setError(null); turn.state = "sending"; redraw((c) => c + 1);
-    void deliver(store.source, agent, box, turn, turn.request);
+    void deliver(store, agent, box, turn, turn.request);
   };
   const stop = () => { showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent); };
 
   const quote: QuoteControl = {
-    chosen: quoted, name, hasPrior: !!prior && (!!prior.text || hasAttached(prior.attached)),
+    chosen: quoted, name, hasPrior: !!prior && (!!priorTarget || !!prior.text || !!prior.quote || hasAttached(prior.attached)),
     onChoose: (source) => { setError(null); edit((draft) => withQuote(draft, source)); },
     onRemove: () => { setError(null); edit((draft) => ({ ...draft, quote: null })); },
-    onCancel: () => { setError(null); edit(restore); },
+    onCancel: () => { setError(null); restoreDraft(); },
   };
   const ownDraft = drawsOwnDraft(box.turns), kept = (lines ?? []).filter((l) => !(ownDraft && l.draft));
   const all = withTurns(kept, box.applied, box.turns, stillPacing).lines.filter((l) => l.asked || l.mine || l.text || l.state === "streaming" || l.ref || l.draft || l.steps?.length || l.pace?.ready === false);
@@ -1012,6 +1045,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}
         {/* One row above the field: while a goal is the target it takes the doing line's place, so no other goal's name sits beside it (lina#793). */}
         {target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
+        {outcome?.kind === "todo" && outcome.todo.answer && <p class="sub" role="status">{outcome.title}{SEP}{answerLabel(outcome, outcome.todo.answer)}</p>}
         <ErrorLine line={error ?? undefined} />
         <Glass radius={20} />
       </TalkField>

@@ -207,6 +207,7 @@ mod tests {
             id,
             message: opening(agent, id),
             content: "Hello.".to_owned(),
+            routine: false,
         }
     }
 
@@ -224,6 +225,7 @@ mod tests {
             target: Target {
                 conversation: Some(conversation),
                 item: None,
+                clarification: false,
             },
             id,
             input: Input::from_words(Client::Web, words),

@@ -1,0 +1,4 @@
+.notebook-detail { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--gap); padding: var(--gap) var(--inset); overflow-wrap: anywhere; }
+.notebook-detail h3 { margin: 0; font-size: var(--text-body); }
+.notebook-detail li { border-top: var(--line) solid var(--separator); padding-block: var(--gap); }
+.notebook-detail button { justify-self: start; min-height: var(--hit, var(--row-dense)); }

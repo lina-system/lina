@@ -404,7 +404,7 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   });
   const result = await new SyntheticSource({ now }).read("automations", "ag-1");
   if (result.kind !== "data") throw new Error("Missing synthetic routines");
-  const [routine] = result.data.automations;
+  const [routine, monitor] = result.data.automations;
   const runTimes = await page.evaluate(({ fires, next_run }) => {
     const stamp = (at: number) => {
       const date = new Date(at * 1000);
@@ -413,7 +413,7 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
     return [`최근 실행 · ${stamp(fires[0].at)}`, ...(next_run === null ? [] : [`다음 실행 · ${stamp(next_run)}`])];
   }, routine);
   const state = routine.state === "on" ? "정기 실행 · 사용 중" : "정기 실행 · 일시 중지됨";
-  const agentLabels = new Set([...LABELS, "자동화", routine.name, state, "매일 08:00 Asia/Seoul", ...runTimes]);
+  const agentLabels = new Set([...LABELS, "실험 노트", "자동화", routine.name, state, monitor.name, monitor.when, "모니터 · 사용 중", "매일 08:00 Asia/Seoul", ...runTimes]);
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
   await byId(page, "talk-panel").click();

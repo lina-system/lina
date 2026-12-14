@@ -6,7 +6,8 @@ import type { Store } from "../data/store";
 // quote of a goal's card in the chat sets it: nothing the chat shows, the goal open in the panel, a source quoted into
 // the field or a new question, moves it. One target
 // at a time, for one message; a refused send keeps it, and nothing turns it into another target.
-export type TalkTarget = { readonly kind: "goal"; readonly id: string; readonly source?: { kind: "reading" | "failed" } | { kind: "ready"; selection: NonNullable<TalkRequest["goal_source"]> } };
+export type GoalSourceResult = { kind: "failed" } | { kind: "ready"; selection: NonNullable<TalkRequest["goal_source"]> };
+export type TalkTarget = { readonly kind: "goal"; readonly id: string; readonly source?: { kind: "reading"; result: Promise<GoalSourceResult> } | GoalSourceResult };
 
 type Targets = { readonly by: Map<string, TalkTarget>; readonly heard: Set<() => void> };
 const stores = new WeakMap<Store, Targets>();
@@ -20,6 +21,11 @@ function targetsOf(store: Store): Targets {
 export function setTalkTarget(store: Store, agent: string, target: TalkTarget | null): void {
   const targets = targetsOf(store);
   if (target) targets.by.set(agent, target); else targets.by.delete(agent);
+  if (target?.source?.kind === "reading") {
+    void target.source.result.then(source => {
+      if (targets.by.get(agent) === target) setTalkTarget(store, agent, { ...target, source });
+    });
+  }
   for (const tell of targets.heard) tell();
 }
 

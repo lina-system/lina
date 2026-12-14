@@ -162,6 +162,29 @@ pub(crate) async fn subagent_models(
     Ok(serde_json::from_value(sizes.clone()).unwrap_or_default())
 }
 
+/// The optional daily alert on prompt-cache breaks (lina#20): off unless the person turns it on, and then sent once a
+/// day when the day's known rewrite cost passes the threshold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct CacheBreakAlert {
+    pub enabled: bool,
+    pub threshold_micro_usd: u64,
+}
+
+impl Default for CacheBreakAlert {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            threshold_micro_usd: 16_000,
+        }
+    }
+}
+
+pub async fn cache_break_alert(tx: &Transaction<'_>) -> Result<CacheBreakAlert, StoreError> {
+    let current = newest(tx).await?;
+    Ok(serde_json::from_value(current.settings["cache_break_alert"].clone()).unwrap_or_default())
+}
+
 pub async fn channel_readers(
     tx: &Transaction<'_>,
 ) -> Result<(BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {

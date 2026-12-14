@@ -820,6 +820,10 @@ impl LedgerServer {
         self.addr.to_string()
     }
 
+    pub fn port(&self) -> u16 {
+        self.addr.port()
+    }
+
     pub fn token(&self) -> &str {
         &self.token
     }

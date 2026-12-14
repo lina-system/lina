@@ -28,6 +28,8 @@ mod asked_again;
 mod awaiting;
 #[path = "talk/briefing.rs"]
 mod briefing;
+#[path = "talk/cache_breaks.rs"]
+mod cache_breaks;
 #[path = "talk/calculate.rs"]
 mod calculate;
 #[path = "talk/call_records.rs"]
@@ -42,6 +44,8 @@ mod cold;
 mod compact;
 #[path = "talk/compress.rs"]
 mod compress;
+#[path = "talk/contested.rs"]
+mod contested;
 #[path = "talk/core_calls.rs"]
 mod core_calls;
 #[path = "talk/embed_calls.rs"]

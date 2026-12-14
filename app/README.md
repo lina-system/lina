@@ -2,6 +2,8 @@
 
 > Architecture: [Runtime layout](../ARCHITECTURE.md#runtime-layout)
 
+UI changes start by updating the canonical prototype in docs/design/prototype/ and passing its checker before porting to app/src/.
+
 The **LINA web app** for [LINA](../README.md). It shows conversations, goals and to-dos, questions and results, and talks to **LINA server** (`lina-server`) only through LINA's client protocol. The web client is TypeScript and Preact, built with Vite, and installs on a phone Home Screen. Available under the GNU Affero General Public License v3.0 ([LICENSE](LICENSE)); the shared repository policy is in [lina-system/.github](https://github.com/lina-system/.github/blob/main/POLICY.md).
 
 ## Development

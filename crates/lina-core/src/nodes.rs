@@ -3,6 +3,7 @@
 //! `public.nodes`, `public.node_asks` and `public.node_probes`, and reaches a domain only through that domain's code.
 //! Which node a run goes to is goals' dispatch (`goals::run_claim`).
 
+pub mod outbound;
 mod probe;
 
 pub use probe::{
@@ -786,4 +787,18 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
             os_only: r.get(17),
         })
         .collect())
+}
+
+/// SQL predicate: whether `node_id_expr` refers to an active (joined, not removed) node
+/// satisfying `predicate` on the `pinned` table alias.
+pub(crate) fn active_node_exists_sql(node_id_expr: &str, predicate: &str) -> String {
+    format!(
+        "EXISTS (
+            SELECT 1 FROM public.nodes pinned
+            WHERE pinned.node_id = {node_id_expr}
+              AND pinned.removed_at IS NULL
+              AND pinned.token_sha256 IS NOT NULL
+              AND {predicate}
+        )"
+    )
 }

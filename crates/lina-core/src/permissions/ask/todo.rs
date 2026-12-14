@@ -382,6 +382,17 @@ pub async fn show_next(tx: &Transaction<'_>, once_key: &str) -> Result<(), Store
     Ok(())
 }
 
+pub(crate) fn clarification(key: &str) -> bool {
+    matches!(
+        Key::parse(key),
+        Some(Key::Question {
+            kind: Kind::Clarify,
+            secret: None,
+            ..
+        })
+    )
+}
+
 const OPEN_HERE: &str = "SELECT todo_id, once_key, options, recommend, shown_at IS NOT NULL, what
     FROM goals.todos WHERE state = 'open' AND starts_with(once_key, $1) ORDER BY created_at, todo_id";
 
@@ -415,42 +426,24 @@ pub async fn heard(
             .map(|n| options[n - 1].clone())
             .or_else(|| options.iter().find(|o| o.as_str() == said).cloned())
     };
-    let shown_clarify = |r: &tokio_postgres::Row| {
-        r.get::<_, bool>(4)
-            && matches!(
-                Key::parse(r.get(1)),
-                Some(Key::Question {
-                    kind: Kind::Clarify,
-                    secret: None,
-                    ..
-                })
-            )
-    };
+    let shown_clarify = |r: &tokio_postgres::Row| r.get::<_, bool>(4) && clarification(r.get(1));
+    if let Some(id) = item
+        && let Some(row) = rows
+            .iter()
+            .find(|r| shown_clarify(r) && r.get::<_, Uuid>(0) == id)
+    {
+        let answer = matches(&row.get::<_, Vec<String>>(2)).unwrap_or_else(|| words.to_owned());
+        goals::todo_close(tx, goals::TodoId(id), Some(&answer), EndedBy::Person, None).await?;
+        return Ok(Vec::new());
+    }
     let labelled = rows
         .iter()
         .filter(|r| shown_clarify(r) && matches(&r.get::<_, Vec<String>>(2)).is_some())
         .count();
     let mut went = Vec::new();
-    for r in &rows {
+    for r in rows.iter().filter(|r| shown_clarify(r)) {
         let todo = goals::TodoId(r.get(0));
-        match Key::parse(r.get(1)) {
-            Some(Key::Question {
-                secret: Some(_), ..
-            })
-            | Some(Key::Question {
-                kind: Kind::Approval,
-                ..
-            }) => continue,
-            _ if !shown_clarify(r) => continue,
-            _ => {}
-        }
-        let option = matches(&r.get::<_, Vec<String>>(2)).filter(|_| labelled == 1);
-        let answer = match (item == Some(todo.0), option) {
-            (true, _) => Some(words.to_owned()),
-            (false, Some(option)) => Some(option),
-            (false, None) => None,
-        };
-        if let Some(answer) = answer {
+        if let Some(answer) = matches(&r.get::<_, Vec<String>>(2)).filter(|_| labelled == 1) {
             goals::todo_close(tx, todo, Some(&answer), EndedBy::Person, None).await?;
         } else if goals::todo_default(tx, todo, goals::Ending::Heard)
             .await?

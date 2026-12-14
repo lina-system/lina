@@ -26,6 +26,8 @@ The `report` tool saves inline Markdown images such as `![Sales](charts/sales.pn
 
 Each main `goal_turn` request stores a JSON object in `public.model_calls.digest`. Its `bytes` counts the rendered digest and `window_cut` counts extra bytes removed after the three [section limits](core/goals.md). Each of `decisions`, `tasks` and `results` records bytes sent (`bytes`), item counts (`whole`, `lined`, `left_out`) and bytes removed from the items (`cut`). Earlier rows, subagent requests and other purposes have SQL NULL. Gateway token counts stay in `usage`.
 
+A `turn`, `goal_turn` or `subagent` row also keeps `conversation_id`, since a ledger row outlives its turn, and `cache_evidence`: the prompt-cache facts the gateway reported for the request and the core process that sent it. Rows of other purposes and rows written before these columns existed have SQL NULL in both. A compaction is kept on its conversation instead: the update of `talk.conversations` that places a summary in the prefix also appends the time to `compacted_at`, so the next request of the conversation is read against it even after a failed turn or a restart of the core.
+
 ## Roles and row-level security
 
 | Role | Used by | Access |

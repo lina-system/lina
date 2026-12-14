@@ -1,12 +1,12 @@
 # LINA documentation map
 
-This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국어](../ARCHITECTURE.ko.md)) to the detailed implementation and design docs in this repository, and lists development tools and operational runbooks. Implementation docs are maintained in English; only `MANIFESTO*.md` and `ARCHITECTURE*.md` carry Korean counterparts.
+This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국어](../ARCHITECTURE.ko.md)) to the detailed implementation and design docs in this repository, and lists development tools and operational runbooks. Implementation docs are in English. The manifesto, architecture, [workflow overview](../WORKFLOWS.md) ([한국어](../WORKFLOWS.ko.md)), and [library authoring guide](../library/LIBRARY-GUIDE.md) ([한국어](../library/LIBRARY-GUIDE.ko.md)) are available in both languages.
 
 `scripts/ci/check_arch_doc_links.py` checks that both architecture files share line counts and heading positions, and that each mapped section ends with its index link. It checks relative Markdown links in the index and reference docs and matches each `Primary` entry to its `> Architecture:` header in both directions. `Design principles` (`Structure and execution`, `Data and memory`, `Safety and boundaries`) and the `Library and extensions` container heading are cross-cutting axioms and intentionally have no single implementing doc.
 
 ## Work, knowledge, and client contract
 
-- **Primary:** [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/storage.md](core/storage.md), [docs/core/views.md](core/views.md)
+- **Primary:** [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/routines.md](core/routines.md), [docs/core/storage.md](core/storage.md), [docs/core/views.md](core/views.md)
 - **Supplementary:** [docs/core/channels.md](core/channels.md), [docs/api/goals.yaml](api/goals.yaml), [docs/api/platform.yaml](api/platform.yaml)
 - Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, proactive notices, feed, and world timeline.
 
@@ -41,9 +41,9 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Core domains
 
-- **Primary:** [docs/core/talk.md](core/talk.md), [docs/core/goals.md](core/goals.md), [docs/core/model-uses.md](core/model-uses.md), [docs/core/pages.md](core/pages.md), [docs/core/learn.md](core/learn.md), [docs/core/channels.md](core/channels.md), [docs/core/world.md](core/world.md), [docs/core/permissions.md](core/permissions.md)
+- **Primary:** [docs/core/talk.md](core/talk.md), [docs/core/goals.md](core/goals.md), [docs/core/model-uses.md](core/model-uses.md), [docs/core/pages.md](core/pages.md), [docs/core/learn.md](core/learn.md), [docs/core/channels.md](core/channels.md), [docs/core/world.md](core/world.md), [docs/core/permissions.md](core/permissions.md), [How agents work together](design/agent-roles.md) ([한국어](design/agent-roles.ko.md)), [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
 - **Supplementary:** [docs/store.md#schemas](store.md#schemas), [docs/core/voice.md](core/voice.md), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
-- Logical module and schema contracts for `talk`, `goals`, `memory` (`pages.md`, `channels.md`), `world`, and `permissions`.
+- Logical module and schema contracts for `talk`, `goals`, `memory` (`pages.md`, `channels.md`), `world`, and `permissions`. The design note and assignment examples describe proposed collaboration in English and Korean.
 
 ## Core domain rules
 

@@ -32,6 +32,8 @@ pub const DEFAULT_SLOT_MEMORY_MIB: u64 = 4096;
 pub const DEFAULT_SLOT_CPUS: f64 = 2.0;
 pub const NODE_BIN_IN_CONTAINER: &str = "/run/lina-node-bin";
 pub const FETCH_SOCK_IN_CONTAINER: &str = "/run/lina-fetch.sock";
+pub const OUTBOUND_SOCK_IN_CONTAINER: &str = "/run/lina-outbound.sock";
+pub const OUTBOUND_CA_IN_CONTAINER: &str = "/run/lina-outbound-ca.pem";
 
 const DEFAULT_RUNTIMES: [&str; 2] = ["docker", "podman"];
 const AMD_PCI_VENDOR_ID: &str = "0x1002";
@@ -433,6 +435,8 @@ impl SlotSpec {
         let mut args = vec![
             "--init".to_owned(),
             "--interactive".to_owned(),
+            "--network".to_owned(),
+            "none".to_owned(),
             "--memory".to_owned(),
             format!("{}m", self.memory_mib),
             "--cpus".to_owned(),
@@ -1209,6 +1213,7 @@ esac
         let (_, _, argv) = spec.to_object_spec().build_args(&owner).unwrap();
         let joined = argv.join(" ");
         assert!(joined.contains("--init"));
+        assert!(joined.contains("--network none"));
         assert!(joined.contains("--memory 8192m"));
         assert!(joined.contains("--cpus 4"));
         assert!(joined.contains(&format!("--label {RUN_LABEL}={run}")));

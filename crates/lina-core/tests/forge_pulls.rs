@@ -333,7 +333,9 @@ async fn a_code_run_on_a_forge_area_repository_becomes_one_pull_request() {
     let branch = format!("lina/{}", task.0);
     let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
     let run = c.run_ended(task, &head, Some(RESULT)).await;
-    verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
+    verify::one(&c.store, &c.home, run, Some(&c.forge))
+        .await
+        .unwrap();
     assert_eq!(c.seen(run).await.state, "checking");
 
     c.drive().await;
@@ -417,7 +419,7 @@ async fn a_repository_that_names_its_commits_by_sha_256_is_checked_like_any_othe
     let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
     assert_eq!(head.len(), 64);
     let run = c.run_ended(task, &head, Some(RESULT)).await;
-    verify::drive(&c.store, Some(&c.forge)).await;
+    verify::drive(&c.store, &c.home, Some(&c.forge)).await;
 
     c.drive().await;
 
@@ -647,7 +649,9 @@ async fn a_run_with_no_result_file_waits_for_a_verdict_and_keeps_the_checks_of_i
     let branch = format!("lina/{}", task.0);
     let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
     let run = c.run_ended(task, &head, None).await;
-    verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
+    verify::one(&c.store, &c.home, run, Some(&c.forge))
+        .await
+        .unwrap();
 
     c.drive().await;
 
@@ -710,7 +714,9 @@ async fn the_core_rejects_an_invalid_head_without_opening_a_pull_request() {
             ("checking", None),
             "{head}"
         );
-        verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
+        verify::one(&c.store, &c.home, run, Some(&c.forge))
+            .await
+            .unwrap();
         let after = c.seen(run).await;
         assert_eq!(after.state, "rejected");
         assert_eq!(after.cause, "exit: no branch head was pushed");
@@ -738,9 +744,11 @@ async fn a_blocked_report_keeps_the_checks_but_cannot_hide_a_failed_exit() {
             head: Some(&head),
         };
         let run = c.end_code(task, "change", end).await;
-        verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
+        verify::one(&c.store, &c.home, run, Some(&c.forge))
+            .await
+            .unwrap();
         c.drive().await;
-        verify::drive(&c.store, Some(&c.forge)).await;
+        verify::drive(&c.store, &c.home, Some(&c.forge)).await;
         let seen = c.seen(run).await;
         assert_eq!(seen.state, expected);
         let pr = c.pull_request(&seen.pull_request.unwrap()).await;
@@ -774,7 +782,9 @@ async fn a_forge_result_after_the_deadline_cannot_install_a_pull_request_or_reve
     let branch = format!("lina/{}", task.0);
     let head = c.push_branch("origin/main", &branch, "b.txt", "two\n");
     let run = c.run_ended(task, &head, Some(RESULT)).await;
-    verify::one(&c.store, run, Some(&c.forge)).await.unwrap();
+    verify::one(&c.store, &c.home, run, Some(&c.forge))
+        .await
+        .unwrap();
     assert_eq!(c.seen(run).await.state, "checking");
     c.shared(async |tx| {
         let sql = "UPDATE goals.runs SET state_at = now() - interval '6 minutes' WHERE run_id = $1";
@@ -787,7 +797,7 @@ async fn a_forge_result_after_the_deadline_cannot_install_a_pull_request_or_reve
     assert_eq!(timed_out.state, "rejected");
     assert!(timed_out.cause.contains("timed out"));
     assert!(timed_out.pull_request.is_none());
-    verify::drive(&c.store, Some(&c.forge)).await;
+    verify::drive(&c.store, &c.home, Some(&c.forge)).await;
     c.drive().await;
     assert_eq!(c.seen(run).await.cause, timed_out.cause);
     assert_eq!(c.count("pull_requests").await, 0);
@@ -930,7 +940,7 @@ async fn a_code_run_outside_the_forge_areas_goes_to_review_without_a_pull_reques
             ("checking", None),
             "{repo}"
         );
-        verify::drive(&c.store, Some(&c.forge)).await;
+        verify::drive(&c.store, &c.home, Some(&c.forge)).await;
         assert_eq!(c.seen(run).await.state, "unverified");
     }
     assert_eq!(c.count("pull_requests").await, 0);

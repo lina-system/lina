@@ -35,6 +35,7 @@ pub mod kit;
 pub mod node_tools;
 mod outward;
 mod plan;
+pub mod progress;
 mod pull_request;
 mod read;
 pub mod recovery;
@@ -104,8 +105,9 @@ pub use run::{
     run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet,
     runs_running, runs_with_skills, task_needs_set,
 };
-pub(crate) use run::{run_round_limit, runs_recover_revoked};
+pub(crate) use run::{machine_can_take, run_round_limit, runs_recover_revoked};
 pub use stall::{STALL, Stall, runs_stall};
+pub(crate) use todo::todo_lock_reply;
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
     Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,

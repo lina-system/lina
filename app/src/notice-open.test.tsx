@@ -1,4 +1,4 @@
-import { act, cleanup, render, waitFor } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AgentTalkHistory, TodoItem } from "./api/client";
 import { App } from "./app";
@@ -172,4 +172,55 @@ describe("a notice opens the chat at its card (lina#33)", () => {
     expect((await source.answer("AP-1", { option: "approve" })).ok).toBe(true);
     expect(source.scene.rows.find((each) => each.id === "AP-1")).toMatchObject({ state: "done", on_person: false });
   });
+});
+
+async function draftReply() {
+  const agent = new SyntheticSource().scene.agents.agents[0].id;
+  const a = todo("notice-a", agent, { clarification: true }), source = new Unloaded(a);
+  const post = source.talk.bind(source), ordinary = vi.spyOn(source, "agentTalk"), reply = vi.spyOn(source, "talk");
+  const view = await openAt("#/talk/" + agent + "?card=" + a.id, source, true);
+  await waitFor(() => expect(marked(view, a.id)).not.toBeNull());
+  fireEvent.input(field(view)!, { target: { value: "2" } });
+  const send = () => fireEvent.click(view.container.querySelector(".agent-talk-form .talk-send")!);
+  return { a, agent, source, ordinary, reply, view, send, post };
+}
+
+test("a draft for A shows its recorded answer and leaves the new question open", async () => {
+  const { a, agent, source, ordinary, reply, view, send } = await draftReply();
+  const b = { ...todo("notice-b", agent, { clarification: true }), title: "출발 날짜 정하기" };
+  source.scene.rows.push(b);
+  await act(async () => { await source.answer(a.id, { text: "다음 주 월요일" }); });
+  const history = await source.agentTalkHistory(agent);
+  if (history.kind !== "data") throw Error("missing chat");
+  vi.spyOn(source, "agentTalkHistory").mockResolvedValue({ ...history, data: { ...history.data, messages: [...history.data.messages, { id: "second", role: "assistant", content: "", timestamp: 2, ref: { kind: "item", id: b.id } }] } });
+  await act(async () => { await view.store.refresh(); view.store.talkChanged([agent]); });
+  const second = () => view.container.querySelector('.agent-talk [data-item="notice-b"]');
+  await waitFor(() => expect(second()).not.toBeNull());
+  send();
+  await waitFor(() => expect(reply).toHaveBeenCalledWith(a.id, expect.objectContaining({ parts: [{ type: "text", text: "2" }] })));
+  await waitFor(() => expect(view.container.querySelector('.agent-talk-form [role="status"]')?.textContent).toContain("다음 주 월요일"));
+  expect(ordinary).not.toHaveBeenCalled();
+  expect(second()?.classList.contains("is-question")).toBe(true);
+  expect(field(view)?.value).toBe("");
+});
+
+test("a collision and a lost response keep the same question and reuse the accepted id", async () => {
+  const { a, source, ordinary, reply, view, send, post } = await draftReply();
+  const answers = vi.spyOn(source, "answer");
+  reply.mockResolvedValueOnce({ ok: false, status: 409, code: "id_in_use" }).mockImplementationOnce(async (id, body) => {
+    const accepted = await post(id, body);
+    expect(accepted.ok).toBe(true);
+    return { ok: false, status: 0, code: null };
+  });
+  send();
+  fireEvent.click(await view.findByTestId("talk-resend"));
+  await waitFor(() => expect(reply).toHaveBeenCalledTimes(3));
+  expect(answers).toHaveBeenCalledTimes(1);
+  expect(answers).toHaveBeenCalledWith(a.id, { option: "일요일" });
+  expect(reply.mock.calls.map(([id]) => id)).toEqual([a.id, a.id, a.id]);
+  const ids = reply.mock.calls.map(([, body]) => body.id);
+  expect(ids[1]).toBeTruthy(); expect(ids[1]).not.toBe(ids[0]); expect(ids[2]).toBe(ids[1]);
+  expect(ordinary).not.toHaveBeenCalled();
+  fireEvent.input(field(view)!, { target: { value: "Hello" } }); send();
+  await waitFor(() => expect(ordinary).toHaveBeenCalledTimes(1));
 });

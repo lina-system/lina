@@ -228,6 +228,10 @@ impl Host {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        Self::try_from(Text(text.to_owned()))
+    }
 }
 
 impl TryFrom<Text> for Host {
@@ -285,7 +289,7 @@ impl TryFrom<Text> for Script {
 
 /// A YAML string. Asked for a string, the YAML reader hands over any plain scalar as written, so a bare `null`, `true`
 /// or `123` would pass for a name; asked for any value, it types them first.
-struct Text(String);
+pub(crate) struct Text(pub(crate) String);
 
 impl<'de> Deserialize<'de> for Text {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -436,6 +440,10 @@ pub fn bundled() -> &'static [Manifest] {
             (
                 "image",
                 include_str!("../../../library/kits/image/manifest.yaml"),
+            ),
+            (
+                "operations",
+                include_str!("../../../library/kits/operations/manifest.yaml"),
             ),
             (
                 "research",

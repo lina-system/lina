@@ -1,3 +1,4 @@
+pub mod cache;
 mod magpie;
 mod parts;
 mod stream;
@@ -89,6 +90,13 @@ pub enum Message {
         content: String,
         parts: Vec<Part>,
     },
+}
+
+/// The conversation a request's row belongs to and the prompt-cache evidence the row keeps (lina#20).
+#[derive(Clone, Copy)]
+pub struct CacheRow<'a> {
+    pub conversation: Uuid,
+    pub evidence: &'a Value,
 }
 
 /// How long the provider keeps a request's cached start. A request names no cache life, and the gateway writes each

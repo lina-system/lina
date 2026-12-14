@@ -16,13 +16,14 @@ const WORDS: &str = "No new message. The person's messages quoted above still aw
 
 /// Owner messages `m` of ended turns `t` of conversation `$1` that the person is still owed a reply to. A turn replied
 /// when it completed with a last assistant row that speaks and calls nothing, or when it put a question to the person:
-/// that is an answer to them. Turns are ordered by `seq`: a message queued behind a running turn is stored before
+/// that is an answer to them. A routine's turn carries nothing, so its reply answers none of the person's messages. Turns are ordered by `seq`: a message queued behind a running turn is stored before
 /// that turn's reply.
 macro_rules! owed {
     () => {
         "m.role = 'user' AND m.speaker = 'owner' AND t.state IN ('complete', 'failed', 'interrupted')
          AND NOT coalesce(m.native ? 'carried', false)
          AND t.seq > coalesce((SELECT max(r.seq) FROM talk.turns AS r WHERE r.conversation_id = $1 AND r.state = 'complete'
+             AND NOT talk.routine_turn(r.turn_id)
              AND (coalesce((SELECT a.content <> '' AND a.tool_calls IS NULL FROM talk.messages AS a
                             WHERE a.turn_id = r.turn_id AND a.role = 'assistant' ORDER BY a.message_id DESC LIMIT 1), false)
                   OR EXISTS (SELECT FROM talk.tool_calls AS q WHERE q.turn_id = r.turn_id AND q.question IS NOT NULL))), 0)"
@@ -57,6 +58,9 @@ pub(crate) async fn carry(
     turn: &Turn,
     timezone: &str,
 ) -> Result<Option<String>, StoreError> {
+    if turn.routine {
+        return Ok(None);
+    }
     let rows = tx
         .query(CARRY, &[&turn.conversation, &turn.id, &timezone])
         .await?;

@@ -12,7 +12,8 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 use super::{
-    Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, RunKey, WIDTH, stream,
+    CacheRow, Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, RunKey, WIDTH,
+    stream,
 };
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
@@ -20,8 +21,8 @@ use crate::wire::frame::{TokenField, Usage};
 
 const RECORD: &str = "INSERT INTO public.model_calls
         (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts, run_id,
-         request_id, reasoning_effort, selection, digest)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+         request_id, reasoning_effort, selection, digest, conversation_id, cache_evidence)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
     ON CONFLICT ON CONSTRAINT model_calls_run_request_key DO NOTHING
     RETURNING call_id";
 /// Whether the row a request already left under the same run and request id says what this one does. A row this
@@ -31,6 +32,7 @@ const SAME: &str = "SELECT agent_id IS NOT DISTINCT FROM $1 AND purpose = $2 AND
         AND usage IS NOT DISTINCT FROM $5 AND started_at = $6 AND duration_ms = $7
         AND first_token_ms IS NOT DISTINCT FROM $8 AND failed = $9 AND texts IS NOT DISTINCT FROM $10
         AND reasoning_effort IS NOT DISTINCT FROM $13 AND selection IS NOT DISTINCT FROM $14 AND digest IS NOT DISTINCT FROM $15
+        AND conversation_id IS NOT DISTINCT FROM $16 AND cache_evidence IS NOT DISTINCT FROM $17
     FROM public.model_calls WHERE run_id = $11 AND request_id = $12";
 
 /// The one model a run's chat calls name, summaries left out; a run whose calls name several, or summaries only, has none
@@ -101,6 +103,7 @@ struct Row<'a> {
     model: &'a str,
     choice: Option<(&'a str, &'a str)>,
     digest: Option<&'a Value>,
+    cache: Option<CacheRow<'a>>,
 }
 
 /// What writing a request's row came to. Only a request sent under a node's id can find its row already there.
@@ -126,6 +129,7 @@ impl<'a> Row<'a> {
             },
             model,
             choice: None,
+            cache: None,
         }
     }
 }
@@ -161,6 +165,7 @@ impl Unended {
                 model: &model,
                 choice: None,
                 digest: None,
+                cache: None,
             };
             write(&store, &row, &course).await;
         }))
@@ -585,9 +590,11 @@ pub(crate) async fn record(
     model: &str,
     course: &Course,
     choice: Option<(&str, &str)>,
+    cache: Option<CacheRow<'_>>,
 ) -> Result<Recorded, StoreError> {
     let mut row = Row::of(purpose, model);
     row.choice = choice;
+    row.cache = cache;
     insert(transaction, &row, course).await
 }
 
@@ -599,7 +606,8 @@ async fn insert(
     let run = row.key.map(|key| key.run);
     let request = row.key.and_then(|key| key.request);
     let (effort, selection) = row.choice.unzip();
-    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 15] = [
+    let (conversation, evidence) = row.cache.map(|c| (c.conversation, c.evidence)).unzip();
+    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 17] = [
         &row.agent.map(AgentId::as_str),
         &row.purpose,
         &row.turn,
@@ -615,6 +623,8 @@ async fn insert(
         &effort,
         &selection,
         &row.digest,
+        &conversation,
+        &evidence,
     ];
     if transaction.query_opt(RECORD, &params).await?.is_some() {
         return Ok(Recorded::Written);
@@ -999,6 +1009,7 @@ mod tests {
             reasoning_effort: None,
             selection: None,
             compaction: false,
+            cache: None,
         }
     }
 

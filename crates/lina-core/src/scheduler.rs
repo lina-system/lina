@@ -3,6 +3,7 @@
 //! reaches a domain only through that domain's code.
 
 pub mod cron;
+mod outcome;
 mod routine;
 pub mod tick;
 
@@ -13,6 +14,8 @@ use uuid::Uuid;
 use crate::events;
 use crate::store::{StoreError, Transaction};
 
+pub use outcome::Outcome;
+pub(crate) use outcome::{Recorded, record};
 pub use routine::{
     Automation, Due, Fire, Fired, Job, JobDue, Move, RoutineChange, automation, automations,
     job_fire, jobs_due, routine_fire, routine_move, routine_run, routine_set, routines_due,

@@ -64,9 +64,12 @@ const CONVERSATION: &str =
 /// Serializes turn `seq` order with commit order within a conversation.
 const LOCK_CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE conversation_id = $1 FOR UPDATE";
+/// `created_at` is the clock when the turn is queued, not the transaction's start: the goal driver begins its
+/// transaction before it waits on events::LOCK, and an answer committed in that wait is newer than `now()` though the
+/// turn already reacts to it (lina#1233).
 const QUEUE_TURN: &str =
-    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
-     VALUES ($1, $2, $3, 'queued', $4, $5)";
+    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
+     VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
 const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
@@ -76,6 +79,12 @@ const PAUSED: &str = "SELECT system_prompt, prompt_rules FROM talk.conversations
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
 const WARM_EMPTY_RULES: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1 AND prompt_rules = '[]'::jsonb";
 const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
+/// Each placement of a summary in one of the conversations' prefixes in `($2, $3]`, kept by the store as the placement
+/// is written.
+const COMPACTED: &str =
+    "SELECT c.agent_id, c.conversation_id, (extract(epoch FROM t.at) * 1000)::bigint
+     FROM talk.conversations AS c CROSS JOIN LATERAL unnest(c.compacted_at) AS t(at)
+     WHERE c.conversation_id = ANY($1) AND t.at > $2 AND t.at <= $3";
 const SET_PROMPT_RULES: &str =
     "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
 const UNKNOWN: &str =
@@ -106,9 +115,10 @@ const OPENED_IMAGES: &str = "SELECT p.part #>> '{image_url,url}' FROM talk.messa
     CROSS JOIN LATERAL jsonb_array_elements(m.native -> 'parts') WITH ORDINALITY AS p (part, n)
     WHERE m.message_id = $1 AND jsonb_typeof(m.native -> 'parts') = 'array' AND p.part ->> 'type' = 'image_url'
     ORDER BY p.n";
-/// The forwarded text of the owner's message `$1`: the `outside` row right after it in its turn.
-const OPENED_OUTSIDE: &str = "SELECT o.content, o.native -> 'forwarded' FROM talk.messages o
-    WHERE o.speaker = 'outside' AND o.native ? 'forwarded' AND o.message_id = (
+/// The forwarded or pasted text of the owner's message `$1`: the `outside` row right after it in its turn.
+const OPENED_OUTSIDE: &str =
+    "SELECT o.content, o.native -> 'forwarded', o.native -> 'pasted' FROM talk.messages o
+    WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted'] AND o.message_id = (
         SELECT min(n.message_id) FROM talk.messages n WHERE n.turn_id = $2 AND n.message_id > $1)";
 
 /// What the store holds under a message id a client made.
@@ -126,6 +136,9 @@ pub(crate) enum Admission {
     /// The message tries again one this conversation does not hold as the person's.
     UnknownRetry,
     UnavailableGoal,
+    ClosedQuestion,
+    Duplicate,
+    IdInUse,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +151,7 @@ pub(crate) enum Kind {
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
     pub(crate) item: Option<Uuid>,
+    pub(crate) clarification: bool,
 }
 
 pub struct Turn {
@@ -146,6 +160,7 @@ pub struct Turn {
     pub id: Uuid,
     pub message: String,
     pub content: String,
+    pub(crate) routine: bool,
 }
 
 impl Turn {
@@ -244,6 +259,23 @@ pub(crate) async fn agent(
     agent: &AgentId,
 ) -> Result<Option<Row>, StoreError> {
     Ok(tx.query_opt(AGENT, &[&agent.as_str()]).await?)
+}
+
+/// When a compaction placed a summary in each of `conversations` between `after` and `until`: its agent, its
+/// conversation and the epoch milliseconds of the placement (lina#20).
+pub(crate) async fn compacted(
+    tx: &Transaction<'_>,
+    conversations: &[Uuid],
+    after: std::time::SystemTime,
+    until: std::time::SystemTime,
+) -> Result<Vec<(String, Uuid, i64)>, StoreError> {
+    let rows = tx
+        .query(COMPACTED, &[&conversations, &after, &until])
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect())
 }
 
 pub(crate) async fn app_conversation(
@@ -378,6 +410,7 @@ pub(crate) async fn queue_turn_with_model(
         id,
         message: opening(agent, id),
         content: String::new(),
+        routine: false,
     })
 }
 
@@ -393,6 +426,7 @@ pub(crate) async fn queue(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let mut turn = queue_turn(tx, agent, row, conversation, id).await?;
+    turn.routine = matches!(said, Said::Core(Opener::Routine, _));
     let tz = row.get("timezone");
     turn.content = insert_message(tx, &turn, &turn.message, tz, said, native).await?;
     Ok(turn)
@@ -424,7 +458,7 @@ async fn add_user_msg(
 }
 
 /// The one writer of a user-role row. Its native column is the image parts, then `native`, then an owner's input. An
-/// owner's forwarded text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
+/// owner's forwarded or pasted text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
 /// for the model. An owner's correction on a done goal's item opens the goal that follows it with the row, which names
 /// that goal in `opened` (crate::goals::follow_up).
 pub(crate) async fn insert_message(
@@ -522,12 +556,18 @@ pub(crate) async fn insert_note(
     .await
 }
 
-/// What the model read of an owner's message besides its words: its pictures and its forwarded text, kept as the
-/// quoted outside block with where each piece came from.
+struct CarriedOutside {
+    block: String,
+    forwarded: Option<Value>,
+    pasted: Option<Value>,
+}
+
+/// What the model read of an owner's message besides its words: its pictures and its forwarded or pasted text, kept as
+/// the quoted outside block with where each piece came from.
 #[derive(Default)]
 pub(crate) struct Carried {
     pub(crate) images: Vec<String>,
-    outside: Option<(String, Value)>,
+    outside: Option<CarriedOutside>,
 }
 
 /// What the owner's message that opened `goal` (its `native.opened`) carried besides its words, while no turn of
@@ -550,39 +590,60 @@ pub(crate) async fn carried(
     let outside = tx.query_opt(OPENED_OUTSIDE, &[&message, &turn]).await?;
     Ok(Carried {
         images: images.iter().map(|r| r.get(0)).collect(),
-        outside: outside.map(|r| (r.get(0), r.get(1))),
+        outside: outside.map(|r| CarriedOutside {
+            block: r.get(0),
+            forwarded: r.get(1),
+            pasted: r.get(2),
+        }),
     })
 }
 
-/// Writes the forwarded text `carried` holds into `turn` as an `outside` row, as the owner's message had it. The row is
-/// a note, so the history of `turn`'s conversation shows only what was said there.
+/// Writes the forwarded or pasted text `carried` holds into `turn` as an `outside` row, as the owner's message had it.
+/// The row is a note, so the history of `turn`'s conversation shows only what was said there.
 pub(crate) async fn insert_carried(
     tx: &Transaction<'_>,
     turn: &Turn,
     carried: &Carried,
 ) -> Result<(), StoreError> {
-    let Some((block, forwarded)) = &carried.outside else {
+    let Some(outside) = &carried.outside else {
         return Ok(());
     };
-    let native = Some(json!({"forwarded": forwarded, "note": {}}));
-    add_user_msg(tx, &uid(&turn.agent), turn, "outside", block, &native).await
+    let mut native = Map::new();
+    if let Some(forwarded) = &outside.forwarded {
+        native.insert("forwarded".into(), forwarded.clone());
+    }
+    if let Some(pasted) = &outside.pasted {
+        native.insert("pasted".into(), pasted.clone());
+    }
+    native.insert("note".into(), json!({}));
+    add_user_msg(
+        tx,
+        &uid(&turn.agent),
+        turn,
+        "outside",
+        &outside.block,
+        &Some(Value::Object(native)),
+    )
+    .await
 }
 
 /// Looks for a client-made id among the agent's rows. A steer that took the id is found in memory until its row commits,
 /// so asking memory first leaves no moment in which neither holds it.
 pub(crate) async fn seen(store: &Store, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
     store
-        .scoped(agent, async |tx| {
-            let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
-            let speaker: Option<&str> = row.get(0);
-            Ok(match speaker {
-                Some("owner") => Seen::Owner,
-                Some(_) => Seen::Other,
-                None if row.get(1) => Seen::Other,
-                None => Seen::Fresh,
-            })
-        })
+        .scoped(agent, async |tx| seen_in(tx, agent, id).await)
         .await
+}
+
+async fn seen_in(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
+    let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
+    let speaker: Option<&str> = row.get(0);
+    Ok(match speaker {
+        Some("owner") => Seen::Owner,
+        Some(_) => Seen::Other,
+        None if row.get(1) => Seen::Other,
+        None => Seen::Fresh,
+    })
 }
 
 /// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::permissions::ask::todo::heard).
@@ -640,6 +701,17 @@ pub(crate) async fn admit(
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
+            if target.clarification && let Some(item) = target.item {
+                let open = crate::goals::todo_lock_reply(
+                    tx, crate::goals::TodoId(item), agent, &todo::prefix(conversation),
+                ).await?;
+                match seen_in(tx, agent, id).await? {
+                    Seen::Owner => return Ok(Admission::Duplicate),
+                    Seen::Other => return Ok(Admission::IdInUse),
+                    Seen::Fresh if !open => return Ok(Admission::ClosedQuestion),
+                    Seen::Fresh => {}
+                }
+            }
             let turn = admit_owner_turn(
                 tx,
                 agent,
@@ -670,7 +742,14 @@ pub(crate) async fn admit_owner_turn(
     input: &Input,
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
-    let went = todo::heard(tx, conversation, item, input.words()).await?;
+    let reply = item.and_then(|_| input.view_reply());
+    let went = todo::heard(
+        tx,
+        conversation,
+        item,
+        reply.as_deref().unwrap_or_else(|| input.words()),
+    )
+    .await?;
     let turn = match goal::of_conversation(tx, conversation).await? {
         Some(goal) => goal::admit_words(tx, &goal, row, id, input, native).await?,
         None => queue(tx, agent, row, conversation, id, Said::Owner(input), native).await?,

@@ -23,7 +23,7 @@ use crate::events;
 use crate::goals::session;
 use crate::host::Host;
 use crate::memory::sources::{self, Held, Original};
-use crate::model::{self, Call, Part, Purpose};
+use crate::model::{self, Call, Part, Purpose, cache};
 use crate::permissions::redact;
 use crate::permissions::{keep, policy};
 use crate::prompt;
@@ -556,6 +556,9 @@ impl<'a> Stream<'a> {
     }
 
     fn send(&mut self, answer: &str, bubbles: &mut usize, pieces: Vec<Piece>) {
+        if self.turn.routine {
+            return;
+        }
         let answer = &lines::named(self.scope, answer);
         for piece in pieces {
             let frame = match piece {
@@ -608,7 +611,7 @@ pub async fn run(
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
         Some(Ok((setup, tools, servers, handle, mut reports, base))) => {
-            if setup.awaiting {
+            if setup.awaiting || turn.routine {
                 handle.may_end_empty();
             }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
@@ -1197,7 +1200,8 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Usage(usage))) => {
                         if usage.failed { self.stream.end_drafts(DraftEnd::Discarded); }
                         retries.usage(&usage);
-                        *self.usage = self.record(&usage).await;
+                        let object = self.record(&usage).await;
+                        *self.usage = object;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
                         if course == Course::Running
                             && matches!(length, Length::Idle)
@@ -1412,7 +1416,7 @@ impl<'a> Conversing<'a, '_> {
 
     /// Runs the turn again, on this engine or a fresh one; a turn that may end without a reply still may (lina#599).
     fn retry(&self, without_images: bool) {
-        if self.setup.awaiting {
+        if self.setup.awaiting || self.turn.routine {
             self.handle.may_end_empty();
         }
         if without_images {
@@ -1441,6 +1445,9 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn steers(&mut self) -> Result<u32, Failure> {
+        if self.turn.routine {
+            return Ok(0);
+        }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
         for words in &stored {
             self.handle.say(words.clone(), When::Now, None);
@@ -1494,9 +1501,12 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    async fn record(&self, usage: &Usage) -> Option<Value> {
+    async fn record(&mut self, usage: &Usage) -> Option<Value> {
         // Zero-token failed calls store no usage so they do not trip the next turn's compaction trigger.
-        let object = (prompt_tokens(usage) + usage.output > 0).then(|| gateway(usage));
+        let object = (prompt_tokens(usage) + usage.output > 0)
+            .then(|| model::usage_object(usage))
+            .flatten();
+        let evidence = cache::evidence(usage.cache.as_deref());
         let course = model::Course {
             started: SystemTime::UNIX_EPOCH + Duration::from_millis(usage.started_at),
             duration: Duration::from_millis(usage.duration_ms),
@@ -1523,7 +1533,11 @@ impl<'a> Conversing<'a, '_> {
                     .as_deref()
                     .zip(usage.selection.as_deref())
                     .filter(|_| usage.subagent);
-                model::record(tx, purpose, &usage.model, &course, choice).await
+                let row = model::CacheRow {
+                    conversation: self.turn.conversation,
+                    evidence: &evidence,
+                };
+                model::record(tx, purpose, &usage.model, &course, choice, Some(row)).await
             })
             .await;
         if let Err(error) = res {
@@ -1558,20 +1572,6 @@ fn original(read: frame::Read, secrets: &[String]) -> Original {
 
 fn prompt_tokens(usage: &Usage) -> u64 {
     usage.input + usage.cache_read + usage.cache_write
-}
-
-pub(crate) fn gateway(usage: &Usage) -> Value {
-    let prompt = prompt_tokens(usage);
-    let mut object = json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": usage.output,
-        "total_tokens": prompt + usage.output,
-        "prompt_tokens_details": {"cached_tokens": usage.cache_read},
-    });
-    if let Some(cost) = usage.cost {
-        object["cost"] = json!(cost);
-    }
-    object
 }
 
 fn too_long(failed: &frame::Failed) -> bool {

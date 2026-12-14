@@ -1,0 +1,81 @@
+const paths = {
+  search: 'M16 16l5 5 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0',
+  todo: 'M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h9 M8 11l4 4 9-11',
+  desk: 'M2 8V6q0-2 2-2h6l3 3h7q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V8h20',
+  scenario: 'M4 3h6v7H3V3h1 M4 14h6v7H3v-7h1 M15 14h6v7h-7v-7h1 M17.5 2v9M13 6.5h9',
+  feed: 'M4 4h13v14q0 3 2 3H5q-3 0-3-3V4h2 M17 9h5v9q0 3-3 3M6 8h7M6 12h7M6 16h4',
+  world: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20',
+  chat: 'M4 20l1-5a9 8 0 1 1 4 4z',
+  nodes: 'M2 4h20v12H2zM12 16v4m-5 0h10',
+  settings: 'M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  account: 'M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0',
+  bell: 'M4 17h16l-2-4V9a6 6 0 0 0-12 0v4zM10 20q2 2 4 0M12 2v1',
+  plus: 'M5 12h14M12 5v14',
+  send: 'M12 20V4m-7 7 7-7 7 7',
+  back: 'M14 5l-7 7 7 7',
+  next: 'M9 5l7 7-7 7',
+  down: 'M5 9l7 7 7-7',
+  close: 'M6 6l12 12M6 18 18 6',
+  menu: 'M3 6h18M3 12h18M3 18h18',
+  goal: 'M21 12a9 9 0 1 1-9-9M16 12a4 4 0 1 1-4-4M12 12l9-9m-4 0v4h4',
+  check: 'M4 12l5 5L20 6',
+  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',
+  pr: 'M6 7v10M8 5a2 2 0 1 1-4 0 2 2 0 1 1 4 0M8 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0M20 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 17V9q0-4-4-4h-2l3-3m-3 3 3 3',
+  activity: 'M2 12h5l3-8 4 16 3-8h5',
+  clip: 'M7 13l8-8a4 4 0 1 1 6 6L11 21A6 6 0 0 1 3 13L14 2M8 12l-1 1a2 2 0 1 0 3 3l7-7',
+}
+function icon(key) {
+  return `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"><path d="${paths[key]}"/></svg>`
+}
+const palettes = [
+  ['#e0e5ff', '#5045a8'],
+  ['#c2eee4', '#135952'],
+  ['#ffdfd5', '#963f3c'],
+  ['#feecad', '#835624'],
+  ['#cef1fc', '#215579'],
+  ['#f5dcfa', '#764287'],
+]
+function portrait(i) {
+  const [bg, ink] = palettes[i % 6]
+  return `<svg class="face" aria-hidden="true" viewBox="0 0 48 48"><rect width="48" height="48" fill="${bg}"/><circle cx="24" cy="50" r="16" fill="${ink}"/><g transform="rotate(${i % 2 ? 7 : -6} 24 22)"><path fill="${ink}" d="${['M7 32Q3 5 23 5Q42 3 41 34Z', 'M8 24Q2 14 10 12Q10 2 22 6Q31 0 36 10Q45 12 39 26Z', 'M9 34Q0 9 23 6Q43 7 40 34Z', 'M7 22Q6 4 24 6L38 3L39 24Z', 'M6 28Q4 6 23 5T42 28Z', 'M8 25L7 6L18 10Q24 6 30 10L41 5L40 28Z'][i % 6]}"/><rect x="11" y="13" width="26" height="25" rx="12" fill="#fff4e7"/><path fill="${ink}" d="${i % 2 ? 'M10 20Q24 21 29 12L38 20Q34 2 15 11Z' : 'M10 22Q20 21 23 14L24 19Q31 17 31 14L38 23Q38 7 21 9Q9 10 10 22'}"/><path d="M19 24v2m11-2v2m-8 5q3 2 5-1" fill="none" stroke="#2a2739" stroke-width="2" stroke-linecap="round"/>${i % 3 === 1 ? `<g stroke="${ink}" fill="none"><circle cx="19" cy="25" r="5"/><circle cx="30" cy="25" r="5"/></g>` : ''}</g></svg>`
+}
+const esc = (s) =>
+  String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+const btn = (key, label, cls = '', title = '') =>
+  `<button type="button" data-do="${key}" class="${cls}" ${title ? `aria-label="${title}" title="${title}"` : ''}>${label}</button>`
+const by = (a) => `<span class="who" style="--ink:var(--agent-${a})">${portrait(a)}${names[a]}</span>`
+const select = (key, values, value, label) =>
+  `<select aria-label="${label}" data-change="${key}">${[...new Set([value, ...values])].map((v) => `<option>${esc(v)}</option>`).join('')}</select>`
+const latest = (f) => f.versions.at(-1)
+const rows = (v) => v.split('\n').map((r) => r.split(','))
+const amount = (v) =>
+  rows(v)
+    .slice(1)
+    .reduce((n, r) => n + Number(r[2]), 0)
+const won = (n) => n.toLocaleString('ko-KR') + '원'
+function preview(f, v = latest(f), against = '') {
+  const diff = (line, i) => (against && against.split('\n')[i] !== line ? 'changed' : '')
+  switch (f.preview) {
+    case 'text':
+      return `<div class="manuscript">${v
+        .split('\n')
+        .map((line, i) => `<div class="${diff(line, i)}">${esc(line)}</div>`)
+        .join('')}</div>`
+    case 'grid':
+      return `<table>${rows(v)
+        .map(
+          (r, i) => `<tr class="${diff(r.join(','), i)}">${r.map((c) => `<td>${esc(c)}</td>`).join('')}</tr>`,
+        )
+        .join('')}</table>`
+    case 'page':
+      return `<img class="paper" alt="${v} · 첫 페이지" src="snow${f.versions.indexOf(v)}.png">`
+    case 'images':
+      return `<div class="covers2">${['WINTER', 'DECEMBER'].map((name, i) => `<svg viewBox="0 0 165 240" role="img" aria-label="표지 ${i + 1}"><rect width="165" height="240" fill="${i ? '#183855' : '#becedc'}"/><g fill="${i ? '#eff6fd' : '#17304a'}"><path d="M0 95Q35 70 85 114T165 114V135Q123 160 80 126T0 120Z"/><text x="12" y="${v === '상단 정렬' ? 44 : 198}" font-size="25" font-weight="700">겨울 바다</text><text x="14" y="${v === '상단 정렬' ? 65 : 220}" font-size="10" letter-spacing="2">${name} / 26</text></g></svg>`).join('')}</div>`
+    case 'app':
+      return `<div class="calc"><small>제작비 데이터.csv · ${v}</small><strong>${won(amount(latest(files[1])) * (v === '소계' ? 1 : 1.1))}</strong></div>`
+  }
+}

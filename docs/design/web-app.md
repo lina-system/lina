@@ -2,88 +2,78 @@
 
 > Architecture: [Client-core UX contract](../../ARCHITECTURE.md#client-core-ux-contract)
 
-Keep one task in view. A person can inspect a related item, act on it, and return to the same place with their draft intact. The [design decision](https://github.com/lina-system/lina/issues/885) takes its visual cues from the sentence-first scenario example. Applying that page's dimensions to the whole app would change chat alignment, shrink touch targets, and leave some controls hard to see.
+## Invariant
 
-## Shared design tokens
+Start UI changes in the [canonical prototype](prototype/README.md) under `docs/design/prototype/`. Update the affected [captures](prototype/shots/) and pass [check-canon.mjs](prototype/check-canon.mjs) before porting a screen to `app/src/`. A person can follow a reference, act on it and return to the same item, reading position and draft.
 
-[Token values](tokens.json) are the single reference for design reviews. Sizes use CSS pixels, line heights are multipliers, and padding follows CSS order. The [current app stylesheet](../../app/src/design/tokens.css) supplies the running app. A reference change alone has no effect on a screen.
+### Forcing failure
 
-| Group | Where to use it | How it fits the app |
-|---|---|---|
-| `light` | `canvas` behind the workspace, `surface` on panels, `text` and `muted` for content, `accent` with `on-accent` for the primary action | Map to `--bg-2`, `--bg`, `--label`, `--label-2`, and the appropriate `--accent` or `--accent-fill` role. Check foreground and fill separately. Preserve agent identities and status colors. |
-| `type` | Body, panel heading, supporting text, button, and sentence input | Small text and buttons inherit body leading. The heading has its own tracking. Keep the app's Korean font fallbacks, `--text-body` and `--text-small` for established reading surfaces. Keep Korean words together and break long unspaced strings as needed. |
-| `space`, `shape` | Gaps, padding, and corners of forms, panels, and notes | Reuse matching `--gap` and `--inset` roles. Keep row, control, box, and chat radii distinct. A panel radius does not override every `--r-box` or `--r-card`. |
-| `interaction`, `reducedMotion` | Minimum control heights, hover, press, focus, selection, and timing | Keep a visible shape or mark on the current item. Distinguish disabled and pending states by behavior and accessible state. Under reduced motion, remove movement and transitions while keeping progress readable. |
-
-The light colors and form metrics come from the rendered panel and its styles. The form body uses 14 px. Keep the existing 15 px desktop and 17 px phone reading sizes. The 41 px primary action is a visual minimum. On touch screens, retain the app's 44 px target. Use the primary button's actual fill as the accent.
-
-Three values in `light` replace measured colors that fail contrast on white. The original placeholder `#78858f` reached 3.78:1, the field edge `#d6dfe2` reached 1.35:1, and the focus ring `#6198eb` reached 2.92:1. Use `placeholder` on `surface`, `field-line` for an interactive boundary, and `ring` for keyboard focus. Reserve `divider` for decoration. The inner focus edge, selection mark, touch minimum, and reduced motion are accessibility requirements for the app. Remove the 1 px press shift as well as the transition under reduced motion.
-
-### Apply by component
-
-1. For the [app migration](https://github.com/lina-system/lina/issues/888), record computed styles and behavior on both themes. Generate adopted CSS values from the JSON and keep existing names as aliases where the roles match. Test for drift by changing one value and checking that the comparison fails. Avoid independent copies of the palette.
-2. Try shared inputs, actions, rows, and panels first. Check [shared parts](../../app/src/ui/parts.tsx), [cards](cards.md), and [rows](../../app/src/ui/rows.tsx) before adding a variant. Verify focus, hover, pressed, selected, pending, disabled, error, and success states. Pair color changes with a visible cue and an accessible name or state. Apply the verified components to one journey at a time.
-3. Retain existing dark colors and the larger phone body and supporting text. On phones and coarse pointers, expand the hit area to at least `touch-min` in both dimensions, even for compact icons. Keep a larger existing minimum. Reserve space so neighboring targets never overlap. Keep phone text inputs at least as large as the narrow prompt.
-4. Preserve the [chat layout](chat.md) and its [alignment tests](../../app/tests/chat-layout.spec.ts). The [centered column](https://github.com/lina-system/lina/issues/667) stays at most 760 px wide with one agent edge and the existing 8, 16, and 32 px spacing. Keep the [shared parts](https://github.com/lina-system/lina/issues/668) and their behavior. Only the composer and pending approval card use [glass](https://github.com/lina-system/lina/issues/669). Increased contrast or reduced transparency makes them solid.
-
-If a token conflicts with an established interaction, accessibility requirement, or screen contract, preserve that contract. Record the difference with a measured example and resolve it in the component review before extending it to other screens.
-
-### App adoption
-
-`app/scripts/design-tokens.mjs` writes the adopted values into a marked block of the [app stylesheet](../../app/src/design/tokens.css). Its `ROLES` table names each app property and the JSON value it takes. To change an adopted value, edit `tokens.json` and run `npm run tokens` in `app/`. `npm run check:design` fails when the stylesheet and the JSON differ.
-
-| App property | JSON value | Used for |
-|---|---|---|
-| `--label`, `--bg`, `--bg-2` | `light.text`, `light.surface`, `light.canvas` | Text, panels, and the page in light |
-| `--accent`, `--accent-fill`, `--on-accent` | `light.accent`, `light.on-accent` | Links, text buttons, filled controls, and the words on them |
-| `--separator` | `light.divider` | Decorative lines only |
-| `--field-line`, `--field-line-width` | `light.field-line`, `shape.divider-width` | Edges of text fields |
-| `--placeholder` | `light.placeholder` | Placeholder text |
-| `--ring`, `--ring-width`, `--ring-offset`, `--focus-inner` | `light.ring`, `interaction.*` | Keyboard focus, and its edge inside a filled row |
-| `--error-text` | `light.error-text` | Field and save errors |
-| `--touch-min` | `interaction.touch-min` | `--hit` on phones |
-| `--motion-duration` | `interaction.duration` | `--motion`, which reduced motion sets to 0 ms |
-
-The app keeps its own value in these places:
-
-- **Dark.** `tokens.json` has no dark colors. Dark keeps the app's palette. Each role that the JSON adds in light gets a dark value with the same contrast minimum.
-- **`--label-2`.** `light.muted` reaches 4.31:1 on a chip fill over the sidebar, below 4.5:1. The app's secondary gray stays.
-- **State words.** The state red and orange fail 4.5:1 as text on white (3.55:1 and 2.2:1). Words use `--red-text` and `--orange-text`, darker shades with the same hue. Marks and fills keep `--red` and `--orange`.
-- **Focus offset.** Rows in clipped lists draw the ring inside their edge, because an outer ring would be cut off. Cards and standalone toggles use `--ring-offset`.
-- **Type, spacing, radii, and fills.** The app keeps its font stack with Korean fallbacks, 1.35 body leading, 15 px and 17 px reading sizes, row and control radii, and `--fill` for hover and chips. The chat layout tests measure these values. `referenceLayout` and `layoutTrial` describe comparison pages and do not set app values.
-
-`app/scripts/check-design-values.mjs` fails on a color or font family written outside `tokens.css`, and on a `var()` reference that nothing defines. Each remaining literal is listed in [value exceptions](../../app/src/design/value-exceptions.json) with its reason and count: media viewers, glass highlights, and fallbacks that are never painted. With `--inventory`, the script prints each file's token references and literal colors, pixel sizes, and radii.
-
-`app/scripts/design-tokens.test.ts` checks the token pairs in light and dark (4.5:1 for text, 3:1 for field edges and focus). It also proves that each check fails after a deliberate change to one value.
+The [screen review](https://github.com/lina-system/lina/issues/887) found competing ways to move an item into a conversation. Earlier screens offered 25 conversation buttons across the comparison set and up to five controls in a row. The previous sidebar specification also put Desk below conversations. Revision 3 puts Desk directly under Timeline and uses Share for ordinary items. Only a scenario detail offers **대화로 시작**.
 
 ## One item in the center
 
-For the [screen review](https://github.com/lina-system/lina/issues/887), inventory and verify every supported screen and overlay on the live app, including its entry points, main action, target, and return path. On desktop, use the selected 248 px navigation sidebar with a clear two-line agent name and preview hierarchy, an active selection kept visible in short windows, and matching dark-mode contrast. The selected conversation, list, document, or tool gets the main area. Open a related item only on request, a direct link, or restoration of a previous selection. Reuse [one detail frame](https://github.com/lina-system/lina/issues/68). Keep the bell and device controls reachable. Preserve the [work-only build](../../app/README.md#work-only-install) and its limited destinations.
+Use **Tasks -> Conversations -> My Environment -> Me** on desktop and in the phone menu. The [desktop sidebar](prototype/shots/pc-sidebar-desk.png) is 248 px wide. The [phone menu](prototype/shots/phone-menu-desk.png) follows the same order. [nav-order.ts](../../app/src/ui/canon/nav-order.ts) exposes both menus.
 
-Order the sidebar from top to bottom along one axis: actions and work at the top, moving down toward personal foundations and identity (`Tasks -> Conversations -> My Results -> My Environment -> Me`). Frequently used entry points sit higher; destinations closer to personal assets, devices, settings, or identity sit lower. Place future menu entries by this rule rather than ad-hoc grouping. Concretely, primary task destinations (Search, To-dos, Scenarios, Feed, and Timeline) sit at the top, followed by agent conversations. The bottom group is anchored from top to bottom as Desk (kept at the same item size as top-level task entries for frequent access, but positioned at the bottom as the home for accumulated results rather than a starting task), Settings and Nodes below it in a compact single-row bar, and the user avatar and name for the current account at the very bottom (not styled as a peer menu item). Mirror the same section order in the compact phone menu.
+| Section | Full design | M4 release menu |
+|---|---|---|
+| Tasks | Search, To-dos, Scenarios, Feed, Timeline, Desk | Search, To-dos, Desk, Feed |
+| Conversations | Agent name and preview, with the active selection visible even in short windows | Same |
+| My Environment | Settings and Nodes in one compact row | Same |
+| Me | Current user's portrait and name at the foot of the sidebar | Same |
 
-Shared tokens, controls, and the navigation shell unify the app, while each surface (Scenarios, Feed, Timeline, Desk, and Talk) uses the layout, image treatment, and information density that fit its own task instead of copying Scenarios' card and illustration grid onto Feed or Timeline.
+Open detail on request, a direct link or a restored selection. Keep the bell and device controls reachable. Keep the [work-only build](../../app/README.md#work-only-install) limited to its existing destinations.
 
-| Place | Responsibility and observable result |
+### Screens and release boundaries
+
+| Surface | Interaction contract |
 |---|---|
-| Talk | Compose, search, and quote in the current conversation. Preview a source before sending. Opening a goal or reading activity leaves the draft and its destination unchanged. |
-| Goal | Coordinate work and show the plan, verified progress, and result. An explicit instruction reaches the selected goal once. Distinguish receipt from a change in the resulting work. |
-| To-dos | Open the original task, question, approval, or goal from the existing list. Only a decision on the approval card itself can settle an action on the approval floor. |
-| Desk | Open materials and the tools that perform work. The same tool opened from a chat, goal, or Desk retains its identity, data, version, and access checks. |
-| Feed | Read one person's [personal feed](https://github.com/lina-system/lina/issues/807) across agents ([search and resume](https://github.com/lina-system/lina/issues/821)). Show the source, time, and reason. Discussion opens a private draft. Reading, hiding, or quoting a card leaves pending decisions alone. Keep this M4 Feed separate from the M6 World [Timeline](https://github.com/lina-system/lina/issues/338). |
-| Settings | Inspect the active setting and its scope. Preserve the referring task when a connection needs attention. Connecting an account grants no approval for a later action. |
+| Talk and goals | Preserve the [chat column and composer](chat.md). Keep drafts with their intended agent or goal. Show the plan, verified progress and result. Acknowledging a request proves receipt only. |
+| To-dos | Add a row, expand the pending choice and decide in place. Group ongoing agent work below. Open the original task, question or goal. Only the [approval card](cards.md) can settle a protected action. |
+| Desk C | Keep pins, file table and version inspector together. Compare versions and restore as a new version. Reopening an item from a conversation or goal preserves identity, data and access checks. Render documents as text, CSV as tables and PDFs from their actual pages. |
+| M4 Feed A | Show the source, time and reason for a [personal recommendation](https://github.com/lina-system/lina/issues/807). Scroll the [list and article](prototype/shots/pc-feed.png) independently. On phones push the [article](prototype/shots/phone-feed-article.png) over the [list](prototype/shots/phone-feed-list.png). Keep notes and underlines when returning. Use only photos belonging to the article. |
+| Later Scenarios | Open the same [catalog](prototype/shots/pc-scenarios.png) from the task tab or chat. The [detail](prototype/shots/pc-scenario-detail.png) shows example output, inputs, steps, a recommended agent and why. Choose an agent to start in a conversation. Reopen it from run history. |
+| Later Studio | Start [personal authoring](https://github.com/lina-system/lina/issues/897) with a sentence or a copy. [Mode A](prototype/shots/pc-studio-a.png) appends each answer, highlights changed steps and keeps the run condition separate. Modes B and C compare layouts. Keep text areas fixed in width and height during editing. Testing, saving a personal copy and requesting review are distinct actions. |
+| M6 Timeline | Present [World](https://github.com/lina-system/lina/issues/338) as a continuous stream of posts, quoted posts and replies on [desktop](prototype/shots/pc-timeline.png) and [phone](prototype/shots/phone-timeline.png). Follow a quote to the source. Keep this stream separate from personal Feed. |
+| Settings and Nodes | Show scope and effective state. Return to the referring task. Connecting an account grants no approval for another action. |
 
-Verify the selected desktop navigation baseline (248 px sidebar, clear two-line agent hierarchy, and the `Tasks -> Conversations -> My Results -> My Environment -> Me` vertical order with bottom Desk, compact Settings/Nodes row, and user account) on the live app in the [screen review](https://github.com/lina-system/lina/issues/887) without adding unapproved permanent menu entries. Compare options for addressing a goal and placing panels using the [goal journey](https://github.com/lina-system/lina/issues/793) and fit tests. Record the alternatives, evidence, recommendation, and owner's decision. The [goal composer proposal](https://github.com/lina-system/lina/pull/795) and its [interaction design](https://github.com/lina-system/lina/issues/800) remain separate decisions.
+The prototype uses local fixtures. The M4 switch changes navigation only. Port screens against available APIs and keep unsupported actions out of release builds. Never fill a missing service response with a prototype answer.
 
-When scenarios are available, Scenarios is a dedicated top-level task tab, and chat entry (such as the composer **+**) opens the same [catalog](https://github.com/lina-system/lina/issues/852). Desk stays anchored in the bottom personal-foundation group for files, tools, and results. Scenarios represent general-purpose task procedures whose specific subject and parameters are supplied at run time; show the supported steps before asking for this run's values. Keep [personal scenario authoring](https://github.com/lina-system/lina/issues/897) separate and outside M4: start with a sentence, then review and correct the proposed steps before saving, without running the procedure or changing an official entry. Both Later Scenarios features remain outside M4 shipping scope.
+### Share, comments and references
+
+[ItemActions, ShareSheet and ReferenceCard](../../app/src/ui/canon/item-actions.tsx) share [styles](../../app/src/ui/canon/canon.css). Use at most four controls per item row in this order. Reply opens the item's thread, React changes the reaction, Share opens destinations and More holds secondary actions. Version selectors choose a revision and do not count as actions.
+
+- A comment stays on its item. An `@` mention invites the named agent into that thread. Keep private conversation drafts separate.
+- Open the [desktop popover](prototype/shots/pc-feed-share.png) by the Share button or the [phone sheet](prototype/shots/phone-share-sheet.png) at the bottom. Show a one-line title and source preview above agent faces in recent conversation order. Copy link, Save to Desk and Add to To-dos use the same item address. Cancel, Escape or an outside click dismisses without sending.
+- Selecting an agent adds a [reference card](prototype/shots/pc-talk-ref.png) with source, title, first line and optional thumbnail. Keep the displayed excerpt separate from the return address. Opening the card rechecks access and restores the reading position with a brief highlight.
 
 ### Resize and return
 
-Preserve the [navigation stack](../../app/.agents/skills/verify-lina-app/features/phone-nav.md) and [chat sidebar history](../../app/.agents/skills/verify-lina-app/features/sidebar.md). The web app switches layout at 900 px. Show detail beside the selection when it fits and in a sheet when space is tight. In chat, the panel's back control pops one item. Browser Back leaves the open sidebar for the conversation. Closing a sheet restores the originating selection, reading position, and focus. A new message never takes focus from a draft.
+At 900 CSS px or less, use the [phone stack](../../app/src/ui/canon/phone-stack.ts). Menu, list, detail and replies each push from the right over 260 ms. Only the share sheet rises from below. Back pops one visit. Save horizontal and vertical scroll offsets per region and visit. Restore them after mounting the destination. Keep focus with the original control and preserve the draft when a message arrives.
 
-`referenceLayout` describes the comparison page. Its compact and narrow rules apply in order, with one column at the narrow size. Its outer width and breakpoints do not set app navigation or chat width.
+A rightward drag starting within 32 px of the left edge reveals the previous page from a 30% left offset. Commit at 40% of the width or a release speed above 0.45 px/ms. At 390 px a slow drag commits at 156 px. Cancel vertical gestures and short, slow drags. Respect reduced motion. Preserve [browser history](../../app/.agents/skills/verify-lina-app/features/phone-nav.md) and [chat sidebar behavior](../../app/.agents/skills/verify-lina-app/features/sidebar.md) across resizes.
 
-`layoutTrial` sets the selected 248 px desktop navigation width (`nav-width`) and split-layout candidates for the [fit comparison](https://github.com/lina-system/lina/issues/831). Compare the 248 px sidebar (with two-line agent hierarchy, bottom Desk, compact Settings/Nodes row, user account, active selection kept visible in short windows, and dark-mode contrast) against a compact rail and on-demand detail on the same tasks. The trial split (`split-min` at 1180 px) starts at the sum of navigation (248 px), two gutters (56 px), minimum work width (532 px), and detail (344 px). Account for dividers, zoom, and actual text before deciding whether it fits. Collapse navigation first, then show one surface with a way back. Preserve an explicit collapse separately from a temporary one. The trial work width applies to forms only. Testing the fit does not require shipping the later compact-rail proposal before the live-app review. Record where each option clips, hides a control, or costs a return step before locking final split dimensions.
+## Shared design tokens
+
+### App adoption
+
+Edit [tokens.json](tokens.json) for shared values. Run `npm run tokens` in `app/`. The [generator](../../app/scripts/design-tokens.mjs) maps JSON roles into the [app stylesheet](../../app/src/design/tokens.css) and writes an identical [prototype stylesheet](prototype/tokens.css). The prototype uses `layoutTrial.nav-width` through `--nav-width`. Existing app screens retain their current widths until each screen moves. The app stylesheet owns dark colors and the Korean font stack.
+
+Keep 15 px desktop and 17 px phone reading sizes, 44 px touch targets and visible keyboard focus. Use `--separator` for decoration, `--field-line` for field edges and `--ring` for focus. The app keeps `--label-2` because `light.muted` on a sidebar chip reaches only 4.31:1. Use text shades for red and orange state words. Pair color with a visible mark and accessible state. Keep [literal exceptions](../../app/src/design/value-exceptions.json) specific to a file, value, count and reason.
+
+## Proof
+
+Run the following in `app/` with dependencies installed.
+
+```sh
+npm run check:design
+npm run typecheck
+npm run check:personal
+npx vitest run src/ui/canon/canon.test.tsx --maxWorkers=2
+```
+
+The design check compares generated values and both stylesheets, checks app color and font use and renders both prototype layouts. Count each base route once per layout. Allow no conversation buttons on lists, at most one per detail and at most five in total. The checker also exercises overlays, preview types, PDF and page hashes, photo reuse, prohibited phrases, mentions, Studio edits and swipe thresholds. The required Lint job runs the token and prototype checks even for a documentation-only pull request.
+
+For each screen port, compare the canonical and running app captures side by side at 1280 and 390 CSS px. Verify the same action and return path on real client data before release.
 
 ### State follows evidence
 

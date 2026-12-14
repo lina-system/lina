@@ -6,6 +6,14 @@ use super::kit::{self, Kit};
 use super::run_skills::{Folder, GatherError, Skills};
 use crate::wire::frame::{Agent, Effort, Model, Subagents, Tool, ToolPackage};
 
+const ACT: &str = "Declare an outward act before you do it, and report how it ended (anything sent, published, \
+ordered, posted or submitted outside this machine; a push of the branch is not one). call begin with kind, summary and \
+content. Answers: go (do it now, once; pass key to the receiver as its idempotency key when it takes one, then call \
+end), done (it was done before: do not do it again, go on from result), outcome_unknown (it may have gone out: do not \
+do it, end the run with result: blocked), wait (the person is asked on a card: do not do it now) and refused (do not \
+do it, end the run with result: blocked). call end with key, result and ok: true when it took effect, false only when \
+you know it did not happen, left out when you cannot tell.";
+
 #[derive(Deserialize, Serialize)]
 pub struct Worker {
     pub system_prompt: String,
@@ -32,6 +40,9 @@ pub struct Engine {
 pub(crate) fn kit(folder: &Folder, task: Task, requested: &[String]) -> Result<Kit, GatherError> {
     if task == Task::Code {
         return kit::code(folder, requested);
+    }
+    if kit::research::asked(requested) {
+        return kit::research::research(folder, requested, kit::research::Config::sample());
     }
     let mut selected: Vec<_> = folder
         .names()
@@ -66,6 +77,10 @@ impl Worker {
 
     pub(crate) fn new(brief: String, kit: Kit) -> Self {
         let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).date_naive();
+        let kinds: Vec<&str> = crate::permissions::outward::KINDS
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect();
         Self {
             agents: kit.agents,
             system_prompt: format!(
@@ -92,6 +107,23 @@ impl Worker {
                         .into(),
                     parameters: json!({"type":"object","additionalProperties":false,"required":["ref"],"properties":{
                         "ref":{"type":"string","minLength":1},"at":{"type":"integer","minimum":0}
+                    }}),
+                },
+                Tool {
+                    name: "lina_act".into(),
+                    load_mode: ToolPackage::Worker.load_mode("lina_act"),
+                    description: format!(
+                        "{ACT} kind is one of {}; any other kind is refused.",
+                        kinds.join(", ")
+                    ),
+                    parameters: json!({"type":"object","additionalProperties":false,"required":["call"],"properties":{
+                        "call":{"type":"string","enum":["begin","end"]},
+                        "kind":{"type":"string","enum":kinds},
+                        "summary":{"type":"string","minLength":1},
+                        "content":{"type":"object","description":"Everything the act sends: the receiver, the account and the text or fields."},
+                        "key":{"type":"string","minLength":64,"maxLength":64},
+                        "ok":{"type":"boolean"},
+                        "result":{"type":"string"}
                     }}),
                 },
             ],
@@ -178,6 +210,29 @@ mod tests {
             matches!(kit(&folder, Task::Other, &["wanted".into()]), Err(GatherError::Missing(name)) if name == "wanted")
         );
         assert!(kit(&folder, Task::Code, &[]).is_err());
+    }
+
+    #[test]
+    fn a_task_naming_the_research_entry_skill_gets_the_research_kit() {
+        let folder =
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills"))
+                .unwrap();
+        let research = kit(&folder, Task::Other, &["research-report".into()]).unwrap();
+        let mut names: Vec<&str> = research
+            .skills
+            .skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["factchk", "research-report", "sourcechk"]);
+        assert!(research.prompt.starts_with("Answer a research question"));
+        assert!(matches!(
+            kit(&folder, Task::Other, &["research-report".into(), "tdd".into()]),
+            Err(GatherError::Role(name)) if name == "tdd"
+        ));
+        let other = kit(&folder, Task::Other, &["tdd".into()]).unwrap();
+        assert!(other.prompt.is_empty() && other.skills.skills.iter().any(|s| s.name == "tdd"));
     }
 
     #[test]

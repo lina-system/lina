@@ -613,6 +613,15 @@ export class Engine {
 			output: usage.output,
 			cache_read: usage.cacheRead,
 			cache_write: usage.cacheWrite,
+			...(usage.cache && {
+				cache: {
+					provider: usage.cache.provider,
+					eligible_prefix_tokens: usage.cache.eligiblePrefixTokens,
+					new_suffix_write_tokens: usage.cache.newSuffixWriteTokens,
+					write_micro_usd_per_mtok: usage.cache.writeMicroUsdPerMtok,
+					expires_at: usage.cache.expiresAt,
+				},
+			}),
 			provided: usage.provided ?? [],
 			measured: usage.measured === true,
 			...(usage.promptTokens !== undefined && { prompt_tokens: usage.promptTokens }),

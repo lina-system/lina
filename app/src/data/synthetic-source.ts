@@ -1,4 +1,5 @@
-import { type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { NOTEBOOK } from "../fixtures/notebook";
+import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup } from "./desk-versions";
 import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
@@ -49,7 +50,17 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
   let list = lists.get(agent);
   if (!list) {
     const next = nextMorning(scene.now), fired = (slot: number, n: number) => ({ at: slot, missed: 0, slot, turn: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
-    lists.set(agent, (list = agent === AUTOMATION_AGENT ? [{ id: AUTOMATION_ID, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] }] : []));
+    list = agent === AUTOMATION_AGENT ? [
+      { id: AUTOMATION_ID, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] },
+      {
+        id: "00000000-0000-4000-8000-0000000a0002", kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
+        fires: [
+          { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
+          { ...fired(next - 2 * DAY_S, 3), outcome: "quiet" },
+        ],
+      },
+    ] : [];
+    lists.set(agent, list);
   }
   return list;
 }
@@ -543,6 +554,13 @@ export class SyntheticSource implements Source {
   async talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult> {
     const row = this.scene.rows.find((e) => e.id === id);
     if (!row) return { ok: false, status: 404, code: "unknown_item", message: `no item ${id}` };
+    if (row.kind === "todo" && row.todo.clarification && !row.todo.approval) {
+      if (!row.on_person && !(body.id && this.takenIds.has(body.id))) return { ok: false, status: 409, code: "not_open" };
+      return this.startTalk(row.agent, body, signal, this.talkRefusal, "", async (text) => {
+        const option = row.todo.options[Number(text) - 1];
+        await this.answer(id, option ? { option } : { text });
+      }, true);
+    }
     const agent = row.doer ?? row.agent, result = await this.startTalk(agent, body, signal, this.talkRefusal, `-${id}`);
     // As the core reads it: the person's message to a goal is a line of the agent's chat that points at the goal; the
     // goal's reply stays in the goal (lina#793).
@@ -925,6 +943,15 @@ export class SyntheticSource implements Source {
   }
 
   private readonly agentEdits = new Map<string, Pick<AgentSettings, "timezone" | "reasoning_effort">>();
+  async notebook(agent: string): Promise<ReadResult<NotebookEntries>> {
+    const at = nowSeconds();
+    if (!this.scene.agents.agents.some(card => card.id === agent)) return { kind: "missing", at };
+    return { kind: "data", at, data: { entries: NOTEBOOK.map(row => row.entry).filter(entry => entry.agent === agent) } };
+  }
+  async notebookEntry(agent: string, id: string): Promise<ReadResult<NotebookDetail>> {
+    const at = nowSeconds(), data = NOTEBOOK.find(({ entry }) => entry.agent === agent && entry.id === id);
+    return data ? { kind: "data", at, data } : { kind: "missing", at };
+  }
   async agentSettings(agent: string): Promise<ReadResult<AgentSettings>> {
     const at = nowSeconds(), cards = this.scene.agents.agents;
     if (!this.scene.settings.writable) return { kind: "failed", denied: true, offline: false, at };

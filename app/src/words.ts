@@ -37,6 +37,8 @@ export const W = {
   activity: "활동", search: "검색", searchNone: "결과 없음", panel: "패널", resize: "폭 조절", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
+  reply: "답글", react: "반응", share: "공유", moreActions: "더보기",
+  copyLink: "링크 복사", saveToDesk: "데스크에 저장", addToTodo: "할 일로",
   byDefault: "기본값", ownerWords: "내 말", todos: "할 일", cards: "작업", runs: "실행", todo: "할 일",
   plan: "계획", noPlan: "계획 없음", evidence: "근거",
   preview: "미리보기", previewOpen: "미리보기 열기", previewClosed: "미리보기가 닫혀 있음",
@@ -105,6 +107,11 @@ export const W = {
   renameFailed: "이름을 바꾸지 못함 · 다시 시도", record: "기록", yesterday: "어제",
   pushRow: "알림 받기", pushAddToHome: "공유 › 홈 화면에 추가 후 켤 수 있음", pushUnsupported: "이 브라우저는 받을 수 없음",
   pushBlocked: "브라우저에서 알림 차단됨", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
+  notebook: "실험 노트", notebookEmpty: "기록 없음", notebookDenied: "실험 노트 접근 권한 없음", notebookFailed: "실험 노트를 읽지 못함",
+  verdict: { kept: "유지", dropped: "버림", open: "진행 중" }, openedAt: "작성", verdictAt: "갱신", expectedResult: "기대 결과",
+  attempts: "시도", noAttempts: "시도 없음", changedSince: "재시도 이유", dropIdea: "버리기", reopenIdea: "다시 열기",
+  notebookSource: { file: "파일", web_page: "웹 페이지", tool_result: "도구 결과", pasted_text: "붙여넣은 글", channel_message: "채널 메시지" },
+  notebookRequest: (id: string, reopen: boolean) => `실험 노트에서 이 항목을 ${reopen ? "다시 열어 줘" : "버려 줘"}. (${id})`,
   agentSettings: "에이전트 설정", agentName: "이름", faceColor: "얼굴 색", specialty: "역할", timezone: "시간대",
   tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   settings: "설정", settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
@@ -143,6 +150,7 @@ export const W = {
 };
 
 export const AUTOMATION = {
+  monitor: "모니터", quiet: "변경 없음", failed: "실패",
   title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
   history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };
@@ -189,7 +197,7 @@ export const REPORT_WORD = {
   foldHolds: (word: string) => `안에 ${word}`, zoomIn: "확대", zoomOut: "축소", zoomFit: "맞춤", drawing: "그리는 중", total: "합계",
 } as const;
 
-export const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
+export const PUSH_LINE = { ask: "결정 필요", reply: W.reply, blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" } as const;
 export const PUSH_RECOMMEND = "추천";
 export const KIND_TITLE = { code: "코드 작업", docs: "문서 작업", research: "조사", device: "기기 작업" } as const;
 export const SERVICE_NAME: Readonly<Record<string, string>> = { anthropic: "Claude", openai: "ChatGPT", google: "Gemini", xai: "Grok" };

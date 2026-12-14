@@ -7,13 +7,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use lina_core::goals::{
-    self, GoalId, NewRun, NewTask, NewTodo, OpenedBy, StartedBy, TaskKind, TaskNeeds,
+    self, GoalId, Needs, NewRun, NewTask, NewTodo, OpenedBy, StartedBy, TaskKind, TaskNeeds,
 };
 use lina_core::intake::{
     self, AcceptMode, GroundStrength, GroundsCheck, IntakeConfig, IntakeError, IntakeRequest,
     KitRule, OutsideNotice, OutsideRule, Route, Source, SpeakerKind, WorkSize,
 };
-use lina_core::nodes::MachineId;
+use lina_core::nodes::{MachineId, Os};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::{self, Notice};
 
@@ -1208,9 +1208,9 @@ async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
     store
         .shared(async |tx| {
             tx.execute(
-                "INSERT INTO public.nodes (node_id, name, keeper, token_sha256, seen_at, facts)
-                 VALUES ($1, 'slot-fit', 'alpha', 'tok-fit', now(), '{\"os\": \"linux\", \"slots\": 2}'::jsonb),
-                        ($2, 'slot-other', 'alpha', 'tok-other', now(), '{\"os\": \"linux\", \"slots\": 4}'::jsonb)",
+                "INSERT INTO public.nodes (node_id, name, keeper, token_sha256, seen_at, facts, tools)
+                 VALUES ($1, 'slot-fit', 'alpha', 'tok-fit', now(), '{\"os\": \"linux\", \"slots\": 2}'::jsonb, '{\"codex\": {}}'::jsonb),
+                        ($2, 'slot-other', 'alpha', 'tok-other', now(), '{\"os\": \"linux\", \"slots\": 4}'::jsonb, '{\"codex\": {}}'::jsonb)",
                 &[&node_fit, &node_other],
             )
             .await?;
@@ -1377,6 +1377,324 @@ async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
         .expect("pinned node must claim the run");
     assert_eq!(fit_claim.run, run_id);
     assert_eq!(fit_claim.task, task_id);
+}
+
+#[tokio::test]
+async fn intake_pinned_task_claims_immediately_on_only_node_with_required_tool() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+
+    let node_small = uuid::Uuid::new_v4();
+    let node_large = uuid::Uuid::new_v4();
+    store
+        .shared(async |tx| {
+            tx.execute(
+                "INSERT INTO public.nodes (node_id, name, keeper, token_sha256, seen_at, facts, tools)
+                 VALUES ($1, 'slot-small', 'alpha', 'tok-small', now(), '{\"os\": \"linux\", \"slots\": 2}'::jsonb, '{\"codex\": {}}'::jsonb),
+                        ($2, 'slot-large', 'alpha', 'tok-large', now(), '{\"os\": \"linux\", \"slots\": 4}'::jsonb, '{\"codex\": {}, \"claude\": {}}'::jsonb)",
+                &[&node_small, &node_large],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "tool-ci".into(),
+        version: "v1".into(),
+        channel: Some("ci".into()),
+        sender: Some("ci@example.com".into()),
+        contains: Some("rust".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("code".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    let req = IntakeRequest {
+        request_key: "intake-elig-tool-1".into(),
+        agent: "alpha".into(),
+        source: Source::Outside,
+        sender: "ci@example.com".into(),
+        text: String::new(),
+        outside: Some(OutsideNotice {
+            who: "ci@example.com".into(),
+            when: "2026-12-15T00:00:00Z".into(),
+            what: "Fix rust build requiring claude".into(),
+            source_id: "ci-tool-1".into(),
+            channel: Some("ci".into()),
+            thread_key: Some("thread-tool-1".into()),
+            is_bot: false,
+        }),
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+    let dec = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(dec.route, Route::NewGoal);
+    assert_eq!(dec.placement.as_deref(), Some("slot:slot-small"));
+    let goal_id = GoalId(dec.target_id.expect("new goal should have target_id"));
+
+    let (task_id, run_id) = store
+        .shared(async |tx| {
+            let added = goals::plan_change(
+                tx,
+                goal_id,
+                &[NewTask {
+                    title: "Run claude audit".into(),
+                    purpose: "Inspect rust build with claude".into(),
+                    done_when: "Audit finishes".into(),
+                    kind: TaskKind::Code {
+                        repo: "lina".into(),
+                        base: None,
+                    },
+                    brief: "Run the rust audit with claude.".into(),
+                    skills: Vec::new(),
+                    tool: Some("claude".into()),
+                    after: Vec::new(),
+                    needs: TaskNeeds::default(),
+                    secrets: Vec::new(),
+                    proof: Vec::new(),
+                    outward: Vec::new(),
+                }],
+                &[],
+            )
+            .await?;
+            let task_id = added[0];
+            let run_id = goals::run_queue(
+                tx,
+                task_id,
+                NewRun {
+                    brief: "Run the rust audit with claude.",
+                    started_by: StartedBy::Plan,
+                    tool: Some("claude"),
+                },
+            )
+            .await?
+            .expect("planned task should queue a run");
+            Ok((task_id, run_id))
+        })
+        .await
+        .unwrap();
+
+    let run_pin: Option<uuid::Uuid> = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one("SELECT pin FROM goals.runs WHERE run_id = $1", &[&run_id.0])
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(run_pin, Some(node_small));
+
+    let lease = Duration::from_secs(600);
+    let item = store
+        .shared(async |tx| goals::item(tx, task_id.0, lease).await)
+        .await
+        .unwrap()
+        .expect("task item should exist");
+    let item_json = serde_json::to_value(&item).unwrap();
+    assert_eq!(
+        item_json["task"]["runs"][0]["no_node"],
+        serde_json::json!(false),
+        "eligible non-pinned node must clear no_node without waiting for pin hold"
+    );
+
+    let small_claim = store
+        .shared(async |tx| {
+            goals::run_claim(tx, MachineId(node_small), &["codex".to_owned()], &[], lease).await
+        })
+        .await
+        .unwrap();
+    assert!(
+        small_claim.is_none(),
+        "preferred node without the required tool must not claim the run"
+    );
+
+    let large_claim = store
+        .shared(async |tx| {
+            goals::run_claim(
+                tx,
+                MachineId(node_large),
+                &["codex".to_owned(), "claude".to_owned()],
+                &[],
+                lease,
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .expect("eligible node must claim on first attempt without waiting for pin hold");
+    assert_eq!(large_claim.run, run_id);
+    assert_eq!(large_claim.task, task_id);
+    assert_eq!(large_claim.tool.as_deref(), Some("claude"));
+}
+
+#[tokio::test]
+async fn intake_pinned_task_claims_immediately_on_only_node_with_required_os() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+
+    let node_os_only = uuid::Uuid::new_v4();
+    let node_linux = uuid::Uuid::new_v4();
+    let node_macos = uuid::Uuid::new_v4();
+    store
+        .shared(async |tx| {
+            tx.execute(
+                "INSERT INTO public.nodes (node_id, name, keeper, token_sha256, seen_at, facts, tools, os_only)
+                 VALUES ($1, 'slot-a-os-only', 'alpha', 'tok-os-only', now(), '{\"os\": \"linux\", \"slots\": 2}'::jsonb, '{\"codex\": {}}'::jsonb, true),
+                        ($2, 'slot-linux', 'alpha', 'tok-linux', now(), '{\"os\": \"linux\", \"slots\": 2}'::jsonb, '{\"codex\": {}}'::jsonb, false),
+                        ($3, 'slot-macos', 'alpha', 'tok-macos', now(), '{\"os\": \"macos\", \"slots\": 4}'::jsonb, '{\"codex\": {}}'::jsonb, false)",
+                &[&node_os_only, &node_linux, &node_macos],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "os-ci".into(),
+        version: "v1".into(),
+        channel: Some("ci".into()),
+        sender: Some("ci@example.com".into()),
+        contains: Some("macos".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("code".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    let req = IntakeRequest {
+        request_key: "intake-elig-os-1".into(),
+        agent: "alpha".into(),
+        source: Source::Outside,
+        sender: "ci@example.com".into(),
+        text: String::new(),
+        outside: Some(OutsideNotice {
+            who: "ci@example.com".into(),
+            when: "2026-12-15T00:05:00Z".into(),
+            what: "Build macos package".into(),
+            source_id: "ci-os-1".into(),
+            channel: Some("ci".into()),
+            thread_key: Some("thread-os-1".into()),
+            is_bot: false,
+        }),
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+    let dec = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(dec.route, Route::NewGoal);
+    assert_eq!(
+        dec.placement.as_deref(),
+        Some("slot:slot-linux"),
+        "intake skips os_only nodes and prefers the smallest eligible general node"
+    );
+    let goal_id = GoalId(dec.target_id.expect("new goal should have target_id"));
+
+    let (task_id, run_id) = store
+        .shared(async |tx| {
+            let added = goals::plan_change(
+                tx,
+                goal_id,
+                &[NewTask {
+                    title: "Build macos bundle".into(),
+                    purpose: "Compile and sign on macos".into(),
+                    done_when: "Bundle builds".into(),
+                    kind: TaskKind::Code {
+                        repo: "lina".into(),
+                        base: None,
+                    },
+                    brief: "Build the macos bundle.".into(),
+                    skills: Vec::new(),
+                    tool: None,
+                    after: Vec::new(),
+                    needs: TaskNeeds::own(Needs {
+                        os: Some(Os::Macos),
+                        ..Default::default()
+                    }),
+                    secrets: Vec::new(),
+                    proof: Vec::new(),
+                    outward: Vec::new(),
+                }],
+                &[],
+            )
+            .await?;
+            let task_id = added[0];
+            let run_id = goals::run_queue(
+                tx,
+                task_id,
+                NewRun {
+                    brief: "Build the macos bundle.",
+                    started_by: StartedBy::Plan,
+                    tool: None,
+                },
+            )
+            .await?
+            .expect("planned task should queue a run");
+            Ok((task_id, run_id))
+        })
+        .await
+        .unwrap();
+
+    let run_pin: Option<uuid::Uuid> = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one("SELECT pin FROM goals.runs WHERE run_id = $1", &[&run_id.0])
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(run_pin, Some(node_linux));
+
+    let tools = vec!["codex".to_owned()];
+    let lease = Duration::from_secs(600);
+    let item = store
+        .shared(async |tx| goals::item(tx, task_id.0, lease).await)
+        .await
+        .unwrap()
+        .expect("task item should exist");
+    let item_json = serde_json::to_value(&item).unwrap();
+    assert_eq!(
+        item_json["task"]["runs"][0]["no_node"],
+        serde_json::json!(false),
+        "eligible macos node must clear no_node without waiting for pin hold"
+    );
+
+    let linux_claim = store
+        .shared(async |tx| goals::run_claim(tx, MachineId(node_linux), &tools, &[], lease).await)
+        .await
+        .unwrap();
+    assert!(
+        linux_claim.is_none(),
+        "preferred linux node must not claim a macos task"
+    );
+
+    let macos_claim = store
+        .shared(async |tx| goals::run_claim(tx, MachineId(node_macos), &tools, &[], lease).await)
+        .await
+        .unwrap()
+        .expect("eligible macos node must claim on first attempt without waiting for pin hold");
+    assert_eq!(macos_claim.run, run_id);
+    assert_eq!(macos_claim.task, task_id);
 }
 
 #[tokio::test]
@@ -2950,4 +3268,298 @@ async fn outside_owner_todo_prep_goals_record_grounds_and_block_resume_when_rule
         );
         assert!(matches!(resume_err, IntakeError::GroundsInvalid(_)));
     }
+}
+
+async fn work_opened(store: &Store) -> (Vec<String>, i64) {
+    store
+        .shared(async |tx| {
+            let rows = tx
+                .query("SELECT title FROM goals.goals ORDER BY created_at", &[])
+                .await?;
+            let todos: i64 = tx
+                .query_one("SELECT count(*) FROM goals.todos", &[])
+                .await?
+                .get(0);
+            Ok((rows.iter().map(|r| r.get(0)).collect(), todos))
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn work_titled_only_by_bucket_words_opens_no_goal_and_goes_to_the_session() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha", "operations"]).await;
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "desk-mail".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("desk@example.com".into()),
+        contains: None,
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::S),
+        enabled: true,
+    });
+    let mail = |key: &str, what: &str| IntakeRequest {
+        request_key: key.into(),
+        agent: "alpha".into(),
+        source: Source::Outside,
+        sender: "desk@example.com".into(),
+        text: String::new(),
+        outside: Some(OutsideNotice {
+            who: "desk@example.com".into(),
+            when: "2026-12-15T09:00:00Z".into(),
+            what: what.into(),
+            source_id: key.into(),
+            channel: Some("mail".into()),
+            thread_key: None,
+            is_bot: false,
+        }),
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+
+    let todo = owner_req(
+        "bucket-todo",
+        "alpha",
+        "Todo: misc stuff\nbuy chairs\nrenew the domain",
+    );
+    let bucket_mail = mail("bucket-mail", "Other tasks\nfix the printer\norder toner");
+    for (req, opens) in [(todo, Route::OwnerTodo), (bucket_mail, Route::NewGoal)] {
+        let dec = intake::receive(&store, &req, &config).await.unwrap();
+        assert_eq!(dec.route, Route::Pass, "{dec:?}");
+        assert_eq!(dec.would_route, Some(opens), "{dec:?}");
+        assert_eq!(dec.decided_by, "rule:catch_all_title");
+        assert!(dec.reason.contains("names a bucket for work"), "{dec:?}");
+        assert_eq!(dec.target_kind.as_deref(), Some("conversation"));
+        assert_eq!(dec.linked_goal_id, None);
+        assert!(
+            dec.session_payload
+                .is_some_and(|p| p.contains("renew the domain") || p.contains("order toner"))
+        );
+    }
+    assert_eq!(work_opened(&store).await, (Vec::new(), 0));
+
+    // One concrete item still opens a goal of its own, titled by what it does.
+    let lease = mail("lease-mail", "Renew the office lease");
+    let dec = intake::receive(&store, &lease, &config).await.unwrap();
+    assert_eq!(dec.route, Route::NewGoal);
+    assert_eq!(dec.would_route, None);
+    assert_eq!(dec.target_kind.as_deref(), Some("goal"));
+    assert_eq!(
+        work_opened(&store).await,
+        (vec!["Renew the office lease".to_owned()], 0)
+    );
+}
+
+#[tokio::test]
+async fn model_attach_goal_without_valid_open_target_falls_back_to_pass() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let config = IntakeConfig {
+        model_enabled: true,
+        model: Some("test-model".into()),
+        ..IntakeConfig::default()
+    };
+
+    // Seed one goal and stop it so we can verify non-open goal IDs are rejected too.
+    let open_mock = lina_mock_magpie::Magpie::start(vec![lina_mock_magpie::Reply::Stream(
+        vec![r#"{"route":"new_goal","kind":"ops","size":"S","reason":"budget work"}"#.into()],
+        None,
+    )]);
+    let open_model = lina_core::model::Magpie::new(&open_mock.base_url(), "test-key").unwrap();
+    let opened = intake::receive_with_model(
+        &store,
+        &owner_req(
+            "model-attach-seed-stopped",
+            "alpha",
+            "Prepare quarterly budget review",
+        ),
+        &config,
+        Some(&open_model),
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let stopped_goal_id = opened.target_id.expect("seed goal id");
+    store
+        .shared(async |tx| goals::goal_stop(tx, GoalId(stopped_goal_id), "paused for test").await)
+        .await
+        .unwrap();
+
+    let unknown_goal_id = uuid::Uuid::new_v4();
+    let mock = lina_mock_magpie::Magpie::start(vec![
+        lina_mock_magpie::Reply::Stream(
+            vec![
+                r#"{"route":"attach_goal","kind":"ops","size":"S","reason":"missing target"}"#
+                    .into(),
+            ],
+            None,
+        ),
+        lina_mock_magpie::Reply::Stream(
+            vec![format!(
+                r#"{{"route":"attach_goal","target_id":"{unknown_goal_id}","kind":"ops","size":"S","reason":"unknown goal"}}"#
+            )],
+            None,
+        ),
+        lina_mock_magpie::Reply::Stream(
+            vec![format!(
+                r#"{{"route":"attach_goal","target_id":"{stopped_goal_id}","kind":"ops","size":"S","reason":"closed goal"}}"#
+            )],
+            None,
+        ),
+    ]);
+    let model = lina_core::model::Magpie::new(&mock.base_url(), "test-key").unwrap();
+
+    let cases = [
+        ("model-attach-missing-target", "Check the numbers again"),
+        ("model-attach-unknown-target", "Recheck the totals"),
+        ("model-attach-closed-target", "Update the stopped budget"),
+    ];
+    for (key, text) in cases {
+        let dec = intake::receive_with_model(
+            &store,
+            &owner_req(key, "alpha", text),
+            &config,
+            Some(&model),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dec.route, Route::Pass, "case {key} must fall back to pass");
+        assert_eq!(dec.decided_by, "rule:model_fallback_pass");
+        assert_eq!(dec.target_kind.as_deref(), Some("conversation"));
+        assert!(dec.target_id.is_some());
+    }
+
+    let keys: Vec<&str> = cases.iter().map(|(key, _)| *key).collect();
+    let bad_attach_count: i64 = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT count(*) FROM public.intake_decisions
+                     WHERE request_key = ANY($1)
+                       AND (route = 'attach_goal' OR target_id IS NULL)",
+                    &[&keys],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(bad_attach_count, 0);
+}
+
+#[tokio::test]
+async fn model_attach_goal_with_valid_open_target_attaches_and_delivers() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let alpha = AgentId::new("alpha");
+    let config = IntakeConfig {
+        model_enabled: true,
+        model: Some("test-model".into()),
+        ..IntakeConfig::default()
+    };
+
+    let open_mock = lina_mock_magpie::Magpie::start(vec![lina_mock_magpie::Reply::Stream(
+        vec![r#"{"route":"new_goal","kind":"ops","size":"S","reason":"budget work"}"#.into()],
+        None,
+    )]);
+    let open_model = lina_core::model::Magpie::new(&open_mock.base_url(), "test-key").unwrap();
+    let opened = intake::receive_with_model(
+        &store,
+        &owner_req(
+            "model-attach-seed-open",
+            "alpha",
+            "Prepare quarterly budget review",
+        ),
+        &config,
+        Some(&open_model),
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let open_goal_id = opened.target_id.expect("open goal id");
+
+    let goal_conv: uuid::Uuid = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+                    &[&open_goal_id],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+
+    let attach_mock = lina_mock_magpie::Magpie::start(vec![lina_mock_magpie::Reply::Stream(
+        vec![format!(
+            r#"{{"route":"attach_goal","target_id":"{open_goal_id}","kind":"ops","size":"S","reason":"matches budget goal"}}"#
+        )],
+        None,
+    )]);
+    let attach_model = lina_core::model::Magpie::new(&attach_mock.base_url(), "test-key").unwrap();
+    let attached = intake::receive_with_model(
+        &store,
+        &owner_req(
+            "model-attach-valid-open",
+            "alpha",
+            "Add the Q4 marketing numbers to the sheet",
+        ),
+        &config,
+        Some(&attach_model),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.route, Route::AttachGoal);
+    assert_eq!(attached.decided_by, "model:test-model");
+    assert_eq!(attached.target_kind.as_deref(), Some("goal"));
+    assert_eq!(attached.target_id, Some(open_goal_id));
+
+    let requests = attach_mock.requests();
+    assert_eq!(requests.len(), 1);
+    let body_json = requests[0].body.to_string();
+    assert!(body_json.contains(&open_goal_id.to_string()));
+    assert!(body_json.contains("Prepare quarterly budget review"));
+
+    let (goal_msgs, goal_turns): (Vec<(String, String)>, i64) = store
+        .scoped(&alpha, async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT speaker, content FROM talk.messages
+                     WHERE agent_id = 'alpha' AND conversation_id = $1
+                     ORDER BY message_id",
+                    &[&goal_conv.to_string()],
+                )
+                .await?;
+            let msgs = rows
+                .into_iter()
+                .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+                .collect();
+            let turns: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM talk.turns
+                     WHERE agent_id = 'alpha' AND conversation_id = $1 AND state = 'queued'",
+                    &[&goal_conv],
+                )
+                .await?
+                .get(0);
+            Ok((msgs, turns))
+        })
+        .await
+        .unwrap();
+    assert!(goal_msgs.iter().any(|(speaker, content)| {
+        speaker == "owner" && content.contains("Add the Q4 marketing numbers to the sheet")
+    }));
+    assert!(goal_turns >= 1);
 }

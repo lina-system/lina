@@ -230,6 +230,7 @@ fn every_other_kind_is_due_within_300_ms_and_usage_batches_in_that_window() {
         selection: None,
         subagent: false,
         compaction: false,
+        cache: None,
     };
     r.event(&Event::Usage(usage(5)), at(base, 1_000));
     r.event(&Event::Usage(usage(7)), at(base, 1_100));
@@ -664,6 +665,7 @@ fn resume_keeps_usage_and_counts_each_normalized_token_once() {
                     selection: None,
                     subagent: false,
                     compaction: false,
+                    cache: None,
                 }),
                 at(base, 400),
             );
@@ -780,4 +782,26 @@ fn a_reassigned_parts_retry_precedes_its_start_and_survives_the_next_batch() {
     ))
     .unwrap();
     assert_eq!(Value::Array(sent), expected);
+}
+
+#[test]
+fn each_version_of_the_progress_file_is_one_text_named_after_it_and_a_secret_in_it_never_leaves() {
+    let base = Instant::now();
+    let mut r = reducer();
+    r.progress("Done: step 1.\nLeft: step 2.\n", at(base, 0));
+    r.progress(
+        &format!("Done: step 1, step 2 with {SECRET_A}.\n"),
+        at(base, 10),
+    );
+    let sent = r.take(at(base, 400), BATCH);
+    let texts: Vec<_> = rows(&sent)
+        .into_iter()
+        .filter(|row| row["kind"] == "text")
+        .map(|row| (row["data"]["message"].clone(), row["data"]["text"].clone()))
+        .collect();
+    assert_eq!(texts.len(), 2);
+    assert!(texts.iter().all(|(message, _)| message == "PROGRESS.md"));
+    assert_eq!(texts[0].1, "Done: step 1.\nLeft: step 2.\n");
+    assert!(!wire(&sent).contains(SECRET_A));
+    assert_eq!(r.leaked(), Some("vault/a"));
 }
