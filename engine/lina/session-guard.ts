@@ -9,23 +9,15 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { isEexist, isEnoent, isFsError } from "@lina-engine/utils/fs-error";
 
 const DIR_LOCKED = 0o500;
 const FILE_LOCKED = 0o400;
 const DIR_WRITABLE = 0o700;
 const FILE_WRITABLE = 0o600;
 
-function isEnoent(error: unknown): boolean {
-	return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
-}
-
-function isEnotempty(error: unknown): boolean {
-	return (
-		typeof error === "object" &&
-		error !== null &&
-		"code" in error &&
-		(error.code === "ENOTEMPTY" || error.code === "EEXIST")
-	);
+function isDirNotEmpty(error: unknown): boolean {
+	return isEexist(error) || (isFsError(error) && error.code === "ENOTEMPTY");
 }
 
 /** Whether the OS kernel already confines shell commands to a scratch root (Linux Landlock). */
@@ -121,10 +113,23 @@ export interface SessionFolderGuardOptions {
 	platform?: NodeJS.Platform;
 }
 
+export interface CommandRunLease {
+	/** Releases the command lease once the shell run finishes or aborts. */
+	release(): void;
+	/**
+	 * Runs a host-side tool-command callback invoked while this shell command is paused waiting for
+	 * it, allowing masked writes inside the callback without deadlocking on its own lease and
+	 * guaranteeing the session folder is locked again before returning to the shell.
+	 */
+	runCallback<T>(fn: () => Promise<T>): Promise<T>;
+}
+
 export class SessionFolderGuard {
 	readonly #folder: string;
 	readonly #enabled: boolean;
-	#activeCommands = 0;
+	#commandSeq = 0;
+	readonly #activeCommands = new Set<number>();
+	readonly #pausedCommands = new Map<number, number>();
 	readonly #activeWrites = new Set<string>();
 	#writeSeq = 0;
 	#createdForLock = false;
@@ -153,6 +158,14 @@ export class SessionFolderGuard {
 		for (const resolve of this.#waiters.splice(0)) resolve();
 	}
 
+	#blockingCommandCount(): number {
+		let count = 0;
+		for (const id of this.#activeCommands) {
+			if (!this.#pausedCommands.has(id)) count++;
+		}
+		return count;
+	}
+
 	async #runTransition(fn: () => Promise<void>): Promise<void> {
 		const task = (async () => {
 			try {
@@ -166,50 +179,81 @@ export class SessionFolderGuard {
 		await task;
 	}
 
+	async #ensureLocked(): Promise<void> {
+		if (this.#locked) return;
+		await this.#runTransition(async () => {
+			if (!(await pathExists(this.#folder))) {
+				await fs.mkdir(this.#folder, { recursive: true });
+				this.#createdForLock = true;
+			}
+			await lockSessionTree(this.#folder);
+			this.#locked = true;
+		});
+	}
+
 	/**
 	 * Enters an external command run: waits for any in-flight engine write to finish, locks the
-	 * session folder read-only, and returns an idempotent release callback. The folder stays locked
-	 * after the command ends so lingering background children cannot write unmasked bytes either.
+	 * session folder read-only, and returns a lease with an idempotent release callback and a
+	 * callback wrapper for mounted host tool commands. The folder stays locked after the command
+	 * ends so lingering background children cannot write unmasked bytes either.
 	 */
-	async enterCommand(): Promise<() => void> {
-		if (!this.#enabled) return () => {};
+	async enterCommand(): Promise<CommandRunLease> {
+		if (!this.#enabled) {
+			return {
+				release: () => {},
+				runCallback: fn => fn(),
+			};
+		}
 		while (this.#activeWrites.size > 0 || this.#transition) {
 			await (this.#transition ?? this.#wait());
 		}
-		this.#activeCommands++;
+		const id = ++this.#commandSeq;
+		this.#activeCommands.add(id);
 		try {
-			if (!this.#locked) {
-				await this.#runTransition(async () => {
-					if (!(await pathExists(this.#folder))) {
-						await fs.mkdir(this.#folder, { recursive: true });
-						this.#createdForLock = true;
-					}
-					await lockSessionTree(this.#folder);
-					this.#locked = true;
-				});
-			}
+			await this.#ensureLocked();
 		} catch (error) {
-			this.#activeCommands = Math.max(0, this.#activeCommands - 1);
+			this.#activeCommands.delete(id);
 			this.#wake();
 			throw error;
 		}
 		let released = false;
-		return () => {
+		const release = () => {
 			if (released) return;
 			released = true;
-			this.#activeCommands = Math.max(0, this.#activeCommands - 1);
-			if (this.#activeCommands === 0) this.#wake();
+			this.#activeCommands.delete(id);
+			this.#pausedCommands.delete(id);
+			this.#wake();
 		};
+		const runCallback = async <T>(fn: () => Promise<T>): Promise<T> => {
+			if (released) return fn();
+			this.#pausedCommands.set(id, (this.#pausedCommands.get(id) ?? 0) + 1);
+			this.#wake();
+			try {
+				return await fn();
+			} finally {
+				while (this.#activeWrites.size > 0 || this.#transition) {
+					await (this.#transition ?? this.#wait());
+				}
+				const remaining = (this.#pausedCommands.get(id) ?? 1) - 1;
+				if (remaining <= 0) this.#pausedCommands.delete(id);
+				else this.#pausedCommands.set(id, remaining);
+				if (!released && !this.#locked) {
+					await this.#ensureLocked();
+				}
+			}
+		};
+		return { release, runCallback };
 	}
 
 	/**
-	 * Begins an engine masked write into the session folder: waits until no command is running,
-	 * unlocks the session folder if it exists, and holds the write lease under `key`.
+	 * Begins an engine masked write into the session folder: waits until no active (unpaused)
+	 * command is running, unlocks the session folder if it exists, and holds the write lease under
+	 * `key`.
 	 */
 	async beginWrite(key: string): Promise<void> {
 		if (!this.#enabled) return;
 		if (this.#activeWrites.has(key)) return;
-		while (this.#activeCommands > 0 || this.#transition) {
+		while (this.#blockingCommandCount() > 0 || this.#transition) {
 			await (this.#transition ?? this.#wait());
 		}
 		if (this.#activeWrites.has(key)) return;
@@ -286,7 +330,7 @@ export class SessionFolderGuard {
 			this.#locked = false;
 			if (this.#createdForLock) {
 				await fs.rmdir(this.#folder).catch(error => {
-					if (!isEnoent(error) && !isEnotempty(error)) throw error;
+					if (!isEnoent(error) && !isDirNotEmpty(error)) throw error;
 				});
 			}
 		});

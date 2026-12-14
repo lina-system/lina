@@ -69,10 +69,16 @@ export function sessionShellEnv(session: { id?: string | null; file?: string | n
 	return { PI_SESSION_ID: session.id ?? "", PI_SESSION_FILE: session.file ?? "" };
 }
 
-/** Optional host hook run around each embedded shell command execution. */
-let commandRunGuard: (() => Promise<() => void>) | undefined;
+/** Lease returned by a host command-run guard around one embedded shell command execution. */
+export interface CommandRunLease {
+	release(): void;
+	runCallback<T>(fn: () => Promise<T>): Promise<T>;
+}
 
-export function setCommandRunGuard(guard: (() => Promise<() => void>) | undefined): void {
+/** Optional host hook run around each embedded shell command execution. */
+let commandRunGuard: (() => Promise<CommandRunLease>) | undefined;
+
+export function setCommandRunGuard(guard: (() => Promise<CommandRunLease>) | undefined): void {
 	commandRunGuard = guard;
 }
 
@@ -930,7 +936,14 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 			};
 		}
 		const runEnv = commandEnv;
-		const releaseCommandGuard = await commandRunGuard?.();
+		const commandGuardLease = await commandRunGuard?.();
+		const guardedCommands: ShellCommands | undefined =
+			options?.commands && commandGuardLease
+				? {
+						...options.commands,
+						handler: request => commandGuardLease.runCallback(() => options.commands!.handler(request)),
+					}
+				: options?.commands;
 		let runPromise: Promise<ShellRunResult>;
 		let winner: { kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" };
 		try {
@@ -944,7 +957,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 					signal: runAbortController.signal,
 					filesystem: options?.filesystem,
 					speech: options?.speech,
-					commands: options?.commands,
+					commands: guardedCommands,
 					streams: options?.streams,
 					trace: runTrace,
 				},
@@ -964,7 +977,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 				abortDeferred.promise.then(kind => ({ kind })),
 			]);
 		} finally {
-			releaseCommandGuard?.();
+			commandGuardLease?.release();
 		}
 
 		if (winner.kind === "timeout" || winner.kind === "abort") {

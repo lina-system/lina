@@ -74,7 +74,7 @@ describe("external command writes without OS sandboxing", () => {
 			await Bun.write(path.join(localDir, "0.log"), `${MASKED} earlier\n`);
 		});
 
-		const release = await guard.enterCommand();
+		const lease = await guard.enterCommand();
 		try {
 			const createAttempt = await runShell(`printf '${RAW}\\n' > '${localDir}/direct.txt'`);
 			expect(createAttempt.exitCode).not.toBe(0);
@@ -89,7 +89,7 @@ describe("external command writes without OS sandboxing", () => {
 			const readAttempt = await runShell(`cat '${localDir}/0.log'`);
 			expect(readAttempt.exitCode).toBe(0);
 		} finally {
-			release();
+			lease.release();
 		}
 
 		expect(await listFiles(sessionFolder)).toEqual(["local/0.log"]);
@@ -107,14 +107,14 @@ describe("external command writes without OS sandboxing", () => {
 			await Bun.write(path.join(localDir, "earlier.md"), MASKED);
 		});
 
-		const release = await guard.enterCommand();
+		const lease = await guard.enterCommand();
 		try {
 			const result = await runShell(
 				`(sleep 0.15; printf '${RAW}\\n' > '${localDir}/late.md') >/dev/null 2>&1 & echo started`,
 			);
 			expect(result.exitCode).toBe(0);
 		} finally {
-			release();
+			lease.release();
 		}
 
 		// Wait past the background child's sleep while the engine is still alive (before close).
@@ -137,7 +137,7 @@ describe("external command writes without OS sandboxing", () => {
 
 		// Turn 1 runs an external command that repeatedly tries to write RAW into the session folder
 		// and gets SIGKILLed mid-run (and turn1.close() is never called, simulating an abrupt engine kill).
-		const release = await turn1.enterCommand();
+		const lease = await turn1.enterCommand();
 		const proc = Bun.spawn(
 			[
 				"/bin/sh",
@@ -149,7 +149,7 @@ describe("external command writes without OS sandboxing", () => {
 		await Bun.sleep(120);
 		proc.kill("SIGKILL");
 		await proc.exited;
-		release();
+		lease.release();
 		// Intentionally do NOT call turn1.close(): simulates SIGKILL of the engine process.
 
 		// Zero unmasked files were written during the interrupted command.
@@ -174,14 +174,14 @@ describe("external command writes without OS sandboxing", () => {
 		await Bun.write(userFile, "original user content\n");
 
 		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
-		const release = await guard.enterCommand();
+		const lease = await guard.enterCommand();
 		try {
 			const res = await runShell(
 				`printf 'updated\\n' >> '${userFile}' && printf 'scratch-ok\\n' > '${scratchFile}'`,
 			);
 			expect(res.exitCode).toBe(0);
 		} finally {
-			release();
+			lease.release();
 		}
 
 		expect(await Bun.file(userFile).text()).toBe("original user content\nupdated\n");
@@ -198,7 +198,7 @@ describe("external command writes without OS sandboxing", () => {
 		const guardB = new SessionFolderGuard(folderB, { osConfined: false });
 
 		// Session A locks its own folder during a command; session B can still perform its own masked writes.
-		const releaseA = await guardA.enterCommand();
+		const leaseA = await guardA.enterCommand();
 		try {
 			await guardB.withWrite(async () => {
 				await fs.mkdir(path.join(folderB, "local"), { recursive: true });
@@ -210,7 +210,7 @@ describe("external command writes without OS sandboxing", () => {
 			expect(writeToA.exitCode).not.toBe(0);
 			expect(writeToB.exitCode).not.toBe(0);
 		} finally {
-			releaseA();
+			leaseA.release();
 		}
 
 		expect(await listFiles(folderA)).toEqual([]);
@@ -227,7 +227,7 @@ describe("external command writes without OS sandboxing", () => {
 		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
 		const events: string[] = [];
 
-		const release = await guard.enterCommand();
+		const lease = await guard.enterCommand();
 		events.push("cmd-start");
 
 		const writePromise = guard.withWrite(async () => {
@@ -241,7 +241,7 @@ describe("external command writes without OS sandboxing", () => {
 		expect(events).toEqual(["cmd-start"]);
 
 		events.push("cmd-end");
-		release();
+		lease.release();
 		await writePromise;
 
 		expect(events).toEqual(["cmd-start", "cmd-end", "write-start", "write-end"]);
@@ -249,12 +249,87 @@ describe("external command writes without OS sandboxing", () => {
 		await guard.close();
 	});
 
+	test("allows masked writes inside a mounted tool-command callback without deadlock and re-locks before shell resumes", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-callback");
+		const localDir = path.join(sessionFolder, "local");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+
+		const lease = await guard.enterCommand();
+		try {
+			// Direct shell write before the mounted tool callback is denied.
+			const before = await runShell(`printf '${RAW}\\n' > '${sessionFolder}/before.txt'`);
+			expect(before.exitCode).not.toBe(0);
+
+			// Host-side masked write inside the mounted tool callback succeeds without deadlocking on its own lease.
+			await lease.runCallback(async () => {
+				await guard.withWrite(async () => {
+					await fs.mkdir(localDir, { recursive: true });
+					await Bun.write(path.join(localDir, "from-mcp.txt"), `${MASKED} callback\n`);
+				});
+			});
+
+			// Folder is locked again before the shell resumes; a direct shell write after the callback is still denied.
+			const after = await runShell(`printf '${RAW}\\n' > '${localDir}/after.txt'`);
+			expect(after.exitCode).not.toBe(0);
+		} finally {
+			lease.release();
+		}
+
+		expect(await listFiles(sessionFolder)).toEqual(["local/from-mcp.txt"]);
+		expect(await Bun.file(path.join(localDir, "from-mcp.txt")).text()).toBe(`${MASKED} callback\n`);
+		await guard.close();
+	});
+
+	test("serializes callback masked writes against another unpaused command while allowing concurrent paused callbacks", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-callback-concurrent");
+		const localDir = path.join(sessionFolder, "local");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const events: string[] = [];
+
+		const lease1 = await guard.enterCommand();
+		const lease2 = await guard.enterCommand();
+
+		// lease1 enters a tool callback while lease2 is still running unpaused: write waits for lease2.
+		const callback1 = lease1.runCallback(async () => {
+			await guard.withWrite(async () => {
+				events.push("cb1-write");
+				await fs.mkdir(localDir, { recursive: true });
+				await Bun.write(path.join(localDir, "cb1.txt"), MASKED);
+			});
+		});
+
+		await Bun.sleep(40);
+		expect(events).toEqual([]);
+
+		// Once lease2 also enters a paused tool callback, both callbacks can complete masked writes without deadlock.
+		const callback2 = lease2.runCallback(async () => {
+			await guard.withWrite(async () => {
+				events.push("cb2-write");
+				await fs.mkdir(localDir, { recursive: true });
+				await Bun.write(path.join(localDir, "cb2.txt"), MASKED);
+			});
+		});
+
+		await Promise.all([callback1, callback2]);
+		// After both callbacks return, the folder is locked again while both leases remain held.
+		const directAttempt = await runShell(`printf '${RAW}\\n' > '${localDir}/leak.txt'`);
+		expect(directAttempt.exitCode).not.toBe(0);
+
+		lease1.release();
+		lease2.release();
+
+		expect(events.sort()).toEqual(["cb1-write", "cb2-write"]);
+		expect(await listFiles(sessionFolder)).toEqual(["local/cb1.txt", "local/cb2.txt"]);
+		await guard.close();
+	});
+
 	test("is a no-op when OS scratch confinement is already active", async () => {
 		const sessionFolder = path.join(engineHome, "sessions", "conversation-landlock");
 		const guard = new SessionFolderGuard(sessionFolder, { osConfined: true });
 		expect(guard.enabled).toBe(false);
-		const release = await guard.enterCommand();
-		release();
+		const lease = await guard.enterCommand();
+		await lease.runCallback(async () => {});
+		lease.release();
 		// Does not create or chmod the session folder when Landlock handles confinement.
 		expect(await fs.readdir(path.join(engineHome, "sessions"))).toEqual([]);
 		await guard.close();
