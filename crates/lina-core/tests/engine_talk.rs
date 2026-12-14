@@ -74,6 +74,8 @@ mod point;
 mod question_default;
 #[path = "talk/read_file.rs"]
 mod read_file;
+#[path = "talk/reads.rs"]
+mod reads;
 #[path = "talk/references.rs"]
 mod references;
 #[path = "talk/refine.rs"]
@@ -82,12 +84,16 @@ mod refine;
 mod remember;
 #[path = "talk/repeat.rs"]
 mod repeat;
+#[path = "talk/report_stream.rs"]
+mod report_stream;
 #[path = "talk/result_bound.rs"]
 mod result_bound;
 #[path = "talk/round.rs"]
 mod round;
 #[path = "talk/safe_retry.rs"]
 mod safe_retry;
+#[path = "talk/search_hits.rs"]
+mod search_hits;
 #[path = "talk/secrets.rs"]
 mod secrets;
 #[path = "talk/skills.rs"]

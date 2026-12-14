@@ -100,6 +100,8 @@ export interface TaskItem {
 	tools?: string[];
 	/** Run this spawn in an isolated worktree (batch form; flat form carries it top-level). */
 	isolated?: boolean;
+	/** The id of the run whose part this spawn is given again for (`HostedSubagents.parts`). */
+	again?: string;
 }
 
 /**
@@ -136,6 +138,7 @@ export interface TaskParams {
 	context?: string;
 	/** Run in an isolated worktree (flat form; per-item in batch form). */
 	isolated?: boolean;
+	again?: string;
 }
 
 /**

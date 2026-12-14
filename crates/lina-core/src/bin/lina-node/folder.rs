@@ -453,7 +453,13 @@ impl Folder {
         ]
     }
 
-    pub async fn prepare(&self, given: &Given, tool: &Tool, disk: u64) -> Result<Prepared, SetUp> {
+    pub async fn prepare(
+        &self,
+        given: &Given,
+        tool: &Tool,
+        disk: u64,
+        in_container: bool,
+    ) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
@@ -501,10 +507,21 @@ impl Folder {
                 Some(checkout)
             }
         };
-        let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
+        // A resumed engine session replays the receipt of the step that wrote RESULT.md and need not write it
+        // again, so only a new run starts without one.
+        let resumed = continued && given.engine.as_ref().is_some_and(|engine| engine.resume);
+        if !resumed {
+            let _ = disk::present(fs::remove_file(self.work.join("RESULT.md")))?;
+        }
         write_after(&self.work, &given.after, checkout.is_some(), &self.log)?;
-        let mut brief = given.brief.clone();
-        if let Some(skills) = &given.skills {
+        let mut brief = given
+            .worker
+            .as_ref()
+            .map_or(&given.brief, |worker| &worker.brief)
+            .clone();
+        if given.worker.is_none()
+            && let Some(skills) = &given.skills
+        {
             brief.push_str(&skills::render(
                 &self.work,
                 tool,
@@ -513,7 +530,7 @@ impl Folder {
             )?);
         }
         brief.push_str(&secrets::brief_note(&given.secrets));
-        brief.push_str(&fetch::brief_note(disk)?);
+        brief.push_str(&fetch::brief_note(disk, in_container)?);
         fs::write(self.root.join("brief.md"), &brief)?;
         Ok(Prepared {
             continued,

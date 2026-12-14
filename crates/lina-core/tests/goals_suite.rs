@@ -52,14 +52,22 @@ mod decisions;
 mod desk;
 #[path = "goals_suite/devices.rs"]
 mod devices;
+#[path = "goals_suite/finish.rs"]
+mod finish;
+#[path = "goals_suite/follows.rs"]
+mod follows;
 #[path = "goals_suite/goals.rs"]
 mod goals;
 #[path = "goals_suite/home.rs"]
 mod home;
+#[path = "goals_suite/judge_calls.rs"]
+mod judge_calls;
 #[path = "goals_suite/node_failing.rs"]
 mod node_failing;
 #[path = "goals_suite/node_invite.rs"]
 mod node_invite;
+#[path = "goals_suite/outgoing.rs"]
+mod outgoing;
 #[path = "goals_suite/pairing.rs"]
 mod pairing;
 #[path = "goals_suite/progress.rs"]
@@ -82,6 +90,8 @@ mod todo;
 mod usage_agents;
 #[path = "goals_suite/views.rs"]
 mod views;
+#[path = "goals_suite/write_grants.rs"]
+mod write_grants;
 
 #[allow(dead_code)]
 mod helpers {
@@ -162,6 +172,8 @@ mod helpers {
             after: after.to_vec(),
             needs: Default::default(),
             secrets: vec![],
+            proof: Vec::new(),
+            outward: Vec::new(),
         }
     }
     pub fn new_todo<'a>(goal: Option<GoalId>, task: Option<TaskId>, what: &'a str) -> NewTodo<'a> {
@@ -195,6 +207,7 @@ mod helpers {
             steady: true,
             fast_link: true,
             hostname: String::new(),
+            os_only: false,
         }
     }
     pub async fn open_goal(s: &Store, agent: &str, title: &str, area: Option<&str>) -> GoalId {

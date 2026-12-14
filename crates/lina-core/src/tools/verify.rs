@@ -16,7 +16,7 @@ const UNVERIFIED: &str =
     "SELECT run_id FROM goals.runs WHERE task_id = $1 AND state = 'unverified'";
 const ATTEMPTS: &str = "SELECT count(*) FROM goals.runs WHERE task_id = $1 AND cause <> 'lost'";
 const TASK: &str = "SELECT brief, tool FROM goals.tasks WHERE task_id = $1";
-const LAST: &str = "SELECT state, cause, result, verified_by = 'core' FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
+const LAST: &str = "SELECT state, cause, result, verified_by = 'core', run_id, state_at FROM goals.runs WHERE task_id = $1 ORDER BY attempt DESC LIMIT 1";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -38,7 +38,7 @@ enum Verdict {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "verify",
-        "Verify a task's run that the core could not prove (its result says blocked, or it left no readable RESULT.md), or retry a task. accept makes the task done; reject leaves it planned for you to plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. Read the run's result in the digest before you verify.",
+        "Verify a task's run that the core could not prove (its result says blocked, or it left no readable RESULT.md), or retry a task. accept makes the task done, and is refused while the run's result does not hold the proof the task named; reject leaves it planned for you to plan anew; retry rejects the run that waits, if any, and queues the task again with a better brief. Read the run's result in the digest before you verify.",
         obj!({
             "task": {"type": "integer", "description": "The task's number"},
             "verdict": {"type": "string", "enum": ["accept", "reject", "retry"], "description": "accept when the run did what the task's done condition asks, reject when it did not, retry to run the task again"},
@@ -71,7 +71,27 @@ async fn verify(
         .await?
         .map(|r| RunId(r.get(0)));
     let verdict = match args.verdict {
-        Verdict::Accept => goals::Verdict::Accepted,
+        Verdict::Accept => {
+            if let Some(run) = unverified {
+                let missing = goals::proof_missing(tx, run).await?;
+                ensure!(
+                    missing.is_empty(),
+                    format!(
+                        "task {n} is not accepted: its run's result does not hold the proof the task named: {}. Retry the task with a brief that says what was missing, or reject it",
+                        missing.join("; ")
+                    )
+                );
+                let unread = goals::run_unread(tx, run).await?;
+                ensure!(
+                    unread.is_empty(),
+                    format!(
+                        "task {n} is not accepted: the person answered after its run started, and the run did not read the answer: {}. Retry the task: the next run's brief holds the answer",
+                        unread.join("; ")
+                    )
+                );
+            }
+            goals::Verdict::Accepted
+        }
         Verdict::Reject => goals::Verdict::Rejected,
         Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args, home).await,
     };
@@ -125,6 +145,8 @@ async fn retry(
     );
     let rej = last.as_ref().filter(|l| l.get::<_, &str>(0) == "rejected");
     let rejected = rej.map(|l| Rejected {
+        run: RunId(l.get(4)),
+        at: l.get(5),
         by_core: l.get(3),
         cause: l.get(1),
         result: l.get(2),
@@ -144,6 +166,16 @@ async fn retry(
         goals::Admission::SkillsUnavailable => {
             return super::refuse(format!(
                 "task {n} cannot use its current skills. Check the files and the agent's role before retrying."
+            ));
+        }
+        goals::Admission::Awaiting => {
+            return super::refuse(format!(
+                "task {n} waits for the person's answer on the to-do opened with it"
+            ));
+        }
+        goals::Admission::Held => {
+            return super::refuse(format!(
+                "task {n} waits for the person's words on a vault item it uses"
             ));
         }
         goals::Admission::Unavailable => {

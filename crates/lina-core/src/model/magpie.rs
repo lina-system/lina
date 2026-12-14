@@ -11,15 +11,17 @@ use serde_json::{Map, Value, json};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::{Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, WIDTH, stream};
+use super::{
+    Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, RunKey, WIDTH, stream,
+};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 use crate::wire::frame::{TokenField, Usage};
 
 const RECORD: &str = "INSERT INTO public.model_calls
         (agent_id, purpose, turn_id, model, usage, started_at, duration_ms, first_token_ms, failed, texts, run_id,
-         request_id, reasoning_effort, selection)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         request_id, reasoning_effort, selection, digest)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
     ON CONFLICT ON CONSTRAINT model_calls_run_request_key DO NOTHING
     RETURNING call_id";
 /// Whether the row a request already left under the same run and request id says what this one does. A row this
@@ -28,7 +30,7 @@ const SAME: &str = "SELECT agent_id IS NOT DISTINCT FROM $1 AND purpose = $2 AND
         AND model = $4
         AND usage IS NOT DISTINCT FROM $5 AND started_at = $6 AND duration_ms = $7
         AND first_token_ms IS NOT DISTINCT FROM $8 AND failed = $9 AND texts IS NOT DISTINCT FROM $10
-        AND reasoning_effort IS NOT DISTINCT FROM $13 AND selection IS NOT DISTINCT FROM $14
+        AND reasoning_effort IS NOT DISTINCT FROM $13 AND selection IS NOT DISTINCT FROM $14 AND digest IS NOT DISTINCT FROM $15
     FROM public.model_calls WHERE run_id = $11 AND request_id = $12";
 
 /// The one model a run's chat calls name, summaries left out; a run whose calls name several, or summaries only, has none
@@ -68,6 +70,12 @@ pub(crate) const TOO_LONG: [&str; 5] = [
     "too many tokens",
 ];
 
+pub struct Refused {
+    pub status: u16,
+    pub retry_after: Option<HeaderValue>,
+    pub message: String,
+}
+
 /// Magpie's OpenAI-compatible chat completions client, streamed.
 pub struct Magpie {
     http: Client,
@@ -75,7 +83,7 @@ pub struct Magpie {
     key: String,
     authorization: HeaderValue,
     embedding_model: String,
-    embed_stopped: Arc<AtomicBool>,
+    embed_stopped: Arc<Mutex<HashSet<String>>>,
     /// Models that refused image parts in this process; later requests carry only text summaries.
     refused: Mutex<HashSet<String>>,
     store: Option<Store>,
@@ -86,9 +94,10 @@ struct Row<'a> {
     agent: Option<&'a AgentId>,
     purpose: &'static str,
     turn: Option<Uuid>,
-    key: Option<(Uuid, Uuid)>,
+    key: Option<RunKey>,
     model: &'a str,
     choice: Option<(&'a str, &'a str)>,
+    digest: Option<&'a Value>,
 }
 
 /// What writing a request's row came to. Only a request sent under a node's id can find its row already there.
@@ -108,6 +117,10 @@ impl<'a> Row<'a> {
             purpose: purpose.name(),
             turn: purpose.turn(),
             key: purpose.key(),
+            digest: match purpose {
+                Purpose::GoalTurn { digest, .. } => digest,
+                _ => None,
+            },
             model,
             choice: None,
         }
@@ -125,7 +138,7 @@ struct Unended {
     agent: Option<AgentId>,
     purpose: &'static str,
     turn: Option<Uuid>,
-    key: Option<(Uuid, Uuid)>,
+    key: Option<RunKey>,
     model: String,
     started: SystemTime,
     began: Instant,
@@ -144,6 +157,7 @@ impl Unended {
                 key,
                 model: &model,
                 choice: None,
+                digest: None,
             };
             write(&store, &row, &course).await;
         }))
@@ -238,7 +252,7 @@ impl Magpie {
             key: api_key.to_owned(),
             authorization,
             embedding_model: EMBEDDING_MODEL.to_owned(),
-            embed_stopped: Arc::new(AtomicBool::new(false)),
+            embed_stopped: Arc::default(),
             refused: Mutex::default(),
             store: None,
         })
@@ -251,15 +265,66 @@ impl Magpie {
         reasoning: bool,
     ) -> crate::wire::frame::Model {
         crate::wire::frame::Model {
-            id: model.to_owned(),
-            api: "openai-completions".to_owned(),
             base_url: self.below("").to_string(),
             api_key: Some(self.key.clone()),
+            ..self.worker_model(model, context_window, reasoning)
+        }
+    }
+
+    /// The route below a node's API where the core relays a run's chat requests (docs/api/platform-node.yaml). The node sets
+    /// each model's `base_url` to this route's prefix, `/runs/{run}/model`.
+    pub const RELAY_ROUTE: &'static str = "/runs/{run}/model/chat/completions";
+
+    /// A model as a node's engine takes it, with no address and no key: the node points it at the core's relay.
+    pub fn worker_model(
+        &self,
+        model: &str,
+        context_window: u64,
+        reasoning: bool,
+    ) -> crate::wire::frame::Model {
+        crate::wire::frame::Model {
+            id: model.to_owned(),
+            api: "openai-completions".to_owned(),
+            base_url: String::new(),
+            api_key: None,
             context_window,
             max_output: ENGINE_MAX_OUTPUT,
             reasoning,
             images: !self.refused().contains(model),
         }
+    }
+
+    pub async fn relay(&self, body: Vec<u8>, session: &str) -> Result<Response, Refused> {
+        let session = session_header(session).map_err(|_| Refused {
+            status: 500,
+            retry_after: None,
+            message: "the session id is not a valid header value".to_owned(),
+        })?;
+        let mut response = self
+            .http
+            .post(self.endpoint.clone())
+            .header(AUTHORIZATION, self.authorization.clone())
+            .header("session-id", session)
+            .header(CONTENT_TYPE, "application/json")
+            .header(reqwest::header::ACCEPT, "text/event-stream")
+            .body(body)
+            .send()
+            .await
+            .map_err(|error| Refused {
+                status: 502,
+                retry_after: None,
+                message: transport(&error, &self.key),
+            })?;
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let retry_after = response.headers().get(RETRY_AFTER).cloned();
+        let (status, _, message) = http_error(&mut response, &self.key).await;
+        Err(Refused {
+            status,
+            retry_after,
+            message,
+        })
     }
 
     pub(crate) fn refuse(&self, model: &str) {
@@ -517,9 +582,10 @@ async fn insert(
     row: &Row<'_>,
     course: &Course,
 ) -> Result<Recorded, StoreError> {
-    let (run, request) = row.key.unzip();
+    let run = row.key.map(|key| key.run);
+    let request = row.key.and_then(|key| key.request);
     let (effort, selection) = row.choice.unzip();
-    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 14] = [
+    let params: [&(dyn tokio_postgres::types::ToSql + Sync); 15] = [
         &row.agent.map(AgentId::as_str),
         &row.purpose,
         &row.turn,
@@ -534,6 +600,7 @@ async fn insert(
         &request,
         &effort,
         &selection,
+        &row.digest,
     ];
     if transaction.query_opt(RECORD, &params).await?.is_some() {
         return Ok(Recorded::Written);
@@ -612,17 +679,29 @@ pub struct Embedding {
     key: String,
     authorization: HeaderValue,
     model: String,
-    stopped: Arc<AtomicBool>,
+    stopped: Arc<Mutex<HashSet<String>>>,
     /// Where each request's row goes; none for a client that records nothing.
     store: Option<Store>,
 }
 
 impl Embedding {
-    pub(crate) fn asking(&self) -> bool {
-        !self.stopped.load(Ordering::Relaxed)
+    pub(crate) fn for_model(&self, model: String) -> Self {
+        Self {
+            model,
+            ..self.clone()
+        }
     }
+
+    fn stopped_models(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.stopped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn is_stopped(&self, model: &str) -> bool {
+        self.stopped_models().contains(model)
+    }
+
     pub(crate) fn stop(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
+        self.stopped_models().insert(self.model.clone());
     }
 
     /// Sends one request and writes its row.

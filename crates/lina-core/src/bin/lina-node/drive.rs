@@ -2,6 +2,9 @@
 //! Landlock/Seatbelt confinement when unconfined), pushes the branch, tracks usage-limit resets,
 //! and builds the end report. Secrets never leave the machine before being scanned or masked.
 
+#[path = "engine.rs"]
+mod engine;
+
 use std::env;
 use std::fmt::Display;
 use std::fs::{self, File};
@@ -9,11 +12,11 @@ use std::future;
 use std::io::{self, BufRead, BufReader, PipeReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{NaiveDate, NaiveTime};
-use lina_core::goals::node_tools::{Brief, Mode, Tool};
+use lina_core::goals::node_tools::{Brief, ENGINE, Mode, Tool};
 use lina_core::goals::recovery::{Cause as Failure, classify};
 use lina_core::goals::run_result::RunResult;
 use lina_core::permissions::redact::Exact;
@@ -25,14 +28,20 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
+use uuid::Uuid;
 
-use crate::PAUSE;
+use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
+use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Report,
+    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Report,
 };
 use crate::secrets::{self, Search};
+use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
+use crate::upkeep::AssignedGpu;
+use crate::{PAUSE, check};
 
 const GRACE: Duration = Duration::from_secs(5);
 const PIPE: usize = 64 * 1024;
@@ -83,6 +92,7 @@ pub fn held_command(
     tool: &Tool,
     mode: Mode,
     folders: &[&Path],
+    allowed: Option<&Path>,
 ) -> io::Result<Command> {
     let state = match (mode, &tool.unconfined) {
         (Mode::Unconfined, Some(u)) => u.state,
@@ -91,7 +101,7 @@ pub fn held_command(
     let home = env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| io::Error::other("HOME is not set"))?;
-    let writable = folders
+    let mut writable = folders
         .iter()
         .map(|f| f.to_path_buf())
         .chain([env::temp_dir(), PathBuf::from("/tmp")])
@@ -102,7 +112,30 @@ pub fn held_command(
             fs::canonicalize(d)
         })
         .collect::<io::Result<Vec<_>>>()?;
+    writable.extend(allowed.map(allowed_target).transpose()?);
     confinement_command(binary, &writable)
+}
+
+/// The path the person allowed (lina#403), held as it stands: the node makes nothing for it, and a path that is not
+/// there or that a link leads elsewhere is not the one the card named.
+fn allowed_target(path: &Path) -> io::Result<PathBuf> {
+    let real = fs::canonicalize(path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "the allowed path {} is not on this machine: {e}",
+                path.display()
+            ),
+        )
+    })?;
+    if real != path {
+        return Err(io::Error::other(format!(
+            "the allowed path {} leads to {} through a link; the run is not let write there",
+            path.display(),
+            real.display()
+        )));
+    }
+    Ok(real)
 }
 
 #[cfg(target_os = "linux")]
@@ -197,12 +230,15 @@ async fn say_note(inp: &mut ChildStdin, words: &str) -> io::Result<()> {
     inp.write_all(format!("{msg}\n").as_bytes()).await
 }
 
+/// Writes the brief, then each note, into the tool's input until its result. The answer a note carries counts as read
+/// once the note is written, and only then.
 async fn hand_notes(
     mut input: ChildStdin,
     brief: String,
-    mut notes: mpsc::UnboundedReceiver<String>,
+    mut notes: mpsc::UnboundedReceiver<Noted>,
     mut result: oneshot::Receiver<()>,
     log: File,
+    read: Arc<Mutex<Vec<Uuid>>>,
 ) {
     if say_note(&mut input, &brief).await.is_err() {
         return;
@@ -212,8 +248,11 @@ async fn hand_notes(
             // Check result first so no note is written after a result event already arrived.
             biased;
             _ = &mut result => break,
-            Some(words) = notes.recv() => {
-                if say_note(&mut input, &words).await.is_err() { return; }
+            Some(noted) = notes.recv() => {
+                if say_note(&mut input, &noted.words).await.is_err() { return; }
+                if let Some(answer) = noted.answer {
+                    read.lock().unwrap_or_else(PoisonError::into_inner).push(answer);
+                }
                 note(&log, "a note reached the tool");
             }
         }
@@ -263,16 +302,43 @@ fn copy_output(
     let _ = log.write_all(&mask.end());
 }
 
+enum Running {
+    External(Box<Process>),
+    Engine(Box<engine::Session>),
+}
+
+impl Running {
+    fn container_info(&self) -> Option<(PathBuf, String)> {
+        match self {
+            Self::External(p) => p
+                .slot
+                .as_ref()
+                .map(|s| (s.runtime().binary.clone(), s.name().to_owned())),
+            Self::Engine(s) => s.container_info(),
+        }
+    }
+}
+
 struct Process {
     child: Child,
     group: Option<Pid>,
     log_from: u64,
     copy: Option<JoinHandle<()>>,
     events: bool,
+    /// The receipts of the answer notes in the tool's input.
+    read: Arc<Mutex<Vec<Uuid>>>,
+    slot: Option<SlotContainer>,
+    mac_slot: Option<MacAccountSlot>,
 }
 
 impl Process {
     async fn stop(&mut self) {
+        if let Some(slot) = &self.slot {
+            slot.remove_async().await;
+        }
+        if let Some(mac_slot) = &self.mac_slot {
+            mac_slot.remove_async().await;
+        }
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
         kill_group(self.group, Signal::KILL);
@@ -404,7 +470,7 @@ where
     }
 }
 
-async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) {
+async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) -> bool {
     let Some(large) = retry_note(
         &folder.log,
         name,
@@ -413,24 +479,25 @@ async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path)
     )
     .await
     else {
-        return;
+        return false;
     };
     if matches!(large, Large::Stored) {
-        return;
+        return true;
     }
     let Ok(bytes) = tokio::fs::read(path)
         .await
         .inspect_err(|e| note(&folder.log, format_args!("could not upload {name}: {e}")))
     else {
-        return;
+        return false;
     };
-    let _ = retry_note(
+    retry_note(
         &folder.log,
         name,
         || core.upload(held, name, bytes.clone()),
         CallError::away,
     )
-    .await;
+    .await
+    .is_some()
 }
 
 async fn upload_artifacts(
@@ -439,6 +506,7 @@ async fn upload_artifacts(
     folder: &Folder,
     text: &str,
     secrets: &[Handed],
+    uploaded: &mut Vec<String>,
 ) -> Option<Leak> {
     let parsed = RunResult::parse(text)?;
     let (work_c, res_c) = (
@@ -467,14 +535,18 @@ async fn upload_artifacts(
             continue;
         }
         if secrets.is_empty() {
-            send(core, held, folder, name, &path).await;
+            if send(core, held, folder, name, &path).await {
+                uploaded.push(name.clone());
+            }
             continue;
         }
         // Snapshot beside work/ and scan as copied so lingering processes cannot alter sent bytes.
         let copy = folder.root.join("upload");
         let found = secrets::snapshot(&path, &copy, secrets).await;
-        if let Ok(None) = found {
-            send(core, held, folder, name, &copy).await;
+        if let Ok(None) = found
+            && send(core, held, folder, name, &copy).await
+        {
+            uploaded.push(name.clone());
         }
         let _ = fs::remove_file(&copy);
         match found {
@@ -567,6 +639,7 @@ fn failed(cause: Cause) -> Report {
         limit_until: None,
         leak: None,
         line: None,
+        read: Vec::new(),
     }
 }
 
@@ -616,24 +689,46 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
     }
 }
 
+struct RunDirs<'a> {
+    node_root: &'a Path,
+    folder: &'a Folder,
+    temp: &'a RunTemp,
+    ledger: &'a LedgerServer,
+    fetch: Option<&'a FetchServer>,
+    owner: &'a Owner,
+    container: Option<&'a ContainerConfig>,
+    mac_account: Option<&'a MacAccountConfig>,
+}
+
 async fn start(
     core: &Core,
-    folder: &Folder,
-    given: &Given,
+    dirs: RunDirs<'_>,
+    given: &mut Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
     disk: u64,
     ties: Ties<'_>,
     port: Option<&preview::Port>,
-) -> Result<(Process, Option<Checkout>), SetUp> {
+) -> Result<(Running, Option<Checkout>), SetUp> {
+    let (folder, run_temp) = (dirs.folder, dirs.temp);
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-    let prepared = folder.prepare(given, tool, disk).await?;
+    let prepared = folder
+        .prepare(given, tool, disk, dirs.container.is_some())
+        .await?;
     if let Some(at) = given.branch_at.as_deref() {
         let held = Held {
             run: given.run,
             claim: given.claim,
         };
         handed(core, held, at, &folder.log).await?;
+    }
+    if tool.name == ENGINE {
+        let session =
+            engine::Session::start(core, dirs, given, ties.gpu, &binary, &prepared, port).await?;
+        if let Some(group) = session.group() {
+            let _ = ties.led.set(group);
+        }
+        return Ok((Running::Engine(Box::new(session)), prepared.checkout));
     }
     let (log_from, events) = (folder.log.metadata()?.len(), tool.notes.is_some());
     let stdin = match tool.brief {
@@ -642,20 +737,222 @@ async fn start(
         Brief::After(_) => Stdio::null(),
     };
     let [tasks, files] = folder.shared();
-    let mut command = held_command(&binary, tool, mode, &[&folder.work, &tasks, &files])?;
-    command
-        .args(tool.args(mode, &prepared.brief, prepared.continued))
-        .args(tool.notes.unwrap_or_default())
-        .current_dir(&folder.work)
-        .process_group(0)
-        .stdin(stdin);
-    if let Some(gpu) = given.gpu {
-        // Index is nvidia-smi's PCI bus order, which can differ from CUDA's default order.
-        command
-            .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-            .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+    let allowed = given.write.as_deref().map(Path::new);
+    if let Some(path) = allowed
+        && mode == Mode::Confined
+        && dirs.container.is_none()
+    {
+        note(
+            &folder.log,
+            format_args!(
+                "{} is allowed to this run; the tool's own sandbox decides whether it can write there",
+                path.display()
+            ),
+        );
     }
-    command.envs(preview::variables(port, given.run));
+    let (mut command, slot, mac_slot) = if let Some(container_cfg) = dirs.container {
+        let task_root = slot::absolute_mount_path(&folder.root);
+        let task_work = slot::absolute_mount_path(&folder.work);
+        let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
+        let allowed_real = allowed.map(allowed_target).transpose()?;
+        let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
+        fs::create_dir_all(&run_home)?;
+        let (cmd_bin, bin_mount) = slot::container_binary(&binary);
+        let mut mounts = vec![
+            SlotMount {
+                source: task_root.clone(),
+                target: task_root,
+                readonly: false,
+            },
+            SlotMount {
+                source: run_tmp.clone(),
+                target: run_tmp.clone(),
+                readonly: false,
+            },
+            SlotMount {
+                source: run_home.clone(),
+                target: run_home.clone(),
+                readonly: false,
+            },
+        ];
+        fs::create_dir_all(&files)?;
+        let files = slot::absolute_mount_path(&files);
+        mounts.push(SlotMount {
+            source: files.clone(),
+            target: files,
+            readonly: true,
+        });
+        if let Some(fetch_server) = dirs.fetch {
+            mounts.push(fetch_server.container_mount());
+        }
+        if let Some(allowed_real) = allowed_real {
+            let allowed_real = slot::absolute_mount_path(&allowed_real);
+            mounts.push(SlotMount {
+                source: allowed_real.clone(),
+                target: allowed_real,
+                readonly: false,
+            });
+        }
+        if let Some(m) = bin_mount {
+            mounts.push(m);
+        }
+        if let Some(m) = slot::node_binary_mount() {
+            mounts.push(m);
+        }
+        let mut container_env = vec![
+            ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+            ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ];
+        let container_gpu = ties.gpu.and_then(AssignedGpu::container_slot_gpu);
+        container_env.extend(slot::container_gpu_env(container_gpu.as_ref()));
+        for (k, v) in preview::variables(port, given.run) {
+            container_env.push((k.to_owned(), v));
+        }
+        if let Some(fetch_server) = dirs.fetch {
+            container_env.push(fetch_server.container_socket_env());
+        }
+        let mut secret_env: Vec<(String, String)> = given
+            .secrets
+            .iter()
+            .map(|s| {
+                (
+                    s.env.clone(),
+                    String::from_utf8_lossy(&s.value).into_owned(),
+                )
+            })
+            .collect();
+        if let Some(fetch_server) = dirs.fetch {
+            secret_env.push(fetch_server.container_token_env());
+        }
+        let mut argv = vec![cmd_bin];
+        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(
+            tool.notes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        let spec = SlotSpec {
+            name: slot::container_name(given.run),
+            image: container_cfg.image.clone(),
+            memory_mib: container_cfg.memory_mib,
+            cpus: container_cfg.cpus,
+            workdir: task_work,
+            mounts,
+            env: container_env,
+            secret_env,
+            gpu: container_gpu,
+            user: Some(slot::current_uid_gid()),
+            command: argv,
+        };
+        let node_root = dirs.node_root.to_path_buf();
+        let cfg = container_cfg.clone();
+        let owner = dirs.owner.clone();
+        let slot = tokio::task::spawn_blocking(move || {
+            SlotContainer::create(&node_root, &cfg, &owner, &spec)
+        })
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)?;
+        let mut command = slot.start_command();
+        command.process_group(0).stdin(stdin);
+        (command, Some(slot), None)
+    } else if let Some(mac_cfg) = dirs.mac_account {
+        let node_root = dirs.node_root.to_path_buf();
+        let cfg = mac_cfg.clone();
+        let owner = dirs.owner.clone();
+        let task_work = slot::absolute_mount_path(&folder.work);
+        let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
+        let allowed_real = allowed
+            .map(allowed_target)
+            .transpose()?
+            .map(|p| slot::absolute_mount_path(&p));
+        let work_for_grant = task_work.clone();
+        let tmp_for_grant = run_tmp.clone();
+        let allowed_for_grant = allowed_real.clone();
+        let mac_slot = tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
+            let slot =
+                MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
+            let mut grant_paths: Vec<&Path> =
+                vec![work_for_grant.as_path(), tmp_for_grant.as_path()];
+            if let Some(ref extra) = allowed_for_grant {
+                grant_paths.push(extra.as_path());
+            }
+            slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+            Ok(slot)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let run_home = mac_slot.home().to_path_buf();
+        let mut safe_dirs: Vec<&Path> = vec![folder.work.as_path(), task_work.as_path()];
+        if let Some(ref extra) = allowed_real {
+            safe_dirs.push(extra.as_path());
+        }
+        let account_env =
+            mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+        let secret_env: Vec<(String, String)> = given
+            .secrets
+            .iter()
+            .map(|s| {
+                (
+                    s.env.clone(),
+                    String::from_utf8_lossy(&s.value).into_owned(),
+                )
+            })
+            .collect();
+        let mut argv = vec![
+            slot::absolute_mount_path(&binary)
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(
+            tool.notes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        let spec = AccountSpec {
+            workdir: task_work,
+            env: account_env,
+            secret_env,
+            command: argv,
+        };
+        let mut command = mac_slot.start_command(&spec);
+        command.process_group(0).stdin(stdin);
+        (command, None, Some(mac_slot))
+    } else {
+        let mut command = held_command(
+            &binary,
+            tool,
+            mode,
+            &[&folder.work, &tasks, &files, &run_temp.tmp],
+            allowed,
+        )?;
+        if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
+            let mut paths = vec![run_temp.bin.clone()];
+            paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+            if let Ok(joined) = env::join_paths(paths) {
+                command.env("PATH", joined);
+            }
+        }
+        command
+            .args(tool.args(mode, &prepared.brief, prepared.continued))
+            .args(tool.notes.unwrap_or_default())
+            .current_dir(&folder.work)
+            .env("TMPDIR", &run_temp.tmp)
+            .env("TEMP", &run_temp.tmp)
+            .env("TMP", &run_temp.tmp)
+            .process_group(0)
+            .stdin(stdin);
+        if let Some(gpu) = ties.gpu {
+            command.envs(gpu.env_vars());
+        }
+        command.envs(preview::variables(port, given.run));
+        (command, None, None)
+    };
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
     let (mut child, copy) = if given.secrets.is_empty() && !events {
@@ -676,6 +973,7 @@ async fn start(
         )?;
         (child, Some(copy))
     };
+    let read = Arc::default();
     if let Some(input) = child.stdin.take() {
         tokio::spawn(hand_notes(
             input,
@@ -683,6 +981,7 @@ async fn start(
             ties.notes,
             resulted,
             writer_log,
+            Arc::clone(&read),
         ));
     }
     let group = child_group(&child);
@@ -691,13 +990,16 @@ async fn start(
         let _ = ties.led.set(g);
     }
     Ok((
-        Process {
+        Running::External(Box::new(Process {
             child,
             group,
             log_from,
             copy,
             events,
-        },
+            read,
+            slot,
+            mac_slot,
+        })),
         prepared.checkout,
     ))
 }
@@ -710,6 +1012,7 @@ async fn ended(
 ) -> Option<Report> {
     tool.stop().await;
     let mut report = failed(Cause::Exit);
+    report.read = std::mem::take(&mut *tool.read.lock().unwrap_or_else(PoisonError::into_inner));
     let output = || appended(folder, tool.log_from, tool.events, secrets).unwrap_or_default();
     match ending {
         Ending::Stop => return None,
@@ -738,20 +1041,70 @@ async fn ended(
 async fn watch(
     gate: Gate<'_>,
     folder: &Folder,
-    mut tool: Process,
+    tool: Running,
     checkout: Option<Checkout>,
     limits: Limits,
     wall: Instant,
     stop: &mut oneshot::Receiver<()>,
-) -> Option<Report> {
+) -> Option<(Report, Option<engine::Updates>)> {
     let (before, secrets) = (checkout.as_ref().and_then(Checkout::pushed), gate.secrets);
-    let ending = tokio::select! {
-        status = tool.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
-        () = time::sleep_until(wall) => Ending::Wall,
-        _ = &mut *stop => Ending::Stop,
-        leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every) => Ending::Leak(leak),
+    let interrupt = async {
+        tokio::select! {
+            biased;
+            _ = &mut *stop => Ending::Stop,
+            () = time::sleep_until(wall) => Ending::Wall,
+            leak = pushes(gate, checkout.as_ref(), &folder.log, limits.push_every) => Ending::Leak(leak),
+        }
     };
-    let mut report = ended(folder, tool, ending, secrets).await?;
+    let (mut report, updates) = match tool {
+        Running::External(mut process) => {
+            let ending = tokio::select! {
+                ending = interrupt => ending,
+                status = process.child.wait() => Ending::Exit(status.ok().and_then(|s| s.code())),
+            };
+            (ended(folder, *process, ending, secrets).await?, None)
+        }
+        Running::Engine(mut session) => {
+            let result = tokio::select! {
+                biased;
+                ending = interrupt => {
+                    session.stop().await;
+                    match ending {
+                        Ending::Wall => failed(Cause::Timeout),
+                        Ending::Leak(leak) => Report { leak: Some(leak), ..failed(Cause::Exit) },
+                        Ending::Stop => return None,
+                        Ending::Exit(_) => unreachable!(),
+                    }
+                }
+                outcome = session.run(gate) => match outcome {
+                    Ok(report) => {
+                        if report.leak.is_some() { session.stop().await; }
+                        report
+                    }
+                    Err(error) => {
+                        session.stop().await;
+                        note(&folder.log, format_args!("the worker ended: {error}"));
+                        if matches!(error, engine::Failure::Stale) { return None; }
+                        if let Err(error) = session.flush(gate).await { note(&folder.log, format_args!("the worker's usage was not recorded: {error}")); }
+                        return Some((failed(Cause::Exit), None));
+                    }
+                },
+            };
+            // The usage of a request the stop broke off is recorded before the run ends.
+            if let Err(error) = session.flush(gate).await {
+                note(
+                    &folder.log,
+                    format_args!("the worker's usage was not recorded: {error}"),
+                );
+                if matches!(error, engine::Failure::Stale) {
+                    session.remove_slot().await;
+                    return None;
+                }
+            }
+            session.remove_slot().await;
+            (result, Some(session.updates))
+        }
+    };
     report.line = report.line.map(|l| secrets::masked(secrets, &l));
     if let Some(checkout) = &checkout {
         if report.leak.is_none() {
@@ -772,12 +1125,16 @@ async fn watch(
     if report.leak.is_some() {
         (report.result, report.limit_until) = (None, None);
     }
-    Some(report)
+    Some((report, updates))
 }
 
 pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
-    pub notes: mpsc::UnboundedReceiver<String>,
+    pub reported: &'a mpsc::UnboundedSender<Uuid>,
+    pub notes: mpsc::UnboundedReceiver<Noted>,
+    pub gpu: Option<AssignedGpu>,
+    pub container: Option<&'a ContainerConfig>,
+    pub mac_account: Option<&'a MacAccountConfig>,
 }
 
 pub async fn drive(
@@ -789,6 +1146,9 @@ pub async fn drive(
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
+    let container = ties.container;
+    let mac_account = ties.mac_account;
+    let node_root = folder.to_owned();
     let (root, task) = (folder.to_owned(), given.task);
     let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
         .await
@@ -801,6 +1161,70 @@ pub async fn drive(
             return Some(failed(Cause::Exit));
         }
     };
+    let owner = match Owner::for_run(given.run, given.goal, limits.wall)
+        .map(|o| o.with_node(node_id_for_folder(&node_root)))
+    {
+        Ok(owner) => owner,
+        Err(error) => {
+            let line = error.to_string();
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
+    let node_root_for_temp = node_root.clone();
+    let owner_for_temp = owner.clone();
+    let run_temp = match tokio::task::spawn_blocking(move || {
+        prepare_run_temp(&node_root_for_temp, &owner_for_temp)
+    })
+    .await
+    {
+        Ok(Ok(temp)) => temp,
+        Ok(Err(error)) => {
+            let line = error.to_string();
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+        Err(error) => {
+            let line = format!("could not prepare run temp folder: {error}");
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
+    let ledger_server = match LedgerServer::start(node_root.clone(), owner.clone()).await {
+        Ok(server) => server,
+        Err(error) => {
+            let line = format!("could not start run ledger server: {error}");
+            note(&folder.log, &line);
+            return Some(Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            });
+        }
+    };
+    let fetch_server = if container.is_some() {
+        match FetchServer::start(node_root.clone(), limits.disk).await {
+            Ok(server) => Some(server),
+            Err(error) => {
+                let line = format!("could not start run fetch server: {error}");
+                note(&folder.log, &line);
+                return Some(Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                });
+            }
+        }
+    } else {
+        None
+    };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
@@ -811,11 +1235,20 @@ pub async fn drive(
         });
     }
     // The port is given back when this drive returns, after the tool's group is gone and the report is made.
-    let port = preview::grant(given.preview, &mut given.brief, || {
-        preview::Port::reserve()
-            .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+    let brief = given
+        .worker
+        .as_mut()
+        .map_or(&mut given.brief, |worker| &mut worker.brief);
+    let port = preview::grant(given.preview, brief, || {
+        if container.is_some() {
+            Ok(preview::Port::container())
+        } else {
+            preview::Port::reserve()
+                .inspect_err(|e| note(&folder.log, format_args!("no port for a preview: {e}")))
+        }
     });
     let led = ties.led;
+    let reported = ties.reported;
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -825,7 +1258,24 @@ pub async fn drive(
             note(&folder.log, "the set-up reached the wall time");
             return Some(failed(Cause::Timeout));
         }
-        res = start(core, &folder, &given, tool, limits.disk, ties, port.as_ref()) => match res {
+        res = start(
+            core,
+            RunDirs {
+                node_root: &node_root,
+                folder: &folder,
+                temp: &run_temp,
+                ledger: &ledger_server,
+                fetch: fetch_server.as_ref(),
+                owner: &owner,
+                container,
+                mac_account,
+            },
+            &mut given,
+            tool,
+            limits.disk,
+            ties,
+            port.as_ref(),
+        ) => match res {
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
@@ -843,27 +1293,59 @@ pub async fn drive(
         held,
         secrets: &given.secrets,
     };
+    let preview_target = port.as_ref().map(|port| {
+        if let Some((runtime, name)) = started.0.container_info() {
+            preview::Target::Container {
+                port: port.number(),
+                runtime,
+                container: name,
+            }
+        } else {
+            preview::Target::Host {
+                port: port.number(),
+            }
+        }
+    });
     // The preview is carried only while the tool is watched: it ends with the tool's group.
-    let mut report = {
+    let (mut report, updates) = {
         let watching = watch(gate, &folder, started.0, started.1, limits, wall, stop);
         tokio::pin!(watching);
-        match &port {
-            Some(port) => tokio::select! {
+        match preview_target {
+            Some(target) => tokio::select! {
                 report = &mut watching => report,
-                () = preview::carry(core, held, port.number(), led, &given.secrets) => watching.await,
+                () = preview::carry(core, held, target, led, &given.secrets) => watching.await,
             },
             None => watching.await,
         }
     }?;
+    let mut files = Vec::new();
     if report.limit_until.is_none()
         && let Some(text) = &report.result
     {
         let leak = tokio::select! {
-            leak = upload_artifacts(core, held, &folder, text, &given.secrets) => leak,
+            leak = upload_artifacts(core, held, &folder, text, &given.secrets, &mut files) => leak,
             _ = &mut *stop => return None,
         };
         if leak.is_some() {
             (report.result, report.leak) = (None, leak);
+        }
+    }
+    if let Some(mut updates) = updates
+        && report.leak.is_none()
+    {
+        let result = tokio::select! {
+            _ = &mut *stop => return None,
+            sent = updates.finish(gate, given.branch, &report, files) => sent,
+        };
+        if let Err(error) = result {
+            note(
+                &folder.log,
+                format_args!("the run's activity could not be recorded: {error}"),
+            );
+            return match error {
+                engine::Failure::Stale => None,
+                _ => Some(failed(Cause::Exit)),
+            };
         }
     }
     if let Some(leak) = &report.leak {
@@ -875,7 +1357,61 @@ pub async fn drive(
             ),
         );
     }
-    Some(report)
+    if report.cause != Cause::Exit
+        || report.exit_code != Some(0)
+        || report.limit_until.is_some()
+        || report.result.is_none()
+        || report.leak.is_some()
+    {
+        return Some(report);
+    }
+    let mut last_attempt = false;
+    loop {
+        match core.end(held, &report, true).await {
+            Ok(request) => {
+                // Poll drops the old claim on entry to checking. Only the check deadline applies now.
+                if let Some(request) = request {
+                    check::finish(core, held.run, &folder, request).await;
+                }
+                let _ = reported.send(held.run);
+                return None;
+            }
+            Err(error) => note(&folder.log, error),
+        }
+        if last_attempt {
+            return None;
+        }
+        // A lost end response can race a stop for the released claim. Ask once for the pending request.
+        tokio::select! {
+            _ = &mut *stop => last_attempt = true,
+            () = time::sleep(PAUSE) => {}
+        }
+    }
+}
+
+fn mac_account_env(
+    run_home: &Path,
+    run_tmp: &Path,
+    gpu: Option<u32>,
+    port: Option<&preview::Port>,
+    run: Uuid,
+    safe_dirs: &[&Path],
+) -> Vec<(String, String)> {
+    let mut account_env = vec![
+        ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+        ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+    ];
+    if let Some(gpu) = gpu {
+        account_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
+        account_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
+    }
+    for (k, v) in preview::variables(port, run) {
+        account_env.push((k.to_owned(), v));
+    }
+    append_git_safe_directories(&mut account_env, safe_dirs);
+    account_env
 }
 
 #[cfg(test)]
@@ -943,6 +1479,9 @@ mod tests {
                 log_from: 0,
                 copy: None,
                 events: true,
+                read: Arc::default(),
+                slot: None,
+                mac_slot: None,
             };
             let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
             assert_eq!(
@@ -971,5 +1510,54 @@ mod tests {
         ] {
             assert_eq!(failure(text, now).1, expected, "{text}");
         }
+    }
+
+    #[test]
+    fn mac_account_env_configures_scoped_git_safe_directories() {
+        let temp = TempDir::new("drive_mac_git_safe");
+        let run_home = temp.path().join("home");
+        let run_tmp = temp.path().join("tmp");
+        let work = temp.path().join("work");
+        let allowed = temp.path().join("allowed");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&allowed).unwrap();
+        let abs_work = slot::absolute_mount_path(&work);
+        let abs_allowed = slot::absolute_mount_path(&allowed);
+        let abs_tmp = slot::absolute_mount_path(&run_tmp);
+
+        let env = mac_account_env(
+            &run_home,
+            &abs_tmp,
+            None,
+            None,
+            Uuid::new_v4(),
+            &[work.as_path(), abs_work.as_path(), abs_allowed.as_path()],
+        );
+        let count: usize = env
+            .iter()
+            .find(|(k, _)| k == "GIT_CONFIG_COUNT")
+            .expect("GIT_CONFIG_COUNT present")
+            .1
+            .parse()
+            .unwrap();
+        let mut safe_values = Vec::new();
+        for idx in 0..count {
+            let key = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_KEY_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            let val = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_VALUE_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            assert_eq!(key, "safe.directory");
+            assert_ne!(val, "*", "wildcard safe.directory is forbidden");
+            safe_values.push(val.to_owned());
+        }
+        assert!(safe_values.contains(&abs_work.to_string_lossy().into_owned()));
+        assert!(safe_values.contains(&abs_allowed.to_string_lossy().into_owned()));
+        assert!(!safe_values.contains(&abs_tmp.to_string_lossy().into_owned()));
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt};
@@ -26,25 +27,68 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(
+    pub fn start(program: &Path, root: &Path, open: Open, start: Start<'_>) -> io::Result<Self> {
+        Self::start_with_env(program, root, open, start, Vec::new(), None)
+    }
+
+    pub fn start_with_env(
         program: &Path,
         root: &Path,
-        mut open: Open,
+        open: Open,
         start: Start<'_>,
+        variables: Vec<(&'static str, String)>,
+        tmp: Option<&Path>,
     ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
         let dir = root.join(run.to_string());
         if matches!(start, Start::First(_)) {
             fs::DirBuilder::new().mode(0o700).create(&dir)?;
             fs::create_dir(dir.join("home"))?;
-            fs::create_dir(dir.join("tmp"))?;
+            if tmp.is_none() {
+                fs::create_dir(dir.join("tmp"))?;
+            }
         }
-        let launch = Launch::worker(
-            program.into(),
+        let tmp_dir = tmp.map_or_else(|| dir.join("tmp"), Path::to_path_buf);
+        let mut launch =
+            Launch::worker(program.into(), root.join("work"), dir.join("home"), tmp_dir);
+        launch.variables = variables;
+        Self::start_launch(root, run, open, start, launch)
+    }
+
+    pub fn start_contained(
+        runtime: &Path,
+        runtime_args: Vec<OsString>,
+        root: &Path,
+        open: Open,
+        start: Start<'_>,
+    ) -> io::Result<Self> {
+        let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
+        let dir = root.join(run.to_string());
+        if matches!(start, Start::First(_)) {
+            if !dir.exists() {
+                fs::DirBuilder::new().mode(0o700).create(&dir)?;
+            }
+            let home = dir.join("home");
+            if !home.exists() {
+                fs::create_dir(&home)?;
+            }
+        }
+        let launch = Launch::contained(
+            runtime.to_path_buf(),
+            runtime_args,
             root.join("work"),
             dir.join("home"),
-            dir.join("tmp"),
         );
+        Self::start_launch(root, run, open, start, launch)
+    }
+
+    fn start_launch(
+        root: &Path,
+        run: Uuid,
+        mut open: Open,
+        start: Start<'_>,
+        launch: Launch,
+    ) -> io::Result<Self> {
         let hidden = open
             .env
             .0
@@ -59,6 +103,8 @@ impl Worker {
             Start::Resume => journal.replay()?,
         };
         open.ended_lines = 0;
+        let limit = crate::goals::ROUND_LIMIT;
+        open.round_limit = Some(open.round_limit.map_or(limit, |n| n.min(limit)));
         let (handle, reports) = pump::start(open, lines, launch)?;
         match start {
             Start::First(brief) => handle.say(brief, When::Now, None),
@@ -174,15 +220,16 @@ impl Journal {
             .custom_flags(libc::O_NOFOLLOW);
         let file = options.create_new(create).open(path)?;
         file.try_lock()?;
-        if !create {
-            truncate_partial_record(&file)?;
-        }
-        Ok(Self {
+        let journal = Self {
             file,
             hidden,
             offsets: vec![0],
             pending: VecDeque::new(),
-        })
+        };
+        if !create {
+            truncate_partial_record(&journal.file)?;
+        }
+        Ok(journal)
     }
 
     fn replay(&mut self) -> io::Result<Vec<String>> {
@@ -221,7 +268,7 @@ impl Journal {
                 size: *size,
             },
             Event::Settled {
-                outcome: Outcome::Completed,
+                outcome: Outcome::Completed | Outcome::RoundLimit,
                 ..
             } => Change::Completed,
             _ => return Ok(()),
@@ -285,5 +332,38 @@ impl Journal {
             Value::Object(map) => map.iter().all(|(k, v)| safe(k) && self.safe(v)),
             _ => true,
         }
+    }
+}
+
+impl Drop for Journal {
+    fn drop(&mut self) {
+        // Unlock explicitly rather than relying on close(fd): a concurrent process spawn on another
+        // thread duplicates the fd across fork until exec, keeping the flock held after drop.
+        let _ = self.file.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropping_a_journal_releases_its_lock_even_with_a_cloned_fd() {
+        let root = std::env::temp_dir().join(format!("lina-journal-lock-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        fs::create_dir_all(root.join(run.to_string())).unwrap();
+
+        let journal = Journal::open(&root, run, true, Vec::new()).unwrap();
+        let inherited = journal.file.try_clone().unwrap();
+        drop(journal);
+
+        let reopened = Journal::recover_usage(&root, run);
+        let error = reopened.err();
+        drop(inherited);
+        let _ = fs::remove_dir_all(&root);
+        assert!(
+            error.is_none(),
+            "reopen failed while duplicated fd was still open: {error:?}"
+        );
     }
 }

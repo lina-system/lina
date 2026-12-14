@@ -10,6 +10,7 @@ use super::{Needs, Step, Tools, arg_str, err, refuse, scoped_tx, store_err};
 use crate::artifacts;
 use crate::forge::Git;
 use crate::goals::{self, RunId};
+use crate::memory::reads;
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 
@@ -52,6 +53,13 @@ const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l
         l.contested_with
     FROM memory.lines AS l LEFT JOIN memory.lines AS successor ON successor.line_id = l.replaced_by
     WHERE l.line_id = $1";
+
+const SPAN: &str = "SELECT to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
+        'external'::text, substr(checked.text, $2 + 1, $3) AS text, length(checked.text) AS length, s.origin
+    FROM memory.spans AS p
+    JOIN memory.sources AS s USING (source_id)
+    CROSS JOIN LATERAL memory.read_span(p.span_id) AS checked
+    WHERE p.span_id = $1 AND checked.state = 'ok' AND memory.span_readable(p.span_id)";
 
 const PAGE: &str = "SELECT p.title, substr(body.text, $2 + 1, $3) AS text, length(body.text) AS length,
         p.agent_id = '*' AS is_shared,
@@ -100,6 +108,7 @@ enum Target<'a> {
     Message(&'a str),
     Summary(i64),
     Line(i64),
+    Span(i64),
     Page(&'a str),
     Goal(Uuid),
     Title(&'a str),
@@ -115,6 +124,7 @@ impl<'a> Target<'a> {
             "msg" => Some(Self::Message(rest)),
             "page" => Some(Self::Page(rest)),
             "line" => rest.parse().ok().map(Self::Line),
+            "span" => rest.parse().ok().map(Self::Span),
             "sum" => rest.parse().ok().map(Self::Summary),
             "decision" => rest.parse().ok().map(Self::Decision),
             "todo" => Uuid::parse_str(rest).ok().map(Self::Todo),
@@ -134,7 +144,7 @@ pub(super) fn file_ref(rest: &str) -> Option<(Uuid, &str)> {
 }
 
 #[derive(Clone)]
-struct Disk {
+pub(super) struct Disk {
     home: PathBuf,
     forge: Option<Arc<Git>>,
 }
@@ -144,7 +154,12 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         home: needs.services.home.clone(),
         forge: needs.services.forge.clone(),
     };
-    let ctx = (needs.turn.agent.clone(), needs.services.store.clone(), disk);
+    let ctx = (
+        needs.turn.agent.clone(),
+        needs.turn.id,
+        needs.services.store.clone(),
+        disk,
+    );
     let desc = format!(
         "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
     );
@@ -159,11 +174,19 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         None,
         |args| arg_str(args, "ref").to_owned(),
         ctx,
-        |(agent, store, disk), args, _| async move { open(&store, &agent, &disk, &args).await },
+        |(agent, turn, store, disk), args, _| async move {
+            open(&store, &agent, reads::Target::Turn(turn), Some(&disk), &args).await
+        },
     );
 }
 
-async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Result<Value, Value> {
+pub(super) async fn open(
+    store: &Store,
+    agent: &AgentId,
+    receipt: reads::Target,
+    disk: Option<&Disk>,
+    args: &Value,
+) -> Result<Value, Value> {
     let reference = arg_str(args, "ref").trim();
     let target = Target::parse(reference).ok_or_else(|| {
         err(format!(
@@ -176,6 +199,7 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
         .filter(|&n| n >= 0)
         .ok_or_else(|| err("at must be a character position, 0 or more."))?;
     if let Target::File(run, name) = target {
+        let disk = disk.ok_or_else(|| err("Pass a search hit."))?;
         return file(store, agent, disk, reference, (run, name), at).await;
     }
     Ok(scoped_tx(store, agent, async |tx| {
@@ -195,6 +219,7 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
             Target::Message(uid) => tx.query_opt(MESSAGE, &[&uid, &at, &PAGE_CHARS]).await?,
             Target::Summary(id) => tx.query_opt(SUMMARY, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Line(id) => tx.query_opt(LINE, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
             Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
             Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &PAGE_CHARS]).await?,
@@ -202,6 +227,11 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
             Target::Title(_) | Target::File(..) => unreachable!("resolved or answered above"),
         }
         .ok_or_else(|| err(format!("{reference} is not readable.")))?;
+        match target {
+            Target::Line(id) => reads::record_lines(tx, receipt, "open", &[id]).await?,
+            Target::Span(id) => reads::record_span(tx, receipt, "open", id).await?,
+            _ => {}
+        }
         let text: String = row.get("text");
         let end = at + text.chars().count() as i32;
         let next = (end < row.get::<_, i32>("length")).then_some(end);
@@ -209,6 +239,7 @@ async fn open(store: &Store, agent: &AgentId, disk: &Disk, args: &Value) -> Resu
             Target::Message(_) => json!({"ref": reference, "kind": "msg", "role": row.get::<_, Option<String>>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
             Target::Summary(_) => json!({"ref": reference, "kind": "sum", "depth": row.get::<_, i32>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
             Target::Line(_) => line_open(reference, &row, &text, next),
+            Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": text, "next": next}),
             Target::Page(_) => {
                 let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": text, "next": next});
                 if let Some(other) = row.get::<_, Option<String>>("other") {

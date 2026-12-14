@@ -14,9 +14,9 @@ use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::lina_node::{self, Runner, git};
+use super::lina_node::{self, Runner, Scratch, git};
 use super::server::Core;
-use super::{Harness, LEASE, TaskOpts, eventually, run_info, run_lease, shared};
+use super::{Harness, LEASE, ScriptedRunner, TaskOpts, eventually, run_info, run_lease, shared};
 
 const TABLES: [&str; 10] = [
     "public.nodes",
@@ -201,7 +201,7 @@ async fn one_of_two_racing_machines_holds_the_run_and_a_lost_holder_changes_noth
         (task.0.to_string().as_str(), &json!("claude"))
     );
     assert!(
-        text(&given["brief"]).starts_with("ship it\n\nRules of this run:\n"),
+        text(&given["brief"]).starts_with("Kind of work: other\nWhat to reach: ship\nDone when: it is shipped\nProof to bring: none named\nOutward steps allowed: none\n\nship it\n\nRules of this run:\n"),
         "{}",
         given["brief"]
     );
@@ -366,7 +366,8 @@ async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_fold
     assert_eq!(entries, ["brief.md", "log.txt", "work"]);
     let given = fs::read_to_string(tf.join("brief.md")).unwrap();
     assert!(
-        given.starts_with(&format!("{based}\n\nRules of this run:\n")),
+        given.starts_with("Kind of work: code\n")
+            && given.contains(&format!("\n\n{based}\n\nRules of this run:\n")),
         "{given}"
     );
 
@@ -699,6 +700,94 @@ async fn a_run_resumed_after_a_usage_limit_is_verified_on_the_files_it_uploads()
 }
 
 #[tokio::test]
+async fn a_usage_limit_that_names_no_reset_time_waits_the_set_backoff() {
+    const BRIEF: &str = "echo 'usage limit reached'\nexit 1\n";
+    let h = Harness::with_args("runner_limit_no_reset", &["--lease", LEASE]).await;
+    let (_, _, run_id) = queued_task(&h, other(), BRIEF).await;
+    let (_, token) = h.join("runner_limit_no_reset").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    let waits = "SELECT state, attempt, extract(epoch FROM limit_until - now())::float8 FROM goals.runs WHERE run_id = $1 AND limit_until IS NOT NULL";
+    let (state, attempt, ahead): (String, i32, f64) =
+        eventually("the run does not wait", async || {
+            h.shared(async |tx| {
+                let row = tx.query_opt(waits, &[&run_id.0]).await?;
+                Ok(row.map(|r| (r.get(0), r.get(1), r.get(2))))
+            })
+            .await
+        })
+        .await;
+    assert_eq!((state.as_str(), attempt), ("queued", 1));
+    assert!((3500.0..=3600.0).contains(&ahead), "{ahead}");
+}
+
+async fn ends_at_a_limit(node: &ScriptedRunner, given: &Value) -> StatusCode {
+    let report = json!({"claim": given["claim"], "cause": "exit", "exit_code": 1, "result": null, "head": null, "limit_until": 0});
+    let run = given["run"].as_str().unwrap();
+    let end = node.client.post(format!("{}/runs/{run}/end", node.base));
+    end.bearer_auth(&node.token)
+        .json(&report)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn a_run_resumed_after_a_usage_limit_holds_the_skills_version_it_started_on() {
+    let home = Scratch::new("runner_limit_skills_home");
+    let skill = home.0.join("skills/alpha/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(&skill, "---\nname: alpha\n---\nAlpha.\n").unwrap();
+    let vars = [("LINA_HOME", home.0.to_str().unwrap())];
+    let h = Harness::with_env("runner_limit_skills", &vars).await;
+    let opts = TaskOpts {
+        skills: &["alpha"],
+        ..Default::default()
+    };
+    let (_, task, run_id) = h.queue_one("ship", opts).await;
+    let (_, token) = h.join("only").await;
+    let node = h.scripted(&token);
+
+    let first = node.poll(1, &[]).await["run"].take();
+    assert_eq!(first["run"], json!(run_id.0));
+    assert!(first["skills"]["version"].is_string(), "{first}");
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let again = node.poll(1, &[]).await["run"].take();
+    for same in ["run", "skills", "brief", "tool"] {
+        assert_eq!(again[same], first[same], "{same}");
+    }
+    assert_ne!(again["claim"], first["claim"]);
+
+    assert_eq!(ends_at_a_limit(&node, &again).await, StatusCode::NO_CONTENT);
+    fs::write(&skill, "---\nname: alpha\n---\nAlpha, changed.\n").unwrap();
+    assert!(node.poll(1, &[]).await["run"].is_null());
+    let (state, cause, ..) = run_info(&h.store, run_id).await;
+    assert_eq!(
+        (state.as_str(), cause.as_str()),
+        (
+            "unverified",
+            "skills: the skills folder changed while the run waited at a usage limit"
+        )
+    );
+    let attempts: Vec<i32> = h
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT attempt FROM goals.runs WHERE task_id = $1",
+                    &[&task.0],
+                )
+                .await?;
+            Ok(rows.iter().map(|r| r.get(0)).collect())
+        })
+        .await;
+    assert_eq!(
+        attempts,
+        [1],
+        "the run is not started again on other skills"
+    );
+}
+
+#[tokio::test]
 async fn a_core_that_was_down_past_the_lease_loses_no_run_whose_runner_polls_again() {
     let args = ["--lease", "4", "--hold", "0"];
     let mut h = Harness::with_args("runner_core_down", &args).await;
@@ -802,7 +891,7 @@ async fn a_machine_that_gets_a_task_back_starts_from_what_another_machine_pushed
 
 #[tokio::test]
 async fn a_user_instruction_does_not_reach_the_run_and_a_tool_with_no_switch_is_named() {
-    const CODEX: &str = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n[ \"$1\" = update ] && exit 0\nbrief=$(cat)\nexec /bin/sh -ec \"${brief%%Rules of this run:*}\"\n";
+    const CODEX: &str = "#!/bin/sh\n[ \"$1\" = --version ] && { echo 1; exit 0; }\n[ \"$1\" = update ] && exit 0\nbrief=$(cat)\nnl='\n'\nscript=${brief#*\"$nl$nl\"}\nexec /bin/sh -ec \"${script%%Rules of this run:*}\"\n";
     let h = Harness::with_args("runner_user_setup", &["--lease", LEASE]).await;
     h.install("codex", CODEX);
     let home = h.dir("home");

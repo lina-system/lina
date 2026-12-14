@@ -34,7 +34,7 @@ const day = (now: number, offsetDays: number) => localDay(now + offsetDays * DAY
 
 interface Fields { id: string; title: string; state: Item["state"]; since: number; owner: string; doer?: string; line?: string; detail?: string[]; goal?: string; task?: string; due?: string | null; }
 const common = (f: Fields, onPerson: boolean) => ({ id: f.id, title: f.title, state: f.state, detail: f.detail ?? [], since: Math.round(f.since), line: f.line ?? "", agent: f.owner, doer: f.doer ?? null, on_person: onPerson, goal_id: f.goal ?? null, task_id: f.task ?? null, conversation_id: f.goal ? `conv-${f.goal}` : null, due: f.due ?? null });
-const goalRow = (f: Fields & { purpose?: string; direction: string; counts?: GoalCounts; spend?: GoalItem["goal"]["spend"]; waits?: GoalItem["goal"]["waits"]; decisions?: GoalItem["goal"]["decisions"] }): GoalItem => ({ ...common(f, false), kind: "goal", conversation_id: `conv-${f.id}`, goal: { area: null, purpose: f.purpose ?? null, direction: f.direction, decided: [], decisions: f.decisions ?? [], ...(f.counts ?? { tasks_verified: null, tasks_planned: null }), spend: f.spend, waits: f.waits ?? [], since: Math.round(f.since), nowLine: null, workers: [], flag: null } });
+const goalRow = (f: Fields & { purpose?: string; direction: string; counts?: GoalCounts; spend?: GoalItem["goal"]["spend"]; waits?: GoalItem["goal"]["waits"]; decisions?: GoalItem["goal"]["decisions"] }): GoalItem => ({ ...common(f, false), kind: "goal", conversation_id: `conv-${f.id}`, goal: { area: null, purpose: f.purpose ?? null, direction: f.direction, expected: null, follows: null, followed_by: [], decided: [], decisions: f.decisions ?? [], finish: null, ...(f.counts ?? { tasks_verified: null, tasks_planned: null }), spend: f.spend, waits: f.waits ?? [], since: Math.round(f.since), nowLine: null, workers: [], flag: null } });
 const BRANCH_HEAD = "3f9c2a1b7d4e6f8091a2b3c4d5e6f708192a3b4c";
 // A run on a code task: names the core makes, on a repository of the reserved example domain.
 const syntheticBranch = (task: string): Run["branch"] => ({
@@ -47,7 +47,7 @@ const todoRow = (f: Omit<Fields, "state"> & { options?: string[]; recommend?: st
 type Machine = Scene["devices"]["nodes"][number];
 type Failure = NonNullable<Machine["tools"][number]["failure"]>;
 export const machineRow = (name: string, keeper: string, seenAt: number | null, cap: number, running: number, tools: string[], failing: Readonly<Record<string, Failure>> = {}): Machine => ({
-  name, keeper, joined: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [],
+  name, keeper, joined: seenAt !== null, seenAt, cap, running, os: "linux", arch: "x86_64", cpus: 8, memory: 16384, steady: true, fastLink: true, unconfined: [], userSetup: [], gpus: [], provenAt: null, osOnly: false,
   tools: tools.map((r) => ({ name: r, state: failing[r] ? "failing" : "passing", failure: failing[r] ?? null, signIn: failing[r]?.kind === "no_token" ? "needs_person" : "signed_in", signingIn: false })),
 });
 

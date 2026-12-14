@@ -6,8 +6,10 @@ use serde_json::json;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::events;
+use super::picture::Picture;
+use crate::outgoing::{self, NewOutgoing, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::{events, goals};
 
 const AGENT: &str = "SELECT agent_id FROM talk.conversations WHERE conversation_id = $1";
 // Source is `core` because a pointing message belongs to no turn; ON CONFLICT handles messages_one_card.
@@ -49,6 +51,7 @@ pub struct NewReport<'a> {
     pub title: &'a str,
     pub summary: &'a str,
     pub body: &'a str,
+    pub images: &'a [Picture],
     pub line: &'a str,
     pub item: Option<Uuid>,
 }
@@ -106,7 +109,37 @@ pub async fn report_save(
         &[&id, &a, &report.title, &report.summary, &report.body, &conv],
     )
     .await?;
+    for (position, image) in (0_i32..).zip(report.images) {
+        goals::report_image_add(tx, &id, &agent, position, image.media, &image.bytes).await?;
+    }
     tx.execute(CREATED, &[&id]).await?;
+    let once_key = format!("report:{id}");
+    let out = outgoing::record(
+        tx,
+        NewOutgoing {
+            agent: a,
+            kind: outgoing::Kind::Report,
+            purpose: Some(outgoing::Purpose::Answer),
+            item_kind: Some("report"),
+            item_id: Some(&id),
+            title: report.title,
+            body: report.summary,
+            attention: None,
+            due_at: None,
+            deliver_after: None,
+            once_key: Some(&once_key),
+            blocking: false,
+            irreversible_loss_on_wait: false,
+            monitor_exceeded: false,
+            failed_or_stopped_run: false,
+        },
+        outgoing::now_utc(),
+        "UTC",
+    )
+    .await;
+    if let Err(OutgoingError::Store(err)) = out {
+        return Err(err);
+    }
     let ptr = Pointer::to(PointerKind::Report, id.clone());
     let message = insert(tx, &agent, conversation, report.line, &ptr, None)
         .await?

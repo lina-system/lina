@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentTalkPath, routePath, type RouteName } from "../src/api/client";
+import { SyntheticSource } from "../src/data/synthetic-source";
 import { APP, dragBy, escapeUntilGone, expectCounts, expectTexts, expectVisible, findClippedText, gotoSynthetic, onPhone, serveCore, settledAnimations, visibleLines } from "./helpers";
 import { LONG_TALK_TURNS, longTalk } from "./long-talk";
 
@@ -391,11 +392,28 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   await escapeUntilGone(page, byId(page, "search-palette"));
   await page.goto(CHAT);
   await expectVisible(chat(page));
-  const raw = await page.evaluate(() => { const s = (window as unknown as { __linaScene: { rows: unknown[]; agents: unknown } }).__linaScene; const f = (v: unknown): string[] => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(f) : []); return [...f(s.rows), ...f(s.agents)]; });
+  const { raw, now } = await page.evaluate(() => {
+    const scene = (window as unknown as { __linaScene: { rows: unknown[]; agents: unknown; now: number } }).__linaScene;
+    const strings = (value: unknown): string[] => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(strings) : [];
+    return { raw: [...strings(scene.rows), ...strings(scene.agents)], now: scene.now };
+  });
+  const result = await new SyntheticSource({ now }).read("automations", "ag-1");
+  if (result.kind !== "data") throw new Error("Missing synthetic routines");
+  const [routine] = result.data.automations;
+  const runTimes = await page.evaluate(({ fires, next_run }) => {
+    const stamp = (at: number) => {
+      const date = new Date(at * 1000);
+      return `${date.getMonth() + 1}월 ${date.getDate()}일 ${date.toTimeString().slice(0, 5)}`;
+    };
+    return [`최근 실행 · ${stamp(fires[0].at)}`, ...(next_run === null ? [] : [`다음 실행 · ${stamp(next_run)}`])];
+  }, routine);
+  const state = routine.state === "on" ? "정기 실행 · 사용 중" : "정기 실행 · 일시 중지됨";
+  const agentLabels = new Set([...LABELS, "자동화", routine.name, state, "매일 08:00 Asia/Seoul", ...runTimes]);
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
   await byId(page, "talk-panel").click();
   await expect(side(page).getByRole("button", { name: "에이전트 설정", exact: true })).toHaveCount(1);
+  await expect(side(page).getByRole("list", { name: "자동화", exact: true })).toContainText(routine.name);
   const agent = await visibleLines(side(page));
   await sideId(page, "side-close").click();
   await byId(page, "doing-line").click();
@@ -403,7 +421,10 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const activity = await visibleLines(side(page));
   await sideId(page, "side-goal").first().getByRole("button").click();
   const seen = { list, search, head, agent, activity, item: await visibleLines(sideId(page, "side-head")) };
-  for (const [surface, words] of Object.entries(seen)) expect(words.filter((l) => !LABELS.has(l) && !data.has(l) && !STATE.test(l) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
+  for (const [surface, words] of Object.entries(seen)) {
+    const labels = surface === "agent" ? agentLabels : LABELS;
+    expect(words.filter((l) => !labels.has(l) && !data.has(l) && !STATE.test(l) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
+  }
   console.log(`screen text at ${phone ? 390 : 1280}: ${JSON.stringify(seen)}`);
   await info.attach("screen-text.json", { body: JSON.stringify(seen, null, 2), contentType: "application/json" });
 });

@@ -29,9 +29,9 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 
 ## Device and execution boundaries
 
-- **Primary:** [helper/macos/README.md](../helper/macos/README.md)
+- **Primary:** [helper/macos/README.md](../helper/macos/README.md), [docs/core/machines.md](core/machines.md)
 - **Supplementary:** [docs/core/README.md#owner-client-gate](core/README.md#owner-client-gate), [docs/core/nodes.md](core/nodes.md), [app/README.md](../app/README.md)
-- Owner-device screen control (`lina-helper`), owner-client authentication gate, and client/helper/node role separation.
+- Owner-device screen control (`lina-helper`), owner-client authentication gate, client/helper/node role separation, and upkeep of the person's machines from one roster (`machines.md`).
 
 ## Concurrency and failure recovery
 
@@ -79,6 +79,7 @@ This index maps every section of [ARCHITECTURE.md](../ARCHITECTURE.md) ([한국�
 - [docs/core/mock.md](core/mock.md): `lina-mock-magpie` scripted gateway and `scripts/mock-core.sh`
 - [docs/core/voice.md](core/voice.md): `lina-core voice check` offline persona evaluation harness
 - [docs/core/grade.md](core/grade.md): `lina-core goals grade` real checks and blind review of hard goals
+- [docs/core/browser.md](core/browser.md): `tests/browser` fixture task suite and scorer for the browser host
 
 ## Operations and delivery
 

@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, Uri},
+    http::{HeaderMap, StatusCode, Uri, header},
     response::IntoResponse,
     routing::{get, post},
 };
@@ -103,9 +103,11 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}/reopen", post(reopen))
         .route("/goals/items/{id}/take-over", post(take_over))
         .route("/goals/items/{id}/hand-back", post(hand_back))
+        .route("/runs/{run}/activity", get(activity))
         .route("/runs/{run}/cancel", post(cancel))
         .route("/reports", get(reports))
         .route("/reports/{id}", get(report))
+        .route("/reports/{id}/images/{position}", get(report_image))
         .route("/notices", get(notices))
         .route("/notices/read", post(notices_read_through))
         .route("/notices/{id}/read", post(notice_read))
@@ -232,7 +234,15 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         .transpose()
         .map_err(|_| invalid_filter())?
         .map_or(FINISHED, |l| i64::from(l.get()));
+    let kind = query(&uri, "kind");
+    if !matches!(kind.as_deref(), None | Some("goal" | "task" | "todo")) {
+        return Err(Refusal::bad_request(
+            "invalid_filter",
+            "Use goal, task or todo for the kind of item to list.",
+        ));
+    }
     let filter = Filter {
+        kind: kind.as_deref(),
         on_person: query(&uri, "on_person").as_deref() == Some("true"),
         agent: agent.as_ref(),
         conversation,
@@ -252,9 +262,16 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
+    let id_str = id.to_string();
     let mut item = app
         .shared(async |tx| {
-            goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await
+            let found =
+                goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await?;
+            if found.is_some() {
+                crate::outgoing::drop_for_item(tx, "todo", &id_str).await?;
+                crate::outgoing::drop_for_item(tx, "goal", &id_str).await?;
+            }
+            Ok(found)
         })
         .await?
         .ok_or_else(unknown_item)?;
@@ -470,6 +487,12 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
         .shared(async |tx| {
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
+                Reopened::Unknown if goals::goal_known(tx, GoalId(id)).await? => {
+                    Err(Refusal::conflict(
+                        "goal_not_reopenable",
+                        "a goal is never opened again: once it is done, say what is still wanted and a new goal that follows it is opened; an open or stopped goal takes what is still wanted as it is",
+                    ))
+                }
                 Reopened::Unknown => Err(unknown("to-do")),
                 Reopened::Refused => Err(Refusal::conflict(
                     "not_reopenable",
@@ -612,6 +635,22 @@ async fn area(
         .await??;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
     Ok(Json(item))
+}
+
+async fn activity(State(app): AppState, Path(run): Path<String>, uri: Uri) -> JsonRes {
+    let run = RunId(parse_uuid(&run, || unknown("run"))?);
+    let after = query(&uri, "after")
+        .map_or(Some(0), |n| n.parse::<i64>().ok().filter(|n| *n >= 0))
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_cursor",
+                "The cursor must be a nonnegative integer.",
+            )
+        })?;
+    app.shared(async |tx| goals::activity::after(tx, run, after).await)
+        .await?
+        .map(Json)
+        .ok_or_else(|| unknown("run"))
 }
 
 async fn cancel(
@@ -758,8 +797,8 @@ async fn reports(State(app): AppState, uri: Uri) -> JsonRes {
     ))
 }
 
-async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes {
-    let version = query(&uri, "version")
+fn report_version(uri: &Uri) -> Result<Option<i64>, Refusal> {
+    query(uri, "version")
         .map(|t| match t.parse::<i64>() {
             Ok(v) if v >= 1 => Ok(v),
             _ => Err(Refusal::bad_request(
@@ -767,7 +806,43 @@ async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonR
                 "version must be a whole number from 1",
             )),
         })
-        .transpose()?;
+        .transpose()
+}
+
+async fn report_image(
+    State(app): AppState,
+    Path((id, position)): Path<(String, String)>,
+    uri: Uri,
+) -> Res {
+    let missing = || Refusal::not_found("unknown_image", "no such picture in this report version");
+    let position = position.parse::<i32>().map_err(|_| missing())?;
+    let version = report_version(&uri)?;
+    let (media, bytes): (String, Vec<u8>) = app
+        .shared(async |tx| {
+            Ok(tx
+                .query_opt(
+                    "SELECT media, bytes FROM goals.report_item_images
+                 WHERE report_id = $1 AND version = coalesce($2::bigint, newest) AND position = $3",
+                    &[&id, &version, &position],
+                )
+                .await?
+                .map(|row| (row.get(0), row.get(1))))
+        })
+        .await?
+        .ok_or_else(missing)?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, media),
+            (header::CACHE_CONTROL, "private, no-store".into()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+async fn report(State(app): AppState, Path(id): Path<String>, uri: Uri) -> JsonRes {
+    let version = report_version(&uri)?;
     let report: Option<Value> = app
         .shared(async |tx| {
             Ok(tx

@@ -47,8 +47,10 @@ fn open() -> Open {
         session: Uuid::new_v4().to_string(),
         mcp_servers: Vec::new(),
         tool_limit: 0,
+        round_limit: None,
         result_max: lina_core::RESULT_MAX,
         env: CommandEnv::default(),
+        write: None,
         ended_lines: 0,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
@@ -69,7 +71,7 @@ async fn stop_reaps_the_group_and_resume_replays_lines_without_sending_the_brief
         r#"
 IFS= read -r first
 case "$first" in
-  *'"type":"open"'*)
+  *'"type":"open"'*'"round_limit":30,'*)
     IFS= read -r say
     case "$say" in *'"type":"say"'*'Check the draft'*) ;; *) exit 11 ;; esac
     echo sent >> receipts
@@ -85,7 +87,7 @@ case "$first" in
     ;;
   *'"type":"line"'*'sent'*)
     IFS= read -r open
-    case "$open" in *'"type":"open"'*) ;; *) exit 13 ;; esac
+    case "$open" in *'"type":"open"'*'"round_limit":30,'*) ;; *) exit 13 ;; esac
     IFS= read -r retry
     case "$retry" in *'"type":"retry"'*) ;; *) exit 14 ;; esac
     echo '{"type":"settled","says":1,"outcome":"completed"}'

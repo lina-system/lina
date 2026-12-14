@@ -22,7 +22,7 @@ use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
 
 const HISTORY: i64 = 20;
 const MOST_HISTORY: i64 = 500;
-const BUILT_IN_RUNNER: &str = "claude";
+use crate::settings::{BUILT_IN_RUNNER, PRIOR_RUNNER};
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -337,8 +337,11 @@ async fn route(State(app): AppState, body: Bytes) -> JsonRes {
             (json!(def), None, false)
         }
     };
+    let starts = runner.as_str().map_or(runner.clone(), |r| {
+        json!(goals::node_tools::for_new_work(Some(r)))
+    });
     Ok(Json(stamped(
-        json!({"runner": runner, "rule": rule, "matched": matched}),
+        json!({"runner": starts, "rule": rule, "matched": matched}),
     )))
 }
 
@@ -348,7 +351,7 @@ fn runner_is_on(settings: &Value, runner: &str) -> bool {
         .and_then(|r| r.get(runner))
     {
         Some(Value::Object(spec)) => spec.get("on") != Some(&json!(false)),
-        _ => runner == BUILT_IN_RUNNER,
+        _ => runner == BUILT_IN_RUNNER || runner == PRIOR_RUNNER,
     }
 }
 
@@ -464,6 +467,16 @@ async fn change_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_engine_is_on_without_a_setting_and_the_prior_built_in_runner_stays_on() {
+        let settings = json!({});
+        assert!(runner_is_on(&settings, "lina-engine"));
+        assert!(runner_is_on(&settings, "claude"));
+        assert!(!runner_is_on(&settings, "codex"));
+        let off = json!({"worker": {"runners": {"lina-engine": {"on": false}}}});
+        assert!(!runner_is_on(&off, "lina-engine"));
+    }
 
     #[test]
     fn runner_lookup_handles_slash_and_tilde_in_names() {

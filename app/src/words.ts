@@ -113,6 +113,7 @@ export const W = {
   nodeValid: (time: string) => `${time} 동안 유효`, toolFailed: (tool: string, why: string) => `${tool} ${why}`,
   osWord: { linux: "리눅스", macos: "macOS" } as Readonly<Record<string, string>>, cpuCount: (n: number) => `프로세서 ${n}개`, memoryGb: (n: number) => `메모리 ${n} GB`, gpuCount: (n: number) => `GPU ${n}개`,
   errNodeName: "이름이 올바르지 않음", errNodeExists: "이미 참여한 이름", errNoKeeper: "맡을 에이전트 없음",
+  nodeKeeper: "맡은 에이전트", nodeRenew: "토큰 교체", nodeRemove: "노드 제거", errNameTaken: "이미 있는 이름", errNoAgent: "없는 에이전트",
   connected: "연결됨", statusOnly: "상태만 봅니다", concurrency: "동시 작업",
   fewer: (what: string) => `${what} 줄이기`, moreOf: (what: string) => `${what} 늘리기`,
   repoWork: "저장소 작업", fastMachine: "빠른 머신", models: "모델", modelsOn: (n: number) => `켜진 모델 ${n}개`,
@@ -127,6 +128,11 @@ export const W = {
   stuck: "문제 생김", restAsRecommended: "나머지는 추천대로", answer: "답",
   // A goal ring's name for assistive tech. A part above 0 never reads 0%, and one below 1 never reads 100%.
   progressUnknown: "진행률 미상", progressPercent: (part: number) => `${part > 0 && part < 1 ? Math.min(99, Math.max(1, Math.round(part * 100))) : Math.round(part * 100)}%`,
+};
+
+export const AUTOMATION = {
+  title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
+  history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };
 
 export const GOAL_ASK = {

@@ -12,4 +12,4 @@
 .desk-versions li .version-actions > :last-child { margin-left: auto; }
 .desk-versions .desk-text { background: var(--fill); border-radius: var(--r-ctl); padding: 10px; max-height: 32vh; overflow: auto; margin: 6px 0 12px; }
 .desk-versions [role="alert"] { margin-block: 8px; }
-.desk-versions strong { display: block; color: var(--orange); margin-bottom: 8px; }
+.desk-versions strong { display: block; color: var(--orange-text); margin-bottom: 8px; }

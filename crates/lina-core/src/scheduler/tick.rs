@@ -49,6 +49,7 @@ fn latest(
         match next_slot(cron, zone, slot) {
             Ok(next) if next > now => {
                 return Some(Fire {
+                    at: now,
                     slot,
                     missed,
                     next_due: next,

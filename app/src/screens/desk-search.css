@@ -10,4 +10,4 @@
 .desk-search-excerpt { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; min-width: 0; color: var(--label-2); font-size: var(--text-small); }
 .desk-search-excerpt > :only-child { grid-column: 1 / -1; }
 .desk-search-line { min-width: 2ch; font-variant-numeric: tabular-nums; text-align: right; }
-.desk-search-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; min-width: 0; overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.desk-search-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; min-width: 0; overflow: hidden; font-family: var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }

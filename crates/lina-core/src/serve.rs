@@ -3,6 +3,7 @@
 
 mod access;
 mod app;
+mod channels;
 mod decisions;
 mod desk;
 mod devices;
@@ -14,6 +15,7 @@ mod large_files;
 mod magpie;
 mod node;
 mod notebook;
+mod outgoing;
 mod preview;
 mod push;
 mod receipt;
@@ -109,6 +111,7 @@ struct App {
     hold: Duration,
     large_files: LargeFiles,
     lease: Duration,
+    activity: Arc<Notify>,
     night: Notify,
     owner: Owner,
     owner_store: OwnerStore,
@@ -249,6 +252,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
+        activity: Arc::default(),
         night: Notify::new(),
         owner: core.owner,
         owner_store: core.owner_store,
@@ -277,6 +281,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     });
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
+        .merge(channels::routes())
         .merge(decisions::routes())
         .merge(desk::routes())
         .merge(views::routes())
@@ -288,6 +293,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .merge(items::routes())
         .merge(magpie::routes())
         .merge(notebook::routes())
+        .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())
         .merge(settings::routes())
@@ -320,6 +326,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
+    tokio::spawn(push::dispatcher(Arc::clone(&app)));
     if goal_driver {
         tokio::spawn(talk::goals(Arc::clone(&app)));
     } else {
@@ -332,11 +339,45 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
+    let reading = Arc::clone(&app);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let endpoints = crate::memory::readers::Endpoints::default();
+        let state_path = reading.services.home.join("channel-readers-state.json");
+        let mut state = crate::memory::readers::ReaderState::load(&state_path);
+        loop {
+            interval.tick().await;
+            let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+            let before = state.clone();
+            let reports = crate::memory::readers::run_once(
+                &reading.services.store,
+                &reading.owner_store,
+                reading.services.secrets.as_deref(),
+                &endpoints,
+                &mut state,
+                now,
+            )
+            .await;
+            if state != before
+                && let Err(error) = state.save(&state_path)
+            {
+                eprintln!("lina-core: saving channel reader state failed: {error}");
+            }
+            if reports.iter().any(|r| r.written > 0) {
+                reading.services.refine.notify_one();
+            }
+        }
+    });
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
         let s = &removing.services;
         removal::daily(&s.store, &s.home, s.forge.as_deref(), &removing.large_files).await;
     });
+    tokio::spawn(crate::goals::activity::notifications(
+        app.services.store.clone(),
+        app.activity.clone(),
+    ));
     tokio::spawn(talk::routines(app));
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(

@@ -15,6 +15,9 @@ use crate::goals::{Person, person};
 use crate::store::{StoreError, Transaction};
 use check::check;
 
+pub(crate) const BUILT_IN_RUNNER: &str = crate::goals::node_tools::ENGINE;
+pub(crate) const PRIOR_RUNNER: &str = "claude";
+
 const REVISION: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings WHERE rev = $1";
 const NEWEST: &str = "SELECT rev, extract(epoch FROM at)::float8, by, base, settings FROM public.settings ORDER BY rev DESC LIMIT 1";
 const PREVIOUS: &str =
@@ -86,6 +89,22 @@ pub struct ModelChoice {
     pub(crate) reasoning_effort: String,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ChannelReaderConfig {
+    pub item: String,
+    pub field: Option<String>,
+    pub account: Option<String>,
+    #[serde(default)]
+    pub shared_mailboxes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ChannelReadersConfig {
+    pub discord: Option<ChannelReaderConfig>,
+    pub mail: Option<ChannelReaderConfig>,
+    pub slack: Option<ChannelReaderConfig>,
+}
+
 #[derive(Clone, Copy)]
 pub enum SettingsEdit<'a> {
     Patch(&'a Value),
@@ -141,6 +160,16 @@ pub(crate) async fn subagent_models(
     let current = newest(tx).await?;
     let sizes = &current.settings["model_uses"]["subagent"];
     Ok(serde_json::from_value(sizes.clone()).unwrap_or_default())
+}
+
+pub async fn channel_readers(
+    tx: &Transaction<'_>,
+) -> Result<(BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {
+    let current = newest(tx).await?;
+    let channels = serde_json::from_value(current.settings["channels"].clone()).unwrap_or_default();
+    let readers =
+        serde_json::from_value(current.settings["channel_readers"].clone()).unwrap_or_default();
+    Ok((channels, readers))
 }
 
 pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Value>, StoreError> {

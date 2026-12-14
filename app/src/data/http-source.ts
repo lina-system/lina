@@ -3,10 +3,11 @@ import {
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
   type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
-  type Items, type NewItem, type NewTitle, type NodeInvite, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest,
+  type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest,
 } from "../api/client";
+import { automationPath, type Automation, type AutomationAction } from "../api/client";
 import { pointerSize } from "../model/desk";
 import type { DeskViewConflictBody, DeskViewSavedBody } from "../api/client";
 import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
@@ -94,7 +95,7 @@ export class HttpSource implements Source {
     try { const url = URL.createObjectURL(await response.blob()); return { ok: true, url, release: () => URL.revokeObjectURL(url) }; } catch { return { ok: false, status: 0 }; }
   }
 
-  reportImage = (id: string, position: number, signal?: AbortSignal) => this.loadImage(reportImagePath(id, position), signal);
+  reportImage = (id: string, position: number, shownVersion: number, signal?: AbortSignal) => this.loadImage(reportImagePath(id, position, shownVersion), signal);
   talkImage = (agent: string, message: string, position: number, signal?: AbortSignal) => this.loadImage(talkImagePath(agent, message, position), signal);
   picture = (path: string, signal?: AbortSignal) => this.loadImage(path, signal);
   goalSources = (goal: string, instruction?: string, signal?: AbortSignal) => this.get<GoalSources>(`${ITEMS_PATH}/${encodeURIComponent(goal)}/sources${instruction ? `?${new URLSearchParams({ instruction })}` : ""}`, signal, false);
@@ -183,6 +184,7 @@ export class HttpSource implements Source {
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
   takeOver = (id: string) => this.post<Item>(takeOverPath(id), {});
   handBack = (id: string, head: string) => this.post<Item>(handBackPath(id), { head });
+  changeAutomation = (agent: string, id: string, action: AutomationAction) => this.post<Automation>(automationPath(agent, id, action), undefined);
   rename = (id: string, body: NewTitle) => this.post<Item>(titlePath(id), body, { client: true });
   markNoticeRead = (id: string) => this.post<Notice>(noticeReadPath(id), undefined);
   markNoticesRead = (through: string) => this.post<NoticeUnread>(NOTICES_READ_PATH, { through });
@@ -195,6 +197,8 @@ export class HttpSource implements Source {
   talkReferences = (agent: string, q: string, signal?: AbortSignal) => this.get<TalkReferences>(talkReferencesPath(agent, q), signal, false);
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
+  updateNode = (name: string, change: NodeUpdate) => this.post<NodeDetails>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}`, change, { method: "PATCH" });
+  removeNode = (name: string, renew: boolean) => this.post<NodeChange>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/remove`, renew ? { renew } : {});
   private freshGet<T>(url: string): Promise<ReadResult<T>> { this.etags.delete(url); return this.get<T>(url); }
 
   async stopAgentTalk(agent: string): Promise<WriteResult<null>> {

@@ -271,7 +271,7 @@ describe("push notifications and bell notices", () => {
 
 describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
-  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly data: { kind: string; target: string }; close(): void; }
+  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly data: { kind: string; target: string }; close(): void; }
 
   function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE) {
     const listeners = new Map<string, (ev: object) => void>();
@@ -282,9 +282,9 @@ describe("service worker & PWA manifest", () => {
     let shows = 0;
     const registration = {
       scope,
-      async showNotification(title: string, opts: { tag: string; body: string; data: SwShown["data"] }) {
+      async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; data: SwShown["data"] }) {
         shows += 1;
-        const note: SwShown = { title, tag: opts.tag, body: opts.body, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
+        const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
         shown = [...shown.filter((e) => e.tag !== opts.tag), note];
       },
       async getNotifications(f?: { tag?: string }) { return shown.filter((n) => !f?.tag || n.tag === f.tag); },
@@ -362,6 +362,43 @@ describe("service worker & PWA manifest", () => {
     await swWin.click(swWin.shown()[0]);
     expect(swWin.focused).toEqual([`${SCOPE}?source=synthetic#/running`]);
     expect(swWin.posted).toEqual([{ type: "lina-open", kind: "blocked", target: "k-101", hash: "#/cards/k-101", tag: "blocked:k-101" }]);
+
+    // Passive interruptionLevel (later digests and DND summaries) sets silent: true; urgent notifications stay audible.
+    const swSilent = worker();
+    await swSilent.push(show({ tag: "later-digest:1", interruptionLevel: "passive" }));
+    await swSilent.push(show({ tag: "todo:urgent", interruptionLevel: "time-sensitive" }));
+    expect(swSilent.shown().map((n) => [n.tag, n.silent])).toEqual([
+      ["later-digest:1", true],
+      ["todo:urgent", undefined],
+    ]);
+
+    // LaterDigest and DndSummary keep their title and all item lines (including English agent IDs mixed with Korean
+    // titles or resolved display names) while staying silent (passive).
+    const swDigest = worker();
+    const mixedDigestBody = "alpha - \uC608\uC0B0\uC744 \uC2B9\uC778\uD574 \uC8FC\uC138\uC694\n\uBBFC\uC218 - \uC77C\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694";
+    const summaryBody = "Pick next week venue\n\uC608\uC0B0\uC744 \uC2B9\uC778\uD574 \uC8FC\uC138\uC694";
+    await swDigest.push(
+      show({
+        tag: "later-digest:1700000000",
+        title: "Waiting items",
+        worded: true,
+        body: mixedDigestBody,
+        interruptionLevel: "passive",
+      }),
+    );
+    await swDigest.push(
+      show({
+        tag: "dnd-summary:1700000001",
+        title: "While quiet",
+        worded: true,
+        body: summaryBody,
+        interruptionLevel: "passive",
+      }),
+    );
+    expect(swDigest.shown().map((n) => [n.title, n.body, n.silent])).toEqual([
+      ["Waiting items", `${PUSH_LINE.ask}\n${mixedDigestBody}`, true],
+      ["While quiet", `${PUSH_LINE.ask}\n${summaryBody}`, true],
+    ]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

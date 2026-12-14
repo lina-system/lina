@@ -40,8 +40,14 @@ fn replies() -> Vec<(&'static str, Reply)> {
         ("recorded", text(RECORDED)),
         ("spanish", text(SPANISH)),
         ("split", text(TWO_LINES)),
-        ("wakes", failed()),
+        ("wakes", text("The shipment is ready.")),
+        (
+            "runs",
+            call("bash", json!({"command":"echo should-not-run"})),
+        ),
         ("runs", text(RUNS_LINE)),
+        ("end", text("The first report arrived.")),
+        ("end", text("The second report arrived.")),
     ]
 }
 fn ask_key(req: &Request) -> &'static str {
@@ -49,23 +55,23 @@ fn ask_key(req: &Request) -> &'static str {
     if body.contains("Why you are woken: this goal ended.") {
         return "end";
     }
+    for reason in ["wakes", "runs"] {
+        if body.contains(&format!("reached its {reason} limit")) {
+            return reason;
+        }
+    }
     let t = user_text(req);
     CASES
         .iter()
         .find_map(|(_, k, w, ..)| t.contains(&format!("cause: {w}")).then_some(*k))
         .unwrap_or("other")
 }
-fn user_text(req: &Request) -> &str {
+fn user_text(req: &Request) -> String {
     req.body["messages"]
         .as_array()
-        .and_then(|ms| {
-            ms.iter().rev().find_map(|m| {
-                (m["role"] == "user")
-                    .then(|| m["content"].as_str())
-                    .flatten()
-            })
-        })
-        .unwrap_or("")
+        .and_then(|ms| ms.iter().rev().find(|m| m["role"] == "user"))
+        .map(content)
+        .unwrap_or_default()
 }
 fn core_words(s: &str) -> bool {
     BANNED.iter().any(|w| s.contains(w))
@@ -105,7 +111,15 @@ async fn prepare(s: &Store) -> Vec<(GoalId, usize)> {
             "recorded" => fail_turn(s, conv, ERROR).await,
             "spanish" => fail_turn(s, conv, CLOSED).await,
             "split" => fail_turn(s, conv, SPLIT).await,
-            "runs" => cancel_runs(s, tasks[0]).await,
+            "runs" => {
+                cancel_runs(s, tasks[0]).await;
+                scoped(s, "alpha", async |tx| {
+                    tx.execute("INSERT INTO public.model_calls (agent_id, purpose, run_id, model, usage, started_at, duration_ms, failed)
+                        SELECT 'alpha', 'worker', run_id, 'test-model', '{\"total_tokens\":457,\"cost\":0.25}', now(), 1, false
+                        FROM goals.runs WHERE task_id = $1 AND attempt = 1", &[&tasks[0].0]).await?;
+                    Ok(())
+                }).await;
+            }
             _ => {}
         }
         let (tries, wakes) = match key {
@@ -139,27 +153,45 @@ async fn check(s: &Store, m: &Magpie, goals: &[(GoalId, usize)]) -> Result<(), S
     let (mut waiting, mut banned) = (Vec::new(), Vec::new());
     for &(goal, idx) in goals {
         let (title, key, why_e, line_e, stuck) = CASES[idx];
-        let (what_e, rec_e, opts_e, pref, gs_e, sw_e, wt_e) = if stuck {
-            (
-                "stuck",
-                "change",
-                ["change", "stop"],
-                "stuck",
-                "open",
-                "",
-                Some(3),
-            )
-        } else {
-            (
-                "stopped",
-                "continue",
-                ["continue", "stop"],
-                "limit",
-                "stopped",
-                why_e,
-                None,
-            )
-        };
+        if !stuck {
+            if got(s, goal).await.is_some() {
+                return Err(format!("{key} opened a to-do"));
+            }
+            let sql = "SELECT count(*) FROM goals.goals g JOIN talk.turns t USING (conversation_id)
+                WHERE g.goal_id = $1 AND g.state = 'stopped' AND g.state_why = $2";
+            let turns: i64 = sq1(s, "alpha", sql, &[&goal.0, &key]).await;
+            let marker = format!("{title} (goal {}) ended: stopped - {key}", goal.0);
+            let reports: Vec<_> = reqs
+                .iter()
+                .filter(|r| ask_key(r) == "end")
+                .map(user_text)
+                .filter(|report| report.contains(&marker))
+                .collect();
+            if turns != 1 || reports.len() != 1 {
+                waiting.push(format!(
+                    "{key} had {turns} turns and {} reports",
+                    reports.len()
+                ));
+                continue;
+            }
+            let report = &reports[0];
+            let (record, cost) = if key == "runs" {
+                (RUNS_LINE, "0.25")
+            } else {
+                ("The shipment is ready.", "unknown")
+            };
+            assert_contains_all(
+                report,
+                &[record, "Tokens:", &format!("Cost in USD: {cost}")],
+            );
+            if key == "runs" {
+                let calls: Vec<_> = reqs.iter().filter(|r| ask_key(r) == key).collect();
+                assert_eq!(calls.len(), 2);
+                assert!(joined(calls[1]).contains("Only the final record is allowed"));
+            }
+            continue;
+        }
+        let (what_e, rec_e, opts_e) = ("stuck", "change", ["change", "stop"]);
         let Some(r) = got(s, goal).await else {
             waiting.push(format!("{key} has no to-do yet"));
             continue;
@@ -182,14 +214,14 @@ async fn check(s: &Store, m: &Magpie, goals: &[(GoalId, usize)]) -> Result<(), S
             && rec == rec_e
             && got_opts == opts_e
             && line == line_e
-            && once_key == format!("{pref}:{}", goal.0)
+            && once_key == format!("stuck:{}", goal.0)
             && open
-            && gs == gs_e
-            && sw == sw_e
+            && gs == "open"
+            && sw.is_empty()
             && cards == 1
             && on_person
             && card.is_empty()
-            && wt_e.is_none_or(|t| wt == t);
+            && wt == 3;
         if !ok {
             gaps.push(format!(
                 "{key}: {what} {why} {rec} {line} {once_key} {options:?}"
@@ -226,7 +258,7 @@ async fn check(s: &Store, m: &Magpie, goals: &[(GoalId, usize)]) -> Result<(), S
 }
 
 #[tokio::test]
-async fn a_stuck_or_stopped_goal_asks_with_data_and_its_agent_writes_the_sentence() {
+async fn a_stuck_goal_asks_but_a_limit_gets_one_final_turn_and_no_card() {
     let (db, s) = store("goal_ask").await;
     let goals = prepare(&s).await;
     let m = Magpie::keyed(ask_key, replies());
@@ -285,4 +317,99 @@ async fn a_stalled_sentence_does_not_delay_another_goals_pass() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     release.send(()).unwrap();
+}
+
+#[tokio::test]
+async fn a_goal_round_limit_ends_a_turn_that_keeps_calling_tools() {
+    let (db, s) = store("goal_round_limit").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Find a chair", "List vendors", &[]).await;
+    let mut replies: Vec<_> = (1..=30)
+        .map(|n| {
+            (
+                "goal",
+                call_id(
+                    &format!("call_{n}"),
+                    "plan",
+                    json!({"line":format!("Checked vendor {n}")}),
+                ),
+            )
+        })
+        .collect();
+    replies.push(("app", text("I checked 30 vendors.")));
+    replies.push(("app", text("The search stopped.")));
+    let m = keyed(replies);
+    let _core = driver(&db, &m);
+    wait_app_complete(&s).await;
+    assert_eq!(asked(&m, "goal").len(), 30);
+    let reports = asked(&m, "app");
+    assert_eq!(reports.len(), 2);
+    assert_contains_all(
+        &joined(&reports[0]),
+        &["Checked vendor 30", "reached its rounds limit"],
+    );
+    assert!(joined(&reports[1]).contains("I checked 30 vendors."));
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.turns WHERE conversation_id = $1",
+            &[&conv]
+        )
+        .await,
+        2
+    );
+    assert!(got(&s, goal).await.is_none());
+}
+
+#[tokio::test]
+async fn the_final_turn_stops_after_three_requests_even_if_every_answer_calls_a_tool() {
+    let (db, s) = store("goal_final_cap").await;
+    let (goal, conv, _) = open_goal(&s, "alpha", "Ship the chairs", "Pack the chairs", &[]).await;
+    set_counts(&s, goal, 0, 60).await;
+    let mut replies: Vec<_> = (1..=4)
+        .map(|n| {
+            (
+                "wakes",
+                call_id(
+                    &format!("call_{n}"),
+                    "bash",
+                    json!({"command":format!("echo refused-{n}")}),
+                ),
+            )
+        })
+        .collect();
+    replies.push(("end", text("The shipment stopped.")));
+    let m = Magpie::keyed(ask_key, replies);
+    let _core = driver(&db, &m);
+    wait_app_complete(&s).await;
+    let requests = m.requests();
+    let attempts: Vec<_> = requests.iter().filter(|r| ask_key(r) == "wakes").collect();
+    assert_eq!(attempts.len(), 3);
+    for request in &attempts[1..] {
+        assert!(joined(request).contains("Only the final record is allowed"));
+    }
+    assert_eq!(
+        sq1::<i64>(
+            &s,
+            "alpha",
+            "SELECT count(*) FROM talk.turns WHERE conversation_id = $1",
+            &[&conv]
+        )
+        .await,
+        1
+    );
+    assert!(got(&s, goal).await.is_none());
+    assert_eq!(
+        q1::<i64>(&s, "SELECT count(*) FROM goals.runs", &[]).await,
+        0
+    );
+    assert_eq!(
+        q1::<String>(
+            &s,
+            "SELECT state || '/' || state_why FROM goals.goals WHERE goal_id = $1",
+            &[&goal.0]
+        )
+        .await,
+        "stopped/wakes"
+    );
 }

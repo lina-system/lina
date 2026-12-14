@@ -436,16 +436,17 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { left(&c).await, Vec::<String>::new() };
     let schemas: Vec<String> = rows! { c, "SELECT DISTINCT n.nspname::text FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1" };
-    eq! { schemas, ["goals", "memory", "permissions", "public", "talk", "world"] };
+    eq! { schemas, ["goals", "learning", "memory", "permissions", "public", "talk", "world"] };
 }
 
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
-const PLATFORM_TABLES: [&str; 9] = [
+const PLATFORM_TABLES: [&str; 10] = [
     "events",
     "fires",
     "model_calls",
     "node_asks",
+    "node_probes",
     "nodes",
     "push_subscriptions",
     "pushes",
@@ -468,6 +469,71 @@ async fn a_store_migrated_from_empty_keeps_the_shared_platform_tables_in_public(
     eq! { placed, expected };
 }
 
+fn restore_dump(store: &support::Unmigrated) {
+    store.sh(r#"dump=$(mktemp) && pg_dump --format=custom --file "$dump" lina && dropdb --force lina && pg_restore --create --exit-on-error --dbname postgres "$dump" && rm "$dump""#);
+}
+
+/// Each row cut to the columns of `like`'s rows: a later migration may add a column, but never change a kept one.
+fn kept_columns(like: &[Value], rows: Vec<Value>) -> Vec<Value> {
+    let keys: Vec<&String> = like
+        .first()
+        .and_then(Value::as_object)
+        .map(|row| row.keys().collect())
+        .unwrap_or_default();
+    rows.into_iter()
+        .map(|mut row| {
+            if let Some(row) = row.as_object_mut() {
+                row.retain(|key, _| keys.contains(&key));
+            }
+            row
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn active_node_names_survive_migration_replay_and_dump_restore() {
+    let suffix = "_nodes_active_name.sql";
+    let (store, c) = store_below(&number_of(suffix)).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper, removed_at) VALUES
+            (gen_random_uuid(), 'box', 'alpha', NULL),
+            (gen_random_uuid(), 'box~removed-202612140004', 'alpha', now()),
+            (gen_random_uuid(), 'desk', 'alpha', now()),
+            (gen_random_uuid(), '~removed-empty', 'alpha', now()),
+            (gen_random_uuid(), 'live~removed-label', 'alpha', NULL)" };
+    let nodes = "SELECT to_jsonb(n) FROM public.nodes n ORDER BY node_id";
+    let mut expected: Vec<Value> = rows! { c, nodes };
+    eq! { expected.len(), 5 };
+    for row in &mut expected {
+        if row["name"] == "box~removed-202612140004" {
+            row["name"] = Value::from("box");
+        }
+    }
+    let (_, sql) = migrations()
+        .into_iter()
+        .find(|(file, _)| file.ends_with(suffix))
+        .unwrap();
+    batch! { c, &sql };
+    store.migrate("lina");
+    let migrated: Vec<Value> = rows! { c, nodes };
+    eq! { kept_columns(&expected, migrated), expected };
+    let insert =
+        "INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), $1, 'alpha')";
+    eq! { ex!(c, insert, "desk"), 1 };
+    let before: Vec<Value> = rows! { c, nodes };
+    drop(c);
+    restore_dump(&store);
+    store.migrate("lina");
+    let restored = connect_pg(&store.owner_dsn("lina")).await;
+    let after: Vec<Value> = rows! { restored, nodes };
+    eq! { after, before };
+    for name in ["box", "desk"] {
+        let err = restored.execute(insert, &[&name]).await.unwrap_err();
+        eq! { err.code(), Some(&tokio_postgres::error::SqlState::UNIQUE_VIOLATION) };
+        eq! { err.as_db_error().unwrap().constraint(), Some("nodes_name_key") };
+    }
+}
+
 #[tokio::test]
 async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_loses_the_dropped_objects()
  {
@@ -477,8 +543,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
     migrate_as_alpha_1(&c).await;
     batch! { c, ROWS };
     drop(c);
-    // As a person restores a backup: into a database the dump itself creates, with its owners and grants.
-    store.sh(r#"dump=$(mktemp) && pg_dump --format=custom --file "$dump" lina && dropdb --force lina && pg_restore --create --exit-on-error --dbname postgres "$dump" && rm "$dump""#);
+    restore_dump(&store);
 
     let c = connect_pg(&store.owner_dsn("lina")).await;
     let before = counts(&c).await;
@@ -535,18 +600,33 @@ const PLATFORM_ROWS: &str = "
     INSERT INTO goals.fires (routine_id, slot, turn_id)
         SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
 
-/// Each scheduler and node table in `schema`: its rows, the digest of its rows, its constraints, indexes and grants.
-async fn platform_tables(c: &Client, schema: &str) -> Vec<String> {
+const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
+
+/// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
+/// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding
+/// PostgreSQL 18 `contype = 'n'` NOT NULL rows so post-move NOT NULL columns do not fail the comparison), the NOT NULL
+/// state of the pre-move `columns`, indexes and grants.
+async fn platform_tables(c: &Client, schema: &str, columns: &[String]) -> Vec<String> {
     let mut tables = Vec::new();
-    for table in ["fires", "node_asks", "nodes", "routines"] {
+    for (table, columns) in MOVED.into_iter().zip(columns) {
+        let col_names: Vec<String> = columns
+            .split(',')
+            .map(|col| col.trim().to_owned())
+            .collect();
         let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
-                (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname) FROM pg_constraint WHERE conrelid = c.oid),
+                (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname)
+                    FROM pg_constraint WHERE conrelid = c.oid
+                    AND contype <> 'n'
+                    AND NOT ($1::text = 'goals' AND c.relname = 'nodes' AND conname = 'nodes_name_key' AND contype = 'u')),
+                (SELECT string_agg(attname::text || ':' || attnotnull::text, ', ' ORDER BY attname)
+                    FROM pg_attribute WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped
+                    AND attname::text = ANY ($3::text[])),
                 (SELECT string_agg(i.relname, ', ' ORDER BY i.relname) FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid
                     WHERE x.indrelid = c.oid),
                 c.relacl::text, 'row security ' || c.relrowsecurity)
-            FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table };
+            FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table, col_names };
         let rows: String = q1! { c, &format!("SELECT count(*) || ' rows ' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '')
-        FROM {schema}.{table} AS t") };
+        FROM (SELECT {columns} FROM {schema}.{table}) AS t") };
         tables.push(format!("{shape} | {rows}"));
     }
     tables
@@ -561,7 +641,14 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
     migrate_below(&c, "0220").await;
     // Where `lina-core migrate` keeps its ledger since 0206, so the binary below runs only what follows 0219.
     batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {PLATFORM_ROWS}") };
-    let before = platform_tables(&c, "goals").await;
+    let old_key: String = q1! { c, "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+    WHERE conrelid = 'goals.nodes'::regclass AND conname = 'nodes_name_key' AND contype = 'u'" };
+    eq! { old_key, "UNIQUE (name)" };
+    let columns: Vec<String> = rows! { c, "SELECT string_agg(column_name::text, ', ' ORDER BY ordinal_position)
+    FROM information_schema.columns WHERE table_schema = 'goals' AND table_name = ANY ($1) GROUP BY table_name
+    ORDER BY table_name", MOVED.map(str::to_owned).to_vec() };
+    eq! { columns.len(), MOVED.len() };
+    let before = platform_tables(&c, "goals", &columns).await;
     let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("platform_migration");
     fs::create_dir_all(&reports).unwrap();
     let (taken, compared) = (reports.join("before.json"), reports.join("after.json"));
@@ -576,7 +663,11 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
 
     store.migrate("lina");
 
-    eq! { platform_tables(&c, "public").await, before };
+    let predicate: String = q1! { c, "SELECT pg_get_expr(indpred, indrelid) FROM pg_index
+        WHERE indrelid = 'public.nodes'::regclass AND indexrelid = 'public.nodes_name_key'::regclass
+          AND indisunique AND indisvalid AND indnkeyatts = 1 AND pg_get_indexdef(indexrelid, 1, false) = 'name'" };
+    eq! { predicate, "(removed_at IS NULL)" };
+    eq! { platform_tables(&c, "public", &columns).await, before };
     let left: i64 = q1! { c, "SELECT count(*) FROM pg_class WHERE relnamespace = 'goals'::regnamespace
     AND relname IN ('nodes', 'node_asks', 'routines', 'fires')" };
     eq! { left, 0 };
@@ -595,6 +686,138 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
     ok! { out.contains("verdict: only additions"), "{out}" };
     let cmp = &read_json(&compared)["compared"];
     eq! { (&cmp["missing"], &cmp["changed"]), (&serde_json::json!([]), &serde_json::json!([])) };
+}
+
+const TASKS_BEFORE_HANDOFF: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, ended_at) VALUES
+        ('00000000-0000-0000-0000-000000000e01', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'failed', 'test-model', 'medium', now()),
+        ('00000000-0000-0000-0000-000000000e02', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'complete', 'test-model', 'medium', now());
+    WITH first_message AS (
+        INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts)
+        SELECT 'alpha:first', 'agent', agent_id, conversation_id, turn_id, 'user', 'owner', 'agent', 'Find vendors', 'x', now()
+        FROM talk.turns WHERE turn_id = '00000000-0000-0000-0000-000000000e01' RETURNING message_id)
+    INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, speaker, scope, content, content_sha256, ts, native)
+        SELECT 'alpha:retry', 'agent', agent_id, conversation_id, turn_id, 'user', 'owner', 'agent', 'Find vendors', 'x', now(), jsonb_build_object('retry_of', message_id)
+        FROM talk.turns CROSS JOIN first_message WHERE turn_id = '00000000-0000-0000-0000-000000000e02';
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief, tool, state, state_why) VALUES
+        ('00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-0000000000a1', 1, 'Collect vendors', 'Vendors to choose from', 'vendors.md lists five vendors', 'other', 'b', 'claude', 'planned', ''),
+        ('00000000-0000-0000-0000-000000000b02', '00000000-0000-0000-0000-0000000000a1', 2, 'Compare prices', 'Prices side by side', 'prices.md has a table', 'other', 'b', 'claude', 'done', ''),
+        ('00000000-0000-0000-0000-000000000b03', '00000000-0000-0000-0000-0000000000a1', 3, 'Order samples', 'Samples to try', 'the order is placed', 'other', 'b', NULL, 'dropped', 'The person bought them already.');
+    UPDATE goals.tasks SET added_turn = '00000000-0000-0000-0000-000000000e01' WHERE task_id = '00000000-0000-0000-0000-000000000b01';
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state, cause, verified_by) VALUES
+        ('00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000b01', 1, 'b', 'plan', 'claude', 'rejected', 'exit: vendors.md was not uploaded', 'core'),
+        ('00000000-0000-0000-0000-000000000d02', '00000000-0000-0000-0000-000000000b01', 2, 'b', 'rule', 'claude', 'queued', '', NULL),
+        ('00000000-0000-0000-0000-000000000d03', '00000000-0000-0000-0000-000000000b02', 1, 'b', 'plan', 'claude', 'accepted', 'prices.md has the table.', 'alpha');";
+
+#[tokio::test]
+async fn the_handoff_migration_keeps_every_task_and_run_and_gives_the_tasks_no_proof_and_no_outward_step()
+ {
+    let store = support::unmigrated();
+    let c = connect_pg(&store.owner_dsn("lina")).await;
+    batch! { c, ALPHA_1_FIRST_START };
+    migrate_below(&c, "0244").await;
+    batch! { c, &format!("ALTER TABLE memory.schema_migrations SET SCHEMA public; {TASKS_BEFORE_HANDOFF}") };
+    let reports = Path::new(env!("CARGO_TARGET_TMPDIR")).join("handoff_migration");
+    fs::create_dir_all(&reports).unwrap();
+    let (taken, compared) = (reports.join("before.json"), reports.join("after.json"));
+    for report in [&taken, &compared] {
+        let _ = fs::remove_file(report);
+    }
+    let dsn = store.owner_dsn("lina");
+    cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &["data", "report", taken.to_str().unwrap()],
+    ));
+
+    store.migrate("lina");
+
+    let out = cli_ok(&lina_cli(
+        &[("LINA_STORE_OWNER_DSN", &dsn)],
+        &[
+            "data",
+            "report",
+            compared.to_str().unwrap(),
+            "--before",
+            taken.to_str().unwrap(),
+        ],
+    ));
+    ok! { out.contains("verdict: only additions"), "{out}" };
+    let cmp = &read_json(&compared)["compared"];
+    eq! { (&cmp["missing"], &cmp["changed"]), (&serde_json::json!([]), &serde_json::json!([])) };
+
+    let tasks: Vec<(String, String, String, String)> = rows! { c, "SELECT title, state, proof::text, outward::text FROM goals.tasks ORDER BY n"
+    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    let task = |title: &str, state: &str| {
+        (
+            title.to_owned(),
+            state.to_owned(),
+            "[]".to_owned(),
+            "[]".to_owned(),
+        )
+    };
+    eq! { tasks, [task("Collect vendors", "planned"), task("Compare prices", "done"), task("Order samples", "dropped")] };
+    let retry: Vec<(String, String, String)> = rows! { c, "SELECT t.title, a.state, b.state FROM goals.tasks t
+        JOIN talk.turns a ON a.turn_id = t.added_turn JOIN talk.messages m ON m.turn_id = a.turn_id
+        JOIN talk.messages r ON (r.native ->> 'retry_of')::bigint = m.message_id JOIN talk.turns b ON b.turn_id = r.turn_id"
+    => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { retry, [("Collect vendors".to_owned(), "failed".to_owned(), "complete".to_owned())] };
+    let runs: Vec<(i32, String, String, Option<String>)> = rows! { c, "SELECT r.attempt, r.state, r.started_by, r.verified_by FROM goals.runs r JOIN goals.tasks t USING (task_id) ORDER BY t.n, r.attempt"
+    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    let run = |attempt: i32, state: &str, by: &str, verdict: Option<&str>| {
+        (
+            attempt,
+            state.to_owned(),
+            by.to_owned(),
+            verdict.map(str::to_owned),
+        )
+    };
+    eq! { runs, [run(1, "rejected", "plan", Some("core")), run(2, "queued", "rule", None), run(1, "accepted", "plan", Some("alpha"))] };
+}
+
+#[tokio::test]
+async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() {
+    let (store, c) = store_below("0252").await;
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            SELECT gen_random_uuid(), agent_id, conversation_id, 'Chairs', 'Find offers' FROM talk.conversations;
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief)
+            SELECT gen_random_uuid(), goal_id, n, task.title, task.title, 'Report ready', 'other', task.title
+            FROM goals.goals CROSS JOIN (VALUES (1, 'List'), (2, 'Compare'), (3, 'Review')) AS task(n, title);
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, cause, not_before, node_id, claim, lease_until)
+            SELECT gen_random_uuid(), task_id, 1, brief, 'plan', CASE WHEN n = 3 THEN 'running' ELSE 'queued' END,
+                CASE n WHEN 1 THEN 'usage limit' WHEN 2 THEN 'secrets: away' ELSE '' END, now() + interval '1 hour',
+                CASE WHEN n = 3 THEN node_id END, CASE WHEN n = 3 THEN gen_random_uuid() END,
+                CASE WHEN n = 3 THEN now() + interval '90 seconds' END
+            FROM goals.tasks CROSS JOIN public.nodes" };
+    let runs = "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id";
+    let before: Vec<Value> = rows! { c, runs };
+    eq! { before.len(), 3 };
+    store.migrate("lina");
+    let after: Vec<Value> = rows! { c, runs };
+    eq! { after.len(), before.len() };
+    for (old, new) in before.iter().zip(&after) {
+        for (key, value) in old.as_object().unwrap() {
+            eq! { new.get(key.as_str()), Some(value), "column {key}" };
+        }
+        eq! { new.get("activity_at"), Some(&Value::Null) };
+        eq! { new.get("activity_notified_at"), Some(&Value::Null) };
+    }
+    let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand" };
+    let reset: i64 = q1! { c, "SELECT floor(extract(epoch FROM not_before))::bigint FROM goals.runs
+    WHERE cause = 'usage limit' AND limit_until = not_before AND limit_waited = interval '1 hour' AND NOT limit_spent" };
+    eq! { waits, serde_json::json!([
+        {"kind": "queued", "task": "List", "until": reset},
+        {"kind": "queued", "task": "Compare"},
+        {"kind": "running", "task": "Review", "node": "box"}
+    ]) };
 }
 
 #[test]
@@ -631,4 +854,72 @@ async fn the_acts_migration_keeps_every_decision_row_and_takes_the_new_kind() {
     let add = "INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('ada', $1, 'Mail the vendors', 'left unknown, so no run does it again')";
     eq! { c.execute(add, &[&"act"]).await.unwrap(), 1 };
     ok! { c.execute(add, &[&"guess"]).await.is_err(), "a kind the constraint does not name was written" };
+}
+
+#[tokio::test]
+async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_object() {
+    let (store, c) = store_below(&number_of("_model_calls_digest.sql")).await;
+    batch! { c, r#"INSERT INTO public.model_calls
+        (purpose, model, usage, started_at, duration_ms, failed, texts, run_id, request_id, reasoning_effort, selection)
+        SELECT p, 'test-model', '{"total_tokens": 12}', now(), 10, false,
+            CASE WHEN p IN ('index','search','probe') THEN 2 END,
+            CASE WHEN p = 'worker' THEN gen_random_uuid() END,
+            CASE WHEN p = 'worker' THEN gen_random_uuid() END,
+            CASE WHEN p = 'subagent' THEN 'high' END,
+            CASE WHEN p = 'subagent' THEN 'explicit' END
+        FROM unnest(ARRAY['turn', 'goal_turn', 'summary', 'extraction', 'promotion', 'consolidation',
+            'person', 'sentence', 'subagent', 'comparison', 'index', 'search', 'probe', 'worker', 'judge']) p"# };
+    let rows =
+        "SELECT jsonb_agg(to_jsonb(c) - 'digest' ORDER BY call_id) FROM public.model_calls c";
+    let before: Value = q1! { c, rows };
+    eq! { before.as_array().unwrap().len(), 15 };
+    store.migrate("lina");
+    let after: Value = q1! { c, rows };
+    eq! { after, before };
+    let bare: bool = q1! { c, "SELECT bool_and(digest IS NULL) FROM public.model_calls" };
+    ok! { bare };
+    let insert =
+        "INSERT INTO public.model_calls (purpose, model, started_at, duration_ms, failed, digest)
+        VALUES ($1, 'test-model', now(), 10, false, $2)";
+    eq! { c.execute(insert, &[&"goal_turn",&serde_json::json!({"bytes": 42})]).await.unwrap(), 1 };
+    for (purpose, digest) in [
+        ("goal_turn", serde_json::json!([])),
+        ("judge", serde_json::json!({})),
+        ("subagent", serde_json::json!({})),
+    ] {
+        let error = c.execute(insert, &[&purpose, &digest]).await.unwrap_err();
+        eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_digest_check") };
+    }
+}
+
+#[tokio::test]
+async fn the_run_answers_migration_counts_each_answer_of_a_live_runs_task_as_in_its_brief() {
+    let (store, c) = store_below("0272").await;
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            SELECT gen_random_uuid(), agent_id, conversation_id, 'Chairs', 'Find offers' FROM talk.conversations;
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief)
+            SELECT gen_random_uuid(), goal_id, n, task.title, task.title, 'Report ready', 'other', task.title
+            FROM goals.goals CROSS JOIN (VALUES (1, 'List'), (2, 'Compare')) AS task(n, title);
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, node_id, claim, lease_until, verified_by)
+            SELECT gen_random_uuid(), task_id, 1, brief, 'plan', CASE WHEN n = 1 THEN 'running' ELSE 'accepted' END,
+                node_id, CASE WHEN n = 1 THEN gen_random_uuid() END,
+                CASE WHEN n = 1 THEN now() + interval '90 seconds' END, CASE WHEN n = 2 THEN 'alpha' END
+            FROM goals.tasks CROSS JOIN public.nodes;
+        INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, opened_by, state, answer, ended_by, approval)
+            SELECT gen_random_uuid(), 'alpha', goal_id, task_id, todo.what, 'It waits on it.', 'agent', 'done', todo.answer,
+                'person', todo.approval
+            FROM goals.tasks CROSS JOIN (VALUES ('Which city?', 'Berlin', NULL), ('Write /srv/out?', 'approve', '{\"target\": \"/srv/out\"}'::jsonb))
+                AS todo(what, answer, approval)" };
+    store.migrate("lina");
+    let sql = "SELECT t.n, w.what, a.via, a.answered_at = w.state_at, a.reached_at = r.state_at, a.read_at = r.state_at
+        FROM goals.run_answers a JOIN goals.runs r USING (run_id) JOIN goals.tasks t ON t.task_id = r.task_id
+            JOIN goals.todos w ON w.todo_id = a.todo_id ORDER BY t.n, w.what";
+    let kept: Vec<(i32, String, String, bool, bool, bool)> =
+        rows! { c, sql => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)) };
+    eq! { kept, [(1, "Which city?".to_owned(), "brief".to_owned(), true, true, true)] };
 }

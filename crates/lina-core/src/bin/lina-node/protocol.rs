@@ -9,6 +9,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
+use lina_core::goals::activity::Line;
+use lina_core::goals::check::{Request, Submission};
 use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
 use reqwest::header::CONTENT_LENGTH;
@@ -47,21 +49,52 @@ pub struct Answer {
     pub lease: f64,
     #[serde(default)]
     pub notes: Vec<Noted>,
+    #[serde(default)]
+    pub probe: Option<Probe>,
+}
+
+/// A harmless, deterministic check the owner asked of this node; the core gives each one exactly once.
+#[derive(Deserialize)]
+pub struct Probe {
+    pub probe: Uuid,
+    pub tools: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct ProbeReport {
+    pub passed: bool,
+    /// Null exactly when the probe passed.
+    pub reason: Option<String>,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Deserialize)]
 pub struct Noted {
     pub run: Uuid,
     pub words: String,
+    /// The receipt of the version of the person's answer the note carries: once the note is in the tool's input, the
+    /// end report gives it back in `read`.
+    #[serde(default)]
+    pub answer: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
 pub struct Given {
+    /// The last activity sequence number the core has for the run; the next row is one more.
+    #[serde(default)]
+    pub activity_after: i64,
+    #[serde(default)]
+    pub activity_usage: BTreeMap<String, u64>,
+    pub engine: Option<lina_core::goals::worker::Engine>,
     pub run: Uuid,
     pub claim: Uuid,
     pub task: Uuid,
+    /// The goal this run belongs to, used to label every object the run creates (lina#1035).
+    #[serde(default)]
+    pub goal: Option<Uuid>,
     pub tool: Option<String>,
     pub brief: String,
+    pub worker: Option<lina_core::goals::worker::Worker>,
     pub repo: Option<String>,
     pub base: Option<String>,
     #[serde(default)]
@@ -84,6 +117,9 @@ pub struct Given {
     /// The task asked for a preview of its web result (docs/core/preview.md).
     #[serde(default)]
     pub preview: bool,
+    /// The one path outside its folders the person allowed this run to write (lina#403).
+    #[serde(default)]
+    pub write: Option<String>,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.
@@ -122,6 +158,9 @@ pub struct Report {
     pub leak: Option<Leak>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
+    /// The receipts of the answer notes written into the tool's input before its result.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<Uuid>,
 }
 
 /// One request of the owner's client for the run's preview (docs/core/preview.md).
@@ -168,6 +207,14 @@ pub enum CallError {
     Status(StatusCode),
     #[error("the core's address is not a URL: {0}")]
     Address(#[from] url::ParseError),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Posted {
+    /// 204: the core has the rows (a resent row it already has counts).
+    Taken,
+    /// 409 `stale_claim`: the run is no longer this node's.
+    Stale,
 }
 
 impl CallError {
@@ -292,6 +339,36 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
+    /// Posts activity rows, oldest first. The same rows may be posted again until the core takes them.
+    pub async fn activity(&self, held: Held, lines: &[Line]) -> Result<Posted, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/activity", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim": held.claim, "lines": lines}));
+        match req.send().await?.status() {
+            StatusCode::NO_CONTENT => Ok(Posted::Taken),
+            StatusCode::CONFLICT => Ok(Posted::Stale),
+            status => Err(CallError::Status(status)),
+        }
+    }
+
+    pub fn model_url(&self, run: Uuid) -> String {
+        format!("{}/runs/{run}/model", self.base)
+    }
+
+    pub async fn worker_read(
+        &self,
+        held: Held,
+        name: &str,
+        args: &Value,
+    ) -> Result<Value, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/read", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim":held.claim,"name":name,"args":args}));
+        Ok(check_status(req, false).await?.json().await?)
+    }
+
     pub async fn usage(
         &self,
         held: Held,
@@ -316,20 +393,53 @@ impl Core {
     }
 
     /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
-    pub async fn end(&self, held: Held, report: &Report) -> Result<(), CallError> {
+    pub async fn end(
+        &self,
+        held: Held,
+        report: &Report,
+        checks: bool,
+    ) -> Result<Option<Request>, CallError> {
         #[derive(Serialize)]
         struct End<'a> {
             claim: Uuid,
+            checks: bool,
             #[serde(flatten)]
             report: &'a Report,
         }
         let url = Url::parse(&format!("{}/runs/{}/end", self.base, held.run))?;
         let req = self.req(Method::POST, url).json(&End {
             claim: held.claim,
+            checks,
             report,
         });
-        check_status(req, true).await?;
+        let response = check_status(req, true).await?;
+        if response.status() == StatusCode::OK && checks {
+            return Ok(Some(response.json().await?));
+        }
+        Ok(None)
+    }
+
+    pub async fn submit_check(&self, run: Uuid, result: &Submission) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/runs/{run}/check", self.base))?;
+        check_status(self.req(Method::POST, url).json(result), false).await?;
         Ok(())
+    }
+
+    /// Delivers a probe report; 409 means the probe is no longer open (timed out or not this node's), so the
+    /// node stops instead of retrying.
+    pub async fn probe_end(&self, probe: Uuid, report: &ProbeReport) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/probes/{probe}/end", self.base))?;
+        let status = self
+            .req(Method::POST, url)
+            .json(report)
+            .send()
+            .await?
+            .status();
+        if status.is_success() || status == StatusCode::CONFLICT {
+            Ok(())
+        } else {
+            Err(CallError::Status(status))
+        }
     }
 
     /// Whether the run may push `pushing` to its branch now; `head` is the commit origin's branch was at last
