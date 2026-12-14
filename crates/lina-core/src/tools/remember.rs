@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 const BUDGET: usize = 2_000;
 const MAX_CHARS: usize = 300;
+const MAX_SUBJECT_KEY_CHARS: usize = 80;
 
 const SOURCE: &str = "SELECT m.message_id,
         to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE a.timezone, 'YYYY-MM-DD'), coalesce(m.content, '')
@@ -19,7 +20,7 @@ const SOURCE: &str = "SELECT m.message_id,
     ORDER BY m.message_id DESC LIMIT 1";
 const PAGE: &str = "SELECT memory.person_page('owner', $1)";
 const REMEMBER: &str =
-    "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6)";
+    "SELECT outcome, line_id FROM memory.remember_line($1, $2::text::date, $3, $4, $5, $6, $7)";
 const LINE: &str = "SELECT l.at::text, l.grade, l.text FROM memory.lines AS l WHERE l.line_id = $1";
 
 #[derive(Deserialize)]
@@ -28,6 +29,7 @@ struct Arguments {
     about: Option<String>,
     replaces: Option<String>,
     keeps: Option<String>,
+    subject_key: Option<String>,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
@@ -38,7 +40,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "text": {"type": "string", "description": "The sentence to keep"},
             "about": {"type": "string", "enum": ["person", "us"], "description": "person (default) or us"},
             "replaces": {"type": "string", "description": "A line: ref"},
-            "keeps": {"type": "string", "description": "A line: ref"}
+            "keeps": {"type": "string", "description": "A line: ref"},
+            "subject_key": {"type": "string", "description": "Optional short key for the fact's topic so updates reconcile by date"}
         }, "text"),
         Step::Memory,
         Some(BUDGET),
@@ -61,7 +64,22 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             };
             let replaces = line_ref("replaces", arguments.replaces.as_deref())?;
             let keeps = line_ref("keeps", arguments.keeps.as_deref())?;
-            Ok(ctx.tx(async |tx| remember(tx, &ctx, text, own, replaces, keeps).await).await)
+            let subject_key = arguments
+                .subject_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(key) = subject_key {
+                ensure!(
+                    key.chars().count() <= MAX_SUBJECT_KEY_CHARS,
+                    format!("subject_key is longer than {MAX_SUBJECT_KEY_CHARS} characters")
+                );
+                ensure!(
+                    !redact::would_mask(key),
+                    "subject_key holds what looks like a secret, so nothing was kept."
+                );
+            }
+            Ok(ctx.tx(async |tx| remember(tx, &ctx, text, own, replaces, keeps, subject_key).await).await)
         },
     );
 }
@@ -85,6 +103,7 @@ async fn remember(
     own: bool,
     replaces: Option<i64>,
     keeps: Option<i64>,
+    subject_key: Option<&str>,
 ) -> Result<Value, ToolErr> {
     let source = tx
         .query_opt(SOURCE, &[&ctx.turn, &ctx.agent.as_str()])
@@ -94,21 +113,41 @@ async fn remember(
         return Ok(reason);
     }
     let words = crate::talk::words(source.get(2));
+    let (source, date): (i64, String) = (source.get(0), source.get(1));
     tx.batch_execute("SAVEPOINT candidate").await?;
     let page: String = tx.query_one(PAGE, &[&own]).await?.get(0);
-    if let Some(reason) = admission::review(tx, &page, text, words).await? {
+    if let Some(reason) = admission::review(tx, &page, &date, text, words, subject_key).await? {
         tx.batch_execute("ROLLBACK TO candidate").await?;
         return Ok(reason);
     }
-    let (source, date): (i64, String) = (source.get(0), source.get(1));
     let row = tx
-        .query_one(REMEMBER, &[&page, &date, &text, &source, &replaces, &keeps])
+        .query_one(
+            REMEMBER,
+            &[
+                &page,
+                &date,
+                &text,
+                &source,
+                &replaces,
+                &keeps,
+                &subject_key,
+            ],
+        )
         .await?;
     let (outcome, line): (String, i64) = (row.get(0), row.get(1));
     match outcome.as_str() {
         "added" => {
             let mut result = json!({"kept":format!("line:{line}")});
             if let Some(old) = replaces {
+                result["replaced"] = json!(format!("line:{old}"));
+            }
+            Ok(result)
+        }
+        "repeated" if subject_key.is_some() => {
+            let mut result = json!({"kept": format!("line:{line}")});
+            if let Some(old) = replaces
+                && old != line
+            {
                 result["replaced"] = json!(format!("line:{old}"));
             }
             Ok(result)

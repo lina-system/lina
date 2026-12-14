@@ -11,6 +11,7 @@ use crate::artifacts;
 use crate::forge::Git;
 use crate::goals::{self, RunId};
 use crate::memory::reads;
+use crate::memory::trust;
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 
@@ -245,7 +246,16 @@ pub(super) async fn open(
             Target::Message(_) => json!({"ref": reference, "kind": "msg", "role": row.get::<_, Option<String>>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
             Target::Channel(_) => json!({"ref": reference, "kind": "chan", "date": row.get::<_, String>(0), "grade": "external", "text": text, "next": next}),
             Target::Summary(_) => json!({"ref": reference, "kind": "sum", "depth": row.get::<_, i32>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": text, "next": next}),
-            Target::Line(_) => line_open(reference, &row, &text, next),
+            Target::Line(id) => {
+                let verdict = if row.get::<_, &str>("state") == "contested"
+                    && let Some(partner) = row.get::<_, Option<i64>>("contested_with")
+                {
+                    trust::verdicts(tx, &[(id, partner)]).await?.remove(&id)
+                } else {
+                    None
+                };
+                line_open(reference, &row, &text, next, verdict.as_ref())
+            }
             Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": text, "next": next}),
             Target::Page(_) => {
                 let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": text, "next": next});
@@ -312,7 +322,13 @@ async fn file(
     )
 }
 
-fn line_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Option<i32>) -> Value {
+fn line_open(
+    reference: &str,
+    row: &tokio_postgres::Row,
+    text: &str,
+    next: Option<i32>,
+    verdict: Option<&trust::Verdict>,
+) -> Value {
     let state: String = row.get("state");
     let mut line = json!({
         "ref": reference, "kind": "line", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1),
@@ -332,7 +348,11 @@ fn line_open(reference: &str, row: &tokio_postgres::Row, text: &str, next: Optio
             line["end_reason"] = json!(row.get::<_, Option<String>>("end_reason"));
         }
         "contested" => {
-            line["contested_with"] = json!(format!("line:{}", row.get::<_, i64>("contested_with")))
+            line["contested_with"] = json!(format!("line:{}", row.get::<_, i64>("contested_with")));
+            if let Some(verdict) = verdict {
+                line["trusted"] = verdict.trusted_ref().map_or(Value::Null, |t| json!(t));
+                line["trust_reason"] = json!(verdict.reason);
+            }
         }
         _ => {}
     }

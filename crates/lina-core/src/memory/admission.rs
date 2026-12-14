@@ -30,7 +30,13 @@ static RELATIVE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 const MATCH: &str = "SELECT line_id FROM memory.lines
-    WHERE page_slug = $1 AND state IN ('current', 'contested') AND memory.fold(text) = memory.fold($2)
+    WHERE page_slug = $1
+        AND state IN ('current', 'contested')
+        AND memory.fold(text) = memory.fold($2)
+        AND ($3::text IS NULL
+             OR (subject_key IS NOT NULL
+                 AND memory.fold(subject_key) = memory.fold($3)
+                 AND at >= $4::text::date))
     ORDER BY line_id LIMIT 1";
 
 pub(crate) fn screen(text: &str) -> Option<Value> {
@@ -54,10 +60,15 @@ pub(crate) fn duplicate(line: i64) -> Value {
 pub(crate) async fn review(
     tx: &Transaction<'_>,
     page: &str,
+    date: &str,
     text: &str,
     source: &str,
+    subject_key: Option<&str>,
 ) -> Result<Option<Value>, StoreError> {
-    if let Some(row) = tx.query_opt(MATCH, &[&page, &text]).await? {
+    if let Some(row) = tx
+        .query_opt(MATCH, &[&page, &text, &subject_key, &date])
+        .await?
+    {
         return Ok(Some(duplicate(row.get(0))));
     }
     Ok(derived(text, source).then(|| json!({"status":"held", "reason":"derived", "error":"Keep the stated facts instead of a calculated result."})))

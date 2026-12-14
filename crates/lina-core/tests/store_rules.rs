@@ -8,6 +8,8 @@ mod channel_confirmation;
 mod channel_search;
 #[path = "store_rules/confirm.rs"]
 mod confirm;
+#[path = "store_rules/contested_facts.rs"]
+mod contested_facts;
 #[path = "store_rules/grants.rs"]
 mod grants;
 #[path = "store_rules/heart.rs"]
