@@ -1,5 +1,5 @@
 import {
-  agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
+  agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
   type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
@@ -236,6 +236,8 @@ export class HttpSource implements Source {
     const { code, detail } = await readJsonError(res.response);
     return { ok: false, status: res.response.ok ? 0 : res.response.status, code, message: detail };
   }
+  notebook = (agent: string) => this.get<NotebookEntries>(notebookPath(agent), undefined, false);
+  notebookEntry = (agent: string, id: string) => this.get<NotebookDetail>(`${notebookPath(agent)}/${encodeURIComponent(id)}`, undefined, false);
   agentSettings = (agent: string) => this.get<AgentSettings>(agentPath(agent), undefined, false);
   patchAgent = (agent: string, patch: AgentChange) => this.post<AgentCard>(agentPath(agent), patch, { method: "PATCH" });
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {

@@ -761,6 +761,12 @@ async function deliver(source: Source, agent: string, box: Outbox, turn: Sent, r
   finalizeTurn(source, agent, box, turn, message, state.failed, state.cancelled);
 }
 
+export function prepareTalkDraft(source: Source, agent: string, text: string) {
+  const box = outbox(source, agent);
+  box.draft = box.draft === EMPTY_DRAFT ? { ...EMPTY_DRAFT, text } : { ...EMPTY_DRAFT, text, prior: box.draft };
+  box.window?.redraw();
+}
+
 export function TalkHead({ agent }: { agent: string }) {
   const { model } = useApp(), side = useSideNav(), known = model.agents.some((each) => each.id === agent);
   const parts = <>{known ? <AgentMark id={agent} /> : null}<h1 class="one-line" data-testid="screen-title"><span data-testid={known ? "agent-talk-name" : undefined}>{known ? agentName(model, agent) : W.talk}</span></h1></>;
@@ -980,7 +986,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const stop = () => { showComplete(); redraw((c) => c + 1); void store.source.stopAgentTalk(agent); };
 
   const quote: QuoteControl = {
-    chosen: quoted, name, hasPrior: !!prior && (!!prior.text || hasAttached(prior.attached)),
+    chosen: quoted, name, hasPrior: !!prior && (!!prior.text || !!prior.quote || hasAttached(prior.attached)),
     onChoose: (source) => { setError(null); edit((draft) => withQuote(draft, source)); },
     onRemove: () => { setError(null); edit((draft) => ({ ...draft, quote: null })); },
     onCancel: () => { setError(null); edit(restore); },

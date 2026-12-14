@@ -7,6 +7,7 @@ import { AgentMark, agentName, useApp, useDismiss } from "../ui/parts";
 import { FromPanel, useOpen, useSideNav } from "../ui/side-nav";
 import { AUTOMATION, REPORT_WORD, W } from "../words";
 import { AgentSettingsButton, AgentSettingsScreen } from "./agent-settings";
+import { Notebook, NotebookButton } from "./notebook";
 import { AgentWork, AutomationDetail } from "./agent-work";
 import { ResultScreen } from "./results";
 import { ItemScreen } from "./details";
@@ -18,6 +19,8 @@ function useTitle(top: SideItem): string {
   const { store } = useApp();
   switch (top.kind) {
     case "agent": return "";
+    case "entry":
+    case "notebook": return W.notebook;
     case "agent-settings": return W.agentSettings;
     case "activity": return W.activity;
     case "automation": return AUTOMATION.title;
@@ -28,7 +31,7 @@ function useTitle(top: SideItem): string {
 }
 
 const screenOf = (top: SideItem) =>
-  top.kind === "item" || top.kind === "report" || top.kind === "automation" ? `${top.kind}:${top.id}` : top.kind === "result" ? `result:${top.run}:${top.path}` : top.kind;
+  top.kind === "item" || top.kind === "report" || top.kind === "entry" || top.kind === "automation" ? `${top.kind}:${top.id}` : top.kind === "result" ? `result:${top.run}:${top.path}` : top.kind;
 
 function Activity({ agent }: { agent: string }) {
   const { model } = useApp(), cardFor = useCards(), open = useOpen(), turn = useTurnWord(agent), goals = model.agentGoals.find((e) => e.agent.id === agent)?.goals ?? [];
@@ -54,8 +57,11 @@ function Body({ agent, top }: { agent: string; top: SideItem }) {
       <>
         <section class="side-agent" data-testid="side-agent"><AgentMark id={agent} /><h2>{agentName(useApp().model, agent)}</h2></section>
         <AgentWork agent={agent} />
+        <NotebookButton />
       </>
     );
+    case "notebook": return <Notebook key={agent} agent={agent} />;
+    case "entry": return <Notebook key={agent} agent={agent} id={top.id} />;
     case "automation": return <AutomationDetail agent={agent} id={top.id} />;
     case "agent-settings": return <AgentSettingsScreen key={agent} agent={agent} />;
     case "activity": return <Activity agent={agent} />;

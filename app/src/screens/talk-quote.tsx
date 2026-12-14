@@ -6,7 +6,7 @@ import { type Attached, hasAttached, NO_ATTACHED } from "./talk-attach";
 
 interface Fields { readonly text: string; readonly attached: Attached; readonly afterThis: boolean; }
 export interface Quoted { readonly source: TalkSource; readonly gone: boolean; }
-export type Draft = Fields & ({ readonly prior: null; readonly quote: null } | { readonly prior: Fields; readonly quote: Quoted | null });
+export type Draft = Fields & ({ readonly prior: null; readonly quote: null } | { readonly prior: Draft; readonly quote: Quoted | null });
 export const EMPTY_DRAFT: Draft = { text: "", attached: NO_ATTACHED, afterThis: false, prior: null, quote: null };
 
 export function withQuote(draft: Draft, source: TalkSource): Draft {
@@ -14,7 +14,7 @@ export function withQuote(draft: Draft, source: TalkSource): Draft {
   return draft.prior ? { ...draft, quote } : { ...EMPTY_DRAFT, prior: draft, quote };
 }
 
-export const restore = (draft: Draft): Draft => ({ ...EMPTY_DRAFT, ...draft.prior, prior: null, quote: null });
+export const restore = (draft: Draft): Draft => draft.prior ?? EMPTY_DRAFT;
 // A send from a draft with a prior one puts that prior back in the field, so on refusal the field is not the person's
 // new words: the refused message returns over it, and cancel brings it back.
 export function afterRefusal(draft: Draft, text: string, attached: Attached, quote: Quoted | null, overPrior: boolean): Draft {
