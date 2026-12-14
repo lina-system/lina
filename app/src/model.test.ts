@@ -457,7 +457,7 @@ describe("todos, cards, goals, and agents", () => {
     expect(runLink({ pull_request: pull, branch: null })).toEqual({ kind: "pull", branch: null });
     expect(runLink({ pull_request: "https://example.test/pull/7", branch })).toEqual({ kind: "site", href: "https://example.test/pull/7", site: "example.test" });
     expect(runLink({ pull_request: "http://example.test/p", branch: null })?.kind).toBe("site");
-    for (const address of [null, "", "javascript:alert(1)", "https://user:pw@example.test/p", "/forge/pulls/0B9C1F4E-8F3A-4C2E-9D1B-7A6E5F4D3C2B", "/forge/pulls/x", "/goals/items"]) {
+    for (const address of [null, "", "javascript:alert(1)", Object.assign(new URL("https://example.test/p"), { username: "u" }).href, "/forge/pulls/0B9C1F4E-8F3A-4C2E-9D1B-7A6E5F4D3C2B", "/forge/pulls/x", "/goals/items"]) {
       expect(runLink({ pull_request: address, branch })).toBeNull();
     }
   });
