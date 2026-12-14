@@ -1219,6 +1219,21 @@ async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
         .unwrap();
 
     let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "rust-ci".into(),
+        version: "v1".into(),
+        channel: Some("ci".into()),
+        sender: Some("ci@example.com".into()),
+        contains: Some("rust".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("code".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
     config.kit_rules.push(KitRule {
         name: "rust-kit".into(),
         kind: Some("code".into()),
@@ -1227,12 +1242,27 @@ async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
         size: Some(WorkSize::M),
     });
 
-    let mut req = owner_req(
-        "work-plan-apply-1",
-        "alpha",
-        "build the rust workspace migration tool",
-    );
-    req.size = Some(WorkSize::M);
+    let req = IntakeRequest {
+        request_key: "work-plan-apply-1".into(),
+        agent: "alpha".into(),
+        source: Source::Outside,
+        sender: "ci@example.com".into(),
+        text: String::new(),
+        outside: Some(OutsideNotice {
+            who: "ci@example.com".into(),
+            when: "2026-12-14T12:20:00Z".into(),
+            what: "Fix failing rust workspace migration build".into(),
+            source_id: "ci-rust-1".into(),
+            channel: Some("ci".into()),
+            thread_key: Some("thread-rust-1".into()),
+            is_bot: false,
+        }),
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
     let dec = intake::receive(&store, &req, &config).await.unwrap();
     assert_eq!(dec.route, Route::NewGoal);
     assert_eq!(dec.work_kit.as_deref(), Some("rust-workspace"));
