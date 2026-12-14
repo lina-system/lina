@@ -542,6 +542,23 @@ const drivers = {
       return (await rows.allInnerTexts()).map((line) => line.trim());
     };
     const clock = /^(?:어제 |\d+월 \d+일 )?\d\d:\d\d · /;
+    await step("a card tapped in a chat opens in the same frame, the chat's sidebar (lina#68)", async () => {
+      await openApp(page, "#/talk/ag-1", "&cards=demo");
+      await page.locator('[data-testid=item-card][data-item="G7"]').getByRole("button", { name: "가족 사진첩 정리", exact: true }).click();
+      const side = page.locator("[data-frame]");
+      await side.getByTestId("screen-goal").waitFor();
+      await finishAnimations(side);
+      const box = await side.boundingBox(), { width, height } = page.viewportSize(), form = await side.getAttribute("data-frame");
+      check(await side.count() === 1 && (wide ? form === "panel" && Math.abs(box.x + box.width - width) <= 1 : form === "sheet" && Math.abs(box.y + box.height - height) <= 1), `the card opened in ${form} at ${JSON.stringify(box)}`);
+      return { form, box };
+    });
+    await step("a closed goal's record: a question, a merge and the close, one timed sentence each, oldest first (lina#68)", async () => {
+      await openApp(page, "#/goals/G9", "&cards=demo");
+      const lines = await history();
+      const said = lines.map((line) => line.replace(clock, ""));
+      check(lines.every((line) => clock.test(line)) && JSON.stringify(said) === JSON.stringify(["이사 날짜 결정 필요 · 다음 달 첫 주", "병합 승인 · 검사 통과 후 병합", "완료 · 새 집 체크리스트를 공유 폴더에 올림"]), "기록 reads " + JSON.stringify(lines));
+      return lines.join(" | ");
+    });
     await step("a running task: why, then three runs", async () => {
       await openApp(page, "#/items/k-101");
       await page.getByTestId("screen-item").waitFor();

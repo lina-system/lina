@@ -97,7 +97,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     vNoDev.unmount();
 
     const vMine = await openSet("#/settings");
-    expect(within(vMine.view.getByTestId("devices-mine")).getByTestId("row").textContent).toBe("나침반상태만 봅니다");
+    expect(within(vMine.view.getByTestId("devices-mine")).getByTestId("row").textContent).toBe("나침반상태만 보기");
     expect(vMine.view.getByTestId("devices-mine").querySelector("a, button, [role=switch]")).toBeNull();
     vMine.view.unmount();
     const vComp = await openSet("#/settings/device/나침반", { source: again(vMine.synthetic) });
