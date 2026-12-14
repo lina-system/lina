@@ -18,6 +18,10 @@ export interface Story {
 
 const closed = (item: Item) => item.state === "done" || item.state === "dropped";
 
+// A record line is `<time> · one sentence` (lina#68): a run's or an answer's text keeps its first line only.
+const firstLine = (text: string | null | undefined) => (text ?? "").split("\n").map((line) => line.replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
+const line = (...parts: (string | null | undefined)[]) => parts.map(firstLine).filter(Boolean).join(SEP);
+
 function whyOf(item: Item): string | null {
   const why = item.kind === "goal" ? item.goal.purpose : item.kind === "todo" ? (goalAsk(item) ? "" : item.todo.reason) : item.task.purpose;
   return why || null;
@@ -45,15 +49,15 @@ export function story(item: Item, items: readonly Item[]): Story {
 
   const history: StoryLine[] = [];
   for (const run of item.kind === "task" ? item.task.runs : []) {
-    history.push({ at: run.at, kind: "run", text: [RUN_STATE_WORD[run.state], run.line].filter(Boolean).join(SEP) });
+    history.push({ at: run.at, kind: "run", text: line(RUN_STATE_WORD[run.state], run.line) });
   }
   for (const todo of item.kind === "todo" ? [item, ...todos] : todos) {
     if (heldQuestion(todo)) continue;
     const title = todoTitle(todo, [item, ...items].find((row) => row.id === todo.goal_id)?.title);
-    if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: [title, answerLabel(todo, todo.todo.answer)].filter(Boolean).join(SEP) });
-    else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: title });
+    if (todo.todo.answer !== null) history.push({ at: todo.since, kind: "answered", text: line(title, answerLabel(todo, todo.todo.answer)) });
+    else if (!closed(todo)) history.push({ at: todo.since, kind: "asked", text: line(title) });
   }
-  if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? [STATE_WORD.done, item.line].filter(Boolean).join(SEP) : W.notDone });
+  if (closed(item)) history.push({ at: item.since, kind: "closed", text: item.state === "done" ? line(STATE_WORD.done, item.line) : W.notDone });
   history.sort((a, b) => a.at - b.at);
 
   const decided = item.kind === "goal" ? item.goal.decisions.map((each) => ({ text: decisionLine(each), origin: each.origin, heldTodo: each.held_todo })).filter((each) => each.text) : [];

@@ -13,7 +13,7 @@ INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, line
 SELECT gen_random_uuid(), 'mock', conversation_id,
   (ARRAY['가계부 자동 정리', '이름 짓기', '모임 날짜 정하기'])[i],
   (ARRAY['카드 내역이 매달 가계부에 들어감', '가게 이름이 정해짐', '모임 날짜가 정해짐'])[i],
-  (ARRAY['은행 파일이 안 열려 다른 내보내기를 찾고 있어요.', '', ''])[i],
+  (ARRAY['은행 파일이 안 열려 다른 내보내기를 찾는 중', '', ''])[i],
   (ARRAY[2, 2, 0])[i]
 FROM n;
 

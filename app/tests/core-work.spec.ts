@@ -299,7 +299,7 @@ test.describe("stuck-card", () => {
   test("a stuck goal's row reads the agent's line after the stuck word, or the stuck word alone", async ({ page }, info) => {
     await withToken(page, token, "/app/#/todos");
     const status = (title: string) => page.getByTestId("goal-row").filter({ hasText: title }).locator(".goal-status");
-    await expect(status("가계부 자동 정리")).toHaveText("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾고 있어요.", { timeout: 30_000 });
+    await expect(status("가계부 자동 정리")).toHaveText("문제 생김 · 은행 파일이 안 열려 다른 내보내기를 찾는 중", { timeout: 30_000 });
     await expect(status("이름 짓기")).toHaveText("문제 생김", { timeout: 30_000 });
     await expect(page.getByTestId("screen-todos")).not.toContainText(/plan|decide what is next|person:/);
     await page.screenshot({ path: info.outputPath(`stuck-card-${info.project.name}.png`) });

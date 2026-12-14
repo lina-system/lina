@@ -603,7 +603,7 @@ describe("task detail line, stopped reasons & test environment teardown", () => 
     vPlan.unmount();
 
     const vStop = await open("#/items/k-103", { wide: true });
-    expect([vStop.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent, vStop.getByTestId("stop-reason").textContent]).toEqual(["중단됨", "응답이 없어 멈췄어요"]);
+    expect([vStop.getByTestId("screen-item").querySelector("[data-testid=state]")?.textContent, vStop.getByTestId("stop-reason").textContent]).toEqual(["중단됨", "응답이 없어 중단됨"]);
     vStop.unmount();
 
     const sRun = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), tRun = sRun.scene.rows.find((r) => r.id === "k-103");
