@@ -270,13 +270,15 @@ pub async fn receive_with_model(
                 let model_name = config.model.as_deref().expect("checked non-empty");
                 match model::classify(
                     magpie,
-                    &agent,
-                    model_name,
-                    &config.reasoning_effort,
-                    request.request_key.trim(),
-                    request.source,
-                    &ctx.sender,
-                    &text,
+                    &model::ClassifyInput {
+                        agent: &agent,
+                        model_name,
+                        effort: &config.reasoning_effort,
+                        request_key: request.request_key.trim(),
+                        source: request.source,
+                        sender: &ctx.sender,
+                        text: &text,
+                    },
                 )
                 .await
                 {
@@ -680,14 +682,7 @@ pub async fn receive_with_model(
     // 6. Populate session delivery payload only when the route delivers content to a session.
     // `aside` and `observe` never put message body into the main session's next turn.
     decision.session_payload = match decision.route {
-        Route::Pass => Some(rules::quote_for_session(
-            speaker_kind,
-            &outside_source_label,
-            outside_date,
-            &ctx.sender,
-            &text,
-        )),
-        Route::AttachGoal => Some(rules::quote_for_session(
+        Route::Pass | Route::AttachGoal => Some(rules::quote_for_session(
             speaker_kind,
             &outside_source_label,
             outside_date,
@@ -733,24 +728,20 @@ pub async fn check_resume_grounds(
         });
     }
     if rule.version != grounds.rule_version {
-        return Ok(GroundsCheck::Invalid {
-            grounds,
-            reason: format!(
-                "outside rule {} changed from version {} to {}",
-                rule.name, grounds.rule_version, rule.version
-            ),
-        });
+        let reason = format!(
+            "outside rule {} changed from version {} to {}",
+            rule.name, grounds.rule_version, rule.version
+        );
+        return Ok(GroundsCheck::Invalid { grounds, reason });
     }
     if let Some(req_sender) = rule.sender.as_deref()
         && !req_sender.eq_ignore_ascii_case(&grounds.sender)
     {
-        return Ok(GroundsCheck::Invalid {
-            grounds,
-            reason: format!(
-                "sender {} no longer matches outside rule {}",
-                grounds.sender, rule.name
-            ),
-        });
+        let reason = format!(
+            "sender {} no longer matches outside rule {}",
+            grounds.sender, rule.name
+        );
+        return Ok(GroundsCheck::Invalid { grounds, reason });
     }
     Ok(GroundsCheck::Valid(grounds))
 }

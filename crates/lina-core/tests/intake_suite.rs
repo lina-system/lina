@@ -10,7 +10,6 @@ use lina_core::intake::{
     KitRule, OutsideNotice, OutsideRule, Route, Source, SpeakerKind, WorkSize,
 };
 use lina_core::store::{AgentId, Store};
-use uuid::Uuid;
 
 async fn setup_agents(db: &support::Database, agents: &[&str]) -> Store {
     for agent in agents {

@@ -154,7 +154,7 @@ async fn set(tx: &Transaction<'_>, conv: Uuid, args: &Arguments) -> Result<Value
             {
                 return refuse(format!(
                     "cannot resume goal {}: outside grounds no longer hold ({reason})",
-                    goal.id
+                    goal.id.0
                 ));
             }
             if !goals::goal_resume(tx, goal.id).await? {

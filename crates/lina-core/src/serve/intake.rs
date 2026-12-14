@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
+use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Query, State};
+use axum::http::Uri;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{App, AppState, JsonRes, Refusal};
+use super::{App, AppState, JsonRes, Refusal, query};
 use crate::intake::{self, IntakeDecision, IntakeError, IntakeRequest};
 use crate::store::AgentId;
 
@@ -17,12 +17,6 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/intake", post(submit))
         .route("/intake/decisions", get(list))
-}
-
-#[derive(Deserialize)]
-struct ListQuery {
-    agent: Option<String>,
-    limit: Option<i64>,
 }
 
 async fn submit(
@@ -47,18 +41,21 @@ async fn submit(
     Ok(Json(decision))
 }
 
-async fn list(State(app): AppState, Query(params): Query<ListQuery>) -> JsonRes<Value> {
-    let limit = params.limit.unwrap_or(50);
-    if !(1..=200).contains(&limit) {
-        return Err(Refusal::bad_request(
-            "invalid_limit",
-            "limit must be between 1 and 200",
-        ));
-    }
-    let agent = params
-        .agent
-        .as_deref()
-        .map(str::trim)
+async fn list(State(app): AppState, uri: Uri) -> JsonRes<Value> {
+    let limit = match query(&uri, "limit") {
+        None => 50,
+        Some(text) => match text.parse::<i64>() {
+            Ok(limit) if (1..=200).contains(&limit) => limit,
+            _ => {
+                return Err(Refusal::bad_request(
+                    "invalid_limit",
+                    "limit must be between 1 and 200",
+                ));
+            }
+        },
+    };
+    let agent = query(&uri, "agent")
+        .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .map(AgentId::new);
     let decisions = app

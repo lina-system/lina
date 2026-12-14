@@ -382,30 +382,6 @@ pub(crate) async fn choose_placement(
     size: WorkSize,
 ) -> Result<String, StoreError> {
     let need = i64::from(size.min_slots());
-    let row = tx
-        .query_opt(
-            "SELECT m.name,
-                    greatest(coalesce((m.facts->>'slots')::bigint, 1) - (
-                        SELECT count(*) FROM goals.runs r
-                        WHERE r.node_id = m.node_id AND r.state IN ('queued', 'running')
-                    ), 0) AS free_slots
-             FROM public.nodes m
-             WHERE m.removed_at IS NULL
-               AND m.token_sha256 IS NOT NULL
-               AND m.seen_at IS NOT NULL
-               AND m.seen_at > now() - interval '5 minutes'
-             ORDER BY free_slots ASC, m.name ASC",
-            &[],
-        )
-        .await?;
-    if let Some(row) = row {
-        let name: String = row.get(0);
-        let free: i64 = row.get(1);
-        if free >= need {
-            return Ok(format!("slot:{name}"));
-        }
-    }
-    // Check if any online node has enough free slots (querying smallest free >= need).
     let fit = tx
         .query_opt(
             "SELECT m.name

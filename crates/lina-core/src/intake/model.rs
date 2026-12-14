@@ -35,38 +35,44 @@ struct WireDecision {
     reason: String,
 }
 
+pub(crate) struct ClassifyInput<'a> {
+    pub agent: &'a AgentId,
+    pub model_name: &'a str,
+    pub effort: &'a str,
+    pub request_key: &'a str,
+    pub source: Source,
+    pub sender: &'a str,
+    pub text: &'a str,
+}
+
 /// Run a single tool-free classification request through Magpie and parse the JSON decision.
-pub async fn classify(
-    model: &Magpie,
-    agent: &AgentId,
-    model_name: &str,
-    effort: &str,
-    request_key: &str,
-    source: Source,
-    sender: &str,
-    text: &str,
-) -> Option<ModelDecision> {
-    let speaker = source.speaker_kind();
+pub async fn classify(model: &Magpie, input: &ClassifyInput<'_>) -> Option<ModelDecision> {
+    let speaker = input.source.speaker_kind();
     let payload = if speaker == SpeakerKind::Owner {
-        format!("source: owner\nsender: {sender}\ncontent:\n{text}")
-    } else {
-        let quoted = quote_for_session(speaker, source.as_str(), "", sender, text);
         format!(
-            "source: {}\nsender: {sender}\ncontent:\n{quoted}",
-            source.as_str()
+            "source: owner\nsender: {}\ncontent:\n{}",
+            input.sender, input.text
+        )
+    } else {
+        let quoted =
+            quote_for_session(speaker, input.source.as_str(), "", input.sender, input.text);
+        format!(
+            "source: {}\nsender: {}\ncontent:\n{quoted}",
+            input.source.as_str(),
+            input.sender
         )
     };
-    let conv = format!("intake:{request_key}");
+    let conv = format!("intake:{}", input.request_key);
     let request = Request {
-        purpose: Purpose::Intake { agent },
-        model: model_name,
-        effort,
+        purpose: Purpose::Intake { agent: input.agent },
+        model: input.model_name,
+        effort: input.effort,
         conversation: &conv,
         system: SYSTEM,
         input: &payload,
     };
     let done = model.complete(request).await.ok()?;
-    parse_decision(&done.text, model_name, source)
+    parse_decision(&done.text, input.model_name, input.source)
 }
 
 pub(crate) fn parse_decision(raw: &str, model_name: &str, source: Source) -> Option<ModelDecision> {
