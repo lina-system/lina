@@ -1,0 +1,40 @@
+let agent = 0,
+  pinned = false,
+  target = null
+const attachments = agents.map(() => [])
+function chooseNote(label) {
+  attachments[agent].push(label)
+  back()
+}
+function references(k) {
+  return k === 'attach'
+    ? files.map((f) => btn('attach:' + f.id, fileLabel(f), 'row')).join('')
+    : tasks
+        .map((t, i) =>
+          t.kind === 'work' && t.a === agent ? btn('assign:' + i, icon('goal') + t.title, 'row') : '',
+        )
+        .join('') || btn('assign:topic', agents[agent][1], 'row')
+}
+const messages = agents.map(() => []),
+  drafts = agents.map(() => '')
+function conversation() {
+  const w = waiting(agent)
+  return `<div class="page chat"><div class="wait glass">${btn('wait', `${names[agent]}${[1, 4].includes(agent) ? '이' : '가'} 기다리는 것 ${w.length}<span class="grow cut">${esc(w[0]?.title)}</span>${icon('down')}`, 'row')}${pinned ? w.map((t) => btn('jump:' + tasks.indexOf(t), esc(t.title), 'row')).join('') : ''}</div>
+    <div class="date">오늘 · 12월 15일</div><div class="mine">${agents[agent][1]} 어디까지 됐어?</div>
+    <div class="turn"><div class="by">${portrait(agent)}<b>${names[agent]}</b><small class="grow">16:20</small>${btn('cite', '인용', 'subtle')}</div><p>${agents[agent][2]}</p>
+    ${results
+      .filter((r) => r.a === agent)
+      .map(({ file }) =>
+        btn(
+          'file:' + file,
+          `<small>${files[file].name} · ${files[file].type}</small>${preview(files[file])}`,
+          'card result',
+        ),
+      )
+      .join('')}
+    ${tasks.map((t, i) => (t.a === agent ? `<div id="task${i}" class="task ${t.done ? '' : 'glass'}">${t.kind === 'todo' ? check(t, i) : ''}<div class="row"><div class="grow">${esc(t.title)}<small>${esc(t.note)}</small></div></div><div class="actions">${['approve', 'ask'].includes(t.kind) ? decisions(t, i) : t.done || ''}</div></div>` : '')).join('')}</div>
+    ${messages[agent].map(message).join('')}</div>`
+}
+function composer() {
+  return `<div class="dock"><form id="send" class="composer glass"><div class="chips">${attachments[agent].map((s, i) => btn('detach:' + i, esc(s) + icon('close'))).join('')}</div><textarea name="msg" placeholder="${names[agent]}에게 메시지" required>${esc(drafts[agent])}</textarea><div class="inline">${btn('attachList', icon('plus'), 'square', '파일 추가')}${btn('assignList', icon('goal') + '목표 지정', 'subtle')}<span class="grow"></span><button class="primary send" aria-label="보내기">${icon('send')}</button></div></form></div>`
+}

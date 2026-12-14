@@ -1,0 +1,367 @@
+const $ = (s) => document.querySelector(s),
+  mobile = matchMedia('(max-width:900px)')
+let page = 'desk',
+  m4 = false,
+  noticeTimer,
+  search = ''
+function notify(s) {
+  clearTimeout(noticeTimer)
+  $('#notice').textContent = s
+  noticeTimer = setTimeout(() => ($('#notice').textContent = ''), 1800)
+}
+function menu() {
+  const top = m4 ? ['search', 'todo', 'desk', 'feed'] : ['search', 'todo', 'scenario', 'feed', 'world', 'desk']
+  const link = (k) =>
+    btn(
+      'go:' + k,
+      icon(k) +
+        labels[k] +
+        (k === 'todo' ? `<small>${tasks.filter((t) => !t.done && t.kind !== 'work').length}</small>` : ''),
+      page === k ? 'active' : '',
+    )
+  return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${mobile.matches ? modeButton() : ''}</div>
+    <nav>${top.map(link).join('')}</nav><h4>대화</h4>
+    <div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>
+    <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${btn('go:account', portrait(5) + '김서연', 'person user')}</div>`
+}
+function find() {
+  return (
+    [
+      ...files.map((f) => [f.name, 'file:' + f.id]),
+      ...tasks.map((t, i) => [t.title, 'jump:' + i]),
+      ...articles.map((a) => [a.title, 'article:' + a.id]),
+      ...names.map((n, i) => [n, 'talk:' + i]),
+    ]
+      .filter(([s]) => s.toLowerCase().includes(search.toLowerCase()))
+      .map(([s, k]) => btn(k, esc(s), 'row'))
+      .join('') || '<p>검색 결과 없음</p>'
+  )
+}
+const views = {
+  search: () =>
+    `<div class="page"><input id="search" placeholder="파일, 할 일, 기사, 대화" value="${esc(search)}"><div id="found">${find()}</div></div>`,
+  settings: () =>
+    `<div class="page">${btn('dark', '다크 모드 · ' + (document.documentElement.classList.contains('dark') ? '켬' : '끔'), 'row')}</div>`,
+  nodes: () => '<div class="page"><h2>워커</h2><p>편집 · 연결됨</p><p>녹음 · 대기 중</p></div>',
+  account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
+}
+const common = {
+  attach: (i) => chooseNote(files[i].name),
+  assign: (i) => chooseNote('목표 · ' + (i === 'topic' ? agents[agent][1] : tasks[i].title)),
+  cite: () => chooseNote('“' + agents[agent][2] + '”'),
+  detach: (i) => attachments[agent].splice(i, 1),
+  wait: () => (pinned = !pinned),
+  jump: (i) => talk(tasks[i].a, +i),
+  check: (i) => (tasks[i].done = tasks[i].done ? '' : '완료'),
+  answer,
+  expand: (i) => (expanded = expanded === +i ? -1 : +i),
+  group: (i) => (grouped = !!+i),
+  version: (n, i) => (compare = +n === files[i].versions.length - 1 ? null : +n),
+  exitDiff: () => (compare = null),
+  restore,
+  pin: (i) => (files[i].pin = !files[i].pin),
+  sort: (k) => {
+    order = sortKey === k ? -order : 1
+    sortKey = k
+  },
+  calc: () => (calculator = !calculator),
+  save: (i) => (articles[i].saved = !articles[i].saved),
+  read: (i) => (articles[i].read = articles[i].read ? '' : '12/15'),
+  mark: (i) => {
+    const a = articles[i]
+    a.mark = a.mark ? '' : selection && a.body.includes(selection) ? selection : a.body.split('\n')[0]
+    selection = ''
+  },
+}
+
+function modeButton() {
+  return btn('mode', `M4 출시 범위<i class="switch ${m4 ? 'on' : ''}"></i>`, 'mode')
+}
+function talk(a, i = null) {
+  remember(+a)
+  target = i
+  pinned = false
+  go('talk/' + a)
+}
+function content({ page: p, id, sub, key }) {
+  if (sub === 'comments') return comments(key)
+  switch (p) {
+    case 'menu':
+      return `<div class="rootMenu">${menu()}</div>`
+    case 'desk':
+      return id == null ? desk() : `<div class="fileDetail">${inspector(files[id])}</div>`
+    case 'world':
+      return timeline(id)
+    case 'feed':
+      return feed(id)
+    case 'original':
+      return reader(articles[id], true)
+    case 'scenario':
+      return id === 'studio' ? studio() : scenarios(id)
+    case 'talk':
+      return ['assign', 'attach'].includes(sub)
+        ? `<div class="page">${references(sub)}</div>`
+        : sub
+          ? runChat(runs[sub])
+          : conversation()
+    case 'todo':
+      return todo()
+    default:
+      return views[p]()
+  }
+}
+function screen(route) {
+  const { page: p, id, sub, key } = route
+  page = p
+  if (p === 'talk') agent = id
+  const large = id == null,
+    title =
+      sub === 'comments'
+        ? '답글'
+        : p === 'talk'
+          ? { assign: '목표 지정', attach: '파일 추가' }[sub] || names[id]
+          : id === 'studio'
+            ? '스튜디오'
+            : large
+              ? labels[p]
+              : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p]
+  const dock =
+    sub === 'comments'
+      ? replyForm(key)
+      : p === 'talk' && !['assign', 'attach'].includes(sub)
+        ? composer()
+        : ''
+  const root = p === 'menu',
+    showBack = mobile.matches || (!large && p !== 'talk') || sub
+  return (
+    (!mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
+    `<section class="workspace">${root ? '' : `<header class="${large ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}<main>${!root && large && mobile.matches ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
+  )
+}
+function copyLink(key) {
+  const url = location.href.split('#')[0] + '#' + key
+  const manual = () => window.prompt('링크 복사', url)
+  if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => notify('링크 복사됨'), manual)
+  else manual()
+}
+function updateLayout() {
+  document.documentElement.dataset.layout = mobile.matches ? 'phone' : 'desktop'
+}
+
+function setTheme(dark) {
+  const root = document.documentElement
+  root.classList.toggle('dark', dark)
+  root.style.colorScheme = dark ? 'dark' : 'light'
+  themeRule.media.mediaText = dark ? 'all' : 'not all'
+}
+const actions = {
+  ...common,
+  go: (i) => go(i),
+  back: () => back(),
+  talk,
+  mode: () => {
+    m4 = !m4
+    if (m4 && ['scenario', 'world'].includes(page)) go('todo')
+  },
+  dark: () => setTheme(!document.documentElement.classList.contains('dark')),
+  file: (i) => go('desk/' + i),
+  folder: (i) => (folder = folders[i]),
+  useCSV: () => go('desk/3', { calculator: true }),
+  article: (i) => go('feed/' + i),
+  attachList: () => go(current.key + '/attach'),
+  assignList: () => go(current.key + '/assign'),
+  comment: (key) => go(key + '/comments'),
+  like: (key) => (thread(key).like = !thread(key).like),
+  more: (key) => (more = key === more ? '' : key),
+  copy: copyLink,
+  store: (key) => {
+    saved.add(key)
+    notify('데스크에 저장됨')
+  },
+  todoLink: (key) => {
+    const x = item(key)
+    tasks.push({ kind: 'todo', title: x.title, note: x.line, a: x.a, link: key })
+    notify('할 일에 추가됨')
+  },
+  sendCard: (a) => shareWith(+a),
+  returnTo: (i) => {
+    const x = cards[i]
+    go(x.route, x)
+  },
+  studio: () => {
+    draft = null
+    go('scenario/studio')
+  },
+  duplicate: (i) => {
+    newDraft(recipes[i].name + ' 복사본', recipes[i])
+    go('scenario/studio')
+  },
+  review: (i) => {
+    recipes[i].review = true
+    notify('리뷰 요청됨')
+  },
+  choose: () => {
+    picker = !picker
+    repeatRun = false
+  },
+  repeat: () => {
+    repeatRun = !repeatRun
+    picker = repeatRun
+  },
+  execute: (a) => startRun(+a),
+  style: (i) => (studioMode = +i),
+  test: () => (draft.result = sample(draft)),
+  publish,
+}
+function popoverPosition(anchor, size, width, height) {
+  const left = Math.min(width - size.width - 12, Math.max(12, (anchor.left + anchor.right - size.width) / 2))
+  const below = anchor.bottom + 8
+  const limit = height - size.height - 12
+  const top = below <= limit ? below : Math.max(12, Math.min(limit, anchor.top - size.height - 8))
+  return { left, top }
+}
+function positionShare() {
+  const dialog = $('#share')
+  if (!dialog.open) return
+  dialog.style.removeProperty('left')
+  dialog.style.removeProperty('top')
+  if (mobile.matches) return
+  const trigger = host.querySelector(`[data-do="share:${sharing.key}"]`)
+  if (!trigger) return dialog.close()
+  const { left, top } = popoverPosition(
+    trigger.getBoundingClientRect(),
+    dialog.getBoundingClientRect(),
+    innerWidth,
+    innerHeight,
+  )
+  dialog.style.left = left + 'px'
+  dialog.style.top = top + 'px'
+}
+window.addEventListener('resize', positionShare)
+document.addEventListener('click', (e) => {
+  const dialog = $('#share')
+  if (e.target === dialog) {
+    const rect = dialog.getBoundingClientRect()
+    if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom)
+      dialog.close()
+    return
+  }
+  const command = e.target.closest('[data-do]')?.dataset.do
+  if (!command) return
+  const [k, i, j] = command.split(':')
+  if (k === 'share') {
+    sharing = reference(i)
+    dialog.innerHTML = sheet(i)
+    dialog.showModal()
+    positionShare()
+    return
+  }
+  if (dialog.open) dialog.close()
+  if (k === 'dismiss') return
+  if (k === 'note') return $('#note' + i).focus()
+  if (k === 'mention') {
+    const input = $('#comment input')
+    input.value =
+      input.value.replace(/@[^\s@]*$/, '').trimEnd() +
+      (input.value.replace(/@[^\s@]*$/, '').trim() ? ' ' : '') +
+      '@' +
+      names[i] +
+      ' '
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.focus()
+    return
+  }
+  const before = current
+  actions[k](i, j)
+  if (before === current && !['back', 'attach', 'assign'].includes(k)) refresh()
+  if (['choose', 'repeat'].includes(k)) $('.recipe .faces')?.scrollIntoView({ block: 'nearest' })
+  if (k === 'test') $('#trial').scrollIntoView({ block: 'nearest' })
+})
+document.addEventListener('selectionchange', () => {
+  const s = getSelection()
+  if (s.anchorNode?.parentElement?.closest('.bodycopy') && s.toString().trim())
+    selection = s.toString().trim()
+})
+document.addEventListener('change', ({ target: t }) => {
+  if (t.dataset.change === 'folder') {
+    folder = t.value
+    refresh()
+  }
+})
+document.addEventListener('input', ({ target: t }) => {
+  if (t.id === 'search') {
+    search = t.value
+    $('#found').innerHTML = find()
+  }
+  if (t.id === 'recipeSearch') {
+    query = t.value
+    $('#gallery').innerHTML = gallery()
+  }
+  if (t.dataset.note) articles[t.dataset.note].note = t.value
+  if (t.dataset.step != null) {
+    if (t.dataset.step === 'time') draft.time = t.value
+    else draft.steps[t.dataset.step] = t.value
+    draft.result = ''
+    $('#trial').innerHTML = ''
+    const log = $('.studioLog')
+    if (log) log.innerHTML = studioLog(draft)
+  }
+  if (t.name === 'msg') drafts[agent] = t.value
+  if (t.name === 'text') {
+    thread(current.key).draft = t.value
+    $('.hints').innerHTML = hints(t.value)
+  }
+  if (t.form?.id === 'cost') {
+    const [base, tax, out] = t.form.elements
+    out.value = won(Math.round(+base.value * (1 + tax.value / 100)))
+  }
+})
+function send(text) {
+  const run = runs[current.sub],
+    log = run?.log || messages[agent]
+  remember(agent)
+  log.push({ text: [...attachments[agent].splice(0), text].join('\n') })
+  drafts[agent] = ''
+  if (run) {
+    const matches = articles.filter((a) => text.includes(a.topic) || text.includes(a.topic.split(' ')[0]))
+    log.push({
+      incoming: true,
+      text: run.ask && matches.length ? matches.map((a) => a.title).join('\n') : sample(recipes[run.recipe]),
+    })
+    run.ask = false
+  } else {
+    const ref = cards[log.findLast((m) => m.card != null)?.card]
+    if (ref)
+      log.push({
+        incoming: true,
+        text:
+          ref.key === 'feed/0'
+            ? '첫 테이크는 창가에서, 두 번째는 책장 앞에서 녹음해요. 두 파일의 음량을 맞춰 비교할게요.'
+            : `「${ref.title}」에서 이어 볼게요. ${ref.answer}`,
+      })
+  }
+}
+document.addEventListener('submit', (e) => {
+  e.preventDefault()
+  const f = e.target,
+    d = Object.fromEntries(new FormData(f))
+  if (f.id === 'add' && d.title.trim())
+    tasks.push({ kind: 'todo', title: d.title.trim(), a: +d.agent, note: '직접 추가' })
+  if (f.id === 'idea' && d.idea.trim()) newDraft(d.idea.trim())
+  if (f.id === 'revise' && d.edit.trim()) revise(d.edit.trim())
+  if (f.id === 'send' && d.msg.trim()) send(d.msg)
+  if (f.id === 'comment' && d.text.trim()) reply(f.dataset.key, d.text.trim())
+  refresh()
+  if (['send', 'comment'].includes(f.id)) $('main').scrollTop = $('main').scrollHeight
+  if (['idea', 'revise'].includes(f.id)) {
+    $('#revise input')?.focus({ preventScroll: true })
+    $('#revise')?.scrollIntoView({ block: 'nearest' })
+  }
+  if (f.id === 'add') $('#add input').focus()
+})
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && e.target.name === 'msg') {
+    e.preventDefault()
+    e.target.form.requestSubmit()
+  }
+})

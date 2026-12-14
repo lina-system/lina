@@ -1,0 +1,163 @@
+import type { ComponentChildren } from "preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
+import { FileIcon } from "../icons";
+import "./canon.css";
+
+export interface ItemPreview {
+  source: string;
+  title: string;
+  firstLine: string;
+  thumbnailUrl?: string;
+}
+
+export interface ShareAgent {
+  id: string;
+  name: string;
+  face: ComponentChildren;
+}
+
+const PATHS = {
+  reply: "M4 20l1-5a9 8 0 1 1 4 4z",
+  react: "M12 21 3 12C-3 4 7-1 12 6c5-7 15-2 9 6Z",
+  share: "M5 10H3v11h18V10h-2M12 15V2m-5 5 5-5 5 5",
+  more: "M4 12h.5M12 12h.5M20 12h.5",
+  copy: "M8 8h12v13H8zM4 16H3V3h12v1",
+  save: "M2 8V6q0-2 2-2h6l3 3h7q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V8h20",
+  todo: "M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h9 M8 11l4 4 9-11",
+};
+
+function Glyph({ name }: { name: keyof typeof PATHS }) {
+  return (
+    <svg class={`canon-icon canon-icon-${name}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <path d={PATHS[name]} />
+    </svg>
+  );
+}
+
+export interface ItemActionsProps {
+  replies?: number;
+  reactions?: number;
+  shares?: number;
+  reacted?: boolean;
+  shareOpen?: boolean;
+  moreOpen?: boolean;
+  onReply: () => void;
+  onReact: () => void;
+  onShare: (anchor: HTMLButtonElement) => void;
+  onMore: () => void;
+}
+
+export function ItemActions({ replies = 0, reactions = 0, shares = 0, reacted = false, shareOpen = false, moreOpen = false, onReply, onReact, onShare, onMore }: ItemActionsProps) {
+  return (
+    <div class="canon-actions">
+      <button type="button" aria-label="답글" onClick={onReply}><Glyph name="reply" />{replies}</button>
+      <button type="button" aria-label="반응" aria-pressed={reacted} onClick={onReact}><Glyph name="react" />{reactions}</button>
+      <button type="button" aria-label="공유" aria-haspopup="dialog" aria-expanded={shareOpen} onClick={(e) => onShare(e.currentTarget)}><Glyph name="share" />{shares || null}</button>
+      <button type="button" aria-label="더보기" aria-expanded={moreOpen} onClick={onMore}><Glyph name="more" /></button>
+    </div>
+  );
+}
+
+export function ReferenceCard({ item, onOpen }: { item: ItemPreview; onOpen: () => void }) {
+  return (
+    <button type="button" class="canon-ref" onClick={onOpen}>
+      <span class="canon-ref-text">
+        <small>{item.source}</small>{" "}
+        <strong>{item.title}</strong>{" "}
+        <span class="canon-ref-line">{item.firstLine}</span>
+      </span>
+      {item.thumbnailUrl ? <img src={item.thumbnailUrl} alt="" /> : null}
+    </button>
+  );
+}
+
+export interface ShareSheetProps {
+  item: ItemPreview;
+  anchor: HTMLElement;
+  agents: readonly ShareAgent[];
+  onSend: (agentId: string) => void;
+  onCopyLink: () => void;
+  onSave: () => void;
+  onTodo: () => void;
+  onClose: () => void;
+}
+
+const GAP = 8;
+const EDGE = 12;
+
+function positionDesktopPopover(dialog: HTMLElement, anchor: HTMLElement) {
+  const at = anchor.getBoundingClientRect();
+  const size = dialog.getBoundingClientRect();
+  const left = Math.min(innerWidth - size.width - EDGE, Math.max(EDGE, (at.left + at.right - size.width) / 2));
+  const limit = innerHeight - size.height - EDGE;
+  const below = at.bottom + GAP;
+  const top = below <= limit ? below : Math.max(EDGE, Math.min(limit, at.top - size.height - GAP));
+  dialog.style.setProperty("--share-left", `${left}px`);
+  dialog.style.setProperty("--share-top", `${top}px`);
+}
+
+export function ShareSheet({ item, anchor, agents, onSend, onCopyLink, onSave, onTodo, onClose }: ShareSheetProps) {
+  const ref = useRef<HTMLDialogElement>(null);
+
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      anchor.focus();
+    };
+  }, [anchor]);
+
+  useLayoutEffect(() => {
+    const reposition = () => positionDesktopPopover(ref.current!, anchor);
+    reposition();
+    addEventListener("resize", reposition);
+    return () => removeEventListener("resize", reposition);
+  }, [anchor, item, agents]);
+
+  const choose = (action: () => void) => () => {
+    onClose();
+    action();
+  };
+
+  // A click on the backdrop targets the dialog itself, as does one on its padding, so compare against its box.
+  const onClick = (e: MouseEvent) => {
+    if (e.target !== ref.current) return;
+    const box = ref.current!.getBoundingClientRect();
+    if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) onClose();
+  };
+
+  return (
+    <dialog
+      ref={ref}
+      class="canon-share"
+      aria-label="공유"
+      onClick={onClick}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+    >
+      <div class="canon-handle" aria-hidden="true" />
+      <div class="canon-preview">
+        {item.thumbnailUrl ? <img src={item.thumbnailUrl} alt="" /> : <FileIcon />}
+        <strong>{item.title}</strong>
+        <small>{item.source}</small>
+      </div>
+      <div class="canon-faces">
+        {agents.map((agent) => (
+          <button type="button" key={agent.id} onClick={choose(() => onSend(agent.id))}>
+            <span class="canon-face" aria-hidden="true">{agent.face}</span>
+            {agent.name}
+          </button>
+        ))}
+      </div>
+      <div class="canon-share-actions">
+        <button type="button" onClick={choose(onCopyLink)}><Glyph name="copy" />링크 복사</button>
+        <button type="button" onClick={choose(onSave)}><Glyph name="save" />데스크에 저장</button>
+        <button type="button" onClick={choose(onTodo)}><Glyph name="todo" />할 일로</button>
+      </div>
+      <button type="button" class="canon-cancel" onClick={onClose}>취소</button>
+    </dialog>
+  );
+}
