@@ -5,6 +5,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::model::OpenGoalCandidate;
 use super::rules::{
     AcceptMode, ExplicitTarget, GroundStrength, Route, Source, SpeakerKind, WorkSize,
 };
@@ -243,6 +244,32 @@ pub(crate) async fn goal_conversation(
         )
         .await?;
     Ok(row.map(|r| (r.get(0), r.get(1))))
+}
+
+pub(crate) async fn list_open_goals(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    limit: i64,
+) -> Result<Vec<OpenGoalCandidate>, StoreError> {
+    let agent_str = agent.as_str();
+    let limit = limit.clamp(1, 100);
+    let rows = tx
+        .query(
+            "SELECT goal_id, title
+             FROM goals.goals
+             WHERE agent = $1 AND state = 'open'
+             ORDER BY changed_at DESC, goal_id DESC
+             LIMIT $2",
+            &[&agent_str, &limit],
+        )
+        .await?;
+    Ok(rows
+        .iter()
+        .map(|row| OpenGoalCandidate {
+            goal_id: row.get(0),
+            title: row.get(1),
+        })
+        .collect())
 }
 
 pub(crate) async fn insert_decision(
