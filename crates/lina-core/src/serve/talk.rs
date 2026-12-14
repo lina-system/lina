@@ -470,6 +470,8 @@ async fn enqueue(
         })? {
             Admission::Admitted(turn) => turn,
             Admission::UnknownAgent => return Err(Refusal::unknown_agent(&agent)),
+            Admission::Duplicate => return Ok(duplicate(&agent, conversation, id)),
+            Admission::IdInUse => return Err(id_in_use()),
             Admission::ClosedQuestion => {
                 return Err(Refusal::conflict(
                     "not_open",
@@ -771,7 +773,9 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
     let failure = match admitted {
         Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
         Ok(
-            Admission::ClosedQuestion
+            Admission::Duplicate
+            | Admission::IdInUse
+            | Admission::ClosedQuestion
             | Admission::UnknownAgent
             | Admission::UnknownRetry
             | Admission::UnavailableGoal,

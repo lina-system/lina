@@ -396,13 +396,18 @@ async fn one_message_written_on_an_item_is_in_the_agents_history_and_the_items()
 async fn a_numbered_notice_reply_is_taken_once_even_after_the_card_closes() {
     let ask =
         json!({"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Monday"});
+    let room = json!({"question": "Which room?", "choices": ["Oak", "Elm"], "recommend": "Oak"});
     let (db, _m, core) = start_alpha(
         "retry_notice_reply",
-        rs! { call1("ask_day", "clarify", ask), says("I asked."), says("Friday it is.") },
+        rs! { call1("ask_day", "clarify", ask), call1("ask_room", "clarify", room), says("I asked."), says("Friday it is.") },
     );
     say_ok(&core, "Book the meeting.").await;
     let card = on_person(&core).await.remove(0);
     assert_eq!(card["todo"]["clarification"], true);
+    assert_eq!(card["title"], "Which day?");
+    let show =
+        "UPDATE goals.todos SET shown_at = now() WHERE what = 'Which room?' AND shown_at IS NULL";
+    assert_eq!(db_exec(&db, show, &[]).await, 1);
     let id = vs(&card, "id");
     let body = with_id(typed("2"), ID);
     let send = || {
@@ -412,11 +417,23 @@ async fn a_numbered_notice_reply_is_taken_once_even_after_the_card_closes() {
             .json(&body)
             .send()
     };
-    let first = frames(&whole(send().await.unwrap()).await);
+    let (left, right) = tokio::try_join!(send(), send()).unwrap();
+    let mut first = frames(&whole(left).await);
+    let mut concurrent = frames(&whole(right).await);
+    if first[0].data["delivery"] == "duplicate" {
+        std::mem::swap(&mut first, &mut concurrent);
+    }
     ev_end(&first, "run.completed done");
+    assert_duplicate(&concurrent, &first[0].data["message_id"]);
     let again = frames(&whole(send().await.unwrap()).await);
     assert_duplicate(&again, &first[0].data["message_id"]);
     assert_eq!(item_json(&core, id).await["todo"]["answer"], "Friday");
+    let room: String = db_one(
+        &db,
+        "SELECT state FROM goals.todos WHERE what = 'Which room?'",
+    )
+    .await;
+    assert_eq!(room, "open");
     assert_eq!(db_cnt(&db, "talk.turns").await, 2);
     assert_eq!(owner_rows(&db).await, 2);
 }

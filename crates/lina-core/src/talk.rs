@@ -127,6 +127,8 @@ pub(crate) enum Admission {
     UnknownRetry,
     UnavailableGoal,
     ClosedQuestion,
+    Duplicate,
+    IdInUse,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -602,17 +604,19 @@ pub(crate) async fn insert_carried(
 /// so asking memory first leaves no moment in which neither holds it.
 pub(crate) async fn seen(store: &Store, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
     store
-        .scoped(agent, async |tx| {
-            let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
-            let speaker: Option<&str> = row.get(0);
-            Ok(match speaker {
-                Some("owner") => Seen::Owner,
-                Some(_) => Seen::Other,
-                None if row.get(1) => Seen::Other,
-                None => Seen::Fresh,
-            })
-        })
+        .scoped(agent, async |tx| seen_in(tx, agent, id).await)
         .await
+}
+
+async fn seen_in(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Seen, StoreError> {
+    let row = tx.query_one(SEEN, &[&opening(agent, id), &id]).await?;
+    let speaker: Option<&str> = row.get(0);
+    Ok(match speaker {
+        Some("owner") => Seen::Owner,
+        Some(_) => Seen::Other,
+        None if row.get(1) => Seen::Other,
+        None => Seen::Fresh,
+    })
 }
 
 /// Admits an owner turn, settling the open questions of its conversation with the words of `input` (crate::permissions::ask::todo::heard).
@@ -670,9 +674,16 @@ pub(crate) async fn admit(
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
-            if target.clarification && let Some(item) = target.item
-                && !todo::lock_and_check_reply(tx, agent, conversation, item).await? {
-                return Ok(Admission::ClosedQuestion);
+            if target.clarification && let Some(item) = target.item {
+                let open = crate::goals::todo_lock_reply(
+                    tx, crate::goals::TodoId(item), agent, &todo::prefix(conversation),
+                ).await?;
+                match seen_in(tx, agent, id).await? {
+                    Seen::Owner => return Ok(Admission::Duplicate),
+                    Seen::Other => return Ok(Admission::IdInUse),
+                    Seen::Fresh if !open => return Ok(Admission::ClosedQuestion),
+                    Seen::Fresh => {}
+                }
             }
             let turn = admit_owner_turn(
                 tx,

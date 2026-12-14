@@ -416,6 +416,19 @@ pub async fn goal_busy(
     query_col(tx, BUSY, &[&goal.0, &task.map(|t| t.0)]).await
 }
 
+pub(crate) async fn todo_lock_reply(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    keeper: &AgentId,
+    question_prefix: &str,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let sql = "SELECT FROM goals.todos WHERE todo_id = $1 AND keeper = $2
+        AND state = 'open' AND shown_at IS NOT NULL AND approval IS NULL
+        AND starts_with(once_key, $3)";
+    exists(tx, sql, &[&todo.0, &keeper.as_str(), &question_prefix]).await
+}
+
 pub async fn todo_show(
     tx: &Transaction<'_>,
     todo: TodoId,
