@@ -182,7 +182,7 @@ The node places the kit next to `work/` under `skills-<version>/`. It keeps sibl
 
 `POST /runs/{run}/read` takes the claim, tool name and arguments. `lina_recall` searches records available to the goal's agent. `lina_open` reads a hit by reference. The lead and its subagents get these tools and the same skill list. The core checks the node and claim before and after each read. The node must stop the run on `409 stale_claim`.
 
-`POST /runs/{run}/act` takes the claim and the arguments of a `lina_act` call: `begin` declares an outward act before the run does it, and `end` reports how it ended ([goals.md](goals.md#outward-acts-goalsacts)). The core answers in one transaction under the node, the claim and the lease, or with `409 stale_claim`. The node sends each call once and never again on a lost answer, masks the answer like a read, and stops the run on `409`.
+`POST /runs/{run}/act` takes the claim and the arguments of a `lina_act` call: `begin` declares an outward act of a kind Permissions lists before the run does it, and any other kind is refused; `end` reports how it ended ([goals.md](goals.md#outward-acts-goalsacts)). The core answers in one transaction under the node, the claim and the lease, or with `409 stale_claim`. The node sends each call once and never again on a lost answer, masks the answer like a read, and stops the run on `409`.
 
 ## Placement, skills, and secrets
 

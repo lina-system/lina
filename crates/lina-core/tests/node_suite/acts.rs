@@ -3,13 +3,14 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lina_core::goals::{self, NewRun, RunId, StartedBy, TaskId};
+use lina_core::goals::{self, Answer, NewRun, RunId, StartedBy, TaskId, TodoId};
+use lina_core::store::AgentId;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use super::{Harness, ScriptedRunner, TaskOpts};
 
-const PROGRESS: &str = "Done: wrote the price summary (step 1).\nDone: sent the quote request form (step 2).\n\
+const PROGRESS: &str = "Done: wrote the price summary (step 1).\nDone: asked the vendor for a quote (step 2).\n\
 Left: compare the answers.\nNow: waiting for the vendor's answer.";
 
 struct Taken {
@@ -105,9 +106,37 @@ async fn acts(h: &Harness, task: TaskId) -> Vec<(String, Option<String>)> {
         .collect()
 }
 
-fn form() -> Value {
-    json!({"call": "begin", "kind": "form_submit", "summary": "Submit the quote request form",
-        "content": {"url": "https://vendor.example/quote", "fields": {"chairs": 12, "account": "buyer-7"}}})
+fn message() -> Value {
+    json!({"call": "begin", "kind": "message_send", "summary": "Ask the vendor for a quote",
+        "content": {"to": "the vendor's sales channel", "text": "What do 12 chairs cost?"}})
+}
+
+/// The person approves the act's card, as on the card in the app.
+async fn approve(h: &Harness, todo: &Value) {
+    let todo = TodoId(todo.as_str().unwrap().parse().unwrap());
+    let alpha = AgentId::new("alpha");
+    let ended = h
+        .store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, todo, Answer::Option("approve")).await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(ended, goals::Answered::Ended(_)), "{ended:?}");
+}
+
+/// The act waits on its card, the person approves it, and the next `begin` under the same claim goes.
+async fn approved(h: &Harness, node: &ScriptedRunner, run: &Taken) -> String {
+    let (status, waits) = act(node, run, message()).await;
+    assert_eq!(
+        (status, waits["answer"].as_str()),
+        (StatusCode::OK, Some("wait")),
+        "{waits}"
+    );
+    approve(h, &waits["todo"]).await;
+    let (_, begun) = act(node, run, message()).await;
+    assert_eq!(begun["answer"], "go", "{begun}");
+    begun["key"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -126,12 +155,7 @@ async fn a_later_run_on_another_node_starts_from_the_progress_and_the_acts_and_d
     assert!(one.brief.contains("with `lina_act` `begin` first"));
 
     progress(&first, &one, PROGRESS).await;
-    let (status, begun) = act(&first, &one, form()).await;
-    assert_eq!(
-        (status, begun["answer"].as_str()),
-        (StatusCode::OK, Some("go"))
-    );
-    let key = begun["key"].as_str().unwrap().to_owned();
+    let key = approved(&h, &first, &one).await;
     let end = json!({"call": "end", "key": key, "ok": true, "result": "request 42 accepted"});
     let (_, ended) = act(&first, &one, end).await;
     assert_eq!(ended["recorded"], "done");
@@ -152,7 +176,7 @@ async fn a_later_run_on_another_node_starts_from_the_progress_and_the_acts_and_d
     };
     let (said, recorded) = (
         at(PROGRESS),
-        at("- done: form_submit, Submit the quote request form."),
+        at("- done: message_send, Ask the vendor for a quote."),
     );
     let (rule, handoff) = (
         at("Before you go on, read the state of the folder"),
@@ -164,7 +188,7 @@ async fn a_later_run_on_another_node_starts_from_the_progress_and_the_acts_and_d
     );
     assert!(brief.contains("Result: request 42 accepted"));
 
-    let (status, again) = act(&second, &two, form()).await;
+    let (status, again) = act(&second, &two, message()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         (
@@ -191,18 +215,15 @@ async fn an_act_cut_off_with_its_node_is_never_begun_again_and_a_stale_claim_dec
     let first = h.scripted(&first_token);
     let (_, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
     let one = take(&first).await;
-    let (_, begun) = act(&first, &one, form()).await;
-    assert_eq!(begun["answer"], "go");
-    let (_, twice) = act(&first, &one, form()).await;
+    approved(&h, &first, &one).await;
+    let (_, twice) = act(&first, &one, message()).await;
     assert_eq!(twice["answer"], "outcome_unknown");
     let stray = json!({"call": "end", "key": "0".repeat(64), "ok": true, "result": "sent"});
     assert_eq!(act(&first, &one, stray).await.1["recorded"], Value::Null);
-    let wrong = json!({"call": "begin", "kind": "form_submit", "summary": "", "content": {}});
+    let wrong = json!({"call": "begin", "kind": "message_send", "summary": "", "content": {}});
     assert_eq!(act(&first, &one, wrong).await.0, StatusCode::BAD_REQUEST);
-    let no_card = json!({"call": "begin", "kind": "package_publish", "summary": "Publish", "content": {"v": 1}});
-    assert_eq!(act(&first, &one, no_card).await.1["answer"], "refused");
     killed(&h, one.run).await;
-    assert_eq!(act(&first, &one, form()).await.0, StatusCode::CONFLICT);
+    assert_eq!(act(&first, &one, message()).await.0, StatusCode::CONFLICT);
     assert_eq!(acts(&h, task).await, [("outcome_unknown".to_owned(), None)]);
 
     later(&h, task).await;
@@ -216,10 +237,10 @@ async fn an_act_cut_off_with_its_node_is_never_begun_again_and_a_stale_claim_dec
     );
     assert!(
         two.brief
-            .contains("- outcome_unknown: form_submit, Submit the quote request form.")
+            .contains("- outcome_unknown: message_send, Ask the vendor for a quote.")
     );
     assert_eq!(
-        act(&second, &two, form()).await.1["answer"],
+        act(&second, &two, message()).await.1["answer"],
         "outcome_unknown"
     );
     assert_eq!(acts(&h, task).await, [("outcome_unknown".to_owned(), None)]);
@@ -250,4 +271,31 @@ async fn the_later_runs_progress_is_read_even_when_the_earlier_nodes_clock_runs_
         "{}",
         three.brief
     );
+}
+
+#[tokio::test]
+async fn an_act_of_a_kind_permissions_does_not_list_is_refused_and_records_nothing() {
+    let h = Harness::with_args("acts_unlisted", &["--lease", "90"]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let (_, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let one = take(&node).await;
+    let mail = json!({"to": "a@example.com", "text": "Hello"});
+    // A mail under a name of the run's own, a floor code no run card serves, and an act off the floor.
+    for kind in ["send_note", "package_publish", "form_submit"] {
+        let args = json!({"call": "begin", "kind": kind, "summary": "Send it", "content": mail});
+        let (status, answer) = act(&node, &one, args).await;
+        assert_eq!(
+            (status, answer["answer"].as_str()),
+            (StatusCode::OK, Some("refused")),
+            "{kind}"
+        );
+        assert!(answer.get("key").is_none(), "{kind}: {answer}");
+    }
+    assert!(acts(&h, task).await.is_empty());
+    let cards = "SELECT count(*) FROM goals.todos WHERE task_id = $1";
+    let opened: i64 = h
+        .shared(async |tx| Ok(tx.query_one(cards, &[&task.0]).await?.get(0)))
+        .await;
+    assert_eq!(opened, 0);
 }

@@ -12,9 +12,7 @@ content. Answers: go (do it now, once; pass key to the receiver as its idempoten
 end), done (it was done before: do not do it again, go on from result), outcome_unknown (it may have gone out: do not \
 do it, end the run with result: blocked), wait (the person is asked on a card: do not do it now) and refused (do not \
 do it, end the run with result: blocked). call end with key, result and ok: true when it took effect, false only when \
-you know it did not happen, left out when you cannot tell. kind is one of mail_send, message_send, post_publish, \
-comment_post, order_place, payment, git_force_push, git_remote_delete, repo_delete and delete_for_good when the act is \
-one of them, else a short snake_case name.";
+you know it did not happen, left out when you cannot tell.";
 
 #[derive(Deserialize, Serialize)]
 pub struct Worker {
@@ -76,6 +74,10 @@ impl Worker {
 
     pub(crate) fn new(brief: String, kit: Kit) -> Self {
         let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).date_naive();
+        let kinds: Vec<&str> = crate::permissions::outward::KINDS
+            .iter()
+            .map(|kind| kind.as_str())
+            .collect();
         Self {
             agents: kit.agents,
             system_prompt: format!(
@@ -107,10 +109,13 @@ impl Worker {
                 Tool {
                     name: "lina_act".into(),
                     load_mode: ToolPackage::Worker.load_mode("lina_act"),
-                    description: ACT.into(),
+                    description: format!(
+                        "{ACT} kind is one of {}; any other kind is refused.",
+                        kinds.join(", ")
+                    ),
                     parameters: json!({"type":"object","additionalProperties":false,"required":["call"],"properties":{
                         "call":{"type":"string","enum":["begin","end"]},
-                        "kind":{"type":"string","minLength":1,"maxLength":64},
+                        "kind":{"type":"string","enum":kinds},
                         "summary":{"type":"string","minLength":1},
                         "content":{"type":"object","description":"Everything the act sends: the receiver, the account and the text or fields."},
                         "key":{"type":"string","minLength":64,"maxLength":64},

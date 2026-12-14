@@ -9,20 +9,17 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Machine, stale_claim};
-use crate::goals::{
-    self, Begun, Claim, NewAct, Outcome, OutwardAct, Reported, RunId, Standing, act_begin, act_end,
-};
-use crate::permissions::{floor, outward};
+use crate::goals::{self, Begun, Claim, Outcome, OutwardAct, Reported, RunId, act_end};
+use crate::permissions::outward;
 use crate::serve::{AppState, JsonRes, Refusal};
-use crate::store::Transaction;
 
 const HELD: &str = "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3
     AND state = 'running' AND lease_until > clock_timestamp() AND tool = 'lina-engine' FOR UPDATE";
 const SUMMARY_CHARS: usize = 500;
 const RESULT_CHARS: usize = 4000;
 const CONTENT_BYTES: usize = 64 * 1024;
-const NO_CARD: &str = "The core cannot ask the person about this kind of act from a run. Do not do it; end the \
-    run with result: blocked and say what it would do.";
+const UNLISTED: &str = "The core lists no such kind of act for a run, so it cannot be approved. Do not do it; end \
+    the run with result: blocked and say what it would do.";
 const NOT_BEGUN: &str = "No act of this run was begun under that key.";
 
 #[derive(Deserialize)]
@@ -127,26 +124,17 @@ pub(super) async fn act(
                     summary,
                     content,
                 } => {
-                    let declared = if let Some(kind) = outward::Kind::parse(kind) {
-                        let act = OutwardAct {
-                            kind,
-                            summary,
-                            content,
-                        };
-                        goals::outward_begin(tx, run, claim, act).await?
-                    } else if floor::ground(kind).is_some() {
-                        return Ok(Some(json!({"answer": "refused", "why": NO_CARD})));
-                    } else {
-                        let new = NewAct {
-                            kind,
-                            summary,
-                            content,
-                        };
-                        // Off the approval floor Permissions decides without asking (lina#607).
-                        let off_floor =
-                            async |_: &Transaction<'_>, _: &str| Ok(Standing::Go { floor: false });
-                        act_begin(tx, run, claim, new, off_floor).await?
+                    // Only a kind Permissions lists, each with its card, can be declared. Any other name is
+                    // refused before anything is recorded: a run could name a mail or a payment anything.
+                    let Some(kind) = outward::Kind::parse(kind) else {
+                        return Ok(Some(json!({"answer": "refused", "why": UNLISTED})));
                     };
+                    let act = OutwardAct {
+                        kind,
+                        summary,
+                        content,
+                    };
+                    let declared = goals::outward_begin(tx, run, claim, act).await?;
                     Ok(declared.map(|(key, answer)| begun(key, answer)))
                 }
                 Call::End { key, ok, result } => {
