@@ -168,4 +168,15 @@ describe("a run", () => {
     await runs.create("dup", start());
     await runs.releaseAll();
   });
+
+  it("closes a run whose release arrives while it is still being created", async () => {
+    const runs = new Runs(browser);
+    const contexts = browser.contexts().length;
+    const creating = runs.create("racing", start());
+    await runs.release("racing");
+    const run = await creating;
+    assert.equal(runs.get("racing"), undefined);
+    assert.equal(browser.contexts().length, contexts, "the released run left its context open");
+    await assert.rejects(run.call({ action: "open", url: base }), /the run has ended/);
+  });
 });

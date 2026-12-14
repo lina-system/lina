@@ -586,6 +586,10 @@ export interface components {
             /** @enum {boolean} */
             resync: true;
         };
+        ChannelReader: {
+            field?: string;
+            item: string;
+        };
         CloseMessage: {
             tag: string;
             /** @enum {string} */
@@ -664,6 +668,11 @@ export interface components {
             /** @enum {string} */
             state: "started";
         };
+        DiscordReader: {
+            account: string;
+            field?: string;
+            item: string;
+        };
         DndState: {
             daily_end?: string | null;
             daily_start?: string | null;
@@ -698,6 +707,11 @@ export interface components {
             at: number;
             revisions: components["schemas"]["AuditLine"][];
             version: number;
+        };
+        MailReader: {
+            field?: string;
+            item: string;
+            shared_mailboxes?: string[];
         };
         Model: {
             accounts: number;
@@ -998,6 +1012,11 @@ export interface components {
             ok: true;
         };
         Settings: {
+            channel_readers?: {
+                discord?: components["schemas"]["DiscordReader"];
+                mail?: components["schemas"]["MailReader"];
+                slack?: components["schemas"]["ChannelReader"];
+            };
             channels?: {
                 [key: string]: boolean;
             };

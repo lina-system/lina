@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::io::{BufRead, BufReader};
 
 use chrono::DateTime;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_postgres::{Client, Statement, Transaction};
 
@@ -40,6 +40,29 @@ const LEAVE_OUT: &str =
      RETURNING r.room_id";
 const FORGET: &str = "DELETE FROM memory.channel_messages WHERE room_id = $1";
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelAttachment {
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMessage {
+    pub channel: String,
+    pub account: String,
+    pub room: String,
+    pub room_name: Option<String>,
+    pub id: String,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub sender_phone: Option<String>,
+    pub sender_mail: Option<String>,
+    pub ts: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<ChannelAttachment>,
+}
+
 #[derive(Deserialize)]
 struct Line {
     channel: String,
@@ -53,13 +76,7 @@ struct Line {
     sender_mail: Option<String>,
     ts: String,
     text: String,
-    attachments: Option<Vec<Attachment>>,
-}
-
-#[derive(Deserialize)]
-struct Attachment {
-    name: String,
-    kind: String,
+    attachments: Option<Vec<ChannelAttachment>>,
 }
 
 type Details<const N: usize> = [Option<String>; N];
@@ -89,21 +106,10 @@ struct Intake<'a> {
 
 pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
     let reader = BufReader::new(File::open(path)?);
-    let tx = client.transaction().await?;
-    tx.execute(LOCK, &[]).await?;
-    let mut intake = Intake {
-        own: tx.prepare(OWN).await?,
-        account: tx.prepare(ACCOUNT).await?,
-        room: tx.prepare(ROOM).await?,
-        message: tx.prepare(MESSAGE).await?,
-        tx,
-        owns: HashMap::new(),
-        accounts: HashMap::new(),
-        rooms: HashMap::new(),
-    };
+    let mut intake = Intake::open(client).await?;
     let (mut read, mut wrote) = (0, 0);
     for (index, line) in reader.lines().enumerate() {
-        let message = checked(&line?).map_err(|rule| KeepError::Export {
+        let message = parse_line(&line?).map_err(|rule| KeepError::Export {
             line: index + 1,
             rule,
         })?;
@@ -113,6 +119,24 @@ pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
     intake.tx.commit().await?;
     println!("lina-core: read {read} messages, wrote {wrote} rows");
     Ok(())
+}
+
+/// Atomically validates, masks, and upserts a batch of channel messages into `memory.channel_*`.
+pub async fn ingest(client: &mut Client, messages: &[ChannelMessage]) -> Result<u64, KeepError> {
+    if messages.is_empty() {
+        return Ok(0);
+    }
+    let mut intake = Intake::open(client).await?;
+    let mut wrote = 0;
+    for (index, msg) in messages.iter().enumerate() {
+        let message = validate(msg).map_err(|rule| KeepError::Export {
+            line: index + 1,
+            rule,
+        })?;
+        wrote += intake.put(message).await?;
+    }
+    intake.tx.commit().await?;
+    Ok(wrote)
 }
 
 pub async fn leave_out(
@@ -140,12 +164,30 @@ pub async fn leave_out(
 }
 
 /// Validates and masks one export line; errors carry only the rule, never unmasked text.
-fn checked(line: &str) -> Result<Message, &'static str> {
+fn parse_line(line: &str) -> Result<Message, &'static str> {
     let line: Line = serde_json::from_str(line).map_err(|_| {
         "a line is a JSON object with the string fields channel, account, room, id, sender, ts and text; \
          room_name, sender_name, sender_phone and sender_mail are strings when given, and attachments an array of \
          objects with the string fields name and kind"
     })?;
+    let msg = ChannelMessage {
+        channel: line.channel,
+        account: line.account,
+        room: line.room,
+        room_name: line.room_name,
+        id: line.id,
+        sender: line.sender,
+        sender_name: line.sender_name,
+        sender_phone: line.sender_phone,
+        sender_mail: line.sender_mail,
+        ts: line.ts,
+        text: line.text,
+        attachments: line.attachments.unwrap_or_default(),
+    };
+    validate(&msg)
+}
+
+fn validate(line: &ChannelMessage) -> Result<Message, &'static str> {
     let ts = DateTime::parse_from_rfc3339(&line.ts)
         .map_err(|_| "ts must be an RFC 3339 time with a time zone")?;
     let channel = filled(&line.channel, "channel must not be empty")?;
@@ -156,12 +198,15 @@ fn checked(line: &str) -> Result<Message, &'static str> {
     let sender = (
         channel,
         filled(&line.sender, "sender must not be empty")?,
-        [line.sender_name, line.sender_phone, line.sender_mail]
-            .map(|v| v.as_deref().map(redact::stored)),
+        [
+            line.sender_name.as_deref(),
+            line.sender_phone.as_deref(),
+            line.sender_mail.as_deref(),
+        ]
+        .map(|v| v.map(redact::stored)),
     );
     let attachments = line
         .attachments
-        .unwrap_or_default()
         .iter()
         .map(|a| json!({"name": redact::stored(&a.name), "kind": redact::stored(&a.kind)}))
         .collect();
@@ -183,7 +228,22 @@ fn filled(value: &str, rule: &'static str) -> Result<String, &'static str> {
         .ok_or(rule)
 }
 
-impl Intake<'_> {
+impl<'a> Intake<'a> {
+    async fn open(client: &'a mut Client) -> Result<Self, KeepError> {
+        let tx = client.transaction().await?;
+        tx.execute(LOCK, &[]).await?;
+        Ok(Self {
+            own: tx.prepare(OWN).await?,
+            account: tx.prepare(ACCOUNT).await?,
+            room: tx.prepare(ROOM).await?,
+            message: tx.prepare(MESSAGE).await?,
+            tx,
+            owns: HashMap::new(),
+            accounts: HashMap::new(),
+            rooms: HashMap::new(),
+        })
+    }
+
     async fn put(&mut self, m: Message) -> Result<u64, KeepError> {
         let own = self.own(m.own).await?;
         // Room before sender so a left-out room writes no sender account.
