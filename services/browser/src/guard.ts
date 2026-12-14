@@ -1,7 +1,7 @@
 // Browser actions that always need the person's approval, whatever the run is otherwise allowed to do: typing into a
 // password or payment card field, or into a field the host cannot inspect, following an OAuth authorization link
 // that names a client, and a download that an action of the agent started. The host asks for each one, every time.
-import type { ElementHandle, Frame, Locator } from "playwright-core";
+import type { ElementHandle, Frame, Locator, Page } from "playwright-core";
 
 /** What the person is asked to approve. */
 export interface Ask {
@@ -70,13 +70,36 @@ export async function clickFollows(handle: ElementHandle<Element>): Promise<Ask 
     if (link) return link.href;
     const control = el.closest("button, input") as HTMLButtonElement | HTMLInputElement | null;
     const form = control?.form;
-    if (!form || control!.type !== "submit" || form.method.toLowerCase() !== "get") return null;
-    // An unset `formAction` reads as the page address, not the form's action.
+    if (!form || control!.type !== "submit") return null;
+    // An unset `formAction` or `formMethod` reads as the page's, not the form's.
+    const method = control!.hasAttribute("formmethod") ? control!.formMethod : form.method;
+    if (method.toLowerCase() !== "get") return null;
     const target = new URL(control!.hasAttribute("formaction") ? control!.formAction : form.action);
-    new FormData(form).forEach((value, key) => {
+    new FormData(form, control).forEach((value, key) => {
       if (typeof value === "string") target.searchParams.append(key, value);
     });
     return target.href;
   });
   return url ? oauthAuthorize(url) : null;
+}
+
+/** The element a click at the point lands on, through frames of any origin and open shadow roots. */
+export async function hitAt(page: Page, x: number, y: number): Promise<ElementHandle<Element> | null> {
+  let frame: Frame = page.mainFrame();
+  let point = { x, y };
+  for (;;) {
+    const handle = (await frame.evaluateHandle(({ x, y }) => {
+      let el = document.elementFromPoint(x, y);
+      for (let inner = el?.shadowRoot?.elementFromPoint(x, y); inner && inner !== el; inner = el?.shadowRoot?.elementFromPoint(x, y)) el = inner;
+      return el;
+    }, point)).asElement() as ElementHandle<Element> | null;
+    const child = await handle?.contentFrame();
+    if (!handle || !child) return handle ?? null;
+    // The point inside the frame's document: less the frame's position and border in its parent.
+    point = await handle.evaluate((el, p) => {
+      const box = el.getBoundingClientRect();
+      return { x: p.x - box.left - el.clientLeft, y: p.y - box.top - el.clientTop };
+    }, point);
+    frame = child;
+  }
 }

@@ -20,26 +20,26 @@ function forms(value: string): string[] {
 
 export class Secrets {
   /** Every form of every value, longest first, so a longer form is masked before a form inside it. */
-  #forms: string[] = [];
+  #patterns: { form: string; pattern: RegExp }[] = [];
 
   get size(): number {
-    return this.#forms.length;
+    return this.#patterns.length;
   }
 
-  add(value: string): void {
+  /** Registers a value. A one-time `code` counts only as a whole run of digits, so a longer number that happens to
+   * hold its six digits is not a leak; any other value counts wherever it appears. */
+  add(value: string, kind: "value" | "code" = "value"): void {
     if (value === "") return;
-    this.#forms = [...new Set([...this.#forms, ...forms(value)])].sort((a, b) => b.length - a.length);
-  }
-
-  /** A value of digits only, such as a one-time code, counts only as a whole run of digits, so a longer number that
-   * happens to hold it is not a leak. */
-  #pattern(form: string): RegExp {
-    const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return /^\d+$/.test(form) ? new RegExp(`(?<!\\d)${escaped}(?!\\d)`, "g") : new RegExp(escaped, "g");
+    for (const form of forms(value)) {
+      if (this.#patterns.some((p) => p.form === form)) continue;
+      const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      this.#patterns.push({ form, pattern: new RegExp(kind === "code" ? `(?<!\\d)${escaped}(?!\\d)` : escaped, "g") });
+    }
+    this.#patterns.sort((a, b) => b.form.length - a.form.length);
   }
 
   mask(text: string): string {
-    for (const form of this.#forms) text = text.replace(this.#pattern(form), MASK);
+    for (const { pattern } of this.#patterns) text = text.replace(pattern, MASK);
     return text;
   }
 
@@ -51,7 +51,10 @@ export class Secrets {
   }
 
   carries(text: string): boolean {
-    return this.#forms.some((form) => this.#pattern(form).test(text));
+    return this.#patterns.some(({ pattern }) => {
+      pattern.lastIndex = 0;
+      return pattern.test(text);
+    });
   }
 
   /** Whether a URL carries a secret, as written or percent-decoded. */

@@ -2,11 +2,11 @@
 // staging folder. `Runs` holds them by id. Calls of one run are served one at a time, in arrival order.
 import * as fs from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Browser, BrowserContext, Download as PageDownload, ElementHandle, Frame, Locator, Page, Request, Route } from "playwright-core";
+import type { Browser, BrowserContext, Download as PageDownload, Frame, Locator, Page, Request, Route } from "playwright-core";
 import { scan } from "./contain.ts";
 import { Desktop, type LaunchDesktop } from "./desktop.ts";
 import { type Download, downloadsDir, listDownloads, profileDir, resolveUploads, safeName, uploadsDir } from "./files.ts";
-import { type Ask, clickFollows, DOWNLOAD_WINDOW_MS, focusIn, oauthAuthorize, typingInto } from "./guard.ts";
+import { type Ask, clickFollows, DOWNLOAD_WINDOW_MS, focusIn, hitAt, oauthAuthorize, typingInto } from "./guard.ts";
 import { request } from "./http.ts";
 import { type Call, firstLineOf, isDesktopInput, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
 import { Refs } from "./refs.ts";
@@ -25,14 +25,15 @@ export interface Tab {
   keep: boolean;
   /** The profile (browser context) the tab lives in. */
   profile: string;
-  /** Set when a sign-in starts on the tab and cleared only when a scan finds no vault value on it: until then no
-   * snapshot, screenshot or text of the tab reaches the model. */
-  protected: boolean;
+  /** Where the tab stands toward vault values. `none`: no sign-in ever reached it. `protected`: a sign-in is running
+   * on it, or the last scan found a vault value; no snapshot, screenshot, text or address of it reaches the model.
+   * `watched`: the last scan found none, and the next capture scans again, because the page may still hold one. */
+  vault: "none" | "watched" | "protected";
   /** When the agent last called on the tab, for telling its downloads from the page's own. */
   actedAt: number;
 }
 
-/** A browser context of the run. A persistent one is a Chromium of its own on `<runDir>/profiles/<name>`, so its
+/** A browser context of the run. A persistent one is a Chromium of its own on its folder in `<runDir>/profiles`, so its
  * cookies and storage outlive `close_profile`. */
 interface Profile {
   context: BrowserContext;
@@ -78,6 +79,7 @@ export class Run {
   readonly #guarded = new WeakSet<BrowserContext>();
   /** Navigations to the safe part of a blocked URL, still in flight. */
   readonly #follows = new Set<Promise<void>>();
+  #followCount = 0;
   readonly #tabs = new Map<string, Tab>();
   readonly #refs = new Refs();
   readonly #snapshots = new Map<string, string[]>();
@@ -87,8 +89,8 @@ export class Run {
   readonly #notes: string[] = [];
   #nextTab = 1;
   #active: string | null = null;
-  /** The tab handed to the person. No call reaches it until a hand_off returns it. */
-  #held: string | null = null;
+  /** Tabs handed to the person. No call reaches one until a hand_off of it returns. */
+  readonly #held = new Set<string>();
   readonly #desktop: Desktop;
   #tail: Promise<unknown> = Promise.resolve();
   #ending = false;
@@ -143,9 +145,9 @@ export class Run {
       else if (isDesktopInput(parsed) && this.#desktop.holder === "person") {
         this.steps++;
         return Promise.reject(this.#record(new ToolError("the person holds the desktop: nothing was sent; wait for hand_off to return")));
-      } else if (this.#held !== null && this.#tabOf(parsed) === this.#held) {
+      } else if (this.#heldBy(parsed) !== null) {
         this.steps++;
-        return Promise.reject(this.#record(this.#heldError()));
+        return Promise.reject(this.#record(this.#heldError(this.#heldBy(parsed)!)));
       }
     }
     const epoch = this.#desktop.epoch;
@@ -194,8 +196,16 @@ export class Run {
     return ("tab" in call && call.tab !== undefined ? call.tab : null) ?? this.#active;
   }
 
-  #heldError(): ToolError {
-    return new ToolError(`the person holds tab ${this.#held}: nothing was done; wait for hand_off to return it, or use another tab`);
+  /** The held tab a call would reach, as it stands when the call arrives: the tab it reads or acts on, or a tab of
+   * the profile it closes. */
+  #heldBy(call: Call): string | null {
+    if (call.action === "close_profile") return [...this.#held].find((id) => this.#tabs.get(id)?.profile === call.name) ?? null;
+    const tab = this.#tabOf(call);
+    return tab !== null && this.#held.has(tab) ? tab : null;
+  }
+
+  #heldError(tab: string): ToolError {
+    return new ToolError(`the person holds tab ${tab}: nothing was done; wait for hand_off to return it, or use another tab`);
   }
 
   /** The run ended: serves the calls already accepted, then closes every tab that is neither kept nor borrowed. */
@@ -223,27 +233,40 @@ export class Run {
     const key = id ?? this.#active;
     const tab = key ? this.#tabs.get(key) : undefined;
     if (!tab) throw new ToolError(key ? `no tab ${key}` : "no tab is open");
-    if (tab.id === this.#held) throw this.#heldError();
+    if (this.#held.has(tab.id)) throw this.#heldError(tab.id);
     return tab;
   }
 
-  /** The tab, when what it shows may reach the model. A protected tab is scanned again first, and stays refused
+  /** Scans a tab a sign-in reached and records what it found. */
+  async #rescan(tab: Tab): Promise<void> {
+    if (tab.vault !== "none") tab.vault = (await scan(tab.page, this.#secrets, false)) === "clean" ? "watched" : "protected";
+  }
+
+  /** The tab, when what it shows may reach the model. A tab a sign-in reached is scanned again first, and is refused
    * while it shows a vault value. */
   async #readable(tab: Tab): Promise<Tab> {
-    if (tab.protected && (await scan(tab.page, this.#secrets, false)) === "clean") tab.protected = false;
-    if (tab.protected) {
+    await this.#rescan(tab);
+    if (tab.vault === "protected") {
       throw new ToolError(`tab ${tab.id} shows a vault value since sign_in, so the host does not show it: go to another page, or hand_off to the person`);
     }
     return tab;
   }
 
+  /** The address of a tab as the model may read it. */
+  #urlOf(tab: Tab): string {
+    return tab.vault === "protected" ? "[protected]" : tab.page.url();
+  }
+
+  /** A new tab. One the agent opens counts as acted on from the start, and a popup takes over its opener's state. */
   #adopt(page: Page, origin: Tab["origin"], profile: string, opener?: Tab): Tab {
-    const tab: Tab = { id: `t${this.#nextTab++}`, page, origin, keep: false, profile, protected: opener?.protected ?? false, actedAt: opener?.actedAt ?? 0 };
+    const tab: Tab = {
+      id: `t${this.#nextTab++}`, page, origin, keep: false, profile, vault: opener?.vault ?? "none", actedAt: opener?.actedAt ?? Date.now(),
+    };
     this.#tabs.set(tab.id, tab);
     page.on("download", (download) => this.#saving.push(this.#download(tab, download)));
     page.on("dialog", (dialog) => {
-      // A protected page can print a secret in a dialog: only its kind is named then.
-      this.#notes.push(tab.protected ? `dialog: ${dialog.type()} was dismissed` : `dialog: ${dialog.type()} "${dialog.message()}" was dismissed`);
+      // A page a sign-in reached can print a secret in a dialog: only its kind is named then.
+      this.#notes.push(tab.vault !== "none" ? `dialog: ${dialog.type()} was dismissed` : `dialog: ${dialog.type()} "${dialog.message()}" was dismissed`);
       // The page can close while the dialog is open, which makes dismiss fail; nothing is left to dismiss then.
       dialog.dismiss().catch(() => {});
     });
@@ -341,12 +364,13 @@ export class Run {
     await gate?.(tab, found);
     await action(found.locator);
     await settle(tab.page);
+    await this.#followed();
     return { kind: "result", text: `${found.verb} ${found.label}` };
   }
 
   async #open(url: string): Promise<Tab> {
     const tab = this.#adopt(await this.#profiles.get(this.#profile)!.context.newPage(), "run", this.#profile);
-    await tab.page.goto(url);
+    await this.#navigate(tab.page, url);
     await settle(tab.page);
     return tab;
   }
@@ -373,9 +397,10 @@ export class Run {
       case "goto": {
         const tab = this.#tab();
         await this.#confirm(tab, oauthAuthorize(call.url));
-        await tab.page.goto(call.url);
+        await this.#navigate(tab.page, call.url);
         await settle(tab.page);
-        return { kind: "result", text: `${tab.id} at ${tab.page.url()}` };
+        await this.#rescan(tab);
+        return { kind: "result", text: `${tab.id} at ${this.#urlOf(tab)}` };
       }
       case "tabs": {
         const info = await Promise.all(
@@ -422,7 +447,8 @@ export class Run {
         const profile = this.#profiles.get(call.name);
         if (call.name === DEFAULT_PROFILE) throw new ToolError("the default profile stays open");
         if (!profile) throw new ToolError(`no profile ${call.name} is open`);
-        if (this.#held !== null && this.#tabs.get(this.#held)?.profile === call.name) throw this.#heldError();
+        const held = this.#heldBy(call);
+        if (held !== null) throw this.#heldError(held);
         await profile.context.close();
         this.#profiles.delete(call.name);
         if (this.#profile === call.name) this.#profile = DEFAULT_PROFILE;
@@ -461,6 +487,7 @@ export class Run {
         await this.#typingGate(tab, focusIn(page.mainFrame()), "the focused element");
         await page.keyboard.press(call.key);
         await settle(page);
+        await this.#followed();
         return { kind: "result", text: `pressed ${call.key}` };
       }
       case "upload": {
@@ -473,10 +500,11 @@ export class Run {
         const tab = this.#tab();
         const page = tab.page;
         checkPoint(page, call.x, call.y);
-        const hit = (await page.evaluateHandle(([x, y]) => document.elementFromPoint(x, y), [call.x, call.y] as const)).asElement();
-        if (hit) await this.#confirm(tab, await clickFollows(hit as ElementHandle<Element>));
+        const hit = await hitAt(page, call.x, call.y);
+        if (hit) await this.#confirm(tab, await clickFollows(hit));
         await page.mouse.click(call.x, call.y);
         await settle(page);
+        await this.#followed();
         return { kind: "result", text: `clicked at ${call.x},${call.y}` };
       }
       case "downloads": {
@@ -498,7 +526,7 @@ export class Run {
   async #handOff(reason: string): Promise<Result> {
     const tab = this.#active ? this.#tabs.get(this.#active) : undefined;
     // The person holds the tab from now on; only a returned hand-over gives it back.
-    if (tab) this.#held = tab.id;
+    if (tab) this.#held.add(tab.id);
     const url = tab?.page.url() ?? "";
     let tree;
     let returned = false;
@@ -515,13 +543,13 @@ export class Run {
     } finally {
       tree = await this.#desktop.handOffEnded(returned);
     }
-    if (returned) this.#held = null;
+    if (returned && tab) this.#held.delete(tab.id);
     if (tab && !tab.page.isClosed()) {
       await settle(tab.page);
       // The person may have left the page that showed a secret.
-      if (returned && tab.protected && (await scan(tab.page, this.#secrets, false)) === "clean") tab.protected = false;
+      await this.#rescan(tab);
     }
-    const after = tab && !tab.page.isClosed() ? tab.page.url() : "";
+    const after = tab && !tab.page.isClosed() ? this.#urlOf(tab) : "";
     const text = [
       returned
         ? "The person gave the desktop back."
@@ -539,7 +567,7 @@ export class Run {
    * and the page is scanned: the tab is released only when no vault value is left on it. */
   async #signIn(name: string): Promise<Result> {
     const tab = this.#tab();
-    tab.protected = true;
+    tab.vault = "protected";
     const response = await fetch(`${this.start.control}/vault/${encodeURIComponent(name)}`);
     const item = (await response.json()) as VaultItem & { error?: string };
     if (!response.ok) throw new ToolError(item.error ?? `vault item ${name} answered ${response.status}`);
@@ -551,34 +579,31 @@ export class Run {
     const password = page.getByLabel("Password");
     await password.fill(item.password);
     await password.press("Enter");
-    if (item.totp) await this.#oneTimeCode(page, password, item.totp);
+    if (item.totp) await this.#oneTimeCode(page, item.totp);
     // The form going away is the sign-in finishing; a wrong password leaves it and fails here, not later.
     await password.waitFor({ state: "hidden", timeout: SIGN_IN_MS }).catch(() => {
       throw new ToolError("the sign-in form is still shown: the credentials were not accepted");
     });
     await settle(page);
-    await Promise.all(this.#follows);
+    await this.#followed();
     await settle(page);
-    tab.protected = (await scan(page, this.#secrets, true)) !== "clean";
+    tab.vault = (await scan(page, this.#secrets, true)) === "clean" ? "watched" : "protected";
     const signed = `signed in as ${item.username}`;
-    if (!tab.protected) return { kind: "result", text: `${signed}, now at ${page.url()}` };
+    if (tab.vault === "watched") return { kind: "result", text: `${signed}, now at ${page.url()}` };
     return {
       kind: "result",
       text: `${signed}, but the page shows a vault value: tab ${tab.id} stays protected, and its snapshots, screenshots and text are refused until it shows none. Go to another page, or hand_off to the person.`,
     };
   }
 
-  /** Types the current code of the TOTP secret when the site asks for one. A code close to expiry waits for the next. */
-  async #oneTimeCode(page: Page, password: Locator, secret: string): Promise<void> {
+  /** Types the current code of the TOTP secret when the site asks for one, on the same page or the next. A code
+   * close to expiry waits for the next. */
+  async #oneTimeCode(page: Page, secret: string): Promise<void> {
     const field = page.locator('input[autocomplete="one-time-code"]').or(page.getByLabel(/one-time|code/i)).first();
-    const asked = await Promise.race([
-      field.waitFor({ state: "visible", timeout: SIGN_IN_MS }).then(() => true, () => false),
-      password.waitFor({ state: "hidden", timeout: SIGN_IN_MS }).then(() => false, () => false),
-    ]);
-    if (!asked) return;
+    if (!(await field.waitFor({ state: "visible", timeout: SIGN_IN_MS }).then(() => true, () => false))) return;
     if (msLeft() < CODE_MARGIN_MS) await sleep(msLeft());
     const code = totp(secret);
-    this.#secrets.add(code);
+    this.#secrets.add(code, "code");
     await field.fill(code);
     await field.press("Enter");
   }
@@ -592,34 +617,61 @@ export class Run {
     await context.route("**/*", (route, request) => this.#navigation(route, request).catch(() => {}));
   }
 
+  /** Each navigation request of a guarded context. Playwright does not route the hops of a redirect, so the host
+   * stops a redirect here and goes on to its target as a navigation of its own, which comes through here again. A
+   * 307 or 308 of a request with a body is left to the browser, which keeps the body only then. */
   async #navigation(route: Route, request: Request): Promise<void> {
     if (!request.isNavigationRequest()) return route.fallback();
     if (this.#secrets.inUrl(request.url())) return this.#block(route, request, request.url());
-    // The host follows no redirect itself: it reads where one leads and lets the browser follow it, through here.
     const response = await route.fetch({ maxRedirects: 0 }).catch(() => null);
-    if (!response) return route.continue();
-    const location = response.status() >= 300 && response.status() < 400 ? response.headers()["location"] : undefined;
-    const next = location === undefined ? null : (URL.parse(location, request.url())?.href ?? null);
-    if (next !== null && this.#secrets.inUrl(next)) return this.#block(route, request, next);
-    return route.fulfill({ response });
+    // The request may have reached the server: sending it again could repeat what it did.
+    if (!response) return route.abort();
+    try {
+      const status = response.status();
+      const location = status >= 300 && status < 400 ? response.headers()["location"] : undefined;
+      const next = location === undefined ? null : (URL.parse(location, request.url())?.href ?? null);
+      if (next === null) return await route.fulfill({ response });
+      if (this.#secrets.inUrl(next)) return await this.#block(route, request, next);
+      const frame = frameOf(request);
+      const keepsBody = (status === 307 || status === 308) && !["GET", "HEAD"].includes(request.method());
+      if (frame === null || keepsBody) return await route.fulfill({ response });
+      this.#follow(frame, next);
+      await route.abort("aborted");
+    } finally {
+      await response.dispose();
+    }
   }
 
-  /** Blocks the navigation. A page's own navigation goes on to the same address without the parts that carry a
+  /** Blocks the navigation before it is sent. The frame goes on to the same address without the parts that carry a
    * secret, when anything is left. A popup's first navigation has no frame yet, so the popup stays blank. */
   async #block(route: Route, request: Request, url: string): Promise<void> {
-    await route.abort("blockedbyclient");
     this.#notes.push("the host blocked a navigation whose address carried a vault value");
-    let frame: Frame;
-    try {
-      frame = request.frame();
-    } catch {
-      return;
-    }
+    const frame = frameOf(request);
     const clean = this.#secrets.sanitize(url);
-    if (clean === null || frame !== frame.page().mainFrame()) return;
-    const follow = frame.page().goto(clean).then(() => {}, () => {});
+    if (frame !== null && clean !== null) this.#follow(frame, clean);
+    await route.abort("blockedbyclient");
+  }
+
+  /** Navigates the frame on the host's behalf. Calls that navigate wait for these through `#navigate`. */
+  #follow(frame: Frame, url: string): void {
+    this.#followCount++;
+    const follow = frame.goto(url).then(() => {}, () => {});
     this.#follows.add(follow);
     void follow.then(() => this.#follows.delete(follow));
+  }
+
+  /** Navigates the page and waits for the navigations the host went on with in its place. Its own navigation fails
+   * when the host stopped it at a redirect or a blocked address; then the host's navigation is the answer. */
+  async #navigate(page: Page, url: string): Promise<void> {
+    const followed = this.#followCount;
+    const own = await page.goto(url).then(() => null, (error: Error) => error);
+    if (own && this.#followCount === followed) throw own;
+    await this.#followed();
+  }
+
+  /** Waits until no navigation the host went on with is in flight; one can start another at its own redirect. */
+  async #followed(): Promise<void> {
+    while (this.#follows.size > 0) await Promise.all([...this.#follows]);
   }
 
   async #snapshot(call: Extract<Call, { action: "snapshot" }>): Promise<Result> {
@@ -656,6 +708,15 @@ export class Run {
       value,
       image: { mime: "image/png", data: shot.png.toString("base64"), width: shot.width, height: shot.height },
     };
+  }
+}
+
+/** The frame of a navigation request. A popup's first navigation is sent before its frame exists. */
+function frameOf(request: Request): Frame | null {
+  try {
+    return request.frame();
+  } catch {
+    return null;
   }
 }
 
@@ -708,6 +769,6 @@ export class Runs {
   }
 
   async releaseAll(): Promise<void> {
-    await Promise.all([...this.#runs.keys()].map((id) => this.release(id)));
+    await Promise.all([...new Set([...this.#runs.keys(), ...this.#creating.keys()])].map((id) => this.release(id)));
   }
 }

@@ -45,6 +45,10 @@ const PAGES: Record<string, string> = {
   "/echo-closed-shadow": login(`f.remove(); const host = document.createElement("div"); document.body.append(host);
     host.attachShadow({ mode: "closed" }).innerHTML = "<p>you typed " + window.typed + "</p>";`).replace("const r =", "window.typed = f.p.value; const r ="),
   "/echo-attribute": login(`const v = f.p.value; f.remove(); document.body.insertAdjacentHTML("beforeend", '<h1 data-pw="' + v + '">Dashboard</h1>');`),
+  "/echo-split": login(`const v = f.p.value; f.remove(); document.body.insertAdjacentHTML("beforeend", "<p>you typed <b>" + v.slice(0, 6) + "</b>" + v.slice(6) + "</p>");`),
+  // Clean when the sign-in ends, and prints the password a moment later.
+  "/echo-late": login(`const v = f.p.value; f.remove(); document.body.insertAdjacentHTML("beforeend", "<h1>Dashboard</h1>");
+    setTimeout(() => document.body.insertAdjacentHTML("beforeend", "<p>" + v + "</p>"), 1500);`),
   "/echo-open-shadow": login(`const v = f.p.value; f.remove(); const host = document.createElement("div"); document.body.append(host);
     host.attachShadow({ mode: "open" }).innerHTML = "<p>" + v + "</p>";`),
   // A careless site that sends the password in the URL of the next page, by script and by a redirect.
@@ -96,7 +100,9 @@ describe("sign_in and profile", () => {
       }
       if (req.url === "/me") sent.push(req.headers.cookie ?? "");
       if (req.url === "/me") return json(200, { cookie: req.headers.cookie ?? "" });
-      if (req.url?.startsWith("/go")) return res.writeHead(302, { location: `/account?token=${encodeURIComponent(PASSWORD)}&ok=1` }).end();
+      // A redirect chain whose second hop carries the password, and whose first sets a cookie.
+      if (req.url?.startsWith("/go")) return res.writeHead(302, { location: "/hop", "set-cookie": "hop=1; Path=/" }).end();
+      if (req.url === "/hop") return res.writeHead(302, { location: `/account?token=${encodeURIComponent(PASSWORD)}&ok=1` }).end();
       res.writeHead(200, { "content-type": "text/html" }).end(PAGES[new URL(req.url!, base).pathname.replace(/^\/bank/, "/spa")] ?? "");
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -159,7 +165,7 @@ describe("sign_in and profile", () => {
     await run.release();
   });
 
-  for (const echo of ["/echo-closed-shadow", "/echo-attribute", "/echo-open-shadow"]) {
+  for (const echo of ["/echo-closed-shadow", "/echo-attribute", "/echo-open-shadow", "/echo-split"]) {
     it(`keeps ${echo} protected until the person takes the tab to a clean page`, async () => {
       const run = await Run.create(`echo${echo}`, start(), browser);
       await run.call({ action: "open", url: `${base}${echo}` });
@@ -183,6 +189,10 @@ describe("sign_in and profile", () => {
       assert.match(signed.text, landing);
       assert.match(signed.text, /blocked a navigation whose address carried a vault value/);
       assert.match((await run.call({ action: "snapshot" })).text, /Account of ada/);
+      if (page === "/echo-redirect") {
+        await run.call({ action: "request", url: `${base}/me` });
+        assert.match(sent.at(-1)!, /hop=1/, "the cookie of a redirect the host stopped was lost");
+      }
       noLeak(run, signed);
       await run.release();
     }
@@ -193,6 +203,17 @@ describe("sign_in and profile", () => {
     noLeak(run, clicked);
     await run.release();
     assert.ok(!asked.some((url) => url.includes(encodeURIComponent(PASSWORD)) || url.includes(PASSWORD)), "the site received the password in a URL");
+  });
+
+  it("protects a page again when it prints the password after the sign-in ended clean", async () => {
+    const run = await Run.create("late", start(), browser);
+    await run.call({ action: "open", url: `${base}/echo-late` });
+    assert.match((await run.call({ action: "sign_in", item: "shop" })).text, /^signed in as ada, now at /);
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await assert.rejects(run.call({ action: "snapshot" }), /shows a vault value/);
+    await assert.rejects(run.call({ action: "screenshot" }), /shows a vault value/);
+    noLeak(run);
+    await run.release();
   });
 
   it("signs in with the item's one-time code, never showing the secret or the code", async () => {

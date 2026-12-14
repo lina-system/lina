@@ -54,7 +54,7 @@ export async function resolveSave(runDir: string, save: string): Promise<{ file:
 
 export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
-/** The folder of a persistent profile, `<runDir>/profiles/<name>`, made private (mode 0700). Refuses a name that is
+/** The folder of a persistent profile, named after it in `<runDir>/profiles`, made private (mode 0700). Refuses a name that is
  * not a plain word, and a `profiles` folder or profile folder that is a link or leaves the run folder. */
 export async function profileDir(runDir: string, name: string): Promise<string> {
   if (!PROFILE_NAME.test(name)) throw new ToolError(`refused: a persistent profile name is letters, digits, "-" and "_", not ${JSON.stringify(name)}`);

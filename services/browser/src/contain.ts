@@ -38,9 +38,13 @@ async function sessionsOf(page: Page): Promise<CDPSession[]> {
   const context: BrowserContext = page.context();
   const sessions = [await context.newCDPSession(page)];
   for (const frame of page.frames().slice(1)) {
-    // A frame in the page's process has no session of its own: the page's document holds it.
-    const own = await context.newCDPSession(frame).catch(() => null);
-    if (own) sessions.push(own);
+    try {
+      sessions.push(await context.newCDPSession(frame));
+    } catch (error) {
+      // A frame in the page's process has no session of its own: the page's document holds it. Any other failure
+      // leaves a frame unread, and fails the scan.
+      if (!/does not have a separate CDP session/.test(String(error))) throw error;
+    }
   }
   return sessions;
 }
@@ -61,12 +65,15 @@ async function fieldValue(session: CDPSession, backendNodeId: number, clear: boo
 async function scanSession(session: CDPSession, secrets: Secrets): Promise<{ fields: number[]; other: boolean }> {
   const { root } = (await session.send("DOM.getDocument", { depth: -1, pierce: true })) as unknown as { root: DomNode };
   const fields: number[] = [];
+  const texts: string[] = [];
   let other = false;
   for (const node of walk(root)) {
-    if (node.nodeType === TEXT_NODE && secrets.carries(node.nodeValue)) other = true;
+    if (node.nodeType === TEXT_NODE) texts.push(node.nodeValue);
     if (node.attributes?.some((part) => secrets.carries(part))) other = true;
     if (FIELDS.has(node.nodeName) && secrets.carries(await fieldValue(session, node.backendNodeId, false))) fields.push(node.backendNodeId);
   }
+  // Joined in document order, so a value a page split over adjacent text nodes is found too.
+  if (secrets.carries(texts.join(""))) other = true;
   return { fields, other };
 }
 

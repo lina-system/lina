@@ -19,7 +19,12 @@ const PAGES: Record<string, string> = {
   "/frame": `<label>Frame password <input id="fpw" type="password"></label>`,
   "/oauth": `<title>oauth</title><a href="/oauth/authorize?client_id=shop-app&scope=email&redirect_uri=x">Sign in with Example</a>
     <form action="/oauth/authorize" method="get"><input type="hidden" name="client_id" value="shop-app"><button>Connect</button></form>
+    <form action="/oauth/authorize"><button name="client_id" value="shop-app">Link account</button></form>
     <a href="/other">Plain link</a>`,
+  // The same links in a frame that fills the top of the page, for a click at a point.
+  "/oauth-frame": `<title>framed</title><style>body{margin:0}</style><iframe src="/oauth-top" style="border:0;width:400px;height:100px"></iframe>`,
+  "/oauth-top": `<style>body{margin:0}</style><a style="display:block;height:100px" href="/oauth/authorize?client_id=shop-app">Sign in with Example</a>`,
+  "/download-on-load": `<title>download</title><script>location.href = "/file.csv";</script>`,
   "/download": `<title>download</title><a href="/file.csv" download="report.csv">Download report</a>`,
   "/other": `<title>other</title><h1>Other</h1>`,
 };
@@ -128,9 +133,13 @@ describe("always-ask actions and the held tab", () => {
     await assert.rejects(run.call({ action: "open", url: `${base}/oauth/authorize?client_id=shop-app` }), /open an OAuth authorization/);
     await assert.rejects(run.call({ action: "click", role: "link", name: "Sign in with Example" }), /client shop-app with scope email/);
     await assert.rejects(run.call({ action: "click", role: "button", name: "Connect" }), /open an OAuth authorization/);
+    await assert.rejects(run.call({ action: "click", role: "button", name: "Link account" }), /open an OAuth authorization/);
+    await run.call({ action: "goto", url: `${base}/oauth-frame` });
+    await assert.rejects(run.call({ action: "click_at", x: 50, y: 50 }), /open an OAuth authorization/);
     assert.ok(!asked.slice(before).some((url) => url.startsWith("/oauth/authorize")), "a denied authorization reached the site");
+    await run.call({ action: "goto", url: `${base}/oauth` });
     await run.call({ action: "click", role: "link", name: "Plain link" });
-    assert.equal(approvals.length, 4);
+    assert.equal(approvals.length, 6);
     await run.release();
   });
 
@@ -147,6 +156,16 @@ describe("always-ask actions and the held tab", () => {
     await run.call({ action: "click", role: "link", name: "Download report" });
     assert.deepEqual(((await run.call({ action: "downloads" })).value as { name: string }[]).map((f) => f.name), ["downloads/report.csv"]);
     await run.release();
+
+    // A download the page starts as the agent opens it is the agent's doing too.
+    grant = false;
+    const fresh = await fs.mkdtemp(path.join(os.tmpdir(), "host-guard-open-"));
+    const opened2 = await Run.create("download-open", { ...start(), runDir: fresh }, browser);
+    await opened2.call({ action: "open", url: `${base}/download-on-load` }).catch(() => null);
+    assert.deepEqual((await opened2.call({ action: "downloads" })).value, []);
+    assert.equal(approvals.at(-1)?.action, "download a file");
+    await opened2.release();
+    await fs.rm(fresh, { recursive: true, force: true });
   });
 
   it("asks the person with approve and reports the answer", async () => {
@@ -186,6 +205,27 @@ describe("always-ask actions and the held tab", () => {
     // t1 is the active tab again; a hand-over of it that returns gives it back.
     await run.call({ action: "hand_off", reason: "please finish" });
     assert.match((await run.call({ action: "snapshot" })).text, /tab t1/);
+    await run.release();
+  });
+
+  it("refuses at once to close the profile of a held tab, and keeps two held tabs apart", async () => {
+    const run = await opened("held-two", `${base}/other`);
+    returned = false;
+    holdHandOff = Promise.resolve();
+    await run.call({ action: "hand_off", reason: "first" });
+    await run.call({ action: "profile", name: "side" });
+    await run.call({ action: "open", url: `${base}/other` });
+    let letGo!: () => void;
+    holdHandOff = new Promise((resolve) => (letGo = resolve));
+    const handing = run.call({ action: "hand_off", reason: "second" });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await assert.rejects(run.call({ action: "close_profile", name: "side" }), /the person holds tab t2/);
+    returned = true;
+    letGo();
+    await handing;
+    // t2 came back; t1 was never returned and stays the person's.
+    assert.match((await run.call({ action: "snapshot" })).text, /tab t2/);
+    await assert.rejects(run.call({ action: "snapshot", tab: "t1" }), /the person holds tab t1/);
     await run.release();
   });
 });
