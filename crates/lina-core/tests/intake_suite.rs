@@ -3515,6 +3515,7 @@ async fn routine_proposal_accept_at_routine_limit_refuses_and_keeps_card_open() 
                 cron: Some("0 * * * *"),
                 zone: Some("UTC"),
                 prompt: Some("existing check"),
+                condition: None,
                 on: Some(true),
             },
             now,

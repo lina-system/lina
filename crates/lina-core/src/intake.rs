@@ -1244,6 +1244,7 @@ pub(crate) async fn routine_proposal_answered(
                     cron: Some(&cron),
                     zone: Some(&zone),
                     prompt: Some(&prompt),
+                    condition: None,
                     on: Some(true),
                 };
                 match scheduler::routine_set(
