@@ -4,6 +4,7 @@ import * as path from "node:path";
 import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
 import type { ImageContent } from "@lina-engine/ai";
 import type { TokenField } from "@lina-engine/catalog/types";
+import { stringifyJsonLine } from "@lina-engine/utils";
 
 export const PROTOCOL_VERSION = 1;
 export const TOOL_SEARCH = "tool_search";
@@ -550,7 +551,7 @@ export function sendFramesTo(fd: number): void {
 
 /** Blocking write so `line` frames reach the pipe before execution continues. */
 export function sendFrame(frame: EngineFrame): void {
-	const bytes = Buffer.from(`${JSON.stringify(frame)}\n`, "utf8");
+	const bytes = Buffer.from(`${stringifyJsonLine(frame)}\n`, "utf8");
 	let written = 0;
 	while (written < bytes.length) {
 		try {
