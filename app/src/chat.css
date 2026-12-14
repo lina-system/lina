@@ -83,7 +83,8 @@
 .talk-dock:has(> .kind-label) { background: linear-gradient(var(--chat-page), var(--chat-page)) top / 100% 30px no-repeat; }
 .talk-dock::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: calc(var(--chat-fade) + 8px); background: linear-gradient(to bottom, transparent, var(--chat-page) var(--chat-fade)); pointer-events: none; }
 .talk-dock > .item-card { max-width: none; border-radius: var(--r-card); box-shadow: var(--shadow-float); }
-.stack .talk-dock { bottom: calc(var(--chat-below) + var(--composer-h, 60px) + var(--chat-dock)); }
+.talk-controls { position: sticky; bottom: var(--chat-below); z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--chat-dock); margin: 0 var(--inset) var(--chat-below); }
+.talk-controls > .talk-dock { position: relative; bottom: auto; max-width: none; margin: 0; }
 
 .agent-talk-form { position: absolute; z-index: 4; left: calc(var(--chat-gutter) + var(--chat-sb, 0px)); right: calc(var(--chat-gutter) + var(--chat-sb, 0px)); bottom: var(--chat-below); display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0 8px; max-width: var(--chat-col); margin: 0 auto; padding: 9px; border-radius: var(--r-card); }
 /* The surface is drawn under the field. Behind it the page fades in over the 16 px above it and covers the strip below
@@ -187,7 +188,8 @@
 .stack .agent-talk { --chat-card: var(--bg); --chat-page: var(--bg-2); }
 @media (prefers-color-scheme: dark) { .stack .agent-talk { --chat-card: color-mix(in srgb, var(--label) 7%, var(--bg)); } }
 .stack .agent-talk-turns { overflow: visible; padding: 16px var(--chat-gutter) var(--chat-dock); scrollbar-gutter: auto; }
-.stack .agent-talk-form { position: sticky; left: auto; right: auto; bottom: var(--chat-below); max-width: none; margin: 0 var(--inset) var(--chat-below); padding: 5px; }
+.stack .agent-talk-turns:has(+ .talk-controls > .talk-dock) { padding-bottom: 32px; }
+.talk-controls > .agent-talk-form { position: relative; inset: auto; max-width: none; margin: 0; padding: 5px; }
 .stack .talk-form .note.is-inline textarea { padding: 10px 12px; font-size: var(--text-body); }
 .stack .phone-main:has(> .agent-talk) { padding-bottom: 0; scroll-padding-bottom: calc(var(--chat-below) + var(--composer-h, 60px) + 8px); }
 .stack .agent-talk-form > button.doing-line { min-height: var(--hit); }
