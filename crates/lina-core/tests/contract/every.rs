@@ -23,7 +23,7 @@ use uuid::Uuid;
 use super::desk;
 use super::magpie_reads::{models, quotas, usage};
 use super::server::{self, Core, KEY, OWNER_ADDRESS, TOKEN};
-use super::store::{report, revisions};
+use super::store::{evidence, report, revisions};
 use super::{
     Answer, FILES, Magpie, NO_ITEM, WAIT, arr, client, contract, eq, etag_of, get, goal, mapv,
     plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
@@ -194,6 +194,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let (book, fix) = (planned[0], planned[1]);
     let open_todo = todo(&store, "alpha", Some(goal), "Which day suits you?").await;
     let reopen = todo(&store, "alpha", None, "Buy stamps").await;
+    let lease = todo(&store, "alpha", None, "Send the signed lease").await;
+    evidence(&database, lease.0).await;
     let (garden, _) = seed::goal(&store, "alpha", "Water the plants").await;
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
@@ -428,12 +430,15 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "GET /agents/{agent}/talk" => to("/agents/alpha/talk"), to("/agents/nobody/talk");
         "talk" "POST /goals/items/{item_id}/talk" => with(format!("/goals/items/{g}/talk"), hi.clone()), with(format!("/goals/items/{z}/talk"), hi);
         "talk" "GET /goals/items/{item_id}/talk" => to(format!("/goals/items/{g}/talk")), to(format!("/goals/items/{z}/talk"));
+        "talk" "POST /talk/search" => with("/talk/search", json!({"query": "train"})), with("/talk/search", json!({"query": " "}));
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
         "talk" "GET /agents/{agent}/talk/messages/{message}/images/{position}" => to(format!("/agents/alpha/talk/messages/{picture}/images/0")), to(format!("/agents/alpha/talk/messages/{picture}/images/1"));
+        "talk" "GET /agents/{agent}/talk/sources" => to("/agents/alpha/talk/sources"), to("/agents/nobody/talk/sources");
         "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
         "talk" "GET /agents/{agent}/notebook" => to("/agents/alpha/notebook"), to("/agents/nobody/notebook");
         "talk" "GET /agents/{agent}/notebook/{id}" => to(format!("/agents/alpha/notebook/{note}")), to(format!("/agents/alpha/notebook/{foreign_note}"));
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
+        "goals" "POST /goals/search" => with("/goals/search", json!({"query": "milk"})), with("/goals/search", json!({"query": " "}));
         "goals" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
         "goals" "GET /goals/items/{id}/sources" => to(format!("/goals/items/{g}/sources")), to(format!("/goals/items/{z}/sources"));
         "goals" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
@@ -442,6 +447,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /goals/items/{id}/answer" => with(format!("/goals/items/{t}/answer"), tue.clone()), with(format!("/goals/items/{z}/answer"), tue);
         "goals" "POST /goals/items/{id}/done" => to(format!("/goals/items/{p}/done")), to(format!("/goals/items/{g}/done"));
         "goals" "POST /goals/items/{id}/title" => with(format!("/goals/items/{p}/title"), json!({"title": "Bags are packed"})), with(format!("/goals/items/{z}/title"), json!({"title": "A title"}));
+        "goals" "POST /goals/items/check" => with("/goals/items/check", json!({"items": [lease.0]})), with("/goals/items/check", json!({"items": [z]}));
         "goals" "POST /goals/items/{id}/reopen" => to(format!("/goals/items/{ro}/reopen")), to(format!("/goals/items/{z}/reopen"));
         "goals" "POST /goals/items/{id}/take-over" => to(format!("/goals/items/{code}/take-over")), to(format!("/goals/items/{plain}/take-over"));
         "goals" "POST /goals/items/{id}/hand-back" => with(format!("/goals/items/{code}/hand-back"), json!({"head": pushed})), with(format!("/goals/items/{code}/hand-back"), json!({"head": "main"}));

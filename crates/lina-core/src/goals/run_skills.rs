@@ -82,6 +82,8 @@ impl Folder {
         self.all.keys().map(String::as_str)
     }
 
+    /// A `lina-engine` run's skills are its kit's, given by the task's kind of work and not by the goal agent's role
+    /// (#538): the kit refuses a skill it withholds when the run is given (`goals::worker::kit`).
     pub(crate) fn requirements(
         &self,
         names: &[String],
@@ -89,8 +91,11 @@ impl Folder {
         own: &Needs,
         tool: Option<&str>,
     ) -> Result<TaskNeeds, String> {
+        let kit = tool == Some(super::node_tools::ENGINE);
         let selected = self
-            .gather(names, |_, text| crate::skills::role_may_start(text, role))
+            .gather(names, |_, text| {
+                kit || crate::skills::role_may_start(text, role)
+            })
             .map_err(|error| error.to_string())?;
         join(own, tool, &selected)
     }
@@ -304,6 +309,26 @@ mod tests {
             kept.own.preview && kept.joined.preview,
             "a rejoin keeps the task's own ask"
         );
+    }
+
+    #[test]
+    fn a_skill_marked_for_no_model_joins_an_engine_task_and_no_other() {
+        let library =
+            Folder::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills"))
+                .unwrap();
+        let arena = ["arena".to_owned()];
+        let engine = library.requirements(
+            &arena,
+            "lead",
+            &Needs::NONE,
+            Some(crate::goals::node_tools::ENGINE),
+        );
+        assert_eq!(
+            engine.unwrap().skills.as_deref(),
+            Some(library.version.as_str())
+        );
+        let other = library.requirements(&arena, "lead", &Needs::NONE, Some("claude"));
+        assert!(other.unwrap_err().contains("arena"));
     }
 
     #[test]

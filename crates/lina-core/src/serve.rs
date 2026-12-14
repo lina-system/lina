@@ -22,6 +22,7 @@ mod receipt;
 mod settings;
 mod talk;
 mod views;
+mod work_search;
 
 use std::{
     collections::HashMap,
@@ -291,6 +292,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
         .merge(items::routes())
+        .route("/goals/search", post(work_search::search))
         .merge(magpie::routes())
         .merge(notebook::routes())
         .merge(outgoing::routes())

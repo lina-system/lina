@@ -52,11 +52,11 @@ Every conversation and goal session keeps a fixed leading prompt for prompt-cach
    - Active `conduct` rows in `memory.standing_rules` (`<= 4,000` chars)
    - Owner card (`person:owner`, compiled from marked Brain `person` file + newest lines, `<= 6,000` chars)
    - Relationship card (`person:owner@<agent>`, `<= 2,000` chars)
-   - Agent identity and persona, plus goal session instructions (`crates/lina-core/src/goals/session.md`) for goal sessions
+   - Agent identity, then one line for each other agent the core serves (name, id and domain from `world.agent_list` rows with a model, `crates/lina-core/src/world/others.rs`), then the persona, plus goal session instructions (`crates/lina-core/src/goals/session.md`) for goal sessions. With no other agent served, the list and its heading are left out. An agent added or changed later appears at the session's next render.
 
 When an app conversation compacts, `talk.conversations.system_prompt` is re-rendered without the compaction summary. The summary is stored in `talk.conversations.summary` and emitted as a `compaction` session entry.
 
-Goals, to-dos, decisions, search hits, and timestamps stay out of the frozen briefing (`search`, `open`, and `work_list` read them live). Listing other served agents (`world.agent_list`) in the frozen prompt is planned in [#139](https://github.com/lina-system/lina/issues/139). Adding agent self cards and attaching a `<= 2,000`-char peer card dynamically on task handoffs is planned in [#142](https://github.com/lina-system/lina/issues/142).
+Goals, to-dos, decisions, search hits, and timestamps stay out of the frozen briefing (`search`, `open`, and `work_list` read them live). Adding agent self cards and attaching a `<= 2,000`-char peer card dynamically on task handoffs is planned in [#142](https://github.com/lina-system/lina/issues/142).
 
 ## Background refiners
 

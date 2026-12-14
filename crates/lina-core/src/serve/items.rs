@@ -27,7 +27,7 @@ use super::{
 use crate::{
     goals::{
         self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, Moved, NewTodo, OpenedBy,
-        Renamed, Reopened, RunId, TaskId, TodoId, drive,
+        Renamed, Reopened, RunId, TaskId, TodoId, TodosChecked, drive,
     },
     permissions::ask::{
         grant,
@@ -94,6 +94,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents", get(agents))
         .route("/goals/items", get(list).post(add))
+        .route("/goals/items/check", post(check))
         .route("/goals/items/{id}", get(one))
         .route("/goals/items/{id}/budget", post(budget))
         .route("/goals/items/{id}/answer", post(answer))
@@ -476,6 +477,43 @@ async fn answer(
                 goals::spend::answered(tx, todo).await?;
             }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
+        })
+        .await??;
+    Ok(Json(json!({"items": items})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckBody {
+    items: Vec<Uuid>,
+}
+
+async fn check(State(app): AppState, body: Bytes) -> JsonRes {
+    let todos: Vec<TodoId> = serde_json::from_slice::<CheckBody>(&body)
+        .ok()
+        .filter(|b| !b.items.is_empty())
+        .ok_or_else(|| {
+            Refusal::bad_request(
+                "invalid_check",
+                "the body holds items: the ids of the to-dos to check off",
+            )
+        })?
+        .items
+        .into_iter()
+        .map(TodoId)
+        .collect();
+    let items = app
+        .shared(async |tx| {
+            Ok(match goals::todos_check(tx, &todos).await? {
+                TodosChecked::Ended(ended) => Ok(load_items(tx, &ended, app.hold).await?),
+                TodosChecked::Refused(todo) => Err(Refusal::conflict(
+                    "no_evidence",
+                    format!(
+                        "{} is not an open to-do with evidence that the person checks off; none was ended",
+                        todo.0
+                    ),
+                )),
+            })
         })
         .await??;
     Ok(Json(json!({"items": items})))

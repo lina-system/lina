@@ -787,6 +787,80 @@ async fn a_run_resumed_after_a_usage_limit_holds_the_skills_version_it_started_o
     );
 }
 
+async fn engine_run(node: &ScriptedRunner) -> Value {
+    let answer: Value = node
+        .client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&node.token)
+        .json(&json!({"room": 1, "tools": ["lina-engine"], "claims": [], "facts": super::facts()}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    answer["run"].clone()
+}
+
+#[tokio::test]
+async fn a_worker_resumed_after_a_usage_limit_holds_the_kit_version_it_started_on() {
+    let home = Scratch::new("runner_limit_kit_home");
+    let skill = home.0.join("skills/technical-writing/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(
+        &skill,
+        "---\nname: technical-writing\n---\nWrite plainly.\n",
+    )
+    .unwrap();
+    let vars = [("LINA_HOME", home.0.to_str().unwrap())];
+    let h = Harness::with_env("runner_limit_kit", &vars).await;
+    let opts = TaskOpts {
+        tool: Some("lina-engine"),
+        ..Default::default()
+    };
+    let (_, task, run_id) = h.queue_one("ship", opts).await;
+    let (_, token) = h.join("only").await;
+    let node = h.scripted(&token);
+
+    let first = engine_run(&node).await;
+    assert_eq!(first["run"], json!(run_id.0));
+    assert!(first["worker"]["kit"]["version"].is_string(), "{first}");
+    assert_eq!(first["engine"]["resume"], false);
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let again = engine_run(&node).await;
+    assert_eq!(again["run"], first["run"]);
+    assert_eq!(again["worker"]["kit"], first["worker"]["kit"]);
+    assert_eq!(again["engine"]["resume"], true);
+
+    assert_eq!(ends_at_a_limit(&node, &again).await, StatusCode::NO_CONTENT);
+    fs::write(
+        &skill,
+        "---\nname: technical-writing\n---\nWrite plainly, changed.\n",
+    )
+    .unwrap();
+    assert!(engine_run(&node).await.is_null());
+    let (state, cause, ..) = run_info(&h.store, run_id).await;
+    assert_eq!(
+        (state.as_str(), cause.as_str()),
+        (
+            "unverified",
+            "skills: the skills folder changed while the run waited at a usage limit"
+        )
+    );
+    let attempts: Vec<i32> = h
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT attempt FROM goals.runs WHERE task_id = $1",
+                    &[&task.0],
+                )
+                .await?;
+            Ok(rows.iter().map(|r| r.get(0)).collect())
+        })
+        .await;
+    assert_eq!(attempts, [1], "the run is not started again on another kit");
+}
+
 #[tokio::test]
 async fn a_core_that_was_down_past_the_lease_loses_no_run_whose_runner_polls_again() {
     let args = ["--lease", "4", "--hold", "0"];

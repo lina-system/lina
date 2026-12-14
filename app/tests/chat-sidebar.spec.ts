@@ -76,8 +76,12 @@ test.describe("the chat list", () => {
     await field.pressSequentially("릴리");
     for (const [term, kind, match] of [[null, "goal", "릴리스 노트 정리"], ["Pes", "agent", "Pesk"], ["릴리", "goal", "릴리스 노트 정리"]] as const) {
       if (term) await field.fill(term);
-      await expectCounts([[palette.getByTestId("search-row"), 1]]);
+      const rows = palette.getByTestId("search-row");
+      await expectCounts([[rows, kind === "agent" ? 1 : 5]]);
       await expect(palette.locator(`[data-testid=search-row][data-kind=${kind}]`)).toContainText(match);
+      if (kind === "goal") {
+        await expect(rows).toHaveText([/릴리스 노트 정리/, /릴리스 변경 목록 정리/, /초안을 남김/, /변경마다 한 줄 요약이 빠짐/, /배포를 금요일 오후에 할지 결정 필요/]);
+      }
     }
     await palette.locator("[data-testid=search-row][data-kind=goal]").click();
     await expectCounts([[palette, 0]]);
@@ -167,7 +171,8 @@ test("the write field holds no model control", async ({ page }) => {
   await expectCounts([[form.locator("select, [role=combobox], [aria-haspopup=listbox], [aria-haspopup=menu]"), 0]]);
   expect(await form.innerText()).not.toMatch(/model|모델/i);
   const buttons = await form.locator("button:not([data-testid=doing-line])").evaluateAll((all) => all.map((e) => e.getAttribute("aria-label") ?? e.textContent?.trim()));
-  expect(buttons.every((name) => name === "보내기" || name === "멈추기" || name === "중단" || name === "사진 붙이기"), JSON.stringify(buttons)).toBe(true);
+  expect(buttons).toContain("저장한 글 인용");
+  expect(buttons.every((name) => name === "보내기" || name === "멈추기" || name === "중단" || name === "사진 붙이기" || name === "저장한 글 인용"), JSON.stringify(buttons)).toBe(true);
 });
 
 test.describe("the sidebar's stack", () => {

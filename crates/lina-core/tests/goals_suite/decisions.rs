@@ -308,6 +308,89 @@ async fn a_kept_copy_s_rows_and_undo_answers_name_paths_never_what_the_files_hol
     assert!(all.contains(&root) && !shown(&all), "{all}");
 }
 
+fn texts(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) => found.push(text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| texts(item, found)),
+        Value::Object(fields) => fields.values().for_each(|field| texts(field, found)),
+        _ => {}
+    }
+}
+
+#[tokio::test]
+async fn the_evidence_each_writer_leaves_holds_rule_names_kept_paths_and_ids_and_no_other_text() {
+    let db = db_init("decisions_evidence", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "decisions_evidence");
+    let s = store(&db, 2).await;
+    let work = work("decisions_evidence_work");
+    let held = "the owner's synthetic note 6031";
+    let alpha = AgentId::new("alpha");
+
+    fs::write(work.join("notes.txt"), held).unwrap();
+    let (undone, handle) = kept(&s, &core, &work, "rm -f notes.txt", "recursive_delete").await;
+    fs::remove_file(work.join("notes.txt")).unwrap();
+    settle(&s, &core, undone, &handle).await;
+    assert_eq!(undo(&core, undone).await.0, 200);
+    let (_, removed) = kept(&s, &core, &work, "echo new > notes.txt", "overwrite").await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let later = i64::try_from(now).unwrap() + 7200;
+    let store_of_copies = core.home.join(keep::FOLDER);
+    decision::sweep_within(
+        &s,
+        &store_of_copies,
+        later,
+        Duration::from_secs(3600),
+        1 << 30,
+    )
+    .await;
+    let refused = format!("write engine/config.yml with {held}");
+    s.scoped(&alpha, async |tx| {
+        decision::refused(
+            tx,
+            &alpha,
+            Uuid::new_v4(),
+            &refused,
+            "it would change the engine's state",
+        )
+        .await
+    })
+    .await
+    .unwrap();
+
+    let rows: Vec<(String, Value)> = s
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT kind, evidence FROM permissions.decisions ORDER BY decision_id",
+                    &[],
+                )
+                .await?;
+            Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+        })
+        .await
+        .unwrap();
+    let kinds: Vec<&str> = rows.iter().map(|(kind, _)| kind.as_str()).collect();
+    assert_eq!(kinds, ["kept", "undone", "kept", "removed", "refused"]);
+    let mut found = Vec::new();
+    rows.iter()
+        .for_each(|(_, evidence)| texts(evidence, &mut found));
+    found.sort();
+    found.dedup();
+    let mut named = vec![
+        "overwrite".to_owned(),
+        "recursive_delete".to_owned(),
+        handle.roots[0].path.display().to_string(),
+        removed.roots[0].path.display().to_string(),
+    ];
+    named.sort();
+    named.dedup();
+    assert_eq!(found, named);
+}
+
 #[tokio::test]
 async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_row() {
     let db = db_init("decisions_sweep", &["alpha"]);
