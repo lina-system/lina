@@ -27,7 +27,7 @@ pub(crate) fn no_node() -> &'static str {
             "r.tool",
             "t.needs->'joined'",
         );
-        let pin = super::run::pin_allows_claim("r", "able.node_id");
+        let pin = super::run::pin_allows_claim("r", "t", "able.node_id");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (

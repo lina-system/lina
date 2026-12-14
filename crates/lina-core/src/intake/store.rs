@@ -1,5 +1,7 @@
 //! PostgreSQL persistence for intake decisions, outside goal grounds, thread links, ideas, and slot placement (lina#58).
 
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -644,20 +646,23 @@ pub(crate) async fn agent_on_roster(
         .get(0))
 }
 
-/// Choose the smallest free container slot matching `size`, or fall back to the all-device node queue.
-pub(crate) async fn choose_placement(
-    tx: &Transaction<'_>,
-    size: WorkSize,
-) -> Result<(String, Option<Uuid>), StoreError> {
-    let need = i64::from(size.min_slots());
-    let fit = tx
-        .query_opt(
+fn choose_placement_sql() -> &'static str {
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        let fit = crate::goals::machine_can_take(
+            "m.tools",
+            "m.facts",
+            "m.os_only",
+            "NULL::text",
+            "'{}'::jsonb",
+        );
+        format!(
             "SELECT m.node_id, m.name
              FROM public.nodes m
              WHERE m.removed_at IS NULL
                AND m.token_sha256 IS NOT NULL
                AND m.seen_at IS NOT NULL
                AND m.seen_at > now() - interval '5 minutes'
+               AND {fit}
                AND greatest(coalesce((m.facts->>'slots')::bigint, 1) - (
                    SELECT count(*) FROM goals.runs r
                    WHERE r.node_id = m.node_id AND r.state IN ('queued', 'running')
@@ -666,10 +671,19 @@ pub(crate) async fn choose_placement(
                    SELECT count(*) FROM goals.runs r
                    WHERE r.node_id = m.node_id AND r.state IN ('queued', 'running')
                ), 0) ASC, m.name ASC
-             LIMIT 1",
-            &[&need],
+             LIMIT 1"
         )
-        .await?;
+    });
+    SQL.as_str()
+}
+
+/// Choose the smallest free eligible container slot matching `size`, or fall back to the all-device node queue.
+pub(crate) async fn choose_placement(
+    tx: &Transaction<'_>,
+    size: WorkSize,
+) -> Result<(String, Option<Uuid>), StoreError> {
+    let need = i64::from(size.min_slots());
+    let fit = tx.query_opt(choose_placement_sql(), &[&need]).await?;
     if let Some(row) = fit {
         let node_id: Uuid = row.get(0);
         let name: String = row.get(1);

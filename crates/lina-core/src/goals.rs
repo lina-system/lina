@@ -104,7 +104,7 @@ pub use run::{
     run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet,
     runs_running, runs_with_skills, task_needs_set,
 };
-pub(crate) use run::{run_round_limit, runs_recover_revoked};
+pub(crate) use run::{machine_can_take, run_round_limit, runs_recover_revoked};
 pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
