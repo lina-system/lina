@@ -62,6 +62,8 @@ mod marked_file;
 mod mcp_servers;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/mixed_input.rs"]
+mod mixed_input;
 #[path = "talk/model_uses.rs"]
 mod model_uses;
 #[path = "talk/nightly.rs"]
