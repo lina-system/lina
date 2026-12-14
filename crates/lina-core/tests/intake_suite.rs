@@ -3022,7 +3022,8 @@ async fn work_titled_only_by_bucket_words_opens_no_goal_and_goes_to_the_session(
         assert_eq!(dec.would_route, Some(opens), "{dec:?}");
         assert_eq!(dec.decided_by, "rule:catch_all_title");
         assert!(dec.reason.contains("names a bucket for work"), "{dec:?}");
-        assert!(dec.target_id.is_none() && dec.linked_goal_id.is_none());
+        assert_eq!(dec.target_kind.as_deref(), Some("conversation"));
+        assert_eq!(dec.linked_goal_id, None);
         assert!(
             dec.session_payload
                 .is_some_and(|p| p.contains("renew the domain") || p.contains("order toner"))
