@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { HttpSource } from "./data/http-source";
 import { SyntheticSource } from "./data/synthetic-source";
-import { openApp } from "./test/helpers";
+import { openApp, openGate } from "./test/helpers";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
@@ -48,26 +48,64 @@ test.each([["주간 묶음 발송", "다시 열기", "다시 열어 줘"], ["목
   expect(send).not.toHaveBeenCalled();
 });
 
-test("canceling a notebook request sends the restored draft to its original goal", async () => {
-  const source = new SyntheticSource({ todoList: true });
-  const goal = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+async function goalDraft(source: SyntheticSource) {
   const app = await openApp("#/talk/ag-1", { source });
   const chat = within(app.getByTestId("agent-talk"));
   fireEvent.click(await chat.findByRole("button", { name: "릴리스 노트 정리 인용" }));
   fireEvent.input(chat.getByRole("textbox", { name: "메시지" }), { target: { value: "Draft" } });
+  const prepare = async () => {
+    fireEvent.click(app.getByTestId("talk-panel"));
+    const panel = within(await app.findByTestId("side-panel"));
+    fireEvent.click(await panel.findByText("실험 노트"));
+    fireEvent.click(await panel.findByText("목차 자동 생성"));
+    fireEvent.click(await panel.findByRole("button", { name: "버리기" }));
+    await chat.findByDisplayValue(/버려 줘/);
+  };
+  return { chat, prepare };
+}
+
+test("canceling a notebook request sends the restored draft to its original goal", async () => {
+  const source = new SyntheticSource({ todoList: true });
+  const goal = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+  const { chat, prepare } = await goalDraft(source);
   expect(chat.getByTestId("talk-target").textContent).toContain("릴리스 노트 정리");
-  fireEvent.click(app.getByTestId("talk-panel"));
-  const panel = within(await app.findByTestId("side-panel"));
-  fireEvent.click(await panel.findByText("실험 노트"));
-  fireEvent.click(await panel.findByText("목차 자동 생성"));
-  fireEvent.click(await panel.findByRole("button", { name: "버리기" }));
-  await chat.findByDisplayValue(/버려 줘/);
+  await prepare();
   expect(chat.queryByTestId("talk-target")).toBeNull();
   fireEvent.click(await chat.findByRole("button", { name: "취소" }));
   await chat.findByDisplayValue("Draft");
   fireEvent.click(chat.getByRole("button", { name: "보내기" }));
   expect(agent).not.toHaveBeenCalled();
   await waitFor(() => expect(goal).toHaveBeenCalledWith("G1", expect.objectContaining({ parts: [{ type: "text", text: "Draft" }] })));
+});
+
+test("a Desk read completed during a notebook request stays with the restored goal draft", async () => {
+  const source = new SyntheticSource({ todoList: true }), gate = openGate();
+  const goal = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+  const version = "a".repeat(40);
+  vi.spyOn(source, "deskAccess").mockImplementation(async () => {
+    await gate.promise;
+    return { ok: true, file: "first", agents: [] };
+  });
+  const read = vi.spyOn(source, "deskFile").mockResolvedValue({ ok: true, kind: "bytes", size: 4, blob: new Blob(["news"]), etag: `"${version}"` });
+  const { chat, prepare } = await goalDraft(source);
+  const picker = await chat.findByLabelText("데스크 출처 선택");
+  const name = within(picker).getAllByRole("option")[1].textContent ?? "";
+  fireEvent.change(picker, { target: { value: name } });
+  await chat.findByText(/출처 확인 중/);
+  await prepare();
+  await act(async () => { gate.open(); await gate.promise; });
+  expect(chat.queryByTestId("talk-target")).toBeNull();
+  fireEvent.click(await chat.findByRole("button", { name: "취소" }));
+  await chat.findByDisplayValue("Draft");
+  await chat.findByText(`${name} ×`);
+  expect(read).toHaveBeenCalledTimes(1);
+  fireEvent.click(chat.getByRole("button", { name: "보내기" }));
+  const [repo, ...parts] = name.split("/");
+  expect(goal).toHaveBeenCalledWith("G1", expect.objectContaining({
+    parts: [{ type: "text", text: "Draft" }],
+    goal_source: { goal: "G1", file: { repo, path: parts.join("/") }, identity: "first", version },
+  }));
+  expect(agent).not.toHaveBeenCalled();
 });
 
 test("an agent with no entries sees an empty notebook", async () => {
