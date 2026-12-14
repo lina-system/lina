@@ -91,7 +91,9 @@ BEGIN
         SELECT DISTINCT l.page_slug
         FROM memory.line_sources AS s
         JOIN memory.lines AS l USING (line_id)
-        WHERE s.message_id = NEW.message_id AND l.page_slug IS NOT NULL
+        WHERE s.message_id = NEW.message_id
+            AND l.page_slug IS NOT NULL
+            AND l.state IN ('current', 'contested')
     LOOP
         PERFORM memory.clear_compiled_forgotten(affected_slug);
     END LOOP;
@@ -461,7 +463,9 @@ BEGIN
     DELETE FROM memory.lines WHERE line_id = row_line.line_id;
 
     IF row_line.page_slug IS NOT NULL THEN
-        PERFORM memory.clear_compiled_forgotten(row_line.page_slug);
+        IF row_line.state IN ('current', 'contested') THEN
+            PERFORM memory.clear_compiled_forgotten(row_line.page_slug);
+        END IF;
         IF row_page.page_id IS NOT NULL THEN
             UPDATE memory.refinement_heads SET generation = generation + 1 WHERE memory.refinement_heads.page_id = row_page.page_id;
         END IF;
@@ -624,7 +628,9 @@ BEGIN
         FROM memory.spans AS sp
         JOIN memory.line_sources AS ls ON ls.span_id = sp.span_id
         JOIN memory.lines AS l ON l.line_id = ls.line_id
-        WHERE sp.source_id = row_src.source_id AND l.page_slug IS NOT NULL
+        WHERE sp.source_id = row_src.source_id
+            AND l.page_slug IS NOT NULL
+            AND l.state IN ('current', 'contested')
     LOOP
         PERFORM memory.clear_compiled_forgotten(affected_slug);
     END LOOP;
@@ -694,7 +700,9 @@ BEGIN
         SELECT DISTINCT l.page_slug
         FROM memory.line_sources AS ls
         JOIN memory.lines AS l ON l.line_id = ls.line_id
-        WHERE ls.span_id = row_span.span_id AND l.page_slug IS NOT NULL
+        WHERE ls.span_id = row_span.span_id
+            AND l.page_slug IS NOT NULL
+            AND l.state IN ('current', 'contested')
     LOOP
         PERFORM memory.clear_compiled_forgotten(affected_slug);
     END LOOP;
@@ -849,7 +857,9 @@ BEGIN
         SELECT DISTINCT l.page_slug
         FROM memory.line_channel_sources AS s
         JOIN memory.lines AS l USING (line_id)
-        WHERE s.message_id = target_chan AND l.page_slug IS NOT NULL
+        WHERE s.message_id = target_chan
+            AND l.page_slug IS NOT NULL
+            AND l.state IN ('current', 'contested')
     LOOP
         PERFORM memory.clear_compiled_forgotten(affected_slug);
     END LOOP;
