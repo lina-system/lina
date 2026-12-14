@@ -24,7 +24,7 @@ pub struct Quoted<'a> {
 }
 
 pub fn external(kind: &str, grade: &str) -> bool {
-    matches!(kind, "msg" | "line") && grade == "external"
+    matches!(kind, "msg" | "line" | "chan") && grade == "external"
 }
 
 pub fn block(items: &[Quoted<'_>]) -> String {

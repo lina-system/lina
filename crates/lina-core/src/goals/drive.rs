@@ -717,19 +717,38 @@ pub(crate) async fn attempt(
         return Ok(Admission::Unavailable);
     };
     let skills: Vec<String> = row.get(0);
+    let old = row
+        .get::<_, tokio_postgres::types::Json<goals::TaskNeeds>>(1)
+        .0;
+    let folder = || goals::run_skills::Folder::read(&home.join("skills"));
     if !skills.is_empty() {
-        let old = row
-            .get::<_, tokio_postgres::types::Json<goals::TaskNeeds>>(1)
-            .0;
         let role = crate::world::agent::current_role(tx).await?;
-        let current = goals::run_skills::Folder::read(&home.join("skills"))
+        let current = folder()
             .map_err(|e| e.to_string())
-            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool));
+            .and_then(|folder| folder.requirements(&skills, &role, &old.own, new.tool))
+            .map(|mut needs| {
+                needs.work_kit = old.work_kit.clone();
+                needs.work_size = old.work_size.clone();
+                needs
+            });
         match current {
             Ok(needs) if needs != old => goals::task_needs_set(tx, task, &needs).await?,
             Err(_) if new.started_by != StartedBy::Plan => return Ok(Admission::SkillsUnavailable),
             _ => {}
         }
+    } else if new
+        .tool
+        .is_none_or(|tool| tool == goals::node_tools::ENGINE)
+        && let Ok(folder) = folder()
+        && old.skills.as_deref() != Some(folder.version.as_str())
+    {
+        // An engine run is given a kit from the folder even when the task names no skill, so the folder's version is
+        // a condition of its attempt (lina#70). An unread folder leaves the run to fail at its claim, as before.
+        let needs = goals::TaskNeeds {
+            skills: Some(folder.version),
+            ..old
+        };
+        goals::task_needs_set(tx, task, &needs).await?;
     }
     let mut text = brief(new.brief, &skills);
     let mut instruction = None;

@@ -30,6 +30,9 @@ const OF_CONVERSATION: &str = "SELECT goal_id, agent, conversation_id, title, st
 const OF_GOAL: &str =
     "SELECT goal_id, agent, conversation_id, title, state FROM goals.goals WHERE goal_id = $1";
 const TASK: &str = "SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND n = $2";
+/// A goal that follows another was opened by the person's correction, whose pictures and forwarded text its first
+/// turns read.
+const FOLLOWS: &str = "SELECT follows IS NOT NULL FROM goals.goals WHERE goal_id = $1";
 /// The person's decisions on the goal said in a message.
 const DECIDED_IN_WORDS: &str = "SELECT decision_id, message_id FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND message_id IS NOT NULL";
@@ -87,7 +90,7 @@ const SAID: &str = concat!(
         || CASE WHEN native ? 'told' THEN jsonb_build_object('tried', coalesce(native -> 'tried', '[]') || jsonb_build_array(native -> 'told')) ELSE '{}' END WHERE ",
     undelivered!("'failed', 'interrupted'"),
     " RETURNING message_id, content, turn_id) SELECT told.message_id, told.content,
-        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ? 'forwarded'
+        (SELECT o.content FROM talk.messages o WHERE o.speaker = 'outside' AND o.native ?| array['forwarded', 'pasted']
             AND o.message_id = (SELECT min(n.message_id) FROM talk.messages n
                 WHERE n.turn_id = told.turn_id AND n.message_id > told.message_id))
     FROM told ORDER BY told.message_id"
@@ -155,6 +158,7 @@ const READINGS: [&str; 5] = ["not_started", "running", "waiting", "stuck", "stop
 const SEEN: &str = "SELECT native #> '{note,goals}', native #> '{note,todos}' FROM talk.messages WHERE conversation_id = $1 AND native ? 'note' ORDER BY message_id DESC LIMIT 1";
 const EARLIER: usize = 8;
 const WORDS: &str = "the person wrote in this goal's conversation; their message follows.";
+const NOTE: &str = "a message was delivered to this goal's conversation; it follows.";
 pub(crate) const UNSERVED: &str = "the core no longer serves this agent";
 
 pub struct Goal {
@@ -426,15 +430,22 @@ async fn wake_turn(
     let (digest, sizes) = digest(tx, goal, turn.id, budget).await?;
     let uid = digest_uid.as_deref().unwrap_or(&turn.message);
     let body = format!("{digest}\n\nWhy you are woken: {why}");
+    let follows: bool = tx.query_one(FOLLOWS, &[&goal.id.0]).await?.get(0);
+    let carried = if follows {
+        talk::carried(tx, &goal.agent, goal.id.0, goal.conversation).await?
+    } else {
+        talk::Carried::default()
+    };
     let content = talk::insert_message(
         tx,
         &turn,
         uid,
         timezone,
-        Said::Core(Opener::Goal, &body),
+        Said::Relayed(Opener::Goal, &body, &carried.images),
         Some(json!({"note": {}, "digest": sizes})),
     )
     .await?;
+    talk::insert_carried(tx, &turn, &carried).await?;
     Ok((turn, content))
 }
 
@@ -462,6 +473,29 @@ pub async fn admit_words(
     let tz = row.get("timezone");
     turn.content =
         talk::insert_message(tx, &turn, &turn.message, tz, Said::Owner(input), native).await?;
+    Ok(turn)
+}
+
+pub async fn admit_note(
+    tx: &Transaction<'_>,
+    goal: &Goal,
+    row: &Row,
+    id: Uuid,
+    body: &str,
+    native: Option<Value>,
+) -> Result<Turn, StoreError> {
+    // Digest precedes the note so the request sees the state first.
+    let (mut turn, _) = wake_turn(tx, goal, row, id, Some(talk::uid(&goal.agent)), NOTE).await?;
+    let tz = row.get("timezone");
+    turn.content = talk::insert_message(
+        tx,
+        &turn,
+        &turn.message,
+        tz,
+        Said::Core(Opener::Note, body),
+        native,
+    )
+    .await?;
     Ok(turn)
 }
 
@@ -654,13 +688,13 @@ async fn said(tx: &Transaction<'_>, goal: &Goal, turn: Uuid) -> Result<Vec<Strin
     let rows = tx
         .query(SAID, &[&goal.agent.as_str(), &g, &c, &turn])
         .await?;
-    // Text the person forwarded with the message goes along in its quoted block, so the goal reads it as outside data.
+    // Text the person forwarded or pasted with the message goes along in its quoted block, so the goal reads it as outside data.
     Ok(rows
         .iter()
         .map(|r| {
             let own = format!("message {}: {}", r.get::<_, i64>(0), talk::words(r.get(1)));
             match r.get::<_, Option<&str>>(2) {
-                Some(forwarded) => format!("{}\n{forwarded}", own.trim_end()),
+                Some(outside) => format!("{}\n{outside}", own.trim_end()),
                 None => own,
             }
         })

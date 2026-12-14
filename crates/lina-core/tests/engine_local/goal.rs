@@ -16,8 +16,9 @@ use super::{
     skill_md, wait_until,
 };
 
-const GOAL_TOOLS: [&str; 13] = [
+const GOAL_TOOLS: [&str; 14] = [
     "goal_set",
+    "notebook",
     "notice",
     "open",
     "plan",
@@ -123,6 +124,7 @@ fn answered(id: &str, ts: u64, text: &str) -> Value {
 fn arguments(tool: &str) -> Value {
     match tool {
         "goal_set" => json!({"title": "Find office chair vendors"}),
+        "notebook" => json!({"action": "search", "query": "vendors"}),
         "notice" => json!({"line": "The goal is planned."}),
         "open" => json!({"ref": "no-such-ref"}),
         "plan" => {
@@ -179,6 +181,12 @@ async fn a_woken_goal_runs_on_a_new_engine_session_each_time_and_keeps_rows_with
     let mut offered = f.stand_in.tools();
     offered.sort();
     assert_eq!(offered, GOAL_TOOLS);
+    // A goal turn's length is the core's too: its `open` leaves the engine's compaction off.
+    let opens = f.stand_in.of("open");
+    assert!(
+        opens.iter().all(|o| o.get("compaction").is_none()),
+        "{opens:?}"
+    );
     assert_eq!(f.rows(turns[0].0, "assistant").await, ["One.\n\nTwo."]);
     assert_eq!(
         f.count("SELECT count(*) FROM talk.session_lines WHERE conversation_id = $1")

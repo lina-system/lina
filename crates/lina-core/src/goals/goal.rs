@@ -95,6 +95,25 @@ const DECISION_ADD: &str = "INSERT INTO goals.decisions (goal_id, agent, sentenc
     SELECT goal_id, agent, $2, $3, $4, $5, $6, $7, $8, $9 FROM goals.goals WHERE goal_id = $1";
 const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions
     WHERE goal_id = $1 AND origin = 'person' AND todo_id IS NULL AND message_id = $2 AND sentence = $3)";
+const WORK_PLAN: &str = "UPDATE goals.goals
+    SET work_kit = $2, work_size = $3, placement = $4, pinned_node_id = $5
+    WHERE goal_id = $1";
+
+pub async fn goal_set_work_plan(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    work_kit: Option<&str>,
+    work_size: Option<&str>,
+    placement: Option<&str>,
+    pinned_node_id: Option<Uuid>,
+) -> Result<(), StoreError> {
+    tx.execute(
+        WORK_PLAN,
+        &[&goal.0, &work_kit, &work_size, &placement, &pinned_node_id],
+    )
+    .await?;
+    Ok(())
+}
 
 pub async fn goal_open(
     tx: &Transaction<'_>,
@@ -207,8 +226,21 @@ pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<
     Ok(true)
 }
 
-pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+pub(crate) async fn goal_resume_checked(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<bool, StoreError> {
     lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await
+}
+
+pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    if matches!(
+        crate::intake::check_stored_resume_grounds(tx, goal).await?,
+        crate::intake::GroundsCheck::Invalid { .. }
+    ) {
+        return Ok(false);
+    }
+    goal_resume_checked(tx, goal).await
 }
 
 /// Words that name a place to put work rather than a piece of work.

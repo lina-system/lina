@@ -86,6 +86,7 @@ export const W = {
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",
   tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", close: "닫기",
   todoLater: "나중", kept: (name: string) => `${name} 챙김`,
+  prepared: "준비", preparer: (name: string) => `${name} 맡음`, needs: (what: string) => `남은 일${SEP}${what}`,
   evidenceKind: { approval_mail: "결재 메일", sent_mail: "보낸 메일", approval_notice: "결재 알림" }, checkEvidence: (count: number) => `근거 있는 ${count}건 확인`, checkWith: (title: string) => `${title} 함께 확인`,
   talkTo: (name: string) => {
     const last = name.charCodeAt(name.length - 1) - 0xac00;

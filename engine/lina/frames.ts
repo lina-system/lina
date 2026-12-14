@@ -94,6 +94,8 @@ export interface OpenFrame {
 	write?: string;
 	worker_activity: boolean;
 	browser?: BrowserSpec;
+	/** The engine compacts the session itself; false leaves the session's length to the core. */
+	compaction: boolean;
 }
 export type RetryReason = "unavailable" | "check_failed" | "low_confidence";
 
@@ -211,6 +213,7 @@ export type EngineFrame =
 			subagent?: true;
 			reasoning_effort?: string;
 			selection?: string;
+			compaction?: true;
 	  }
 	| ReadFrame
 	/** What the model has written so far of the title and the line of the `report` call `call`, never its body: the first is blank, each later one follows a change. */
@@ -454,6 +457,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		subagents: parseSubagents(frame, models),
 		agents: parseAgents(frame, new Set(models.map(m => m.id))),
 		worker_activity: opt(frame, "worker_activity", isBool, "a boolean") ?? false,
+		compaction: opt(frame, "compaction", isBool, "a boolean") ?? false,
 		...(round_limit !== undefined && { round_limit }),
 		...(browser && { browser }),
 		...(write !== undefined && { write }),

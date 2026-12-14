@@ -1,4 +1,4 @@
-/** Validation tests for `open` frame fields: `mcp_servers`, `tool_limit`, `env`, `subagents` and `agents` (docs/core/engine.md). */
+/** Validation tests for `open` frame fields: `mcp_servers`, `tool_limit`, `env`, `subagents`, `agents` and `compaction` (docs/core/engine.md). */
 import { expect, test } from "bun:test";
 import * as path from "node:path";
 import { type OpenFrame, parseCoreFrame } from "../frames";
@@ -145,6 +145,14 @@ test.each([
 ])("an env that is %s is malformed", (_name, env) => {
 	expect(() => parseCoreFrame(open({ env }))).toThrow(
 		expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"env"') }),
+	);
+});
+
+test("compaction is the engine's only when open says so", () => {
+	expect((parseCoreFrame(open({ compaction: true })) as OpenFrame).compaction).toBe(true);
+	expect((parseCoreFrame(open()) as OpenFrame).compaction).toBe(false);
+	expect(() => parseCoreFrame(open({ compaction: "on" }))).toThrow(
+		expect.objectContaining({ errorName: "malformed", message: expect.stringContaining('"compaction"') }),
 	);
 });
 

@@ -43,7 +43,10 @@ async fn check(dir: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)]) ->
         };
         // The engine gets a home of its own inside the scratch folder, which cleanup removes.
         let home = (name == ENGINE).then(|| dir.join("home"));
-        if upkeep::version(binary, home.as_deref()).await.is_err() {
+        if upkeep::version(name, binary, home.as_deref())
+            .await
+            .is_err()
+        {
             let _ = cleanup(dir).await;
             return Some(format!("version:{name}"));
         }
@@ -133,6 +136,20 @@ mod tests {
         .await;
         assert!(!report.passed);
         assert_eq!(report.reason.as_deref(), Some("version:codex"));
+        assert!(!node.path().join("probes").exists());
+    }
+
+    #[tokio::test]
+    async fn a_probe_of_shell_passes_with_posix_sh_and_leaves_no_scratch_behind() {
+        let node = TempDir::new("probe-shell");
+        let report = run(
+            node.path(),
+            Uuid::new_v4(),
+            &pinned(&[("shell", Some("/bin/sh"))]),
+        )
+        .await;
+        assert!(report.passed, "{:?}", report.reason);
+        assert_eq!(report.reason, None);
         assert!(!node.path().join("probes").exists());
     }
 }

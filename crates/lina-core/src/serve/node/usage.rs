@@ -123,6 +123,7 @@ impl Payload {
             first_token_ms: self.first_token_ms,
             failed: self.failed,
             subagent: self.subagent,
+            compaction: self.compaction,
             reasoning_effort: self.reasoning_effort.clone(),
             selection: self.selection.clone(),
             cost: self.cost,

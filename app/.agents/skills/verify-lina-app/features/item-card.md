@@ -23,6 +23,7 @@ Every item of the goals record (a goal, the person's to-do, a question) shows as
 - A question its agent ended on the person's earlier word or on evidence (`answer_source` `earlier` or `evidence`) folds to `<question> · <the agent's line>` with the agent's face in place of the check (lina-app#477); one ended with the person's words of that turn folds with the check and their words.
 - A done card with a result file shows the file's name in a strip under a 1 px divider; a tap on the strip opens the file in the agent's sidebar (`#/talk/<agent>/runs/<run>/<name>`), never the card's detail.
 - A goal that has an approved budget (`goal.spend`) shows one 14 px line under the row, over a 1 px divider: `예산 <budget> · 사용 <used> · 남음 <left>`, then a link to each of its results (`goal.spend.results`) in the accent colour, opening in a new tab. Amounts are the core's decimal strings; `left` is after the reservation and `reserved` is not shown. A result that is not an https address without credentials is not shown. A goal with no budget has no line.
+- An open to-do another agent prepares (lina#60) shows, under a 1 px divider, `<agent> 맡음` when that agent is not the keeper, the record's line, `남은 일 · <needs>` and the file's name as a link to the same address as in its detail (item-detail.md). A folded card and a to-do with neither field show none.
 - The person's to-do's status line reads its due day (`오늘`, `12월 5일`) and the keeper agent. No card shows an elapsed time, a worker or a count on its face; the reason behind a question is not on its face.
 
 ## Sub-features
@@ -34,6 +35,7 @@ Every item of the goals record (a goal, the person's to-do, a question) shows as
 - `card-folded` an answered question as one line
 - `card-file` a done card's file strip and the results in its detail
 - `card-spend` a goal's budget line and its result links
+- `card-prepared` what a to-do's assigned agent prepared
 
 ## How to get to it (user POV)
 
