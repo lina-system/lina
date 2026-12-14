@@ -8,6 +8,18 @@ paths:
       description: Search visible work by literal substring. Exact titles come first, then prefixes, other titles and related text. Ties show the newest first.
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [query], properties: {query: {type: string, minLength: 1, maxLength: 256}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/WorkSearch'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/shell-runs:
+    post:
+      operationId: addShellRun
+      description: Owner device only. Start a standalone model-free shell run on a joined node without waking any goal or app agent session.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewShellRun'}}}}
+      responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/StandaloneShellRun'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/shell-runs/{id}:
+    get:
+      operationId: getShellRun
+      description: Read the current status, verification flag, latest run exit code, raw RESULT.md, and uploaded artifact names for a standalone model-free shell run.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/StandaloneShellRun'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items:
     get:
       operationId: listItems
@@ -558,6 +570,59 @@ components:
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     Items: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Item'}}}}
     NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}}}
+    NewShellRun:
+      type: object
+      additionalProperties: false
+      required: [title, done_when, script]
+      properties:
+        agent: {type: string}
+        title: {type: string}
+        purpose: {type: string}
+        direction: {type: string}
+        done_when: {type: string}
+        script: {type: string}
+        area: {type: string}
+        needs: {$ref: '#/components/schemas/ShellRunNeeds'}
+    ShellRunNeeds:
+      type: object
+      additionalProperties: false
+      properties:
+        os: {type: string, enum: [linux, macos]}
+        memory: {type: integer}
+        gpu_memory: {type: integer}
+        gpu_vendor: {type: string, enum: [nvidia, amd, apple]}
+        permissions: {type: array, items: {type: string, enum: [screen_recording, accessibility]}}
+        steady: {type: boolean}
+        fast_link: {type: boolean}
+        preview: {type: boolean}
+    StandaloneShellRun:
+      type: object
+      additionalProperties: false
+      required: [goal_id, task_id, agent, title, goal_state, goal_state_why, task_state, verified, run]
+      properties:
+        goal_id: {type: string, format: uuid}
+        task_id: {type: string, format: uuid}
+        agent: {type: string}
+        title: {type: string}
+        goal_state: {type: string, enum: [open, stopped, done]}
+        goal_state_why: {type: string}
+        task_state: {type: string, enum: [planned, done, dropped]}
+        verified: {type: boolean}
+        run:
+          nullable: true
+          oneOf: [{$ref: '#/components/schemas/StandaloneShellRunAttempt'}, {enum: [null]}]
+    StandaloneShellRunAttempt:
+      type: object
+      additionalProperties: false
+      required: [run_id, attempt, state, cause, exit_code, result, artifacts]
+      properties:
+        run_id: {type: string, format: uuid}
+        attempt: {type: integer}
+        state: {type: string, enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]}
+        cause: {type: string, nullable: true}
+        exit_code: {type: integer, nullable: true}
+        result: {type: string, nullable: true}
+        artifacts: {type: array, items: {type: string}}
     NewTitle: {type: object, additionalProperties: false, required: [title], properties: {title: {type: string}}}
     NewArea: {type: object, additionalProperties: false, required: [area], properties: {area: {type: string}}}
     Answer:

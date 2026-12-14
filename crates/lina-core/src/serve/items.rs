@@ -26,8 +26,11 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, Moved, NewTodo, OpenedBy,
-        Renamed, Reopened, RunId, TaskId, TodoId, TodosChecked, drive,
+        self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, Item, Marked, Moved, Needs,
+        NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId, TaskKind,
+        TaskNeeds, TodoId, TodosChecked, drive,
+        handoff::{self, Handed},
+        node_tools,
     },
     permissions::ask::{
         grant,
@@ -94,6 +97,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents", get(agents))
         .route("/goals/items", get(list).post(add))
+        .route("/goals/shell-runs", post(add_shell_run))
+        .route("/goals/shell-runs/{id}", get(shell_run))
         .route("/goals/items/check", post(check))
         .route("/goals/items/{id}", get(one))
         .route("/goals/items/{id}/budget", post(budget))
@@ -290,6 +295,20 @@ struct NewItem {
     due: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewShellRun {
+    agent: Option<String>,
+    title: String,
+    purpose: Option<String>,
+    direction: Option<String>,
+    done_when: String,
+    script: String,
+    area: Option<String>,
+    #[serde(default)]
+    needs: Needs,
+}
+
 /// Exactly one of `option`, `text`, or `rest: as_recommended`, rejecting nulls and stray fields.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -382,6 +401,122 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
         })
         .await??;
     Ok((StatusCode::CREATED, Json(item)).into_response())
+}
+
+async fn add_shell_run(State(app): AppState, _device: Device, body: Bytes) -> Res {
+    let new: NewShellRun = serde_json::from_slice(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_shell_run",
+            "Supply title, done_when, and script for the standalone shell run.",
+        )
+    })?;
+    let title = new.title.trim();
+    if title.is_empty() {
+        return Err(Refusal::bad_request("empty_title", "the title is empty"));
+    }
+    let goal_title = GoalTitle::parse(title)
+        .map_err(|bucket| Refusal::bad_request("invalid_title", bucket.to_string()))?;
+    let done_when = new.done_when.trim();
+    if done_when.is_empty() {
+        return Err(Refusal::bad_request(
+            "empty_done_when",
+            "done_when is empty",
+        ));
+    }
+    if new.script.trim().is_empty() {
+        return Err(Refusal::bad_request("empty_script", "script is empty"));
+    }
+    let area = match new.area.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(name)
+            if name == crate::forge::INBOX
+                || name == crate::forge::BRAIN
+                || !goals::valid_area(name) =>
+        {
+            return Err(Refusal::bad_request(
+                "invalid_area",
+                "area must be a valid non-reserved area name",
+            ));
+        }
+        Some(name) => Some(name),
+    };
+    let purpose = new
+        .purpose
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title);
+    let direction = new
+        .direction
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title);
+    let task_needs = TaskNeeds::standalone_shell(new.needs)
+        .map_err(|msg| Refusal::bad_request("invalid_needs", msg))?;
+    let agent = match new
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => AgentId::new(id),
+        None => {
+            app.shared(async |tx| {
+                Ok(goals::person(tx)
+                    .await?
+                    .lina_agent
+                    .map(AgentId::new)
+                    .ok_or_else(|| {
+                        Refusal::bad_request("no_agent", "name an agent, or set lina_agent")
+                    }))
+            })
+            .await??
+        }
+    };
+    let task = NewTask {
+        title: title.to_owned(),
+        purpose: purpose.to_owned(),
+        done_when: done_when.to_owned(),
+        kind: TaskKind::Other { doer: None },
+        brief: new.script,
+        skills: Vec::new(),
+        tool: Some(node_tools::SHELL.to_owned()),
+        after: Vec::new(),
+        needs: task_needs,
+        secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
+    };
+    let created = app
+        .scoped(&agent, async |tx| {
+            let Some(taker) = handoff::taker(tx, &agent).await? else {
+                return Ok(Err(Refusal::unknown_agent(&agent)));
+            };
+            let handed = Handed {
+                title: goal_title,
+                direction,
+                purpose: Some(purpose),
+                area,
+            };
+            let goal = handoff::hand(tx, &taker, handed).await?;
+            goals::plan_change(tx, goal, &[task], &[]).await?;
+            let run = goals::standalone_shell_run(tx, goal)
+                .await?
+                .expect("a newly created standalone shell run exists");
+            Ok(Ok(run))
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(created)).into_response())
+}
+
+async fn shell_run(State(app): AppState, Path(id): Path<String>) -> JsonRes<StandaloneShellRun> {
+    let id = parse_uuid(&id, unknown_item)?;
+    let run = app
+        .shared(async |tx| goals::standalone_shell_run(tx, GoalId(id)).await)
+        .await?
+        .ok_or_else(unknown_item)?;
+    Ok(Json(run))
 }
 
 async fn budget(

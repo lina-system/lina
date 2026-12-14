@@ -945,58 +945,84 @@ async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_mod
     let m = Magpie::start(Vec::new());
     let (db, s) = store("brief_shell_no_wake").await;
     let (_, tok) = invite_join(&s, "box").await;
-    let spec = NewTask {
-        done_when: NOTES_CONDITION.into(),
-        brief: SCRIPT.into(),
-        tool: Some("shell".into()),
-        needs: goals::TaskNeeds {
-            no_wake: true,
-            ..goals::TaskNeeds::default()
-        },
-        ..new_task("Run standalone shell script", other())
-    };
-    let (goal, _, tasks) =
-        open_goal(&s, "alpha", "Standalone shell task", "run script", &[spec]).await;
-    let core = driver(&db, &m);
+    let core = owner_core(&db, &m, "brief_shell_no_wake", true);
     let runner = Runner::shell(&core, &tok);
 
-    let given = runner.take().await;
-    assert_eq!(given.brief, SCRIPT);
-    runner.upload(&given, "notes.md", b"shell artifact\n").await;
     let before_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
     let before_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+
+    let body = json!({
+        "agent": "alpha",
+        "title": "Standalone shell task",
+        "purpose": "Run a standalone shell check",
+        "direction": "run script",
+        "done_when": NOTES_CONDITION,
+        "script": SCRIPT,
+    });
+    let (denied_status, denied) = post_json(&core, "/goals/shell-runs", Some(&body), false).await;
+    assert_eq!(denied_status, 403, "{denied}");
+    assert_eq!(denied["error"]["code"], "not_owner_device");
+
+    let (status, created) = post_json(&core, "/goals/shell-runs", Some(&body), true).await;
+    assert_eq!(status, 201, "{created}");
+    let goal = GoalId(created["goal_id"].as_str().unwrap().parse().unwrap());
+    let task = TaskId(created["task_id"].as_str().unwrap().parse().unwrap());
+    assert_eq!(created["goal_state"], "open");
+    assert_eq!(created["task_state"], "planned");
+    assert_eq!(created["verified"], false);
+    assert!(created["run"].is_null());
+
+    let given = runner.take().await;
+    assert_eq!(given.task, task);
+    assert_eq!(given.brief, SCRIPT);
+    runner.upload(&given, "notes.md", b"shell artifact\n").await;
     runner.exit(&given, REPORT).await;
 
-    reaches(&s, tasks[0], given.run, "proven").await;
-    assert_eq!(task_state(&s, tasks[0]).await, "done");
-    let exit_code: Option<i32> = q1(
-        &s,
-        "SELECT exit_code FROM goals.runs WHERE run_id = $1",
-        &[&given.run.0],
-    )
-    .await;
-    assert_eq!(exit_code, Some(0));
-    let stored_result: String = q1(
-        &s,
-        "SELECT result FROM goals.runs WHERE run_id = $1",
-        &[&given.run.0],
-    )
-    .await;
-    assert_eq!(stored_result, REPORT);
-    let artifact_bytes: i64 = q1(
-        &s,
-        "SELECT bytes FROM goals.artifacts WHERE run_id = $1 AND name = 'notes.md'",
-        &[&given.run.0],
-    )
-    .await;
-    assert_eq!(artifact_bytes, 15);
-
-    let closed = shared(&s, async |tx| {
-        goals::goal_done(tx, goal, Some("Standalone shell done."), &[], &[]).await
+    let status_path = format!("/goals/shell-runs/{}", goal.0);
+    let mut settled = Value::Null;
+    until("standalone shell run did not settle", async || {
+        settled = get_json(&core, &status_path).await;
+        settled["goal_state"].as_str() != Some("open")
     })
     .await;
-    assert!(closed);
-    assert_eq!(goal_state(&s, goal).await, "done");
+
+    assert_eq!(settled["goal_state"], "done", "{settled}");
+    assert_eq!(settled["task_state"], "done", "{settled}");
+    assert_eq!(settled["verified"], true, "{settled}");
+    assert_eq!(settled["run"]["run_id"], given.run.0.to_string());
+    assert_eq!(settled["run"]["state"], "proven");
+    assert_eq!(settled["run"]["exit_code"], 0);
+    assert_eq!(settled["run"]["result"], REPORT);
+    assert_eq!(settled["run"]["artifacts"], json!(["notes.md"]));
+
+    let artifact_url = format!("{}/runs/{}/artifacts/notes.md", api(&core), given.run.0);
+    let artifact_res = http()
+        .get(artifact_url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(artifact_res.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        artifact_res.bytes().await.unwrap().as_ref(),
+        b"shell artifact\n"
+    );
+
+    let board_item = item(&core, goal.0).await;
+    assert_eq!(board_item["state"], "done", "{board_item}");
+    assert_eq!(
+        board_item["goal"]["finish"]["proven"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{board_item}"
+    );
+    let verified_in_store = shared(&s, async |tx| {
+        goals::goal_done_and_verified(tx, goal.0).await
+    })
+    .await;
+    assert!(verified_in_store);
 
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     assert_eq!(m.requests().len(), 0);
@@ -1004,14 +1030,14 @@ async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_mod
     assert_eq!(after_all - before_all, 0);
     let after_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
     assert_eq!(after_alpha - before_alpha, 0);
-    let agent_calls: i64 = sq1(
+    let null_run_calls: i64 = sq1(
         &s,
         "alpha",
-        "SELECT count(*) FROM public.model_calls WHERE purpose IN ('turn', 'goal_turn', 'sentence', 'worker')",
+        "SELECT count(*) FROM public.model_calls WHERE run_id IS NULL",
         &[],
     )
     .await;
-    assert_eq!(agent_calls, 0);
+    assert_eq!(null_run_calls, 0);
     let turns: i64 = sq1(&s, "alpha", "SELECT count(*) FROM talk.turns", &[]).await;
     assert_eq!(turns, 0);
     let wakes: i32 = q1(
@@ -1021,6 +1047,112 @@ async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_mod
     )
     .await;
     assert_eq!(wakes, 0);
+}
+
+#[tokio::test]
+async fn standalone_shell_run_failed_or_unverified_never_appears_verified() {
+    const SCRIPT: &str = "exit 1";
+    const REPORT: &str = "result: done\nstands: Failed.\nnext: Inspect.\nartifacts: notes.md";
+
+    let m = Magpie::start(Vec::new());
+    let (db, s) = store("brief_shell_no_wake_failed").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let core = owner_core(&db, &m, "brief_shell_no_wake_failed", true);
+    let runner = Runner::shell(&core, &tok);
+
+    let before_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
+    let before_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+
+    let fail_body = json!({
+        "agent": "alpha",
+        "title": "Failing standalone shell",
+        "done_when": NOTES_CONDITION,
+        "script": SCRIPT,
+    });
+    let (status, created) = post_json(&core, "/goals/shell-runs", Some(&fail_body), true).await;
+    assert_eq!(status, 201, "{created}");
+    let fail_goal = GoalId(created["goal_id"].as_str().unwrap().parse().unwrap());
+
+    let given = runner.take().await;
+    let end_status = runner
+        .end(
+            &given,
+            json!({"cause": "exit", "exit_code": 1, "result": REPORT, "head": null}),
+        )
+        .await;
+    assert_eq!(end_status, reqwest::StatusCode::NO_CONTENT);
+
+    let fail_path = format!("/goals/shell-runs/{}", fail_goal.0);
+    let mut settled = Value::Null;
+    until("failed standalone shell run did not settle", async || {
+        settled = get_json(&core, &fail_path).await;
+        settled["goal_state"].as_str() != Some("open")
+    })
+    .await;
+    assert_eq!(settled["goal_state"], "stopped", "{settled}");
+    assert_eq!(settled["goal_state_why"], "unverified", "{settled}");
+    assert_eq!(settled["task_state"], "planned", "{settled}");
+    assert_eq!(settled["verified"], false, "{settled}");
+    assert_eq!(settled["run"]["state"], "unverified", "{settled}");
+    assert_eq!(settled["run"]["exit_code"], 1, "{settled}");
+    assert_eq!(settled["run"]["result"], REPORT, "{settled}");
+    assert!(
+        !shared(&s, async |tx| {
+            goals::goal_done_and_verified(tx, fail_goal.0).await
+        })
+        .await
+    );
+    let fail_item = item(&core, fail_goal.0).await;
+    assert_eq!(fail_item["state"], "stopped", "{fail_item}");
+    assert!(fail_item["goal"]["finish"].is_null(), "{fail_item}");
+
+    let reject_body = json!({
+        "agent": "alpha",
+        "title": "Rejected standalone shell",
+        "done_when": NOTES_CONDITION,
+        "script": "true",
+    });
+    let (status, created) = post_json(&core, "/goals/shell-runs", Some(&reject_body), true).await;
+    assert_eq!(status, 201, "{created}");
+    let reject_goal = GoalId(created["goal_id"].as_str().unwrap().parse().unwrap());
+
+    let first = runner.take().await;
+    runner.exit(&first, REPORT).await;
+    let second = runner.take().await;
+    assert_ne!(second.run, first.run);
+    runner.exit(&second, REPORT).await;
+
+    let reject_path = format!("/goals/shell-runs/{}", reject_goal.0);
+    let mut rejected = Value::Null;
+    until("rejected standalone shell run did not settle", async || {
+        rejected = get_json(&core, &reject_path).await;
+        rejected["goal_state"].as_str() != Some("open")
+    })
+    .await;
+    assert_eq!(rejected["goal_state"], "stopped", "{rejected}");
+    assert_eq!(rejected["goal_state_why"], "rejected", "{rejected}");
+    assert_eq!(rejected["task_state"], "planned", "{rejected}");
+    assert_eq!(rejected["verified"], false, "{rejected}");
+    assert_eq!(rejected["run"]["state"], "rejected", "{rejected}");
+    assert_eq!(rejected["run"]["attempt"], 2, "{rejected}");
+    assert!(
+        !shared(&s, async |tx| {
+            goals::goal_done_and_verified(tx, reject_goal.0).await
+        })
+        .await
+    );
+    let reject_item = item(&core, reject_goal.0).await;
+    assert_eq!(reject_item["state"], "stopped", "{reject_item}");
+    assert!(reject_item["goal"]["finish"].is_null(), "{reject_item}");
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(m.requests().len(), 0);
+    let after_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
+    assert_eq!(after_all - before_all, 0);
+    let after_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+    assert_eq!(after_alpha - before_alpha, 0);
+    let turns: i64 = sq1(&s, "alpha", "SELECT count(*) FROM talk.turns", &[]).await;
+    assert_eq!(turns, 0);
 }
 
 #[tokio::test]

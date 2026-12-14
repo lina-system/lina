@@ -343,6 +343,16 @@ The goal receives a note that the source is attached. For tasks with that messag
 
 `GET /goals/items/{id}/sources` checks the owner device and current source access. It returns committed files of verified or accepted runs. Match a `/desk/lookup` entry by goal, task, run, repository, path and commit. Each version is the blob at that commit. Request one `instruction` to read the masked source. If access was withdrawn or the file was replaced, the instruction and result can remain visible without the source path, text or evidence.
 
+## Standalone model-free shell runs
+
+An owner device can start a standalone model-free shell run directly through `POST /api/lina/goals/shell-runs` (`docs/api/goals.yaml`) with `title`, `done_when`, `script`, and optional `agent`, `purpose`, `direction`, `area`, and `needs`. The core opens a goal and one `shell` task marked `needs.no_wake = true` without queuing a goal-session or app-agent turn.
+
+When the run finishes on a joined node, `verify::one` evaluates `done_when`, exit code, `RESULT.md`, and uploaded artifacts as usual. On the next driver pass (`crates/lina-core/src/goals/drive.rs`), a `no_wake` shell goal settles automatically with zero model calls:
+- When every non-dropped task is `done` with a `proven` run, the driver marks the goal `done` (`verified: true`).
+- When a task ends `unverified`, exhausts retries as `rejected`, or is `cancelled`, the driver stops the goal (`goal_state: "stopped"`, `verified: false`). A failed or unverified run never settles as `done` or `verified`.
+
+Callers poll `GET /api/lina/goals/shell-runs/{id}` to read `goal_state`, `task_state`, `verified`, and the latest attempt's `run_id`, `state`, `cause`, `exit_code`, raw `result` (`RESULT.md`), and `artifacts` list, and download uploaded artifacts via `GET /api/lina/runs/{run}/artifacts/{name}`. Ordinary shell goals (without `no_wake`) continue to wake their goal and app sessions as before.
+
 ## Stopping a run
 
 `POST /api/lina/runs/{run}/cancel` cancels a running attempt and clears its claim. The node sees the stop on its next poll. A late result cannot change the cancelled attempt. The task stays planned, and the goal stays open. The next goal turn sees `stopped by the person` in its digest. The usual wake rules still apply.

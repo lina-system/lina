@@ -448,6 +448,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/shell-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner device only. Start a standalone model-free shell run on a joined node without waking any goal or app agent session. */
+        post: operations["addShellRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/shell-runs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the current status, verification flag, latest run exit code, raw RESULT.md, and uploaded artifact names for a standalone model-free shell run. */
+        get: operations["getShellRun"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/previews": {
         parameters: {
             query?: never;
@@ -1197,6 +1231,16 @@ export interface components {
             due?: string | null;
             text: string;
         };
+        NewShellRun: {
+            agent?: string;
+            area?: string;
+            direction?: string;
+            done_when: string;
+            needs?: components["schemas"]["ShellRunNeeds"];
+            purpose?: string;
+            script: string;
+            title: string;
+        };
         NewTitle: {
             title: string;
         };
@@ -1316,6 +1360,44 @@ export interface components {
             open_command: string | null;
             repository: string | null;
         } | null;
+        ShellRunNeeds: {
+            fast_link?: boolean;
+            gpu_memory?: number;
+            /** @enum {string} */
+            gpu_vendor?: "nvidia" | "amd" | "apple";
+            memory?: number;
+            /** @enum {string} */
+            os?: "linux" | "macos";
+            permissions?: ("screen_recording" | "accessibility")[];
+            preview?: boolean;
+            steady?: boolean;
+        };
+        StandaloneShellRun: {
+            agent: string;
+            /** Format: uuid */
+            goal_id: string;
+            /** @enum {string} */
+            goal_state: "open" | "stopped" | "done";
+            goal_state_why: string;
+            run: (components["schemas"]["StandaloneShellRunAttempt"] | null) | null;
+            /** Format: uuid */
+            task_id: string;
+            /** @enum {string} */
+            task_state: "planned" | "done" | "dropped";
+            title: string;
+            verified: boolean;
+        };
+        StandaloneShellRunAttempt: {
+            artifacts: string[];
+            attempt: number;
+            cause: string | null;
+            exit_code: number | null;
+            result: string | null;
+            /** Format: uuid */
+            run_id: string;
+            /** @enum {string} */
+            state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
+        };
         TaskItem: {
             agent: string;
             /** Format: uuid */
@@ -2636,6 +2718,58 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    addShellRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewShellRun"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StandaloneShellRun"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getShellRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StandaloneShellRun"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };
