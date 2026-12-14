@@ -1073,3 +1073,229 @@ async fn normal_shell_goal_wakes_agent_and_announces_goal_end() {
     .await;
     assert_eq!(worker_calls, 0);
 }
+
+#[tokio::test]
+async fn no_wake_shell_goal_delivers_owner_correction_once_and_reflects_it() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+    const REPORT: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: notes.md";
+    const CORRECTION: &str = "Switch to strict mode for the next outcome.";
+
+    let (db, s) = store("brief_shell_no_wake_correction").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        needs: goals::TaskNeeds {
+            no_wake: true,
+            ..goals::TaskNeeds::default()
+        },
+        ..new_task("Run standalone shell script", other())
+    };
+    let (goal, conv, tasks) =
+        open_goal(&s, "alpha", "Standalone shell task", "run script", &[spec]).await;
+    let record = call(
+        "plan",
+        json!({"decided": [{"said": "Use strict mode.", "tier": 2}]}),
+    );
+    let m = keyed(vec![
+        ("app", goal_tell(goal)),
+        ("app", text("Passed on.")),
+        ("goal", record),
+        ("goal", text("Applied the strict mode correction.")),
+    ]);
+    let core = driver(&db, &m);
+    let runner = Runner::shell(&core, &tok);
+
+    let given = runner.take().await;
+    assert_eq!(
+        scol1::<String>(
+            &s,
+            "alpha",
+            "SELECT state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+            &[&conv],
+        )
+        .await,
+        Vec::<String>::new()
+    );
+
+    talk(&core, CORRECTION).await;
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+
+    assert_contains_all(
+        &wake_msg(&m, 0),
+        &[
+            CORRECTION,
+            "Why you are woken: the person said something about this goal",
+        ],
+    );
+    let decisions: String = q1(
+        &s,
+        "SELECT string_agg(sentence, '; ' ORDER BY decision_id) FROM goals.decisions WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert!(decisions.contains("Use strict mode."), "{decisions}");
+
+    let turns: Vec<(String, String)> = srows2(
+        &s,
+        "alpha",
+        "SELECT turn_id::text, state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+        &[&conv],
+    )
+    .await;
+    assert_eq!(turns.len(), 1, "{turns:?}");
+    assert_eq!(turns[0].1, "complete");
+    let told: Value = sq1(
+        &s,
+        "alpha",
+        "SELECT coalesce(native, '{}') FROM talk.messages WHERE role = 'user' AND speaker = 'owner' ORDER BY message_id DESC LIMIT 1",
+        &[],
+    )
+    .await;
+    assert_eq!(told["told"], json!(turns[0].0), "{told}");
+
+    // Completing the shell run triggers repeated driver passes; neither the correction nor shell completion wakes again.
+    runner.upload(&given, "notes.md", b"shell artifact\n").await;
+    runner.exit(&given, REPORT).await;
+    reaches(&s, tasks[0], given.run, "proven").await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+
+    assert_eq!(asked(&m, "goal").len(), 2);
+    assert_eq!(
+        scol1::<String>(
+            &s,
+            "alpha",
+            "SELECT state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+            &[&conv],
+        )
+        .await,
+        vec!["complete"]
+    );
+}
+
+#[tokio::test]
+async fn no_wake_shell_goal_delivers_late_todo_answer_after_default_once() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+
+    let (db, s) = store("brief_shell_no_wake_late_answer").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        needs: goals::TaskNeeds {
+            no_wake: true,
+            ..goals::TaskNeeds::default()
+        },
+        ..new_task("Run standalone shell script", other())
+    };
+    let (goal, conv, _) =
+        open_goal(&s, "alpha", "Standalone shell task", "run script", &[spec]).await;
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            why: "Pick output format",
+            recommend: "csv",
+            once_key: Some("format"),
+            ..new_todo(Some(goal), "Which format?")
+        },
+    )
+    .await;
+    let defaulted = shared(&s, async |tx| {
+        goals::todo_default(tx, todo, goals::Ending::Heard).await
+    })
+    .await;
+    assert_eq!(defaulted, Some(Some(goal)));
+
+    let m = keyed(vec![("goal", text("Switching to json."))]);
+    let core = driver(&db, &m);
+    answer_item(&core, todo.0, "json").await;
+
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+    assert_contains_all(
+        &wake_msg(&m, 0),
+        &[
+            "Which format? -> json (person)",
+            "Why you are woken: a to-do of this goal was answered",
+        ],
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(asked(&m, "goal").len(), 1);
+    assert_eq!(
+        scol1::<String>(
+            &s,
+            "alpha",
+            "SELECT state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+            &[&conv],
+        )
+        .await,
+        vec!["complete"]
+    );
+}
+
+#[tokio::test]
+async fn stopped_no_wake_shell_goal_delivers_todo_answer_once() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+
+    let (db, s) = store("brief_shell_no_wake_stopped_answer").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        needs: goals::TaskNeeds {
+            no_wake: true,
+            ..goals::TaskNeeds::default()
+        },
+        ..new_task("Run standalone shell script", other())
+    };
+    let (goal, conv, _) =
+        open_goal(&s, "alpha", "Standalone shell task", "run script", &[spec]).await;
+    assert!(
+        shared(&s, async |tx| {
+            goals::goal_stop(tx, goal, "it used its 40 runs").await
+        })
+        .await
+    );
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            why: "it used its 40 runs",
+            recommend: "Say whether it should go on",
+            once_key: Some("limit"),
+            ..new_todo(Some(goal), "Resume standalone shell goal?")
+        },
+    )
+    .await;
+
+    let m = keyed(vec![("goal", text("Noted; staying stopped."))]);
+    let core = driver(&db, &m);
+    answer_item(&core, todo.0, "Go on.").await;
+
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+    assert_contains_all(
+        &wake_msg(&m, 0),
+        &[
+            "-> Go on. (person)",
+            "Why you are woken: a to-do of this goal, which is stopped, was answered",
+        ],
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(asked(&m, "goal").len(), 1);
+    assert_eq!(
+        scol1::<String>(
+            &s,
+            "alpha",
+            "SELECT state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+            &[&conv],
+        )
+        .await,
+        vec!["complete"]
+    );
+}
