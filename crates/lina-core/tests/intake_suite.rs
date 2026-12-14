@@ -3563,3 +3563,384 @@ async fn model_attach_goal_with_valid_open_target_attaches_and_delivers() {
     }));
     assert!(goal_turns >= 1);
 }
+
+#[tokio::test]
+async fn routine_proposal_shows_check_and_cadence_and_accept_schedules_once() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let config = IntakeConfig::default();
+    let alpha = AgentId::new("alpha");
+
+    let req = owner_req(
+        "routine-accept-1",
+        "alpha",
+        "Please keep checking the build queue every hour",
+    );
+    let dec = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(dec.route, Route::RoutineProposal);
+    assert_eq!(dec.decided_by, "rule:routine_repeat");
+    assert_eq!(dec.target_kind.as_deref(), Some("routine_proposal"));
+    let todo_id = goals::TodoId(dec.target_id.expect("proposal card todo id"));
+
+    // The owner sees one proposal card with the check and cadence, and nothing is scheduled yet.
+    let (items, automations_before) = store
+        .scoped(&alpha, async |tx| {
+            let items = goals::items(
+                tx,
+                &goals::Filter {
+                    on_person: true,
+                    ..Default::default()
+                },
+            )
+            .await?;
+            let autos = lina_core::scheduler::automations(tx, &alpha).await?;
+            Ok((items, autos))
+        })
+        .await
+        .unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(automations_before.is_empty());
+
+    let card = serde_json::to_value(&items[0]).unwrap();
+    assert_eq!(card["id"].as_str(), Some(todo_id.0.to_string().as_str()));
+    assert_eq!(card["kind"].as_str(), Some("todo"));
+    assert_eq!(card["on_person"].as_bool(), Some(true));
+    assert_eq!(
+        card["todo"]["options"],
+        serde_json::json!(["approve", "reject"])
+    );
+    let words = card["todo"]["approval"]["words"]["text"]
+        .as_str()
+        .expect("approval words text");
+    assert!(words.contains("build queue"), "words={words}");
+    assert!(words.contains("every hour"), "words={words}");
+    assert_eq!(
+        card["todo"]["approval"]["data"]["cadence"].as_str(),
+        Some("every hour")
+    );
+    assert_eq!(
+        card["todo"]["approval"]["data"]["cron"].as_str(),
+        Some("0 * * * *")
+    );
+
+    // Replaying the same request_key creates no second proposal.
+    let replay = intake::receive(&store, &req, &config).await.unwrap();
+    assert!(replay.deduplicated);
+    assert_eq!(replay.target_id, Some(todo_id.0));
+    let (open_todos, idea_count): (i64, i64) = store
+        .shared(async |tx| {
+            let todos: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM goals.todos WHERE once_key LIKE 'intake:routine_proposal:%'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            let ideas: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM public.intake_ideas WHERE request_key = $1",
+                    &[&"routine-accept-1"],
+                )
+                .await?
+                .get(0);
+            Ok((todos, ideas))
+        })
+        .await
+        .unwrap();
+    assert_eq!(open_todos, 1);
+    assert_eq!(idea_count, 1);
+
+    // Plain text cannot approve an approval card.
+    let text_try = store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, todo_id, goals::Answer::Text("yes")).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(text_try, goals::Answered::NotAnOption);
+
+    // Accepting the proposal schedules the routine once.
+    let accepted = store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, todo_id, goals::Answer::Option("approve")).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(accepted, goals::Answered::Ended(vec![todo_id]));
+
+    let (autos, prompts, idea_state): (
+        Vec<lina_core::scheduler::Automation>,
+        Vec<String>,
+        String,
+    ) = store
+        .scoped(&alpha, async |tx| {
+            let autos = lina_core::scheduler::automations(tx, &alpha).await?;
+            let rows = tx
+                .query(
+                    "SELECT prompt FROM public.routines WHERE keeper = 'alpha' AND state <> 'removed'",
+                    &[],
+                )
+                .await?;
+            let prompts = rows.into_iter().map(|r| r.get::<_, String>(0)).collect();
+            let state: String = tx
+                .query_one(
+                    "SELECT state FROM public.intake_ideas WHERE request_key = $1",
+                    &[&"routine-accept-1"],
+                )
+                .await?
+                .get(0);
+            Ok((autos, prompts, state))
+        })
+        .await
+        .unwrap();
+    assert_eq!(autos.len(), 1);
+    assert_eq!(autos[0].state, "on");
+    assert_eq!(autos[0].when, "0 * * * * UTC");
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains("build queue"));
+    assert_eq!(idea_state, "accepted");
+
+    // Settled routine proposals cannot be reopened, and replaying the key after acceptance creates nothing new.
+    let reopen = store
+        .shared(async |tx| goals::todo_reopen(tx, todo_id).await)
+        .await
+        .unwrap();
+    assert_eq!(reopen, goals::Reopened::Refused);
+
+    let replay_after = intake::receive(&store, &req, &config).await.unwrap();
+    assert!(replay_after.deduplicated);
+    let (todo_count, routine_count): (i64, i64) = store
+        .scoped(&alpha, async |tx| {
+            let todos: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM goals.todos WHERE once_key LIKE 'intake:routine_proposal:%'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            let routines: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM public.routines WHERE keeper = 'alpha' AND state <> 'removed'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            Ok((todos, routines))
+        })
+        .await
+        .unwrap();
+    assert_eq!(todo_count, 1);
+    assert_eq!(routine_count, 1);
+}
+
+#[tokio::test]
+async fn routine_proposal_decline_schedules_nothing_and_replay_creates_no_second_proposal() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let config = IntakeConfig::default();
+    let alpha = AgentId::new("alpha");
+
+    let req = owner_req(
+        "routine-decline-1",
+        "alpha",
+        "Please keep checking the release queue every 30 minutes",
+    );
+    let dec = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(dec.route, Route::RoutineProposal);
+    let todo_id = goals::TodoId(dec.target_id.expect("proposal card todo id"));
+
+    let replay = intake::receive(&store, &req, &config).await.unwrap();
+    assert!(replay.deduplicated);
+    assert_eq!(replay.target_id, Some(todo_id.0));
+
+    let declined = store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, todo_id, goals::Answer::Option("reject")).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(declined, goals::Answered::Ended(vec![todo_id]));
+
+    let (autos, idea_state, todo_count): (Vec<lina_core::scheduler::Automation>, String, i64) =
+        store
+            .scoped(&alpha, async |tx| {
+                let autos = lina_core::scheduler::automations(tx, &alpha).await?;
+                let state: String = tx
+                    .query_one(
+                        "SELECT state FROM public.intake_ideas WHERE request_key = $1",
+                        &[&"routine-decline-1"],
+                    )
+                    .await?
+                    .get(0);
+                let todos: i64 = tx
+                    .query_one(
+                        "SELECT count(*) FROM goals.todos WHERE once_key LIKE 'intake:routine_proposal:%'",
+                        &[],
+                    )
+                    .await?
+                    .get(0);
+                Ok((autos, state, todos))
+            })
+            .await
+            .unwrap();
+    assert!(autos.is_empty());
+    assert_eq!(idea_state, "dismissed");
+    assert_eq!(todo_count, 1);
+
+    // Replaying the same request_key after decline creates no second proposal and schedules nothing.
+    let replay_after = intake::receive(&store, &req, &config).await.unwrap();
+    assert!(replay_after.deduplicated);
+    let (todo_count_after, routine_count_after): (i64, i64) = store
+        .scoped(&alpha, async |tx| {
+            let todos: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM goals.todos WHERE once_key LIKE 'intake:routine_proposal:%'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            let routines: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM public.routines WHERE keeper = 'alpha' AND state <> 'removed'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            Ok((todos, routines))
+        })
+        .await
+        .unwrap();
+    assert_eq!(todo_count_after, 1);
+    assert_eq!(routine_count_after, 0);
+}
+
+#[tokio::test]
+async fn routine_proposal_accept_at_routine_limit_refuses_and_keeps_card_open() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let config = IntakeConfig::default();
+    let alpha = AgentId::new("alpha");
+    let now: chrono::DateTime<chrono::Utc> = std::time::SystemTime::now().into();
+
+    // Fill all 20 routine slots for alpha.
+    let mut existing_ids = Vec::new();
+    for i in 0..20 {
+        let id = lina_core::scheduler::cron::set(
+            &store,
+            &alpha,
+            &format!("existing-{i}"),
+            lina_core::scheduler::RoutineChange {
+                cron: Some("0 * * * *"),
+                zone: Some("UTC"),
+                prompt: Some("existing check"),
+                condition: None,
+                on: Some(true),
+            },
+            now,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        existing_ids.push(id);
+    }
+
+    let req = owner_req(
+        "routine-limit-1",
+        "alpha",
+        "Please keep checking the deploy queue every hour",
+    );
+    let dec = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(dec.route, Route::RoutineProposal);
+    let todo_id = goals::TodoId(dec.target_id.expect("proposal card todo id"));
+
+    // Accepting while at the 20-routine limit is refused and leaves the card open for retry.
+    let refused = store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, todo_id, goals::Answer::Option("approve")).await
+        })
+        .await
+        .unwrap();
+    match refused {
+        goals::Answered::Refused(msg) => {
+            assert!(msg.contains("at most 20 routines"), "msg={msg}");
+        }
+        other => panic!("expected Answered::Refused, got {other:?}"),
+    }
+
+    let (todo_state, todo_answer, idea_state, autos): (
+        String,
+        Option<String>,
+        String,
+        Vec<lina_core::scheduler::Automation>,
+    ) = store
+        .scoped(&alpha, async |tx| {
+            let todo_row = tx
+                .query_one(
+                    "SELECT state, answer FROM goals.todos WHERE todo_id = $1",
+                    &[&todo_id.0],
+                )
+                .await?;
+            let idea_state: String = tx
+                .query_one(
+                    "SELECT state FROM public.intake_ideas WHERE request_key = $1",
+                    &[&"routine-limit-1"],
+                )
+                .await?
+                .get(0);
+            let autos = lina_core::scheduler::automations(tx, &alpha).await?;
+            Ok((todo_row.get(0), todo_row.get(1), idea_state, autos))
+        })
+        .await
+        .unwrap();
+    assert_eq!(todo_state, "open");
+    assert!(todo_answer.is_none());
+    assert_eq!(idea_state, "open");
+    assert_eq!(autos.len(), 20);
+
+    // Free one slot and retry approving the same still-open card.
+    store
+        .scoped(&alpha, async |tx| {
+            lina_core::scheduler::routine_move(
+                tx,
+                &alpha,
+                existing_ids[0],
+                lina_core::scheduler::Move::Remove,
+                now,
+            )
+            .await
+        })
+        .await
+        .unwrap();
+
+    let accepted = store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, todo_id, goals::Answer::Option("approve")).await
+        })
+        .await
+        .unwrap();
+    assert_eq!(accepted, goals::Answered::Ended(vec![todo_id]));
+
+    let (idea_state_after, deploy_routines): (String, i64) = store
+        .scoped(&alpha, async |tx| {
+            let state: String = tx
+                .query_one(
+                    "SELECT state FROM public.intake_ideas WHERE request_key = $1",
+                    &[&"routine-limit-1"],
+                )
+                .await?
+                .get(0);
+            let count: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM public.routines
+                     WHERE keeper = 'alpha' AND state = 'on' AND prompt LIKE '%deploy queue%'",
+                    &[],
+                )
+                .await?
+                .get(0);
+            Ok((state, count))
+        })
+        .await
+        .unwrap();
+    assert_eq!(idea_state_after, "accepted");
+    assert_eq!(deploy_routines, 1);
+}
