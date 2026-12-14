@@ -302,7 +302,7 @@ async fn helper_channel_messages_are_quoted_line_by_line_as_external_data() {
     // Advance the channel extract mark past the owner's own first message so extract reads Alex's message next.
     let first_id: i64 =
         q1! { c, "SELECT n.message_id FROM memory.channel_extract_next('UTC') AS n" };
-    ex! { c, "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('extract', 'channel', $1::text)", first_id };
+    ex! { c, "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('extract', 'channel', $1)", first_id.to_string() };
     let second_id: i64 =
         q1! { c, "SELECT n.message_id FROM memory.channel_extract_next('UTC') AS n" };
 
