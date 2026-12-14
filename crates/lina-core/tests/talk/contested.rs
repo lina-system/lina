@@ -162,7 +162,8 @@ async fn search_and_briefing_carry_trusted_side_and_reason_and_open_no_todo() {
     );
 
     // Check the briefing in the system prompt sent on beta's turn.
-    let prompt = sys(&m.requests()[1]);
+    let requests = m.requests();
+    let prompt = sys(&requests[1]);
     has! {
         prompt;
         &format!(
@@ -177,7 +178,7 @@ async fn search_and_briefing_carry_trusted_side_and_reason_and_open_no_todo() {
     };
 
     // Check search results for the external contested pair (filing vs secondary article).
-    let found_rev = result_of(&m.requests()[2].body, "call_find_rev");
+    let found_rev = result_of(&requests[2].body, "call_find_rev");
     let external = vs(&found_rev, "external");
     has! {
         external;
@@ -186,7 +187,7 @@ async fn search_and_briefing_carry_trusted_side_and_reason_and_open_no_todo() {
     };
 
     // Check search results for the plain contested pair (owner vs agent).
-    let found_cap = result_of(&m.requests()[3].body, "call_find_cap");
+    let found_cap = result_of(&requests[3].body, "call_find_cap");
     for (id, other) in [(owner_cap, agent_cap), (agent_cap, owner_cap)] {
         let hit = found_cap["hits"]
             .as_array()
