@@ -56,14 +56,18 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   useEffect(() => {
     const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
     if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
+    const layout = host.closest<HTMLElement>(".stack") ?? host;
     const read = () => {
-      host.style.setProperty("--composer-h", `${el.offsetHeight}px`);
+      layout.style.setProperty("--composer-h", `${el.offsetHeight}px`);
       host.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
     };
     read();
     const observer = new ResizeObserver(read);
     observer.observe(el); observer.observe(turns);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      layout.style.removeProperty("--composer-h");
+    };
   }, []);
   useLayoutEffect(() => {
     const area = form.current?.querySelector("textarea");

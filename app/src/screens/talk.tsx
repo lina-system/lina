@@ -273,11 +273,17 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
   }).sort((a, b) => b.item.since - a.item.since || (a.item.id < b.item.id ? 1 : -1))[0];
   const docked = waiting?.item.id;
   const dock = useRef<HTMLDivElement>(null);
-  // On a phone the button back to the latest sits above the docked card, so the window knows its height.
+  useResize(() => dock.current, () => {
+    const card = dock.current, host = card?.closest<HTMLElement>(".agent-talk");
+    if (!card || !host) return;
+    const layout = host.closest<HTMLElement>(".stack") ?? host;
+    layout.style.setProperty("--chat-docked", `${card.getBoundingClientRect().height + 16}px`);
+  }, [docked]);
   useLayoutEffect(() => {
     const host = list.current?.closest<HTMLElement>(".agent-talk");
-    host?.style.setProperty("--chat-docked", dock.current ? `${dock.current.getBoundingClientRect().height + 16}px` : "0px");
-  });
+    const layout = host?.closest<HTMLElement>(".stack") ?? host;
+    return () => { layout?.style.removeProperty("--chat-docked"); };
+  }, [docked]);
   const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
   const markDrawn = mark !== undefined && itemOf(mark) !== undefined;
