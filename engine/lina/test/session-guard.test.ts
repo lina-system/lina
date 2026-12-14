@@ -34,15 +34,22 @@ afterEach(async () => {
 	await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
 });
 
-async function runShell(command: string, cwd = projectDir): Promise<{ exitCode: number; stderr: string }> {
+async function runShell(
+	command: string,
+	cwd = projectDir,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
 	const proc = Bun.spawn(["/bin/sh", "-c", command], {
 		cwd,
 		env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TMPDIR: scratchDir },
 		stdout: "pipe",
 		stderr: "pipe",
 	});
-	const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
-	return { exitCode, stderr };
+	const [exitCode, stdout, stderr] = await Promise.all([
+		proc.exited,
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+	]);
+	return { exitCode, stdout, stderr };
 }
 
 async function listFiles(dir: string): Promise<string[]> {
@@ -82,7 +89,9 @@ describe("external command writes without OS sandboxing", () => {
 			const overwriteAttempt = await runShell(`printf '${RAW}\\n' >> '${localDir}/0.log'`);
 			expect(overwriteAttempt.exitCode).not.toBe(0);
 
-			const nestedAttempt = await runShell(`mkdir -p '${sessionFolder}/sub' && echo '${RAW}' > '${sessionFolder}/sub/out.txt'`);
+			const nestedAttempt = await runShell(
+				`mkdir -p '${sessionFolder}/sub' && echo '${RAW}' > '${sessionFolder}/sub/out.txt'`,
+			);
 			expect(nestedAttempt.exitCode).not.toBe(0);
 
 			// Reading previously saved masked files still works while the guard is active.
@@ -350,6 +359,45 @@ describe("external command writes without OS sandboxing", () => {
 		});
 		expect(await listFiles(realFolder)).toEqual(["local/after.md", "local/seed.md"]);
 		await guard.close();
+	});
+
+	test("preserves owner execute bit on executable scripts while locked and restores 0700 on unlock", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-exec-bit");
+		const localDir = path.join(sessionFolder, "local");
+		const scriptPath = path.join(localDir, "helper.sh");
+		const notePath = path.join(localDir, "note.txt");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+
+		await guard.withWrite(async () => {
+			await fs.mkdir(localDir, { recursive: true });
+			await Bun.write(scriptPath, "#!/bin/sh\necho runnable-script\n");
+			await fs.chmod(scriptPath, 0o700);
+			await Bun.write(notePath, MASKED);
+			await fs.chmod(notePath, 0o600);
+		});
+
+		const lockedScriptMode = (await fs.lstat(scriptPath)).mode & 0o777;
+		const lockedNoteMode = (await fs.lstat(notePath)).mode & 0o777;
+		expect(lockedScriptMode).toBe(0o500);
+		expect(lockedNoteMode).toBe(0o400);
+
+		const lease = await guard.enterCommand();
+		try {
+			const execResult = await runShell(`'${scriptPath}'`);
+			expect(execResult.exitCode).toBe(0);
+			expect(execResult.stdout.trim()).toBe("runnable-script");
+
+			const overwriteResult = await runShell(`printf '${RAW}\\n' >> '${scriptPath}'`);
+			expect(overwriteResult.exitCode).not.toBe(0);
+		} finally {
+			lease.release();
+		}
+
+		await guard.close();
+		const unlockedScriptMode = (await fs.lstat(scriptPath)).mode & 0o777;
+		const unlockedNoteMode = (await fs.lstat(notePath)).mode & 0o777;
+		expect(unlockedScriptMode).toBe(0o700);
+		expect(unlockedNoteMode).toBe(0o600);
 	});
 
 	test("is a no-op when OS scratch confinement is already active", async () => {

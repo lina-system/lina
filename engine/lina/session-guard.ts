@@ -2,10 +2,11 @@
  * Prevents external shell commands from writing directly into a session's folder when OS-level
  * scratch confinement (Linux Landlock) is not active.
  *
- * The session folder and its files stay read-only (0500 directories, 0400 files) once a command
- * runs or the engine writes to it, and are unlocked only during the engine's own serialized masked
- * writes (when no shell command is running) and on clean shutdown. Existing masked files remain
- * readable in the same turn and in later turns; files outside the session folder are untouched.
+ * The session folder and its files stay read-only (0500 directories, 0400/0500 files preserving
+ * the owner execute bit) once a command runs or the engine writes to it, and are unlocked only
+ * during the engine's own serialized masked writes (when no shell command is running) and on clean
+ * shutdown. Existing masked files remain readable in the same turn and in later turns; files
+ * outside the session folder are untouched.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -15,6 +16,7 @@ const DIR_LOCKED = 0o500;
 const FILE_LOCKED = 0o400;
 const DIR_WRITABLE = 0o700;
 const FILE_WRITABLE = 0o600;
+const OWNER_EXEC_BIT = 0o100;
 
 function isDirNotEmpty(error: unknown): boolean {
 	return isEexist(error) || (isFsError(error) && error.code === "ENOTEMPTY");
@@ -38,7 +40,10 @@ async function pathExists(target: string): Promise<boolean> {
 	}
 }
 
-/** Locks a directory tree read-only bottom-up (0400 files, 0500 dirs), never following symlinks. */
+/**
+ * Locks a directory tree read-only bottom-up (0400/0500 files preserving owner execute, 0500 dirs),
+ * never following symlinks.
+ */
 export async function lockSessionTree(root: string): Promise<void> {
 	let stat;
 	try {
@@ -49,7 +54,7 @@ export async function lockSessionTree(root: string): Promise<void> {
 	}
 	if (stat.isSymbolicLink()) return;
 	if (!stat.isDirectory()) {
-		await fs.chmod(root, FILE_LOCKED).catch(error => {
+		await fs.chmod(root, FILE_LOCKED | (stat.mode & OWNER_EXEC_BIT)).catch(error => {
 			if (!isEnoent(error)) throw error;
 		});
 		return;
@@ -75,7 +80,10 @@ export async function lockSessionTree(root: string): Promise<void> {
 	});
 }
 
-/** Unlocks a directory tree top-down (0700 dirs, 0600 files), never following symlinks. */
+/**
+ * Unlocks a directory tree top-down (0700 dirs, 0600/0700 files preserving owner execute),
+ * never following symlinks.
+ */
 export async function unlockSessionTree(root: string): Promise<void> {
 	let stat;
 	try {
@@ -86,7 +94,7 @@ export async function unlockSessionTree(root: string): Promise<void> {
 	}
 	if (stat.isSymbolicLink()) return;
 	if (!stat.isDirectory()) {
-		await fs.chmod(root, FILE_WRITABLE).catch(error => {
+		await fs.chmod(root, FILE_WRITABLE | (stat.mode & OWNER_EXEC_BIT)).catch(error => {
 			if (!isEnoent(error)) throw error;
 		});
 		return;
