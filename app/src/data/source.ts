@@ -8,6 +8,8 @@ import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../v
 export type GoalSources = components["schemas"]["GoalSources"];
 export type DeskSearch = components["schemas"]["DeskSearch"];
 
+import type { TalkSearch } from "../api/client";
+
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
   | { readonly kind: "unchanged"; readonly at: number }
@@ -43,6 +45,7 @@ export interface Source {
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   changeAutomation(agent: string, id: string, action: AutomationAction): Promise<WriteResult<Automation>>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
+  searchTalk(query: string, signal?: AbortSignal): Promise<ReadResult<TalkSearch>>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   stopAgentTalk(agent: string): Promise<WriteResult<null>>;
