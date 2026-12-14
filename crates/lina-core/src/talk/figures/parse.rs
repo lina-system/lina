@@ -17,18 +17,32 @@ const SCALES: [&str; 11] = [
     "\u{acbd}",
 ];
 
-const TRAILING_WORDS: [(&str, &str); 11] = [
-    ("\u{d37c}\u{c13c}\u{d2b8}", "%"),
-    ("percent", "%"),
-    ("ratio", "ratio"),
-    ("pct", "%"),
-    ("krw", "\u{c6d0}"),
-    ("won", "\u{c6d0}"),
-    ("usd", "USD"),
-    ("eur", "EUR"),
-    ("gbp", "GBP"),
-    ("jpy", "JPY"),
-    ("cny", "CNY"),
+const TRAILING_CI_UNITS: &[&str] = &[
+    "\u{d37c}\u{c13c}\u{d2b8}",
+    "percent",
+    "ratio",
+    "pct",
+    "krw",
+    "won",
+    "usd",
+    "eur",
+    "gbp",
+    "jpy",
+    "cny",
+    "chf",
+    "cad",
+    "aud",
+    "hkd",
+    "sgd",
+];
+
+/// Case-sensitive measurement, energy, time, and data units accepted by `calculate::parse_quantity`.
+const TRAILING_UNITS: &[&str] = &[
+    "tonnes", "tonne", "tons", "ton", "lbs", "lb", "kg", "mg", "ug", "oz", "g", "km", "cm", "mm",
+    "um", "nm", "ft", "yd", "mi", "ha", "m", "gal", "mL", "ml", "L", "secs", "sec", "mins", "min",
+    "hrs", "hr", "ms", "ns", "GHz", "MHz", "kHz", "Hz", "GWh", "MWh", "kWh", "Wh", "GW", "MW",
+    "kW", "W", "Tbps", "Gbps", "Mbps", "kbps", "bps", "KiB", "MiB", "GiB", "TiB", "PB", "TB", "GB",
+    "MB", "KB", "bp", "pp",
 ];
 
 const LEADING_WORDS: [(&str, &str); 6] = [
@@ -103,6 +117,11 @@ fn normalize_unit(unit: &str) -> String {
         "gbp" => "GBP".to_owned(),
         "jpy" => "JPY".to_owned(),
         "cny" => "CNY".to_owned(),
+        "chf" => "CHF".to_owned(),
+        "cad" => "CAD".to_owned(),
+        "aud" => "AUD".to_owned(),
+        "hkd" => "HKD".to_owned(),
+        "sgd" => "SGD".to_owned(),
         _ => unit.to_owned(),
     }
 }
@@ -396,21 +415,46 @@ fn scan_markdown_linked_figure(
     let close_paren = after[1..].find(')')? + close_bracket + 2;
     let target = &text[close_bracket + 2..close_paren];
     let link = parse_link_body(target)?;
-    let quantity = parse_printed_quantity(label).ok()?;
+    let clean_label = strip_markdown_emphasis(label);
+    let quantity = parse_printed_quantity(clean_label).ok()?;
     Some((
         close_paren + 1,
         ParsedFigure {
-            text: label.trim().to_owned(),
+            text: clean_label.to_owned(),
             quantity,
             link: Some(link),
         },
     ))
 }
 
+fn strip_markdown_emphasis(text: &str) -> &str {
+    let mut s = text.trim();
+    loop {
+        let next = ["***", "**", "*", "___", "__", "_", "~~"]
+            .into_iter()
+            .find_map(|d| s.strip_prefix(d).and_then(|r| r.strip_suffix(d)));
+        match next {
+            Some(inner) if !inner.is_empty() => s = inner.trim(),
+            _ => return s,
+        }
+    }
+}
+
 fn scan_trailing_link(text: &str, start: usize, end: usize) -> (usize, Option<Link>) {
     let mut i = start;
     while i < end && matches!(text.as_bytes()[i], b' ' | b'\t') {
         i += 1;
+    }
+    // Skip closing Markdown emphasis delimiters (*, _, ~) between a figure and its citation.
+    let mut j = i;
+    while j < end && matches!(text.as_bytes()[j], b'*' | b'_' | b'~') {
+        j += 1;
+    }
+    if j > i {
+        while j < end && matches!(text.as_bytes()[j], b' ' | b'\t') {
+            j += 1;
+        }
+        i = j;
     }
     if i < end && text.as_bytes()[i] == b'(' {
         let mut inner = i + 1;
@@ -579,14 +623,15 @@ fn scan_figure_at(text: &str, start: usize, end: usize) -> Option<(usize, Quanti
 }
 
 fn valid_before_boundary(text: &str, start: usize) -> bool {
-    let Some(prev) = text[..start].chars().next_back() else {
+    let before = text[..start].trim_end_matches('_');
+    let Some(prev) = before.chars().next_back() else {
         return true;
     };
-    if prev.is_ascii_alphanumeric() || matches!(prev, '_' | '#' | '/' | '.') {
+    if prev.is_ascii_alphanumeric() || matches!(prev, '#' | '/' | '.') {
         return false;
     }
     if prev == ':' {
-        let before_colon = text[..start - 1].chars().next_back();
+        let before_colon = before[..before.len() - 1].chars().next_back();
         if before_colon.is_some_and(|c| c.is_ascii_alphanumeric()) {
             return false;
         }
@@ -598,8 +643,16 @@ fn valid_after_boundary(text: &str, fig_end: usize, end: usize) -> bool {
     if fig_end >= end {
         return true;
     }
-    let next = text[fig_end..end].chars().next().unwrap();
-    if next.is_ascii_alphanumeric() || next == '_' {
+    let rest = &text[fig_end..end];
+    let after_underscores = rest.trim_start_matches('_');
+    if after_underscores.len() < rest.len() {
+        return after_underscores
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+    }
+    let next = rest.chars().next().unwrap();
+    if next.is_ascii_alphanumeric() {
         return false;
     }
     // Reject `1.2.3` or `2024-02-29` tails.
@@ -732,17 +785,36 @@ fn scan_trailing_unit(text: &str, num_end: usize, end: usize, had_scale: bool) -
     if rest.starts_with('\u{c6d0}') {
         return spaced + '\u{c6d0}'.len_utf8();
     }
-    for (word, _) in TRAILING_WORDS {
+    for &word in TRAILING_CI_UNITS {
         if had_scale && matches!(word, "\u{d37c}\u{c13c}\u{d2b8}" | "percent" | "pct") {
             continue;
         }
-        if let Some(after) = strip_ascii_prefix_ci(rest, word) {
-            let next_char = after.chars().next();
-            let boundary = next_char.is_none_or(|c| !c.is_ascii_alphabetic() && c != '\'');
-            if boundary {
-                return spaced + word.len();
-            }
+        if let Some(after) = strip_ascii_prefix_ci(rest, word)
+            && unit_boundary(after)
+        {
+            return spaced + word.len();
+        }
+    }
+    for &unit in TRAILING_UNITS {
+        if let Some(after) = rest.strip_prefix(unit)
+            && unit_boundary(after)
+        {
+            return spaced + unit.len();
         }
     }
     num_end
+}
+
+fn unit_boundary(after: &str) -> bool {
+    let trimmed = after.trim_start_matches('_');
+    if trimmed.len() < after.len() {
+        return trimmed
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+    }
+    after
+        .chars()
+        .next()
+        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '\'')
 }

@@ -236,3 +236,85 @@ fn model_text_cannot_set_a_check_status() {
     // 4. JSON with "status": "matched" -> figure has no link -> unlinked.
     assert!(figs[3].link.is_none());
 }
+
+#[test]
+fn preserves_supported_units_in_answers_and_source_text() {
+    let answer = "Weight is 5 kg [calc:1] and distance is 120 km [span:1].";
+    let figs = extract_figures(answer);
+    assert_eq!(figs.len(), 2, "{figs:?}");
+    assert_eq!(figs[0].text, "5 kg");
+    assert_eq!(figs[0].quantity.value, "5");
+    assert_eq!(figs[0].quantity.unit, "kg");
+    assert_eq!(figs[0].link, Some(Link::Calc("1".to_owned())));
+    assert_eq!(figs[1].text, "120 km");
+    assert_eq!(figs[1].quantity.value, "120");
+    assert_eq!(figs[1].quantity.unit, "km");
+    assert_eq!(figs[1].link, Some(Link::Span("1".to_owned())));
+
+    // Source text extraction preserves units so Markdown-linked and trailing-cited quantities match.
+    let spans = vec![span(1, "Measured weight 5 kg and distance 120 km.")];
+    let md_linked = &extract_figures("Recorded [5 kg](span:1).")[0];
+    assert_eq!(
+        check_passage(Some(1), 0, md_linked, "1", &spans).status,
+        CheckStatus::Matched
+    );
+    assert_eq!(
+        check_passage(Some(1), 1, &figs[1], "1", &spans).status,
+        CheckStatus::Matched
+    );
+    let wrong_unit = &extract_figures("[5 lb](span:1)")[0];
+    assert_eq!(
+        check_passage(Some(1), 2, wrong_unit, "1", &spans).status,
+        CheckStatus::NotFound
+    );
+
+    // Ordinary non-unit trailing words and sentence punctuation are not swallowed as units.
+    let prose = extract_figures("Counted 5 items, updated 3 days ago, and weighed 5 kg.");
+    assert_eq!(prose.len(), 3, "{prose:?}");
+    assert_eq!(
+        (prose[0].text.as_str(), prose[0].quantity.unit.as_str()),
+        ("5", "")
+    );
+    assert_eq!(
+        (prose[1].text.as_str(), prose[1].quantity.unit.as_str()),
+        ("3", "")
+    );
+    assert_eq!(
+        (prose[2].text.as_str(), prose[2].quantity.unit.as_str()),
+        ("5 kg", "kg")
+    );
+}
+
+#[test]
+fn recognizes_citations_after_markdown_emphasis() {
+    let answer = "\
+**15 USD** [calc:1], \
+*15 USD* [calc:1], \
+**15 USD**[calc:1], \
+__15 USD__ [calc:1], \
+~~15 USD~~ [calc:1], \
+**5 kg** [calc:1], \
+and **99 USD** [calc:1].";
+    let figs = extract_figures(answer);
+    assert_eq!(figs.len(), 7, "{figs:?}");
+    for (idx, fig) in figs.iter().enumerate() {
+        assert_eq!(
+            fig.link,
+            Some(Link::Calc("1".to_owned())),
+            "emphasis case {idx} dropped link: {fig:?}"
+        );
+    }
+    assert_eq!(figs[5].text, "5 kg");
+    assert_eq!(figs[5].quantity.unit, "kg");
+    assert_eq!(figs[6].text, "99 USD");
+    assert_eq!(figs[6].quantity.value, "99");
+    assert_eq!(figs[6].quantity.unit, "USD");
+
+    // Snake_case identifiers around numbers are still skipped.
+    let ids = extract_figures("Identifiers foo_15, 15_bar, and 5 kg_bar stay ignored.");
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    assert_eq!(
+        (ids[0].text.as_str(), ids[0].quantity.unit.as_str()),
+        ("5", "")
+    );
+}

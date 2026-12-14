@@ -9,7 +9,7 @@ async fn calculated_and_unlinked_figures_are_checked_and_handed_to_next_turn() {
             {"value": "10", "unit": "USD", "period": "2024", "link": "message:current"},
             {"value": "5", "unit": "USD", "period": "2024", "link": "message:current"}
         ]}),
-        says("Total is 15 USD [calc:1], wrong 99 USD [calc:1] [matched], missing 5 USD [calc:99], bare 42 USD, and `123 USD`."),
+        says("Total is **15 USD** [calc:1], wrong **99 USD** [calc:1] [matched], missing 5 USD [calc:99], bare 42 USD, and `123 USD`."),
         says("Acknowledged.")
     };
     let (db, m, core, frames) = ask_ok("figure_checks_talk", r, "Add 10 USD and 5 USD.").await;
