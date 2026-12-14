@@ -131,6 +131,49 @@ describe("OpenAI-compatible usage attribution", () => {
 		expect(result.usage).toMatchObject({ cacheRead: 4, cache: { provider: "upstream-a" } });
 	});
 
+	it("merges the evidence field by field when usage chunks report parts of it", async () => {
+		const chunk = (fields: object) => ({
+			id: "c",
+			object: "chat.completion.chunk",
+			created: 0,
+			model: "gpt-5",
+			...fields,
+		});
+		const result = await streamOpenAICompletions(
+			OPENAI_MODEL,
+			{ messages: [{ role: "user", content: "hi", timestamp: 0 }] },
+			{
+				apiKey: "test-key",
+				fetch: async () =>
+					sseResponse([
+						chunk({
+							choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+							usage: {
+								prompt_tokens: 10,
+								completion_tokens: 1,
+								prompt_cache: { provider: "upstream-a", eligible_prefix_tokens: 8192, new_suffix_write_tokens: 0 },
+							},
+						}),
+						chunk({
+							choices: [],
+							usage: {
+								prompt_tokens: 10,
+								completion_tokens: 1,
+								prompt_tokens_details: { cached_tokens: 4 },
+								prompt_cache: { provider: "upstream-b", write_micro_usd_per_mtok: 3750000 },
+							},
+						}),
+					]),
+			},
+		).result();
+		expect(result.usage.cache).toEqual({
+			provider: "upstream-b",
+			eligiblePrefixTokens: 8192,
+			newSuffixWriteTokens: 0,
+			writeMicroUsdPerMtok: 3750000,
+		});
+	});
+
 	it("counts cache reads without inventing a prompt count or a cache write", () => {
 		const parse = (raw: object) => parseChunkUsage(raw, OPENAI_MODEL, undefined);
 		const partial = parse({ prompt_cache_hit_tokens: 6, prompt_cache_miss_tokens: 4 });
