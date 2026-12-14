@@ -218,15 +218,8 @@ impl Session {
             for (k, v) in preview::variables(port, given.run) {
                 container_env.push((k.to_owned(), v));
             }
-            let container_gpu = gpu.and_then(AssignedGpu::container_nvidia_device);
-            if let Some(gpu) = gpu {
-                if container_gpu.is_some() {
-                    container_env.extend(slot::container_gpu_env(container_gpu));
-                } else {
-                    container_env
-                        .extend(gpu.env_vars().into_iter().map(|(k, v)| (k.to_owned(), v)));
-                }
-            }
+            let container_gpu = gpu.and_then(AssignedGpu::container_slot_gpu);
+            container_env.extend(slot::container_gpu_env(container_gpu.as_ref()));
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),
