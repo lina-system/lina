@@ -30,7 +30,7 @@ async fn ordinary_owner_chat_routes_to_intake_and_deduplicates_retry() {
 
     let first = sent(&core, &body).await;
     ev_is(&first, "talk.started done");
-    assert!(first[0].data.get("delivery").is_none());
+    assert_eq!(first[0].data["delivery"], "routed");
 
     let listed = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
     let decisions = listed["decisions"].as_array().unwrap();

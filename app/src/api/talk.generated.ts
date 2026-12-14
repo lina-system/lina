@@ -303,7 +303,7 @@ export interface components {
             data: {
                 agent: string;
                 /** @enum {string} */
-                delivery?: "steered" | "queued" | "duplicate";
+                delivery?: "steered" | "queued" | "duplicate" | "routed";
                 message_id?: components["schemas"]["SentMessageId"];
                 session_id: string;
             };

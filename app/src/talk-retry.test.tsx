@@ -257,4 +257,31 @@ describe("the card a message starts", () => {
     ] } as unknown as AgentTalkHistory);
     expect(threadOf(kept, 200).map((part) => part.kind).filter((kind) => kind !== "day")).toEqual(["group", "card", "group"]);
   });
+
+  test("routed intake delivery settles cleanly without an empty bubble or failure state", async () => {
+    const routed = streamOf(async function* () {
+      yield talkFrame("talk.started", {
+        agent: "ag-1",
+        session_id: session.session_id,
+        message_id: "u-routed",
+        delivery: "routed",
+      });
+      yield talkFrame("done", session);
+    });
+    const { root, box, flush, mine, mineTexts } = await open([routed]);
+    const repliesBefore = box.queryAllByTestId("talk-reply").length;
+
+    sendTalk(root, "Remind me to renew the office parking pass");
+    await flush(3_000);
+
+    expect(mineTexts().at(-1)).toBe("Remind me to renew the office parking pass");
+    expect(mine().at(-1)!.getAttribute("data-state")).toBeNull();
+    expect(box.queryAllByTestId("talk-reply")).toHaveLength(repliesBefore);
+    expect([
+      box.queryByTestId("talk-failed"),
+      box.queryByTestId("talk-unsent"),
+      box.queryByTestId("talk-live"),
+      box.queryByTestId("write-error"),
+    ]).toEqual([null, null, null, null]);
+  });
 });

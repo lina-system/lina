@@ -572,7 +572,7 @@ fn routed(agent: &AgentId, conversation: Uuid, id: Uuid) -> (UnboundedReceiver<F
         agent: agent.as_str().to_owned(),
         session_id: session_id.clone(),
         message_id: Some(talk::opening(agent, id)),
-        delivery: None,
+        delivery: Some(Delivery::Routed),
     };
     talk::end_frames(&frames, started);
     (receiver, Envelope::new(session_id, id.to_string()))

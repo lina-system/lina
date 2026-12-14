@@ -84,9 +84,9 @@ const replySettled = (bubbles: readonly TalkBubble[]) => bubblesDone(bubbles) &&
 const shownState = (open: boolean, turnState: Sent["state"]): ThreadLine["state"] =>
   turnState === "stopped" ? "stopped" : open && turnState === "streaming" ? "streaming" : turnState === "failed" ? "failed" : "done";
 
-type TalkDelivery = "steered" | "queued" | "duplicate";
+type TalkDelivery = "steered" | "queued" | "duplicate" | "routed";
 const deliveryOf = (event: AgentTalkEvent): TalkDelivery | undefined =>
-  event.event === "talk.started" && "delivery" in event.data && (event.data.delivery === "steered" || event.data.delivery === "queued" || event.data.delivery === "duplicate") ? event.data.delivery : undefined;
+  event.event === "talk.started" && "delivery" in event.data && (event.data.delivery === "steered" || event.data.delivery === "queued" || event.data.delivery === "duplicate" || event.data.delivery === "routed") ? event.data.delivery : undefined;
 export const failedLine = (frame: { readonly cause: string; readonly resets_at?: number }) =>
   frame.cause === "limit" && frame.resets_at !== undefined ? W.talkLimitUntil(clockAt(frame.resets_at, Date.now() / 1000)) : (W.talkFailedCause[frame.cause] ?? W.talkFailed);
 
@@ -655,8 +655,9 @@ function applyStreamEvent(
   switch (event.event) {
     case "talk.started":
       turn.id = event.data.message_id ?? turn.id; state.delivery = deliveryOf(event);
-      if (state.delivery === "duplicate") {
-        // The first attempt had arrived and nothing was posted again: the history holds this message and its reply, found by this id.
+      if (state.delivery === "duplicate" || state.delivery === "routed") {
+        // Duplicate: the first attempt had arrived and nothing was posted again.
+        // Routed: unified intake placed the message outside this chat session; no assistant bubble is expected here.
         turn.state = "done"; turn.bubbles = []; turn.replyTaken = true;
         box.window?.redraw(); box.window?.reread(); break;
       }
