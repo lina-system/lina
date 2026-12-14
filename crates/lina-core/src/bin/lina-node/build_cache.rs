@@ -8,10 +8,11 @@
 //! Each shell run gets a fresh writable upper tree inside its per-run temporary folder
 //! (`runs/<run>/tmp/build-cache/`) with:
 //! - `CARGO_HOME`: writable per-run directory seeded with read-only symlinks to shared
-//!   `cargo/registry/{cache,src,index}`, `cargo/git/checkouts/<repo>/<rev>`, `cargo/bin`, and
-//!   `cargo/config.toml`, plus a writable per-run copy of `cargo/git/db` (excluding lockfiles
-//!   and credentials) so concurrent runs can fetch new Git revisions without contending on
-//!   `.package-cache` or mutating shared entries.
+//!   `cargo/registry/{cache,src}`, `cargo/git/checkouts/<repo>/<rev>`, `cargo/bin`, and
+//!   `cargo/config.toml`, plus writable per-run copies of `cargo/registry/index` and
+//!   `cargo/git/db` (excluding lockfiles and credentials) so concurrent runs can refresh
+//!   registry index metadata and fetch new Git revisions without contending on `.package-cache`
+//!   or mutating shared entries.
 //! - `CARGO_TARGET_DIR`: writable per-run target directory.
 //! - `BUN_INSTALL_CACHE_DIR`: writable per-run directory seeded with read-only symlinks to
 //!   shared bun cache entries (preserving writable `@scope` parent directories).
@@ -330,8 +331,10 @@ fn seed_cargo_home(shared_root: &Path, shared_cargo: &Path, dst: &Path) -> io::R
             }
         }
         let index_src = registry_src.join("index");
-        if index_src.is_dir() {
-            mirror_dirs_link_files(shared_root, &index_src, &registry_dst.join("index"))?;
+        if let Some(real_index) = safe_shared_target(shared_root, &index_src)
+            && real_index.is_dir()
+        {
+            copy_dir_tree(shared_root, &real_index, &registry_dst.join("index"))?;
         }
     }
 
@@ -380,30 +383,6 @@ fn seed_two_level_bucket(shared_root: &Path, src: &Path, dst: &Path) -> io::Resu
             continue;
         }
         link_children(shared_root, &real_index, &dst.join(name))?;
-    }
-    Ok(())
-}
-
-/// Mirrors directories as real writable directories under `dst` and symlinks every file to its
-/// read-only target under `shared_root`, skipping cargo lockfiles and credentials.
-fn mirror_dirs_link_files(shared_root: &Path, src: &Path, dst: &Path) -> io::Result<()> {
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if is_skipped_cargo_name(&name) {
-            continue;
-        }
-        let entry_path = entry.path();
-        let Some(real_target) = safe_shared_target(shared_root, &entry_path) else {
-            continue;
-        };
-        let dst_entry = dst.join(name);
-        if real_target.is_dir() {
-            mirror_dirs_link_files(shared_root, &real_target, &dst_entry)?;
-        } else {
-            symlink(real_target, dst_entry)?;
-        }
     }
     Ok(())
 }
@@ -512,11 +491,18 @@ mod tests {
     fn seeds_cargo_and_bun_caches_skips_locks_and_secrets_and_cleans_up() {
         let temp = TempDir::new("build_cache");
         let shared = temp.path().join("shared");
+        let outside = temp.path().join("outside-secret");
+        write(&outside, b"outside");
         write(&shared.join("cargo/registry/cache/index.crates.io-1/demo-0.1.0.crate"), b"crate-bytes");
         write(&shared.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs"), b"pub fn ok() {}");
         write(&shared.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo"), b"{\"name\":\"demo\"}");
-        let outside = temp.path().join("outside-secret");
-        write(&outside, b"outside");
+        fs::set_permissions(
+            shared.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo"),
+            fs::Permissions::from_mode(0o444),
+        ).unwrap();
+        write(&shared.join("cargo/registry/index/index.crates.io-1/.cargo-lock"), b"lock");
+        write(&shared.join("cargo/registry/index/index.crates.io-1/credentials"), b"secret");
+        symlink(&outside, shared.join("cargo/registry/index/index.crates.io-1/escape")).unwrap();
         write(&shared.join("cargo/git/db/repo-1/HEAD"), b"ref: refs/heads/main");
         write(&shared.join("cargo/git/db/repo-1/objects/pack/pack-1.idx"), b"pack-idx");
         fs::set_permissions(
@@ -561,10 +547,26 @@ mod tests {
             fs::read(cargo_a.join("registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs")).unwrap(),
             b"pub fn ok() {}"
         );
+        let index_a = cargo_a.join("registry/index/index.crates.io-1");
+        let index_file_a = index_a.join(".cache/de/mo/demo");
+        assert!(!fs::symlink_metadata(&index_file_a).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&index_file_a).unwrap(), b"{\"name\":\"demo\"}");
+        assert!(!index_a.join(".cargo-lock").exists());
+        assert!(!index_a.join("credentials").exists());
+        assert!(!index_a.join("escape").exists());
+        fs::write(&index_file_a, b"{\"name\":\"demo\",\"vers\":\"0.2.0\"}").unwrap();
+        fs::create_dir_all(index_a.join(".cache/ne/w_")).unwrap();
+        fs::write(index_a.join(".cache/ne/w_/new_crate"), b"{\"name\":\"new_crate\"}").unwrap();
         assert_eq!(
-            fs::read(cargo_a.join("registry/index/index.crates.io-1/.cache/de/mo/demo")).unwrap(),
+            fs::read(shared.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo")).unwrap(),
             b"{\"name\":\"demo\"}"
         );
+        assert!(!shared.join("cargo/registry/index/index.crates.io-1/.cache/ne/w_/new_crate").exists());
+        assert_eq!(
+            fs::read(PathBuf::from(&env_b["CARGO_HOME"]).join("registry/index/index.crates.io-1/.cache/de/mo/demo")).unwrap(),
+            b"{\"name\":\"demo\"}"
+        );
+        assert!(!PathBuf::from(&env_b["CARGO_HOME"]).join("registry/index/index.crates.io-1/.cache/ne/w_/new_crate").exists());
         assert!(cargo_a.join("bin/cargo-fake").exists());
         assert!(cargo_a.join("config.toml").exists());
 

@@ -1909,6 +1909,8 @@ mod tests {
         let shared = base.join("shared-cache");
         crate::test_support::write(&shared.join("cargo/registry/cache/index.crates.io-1/demo-0.1.0.crate"), b"crate-data");
         crate::test_support::write(&shared.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs"), b"pub fn demo() {}");
+        let shared_index_file = shared.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo");
+        crate::test_support::write(&shared_index_file, b"old-index");
         crate::test_support::write(&shared.join("cargo/git/db/repo-1/HEAD"), b"ref: refs/heads/main");
         crate::test_support::write(&shared.join("cargo/git/db/repo-1/objects/info/packs"), b"");
         crate::test_support::write(&shared.join("cargo/git/checkouts/repo-1/rev-1/Cargo.toml"), b"[package]\n");
@@ -1920,6 +1922,7 @@ mod tests {
         crate::test_support::write(&fake_bun, b"#!/bin/sh\necho fake-bun-ok\n");
         {
             use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&shared_index_file, fs::Permissions::from_mode(0o444)).unwrap();
             fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o755)).unwrap();
             fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -1949,6 +1952,10 @@ mod tests {
              printf 'obj' > \"$CARGO_TARGET_DIR/out.o\"\n\
              printf 'new' > \"$BUN_INSTALL_CACHE_DIR/new-pkg\"\n\
              grep -q 'refs/heads/main' \"$CARGO_HOME/git/db/repo-1/HEAD\"\n\
+             grep -q 'old-index' \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/de/mo/demo\"\n\
+             printf 'updated-index' > \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/de/mo/demo\"\n\
+             mkdir -p \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/ne/w_\"\n\
+             printf 'new-index' > \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/ne/w_/new_crate\"\n\
              mkdir -p \"$CARGO_HOME/git/db/repo-1/objects/pack\" \"$CARGO_HOME/git/db/repo-1/refs/heads\"\n\
              printf 'pack-bytes' > \"$CARGO_HOME/git/db/repo-1/objects/pack/pack-new.pack\"\n\
              printf '0123456789abcdef\\n' > \"$CARGO_HOME/git/db/repo-1/refs/heads/fetched\"\n\
@@ -1957,6 +1964,7 @@ mod tests {
              printf '[package]\\n' > \"$CARGO_HOME/git/checkouts/repo-1/rev-2/Cargo.toml\"\n\
              if printf 'bad' > '{shared}/cargo/poison' 2>/dev/null; then exit 21; fi\n\
              if printf 'bad' > '{shared}/cargo/git/db/repo-1/poison' 2>/dev/null; then exit 23; fi\n\
+             if printf 'bad' > '{shared}/cargo/registry/index/index.crates.io-1/poison' 2>/dev/null; then exit 24; fi\n\
              if printf 'bad' >> \"$CARGO_HOME/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs\" 2>/dev/null; then exit 22; fi\n\
              printf 'ok\\n' > RESULT.md\n",
             shared = shared_canonical.display(),
@@ -2015,6 +2023,12 @@ mod tests {
             fs::read_to_string(shared_canonical.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs")).unwrap(),
             "pub fn demo() {}"
         );
+        assert_eq!(
+            fs::read_to_string(shared_canonical.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo")).unwrap(),
+            "old-index"
+        );
+        assert!(!shared_canonical.join("cargo/registry/index/index.crates.io-1/.cache/ne/w_/new_crate").exists());
+        assert!(!shared_canonical.join("cargo/registry/index/index.crates.io-1/poison").exists());
         assert_eq!(
             fs::read_to_string(shared_canonical.join("cargo/git/db/repo-1/HEAD")).unwrap(),
             "ref: refs/heads/main"
