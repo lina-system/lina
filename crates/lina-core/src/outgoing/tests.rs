@@ -515,3 +515,88 @@ fn push_payload_sets_interruption_level_and_omits_zero_badge() {
     assert_eq!(summary["body"], "Review draft");
     assert!(summary.get("badge").is_none());
 }
+
+/// Each push names where the app opens it (lina#33): an item's card in its agent's chat, a report beside it, and the
+/// list of what waits on the person, at its first row, for a push with no item of its own.
+#[test]
+fn push_payload_names_the_address_the_app_opens() {
+    let now = utc("2026-12-14T12:00:00Z");
+    let todo = uuid::Uuid::new_v4().to_string();
+    let single = |agent: &str, item_kind: Option<&str>, item_id: Option<&str>| {
+        let row = OutgoingRow {
+            id: OutgoingId(uuid::Uuid::new_v4()),
+            agent: agent.to_owned(),
+            kind: Kind::Question,
+            purpose: Purpose::Attention,
+            item_kind: item_kind.map(str::to_owned),
+            item_id: item_id.map(str::to_owned),
+            class: Class::Now,
+            state: State::Sent,
+            title: "Pick the venue".to_owned(),
+            body: String::new(),
+            attention: None,
+            due_at_rfc3339: None,
+            deliver_after_rfc3339: None,
+            sent_at_rfc3339: Some(format_rfc3339(now)),
+            once_key: None,
+            delivery_kind: "single".to_owned(),
+            delivery_tag: None,
+            due_at: None,
+            deliver_after: None,
+            sent_at: Some(now),
+            created_at: now,
+            updated_at: now,
+        };
+        let rel = Released::Single {
+            row: Box::new(row),
+            interruption: InterruptionLevel::TimeSensitive,
+        };
+        payload_for_released(&rel, 0).unwrap()["navigate"].clone()
+    };
+    assert_eq!(
+        single("alpha", Some("todo"), Some(&todo)),
+        format!("#/talk/alpha?card={todo}")
+    );
+    assert_eq!(
+        single("my agent", Some("goal"), Some("g/1")),
+        "#/talk/my%20agent?card=g%2F1"
+    );
+    assert_eq!(
+        single("alpha", Some("report"), Some("rep-1")),
+        "#/talk/alpha/reports/rep-1"
+    );
+    for (kind, id) in [
+        (Some("notice"), Some("n-1")),
+        (Some("storage"), Some("disk-1")),
+        (None, None),
+    ] {
+        assert_eq!(single("alpha", kind, id), "#/todos?at=first", "{kind:?}");
+    }
+    let digest = payload_for_released(
+        &Released::LaterDigest {
+            ids: vec![uuid::Uuid::new_v4()],
+            entries: vec![DigestEntry {
+                id: uuid::Uuid::new_v4(),
+                agent: "alpha".to_owned(),
+                title: "Review draft".to_owned(),
+            }],
+            interruption: InterruptionLevel::Passive,
+            at: now.timestamp(),
+        },
+        0,
+    )
+    .unwrap();
+    let summary = payload_for_released(
+        &Released::DndSummary {
+            ids: vec![uuid::Uuid::new_v4()],
+            titles: vec!["Review draft".to_owned()],
+            agents: vec!["Alpha".to_owned()],
+            interruption: InterruptionLevel::Passive,
+            at: now.timestamp(),
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(digest["navigate"], "#/todos?at=first");
+    assert_eq!(summary["navigate"], "#/todos?at=first");
+}

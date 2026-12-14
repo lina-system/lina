@@ -483,6 +483,8 @@ export class SyntheticSource implements Source {
       if (!row.todo.options.includes(body.option)) return fail(400, `${body.option} is not one of the options`);
       closing.push([row, body.option]);
     } else if ("text" in body) {
+      // As the core: an approval card ends only on its own approve or reject, never on typed words (lina#772, lina#33).
+      if (row.todo.approval) return fail(400, "an approval card takes only approve or reject", "not_an_option");
       const text = body.text.trim();
       if (!text && row.todo.options.length) return fail(400, "text must not be empty");
       closing.push([row, text]);

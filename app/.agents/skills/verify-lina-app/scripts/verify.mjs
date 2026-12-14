@@ -2458,6 +2458,28 @@ const drivers = {
       return "service worker active";
     });
   },
+  async "notifications-push"(page, step) {
+    const wide = page.viewportSize().width >= 900;
+    for (const [form, hash] of [["the core's address", "#/talk/ag-1?card=G7"], ["the card alone", "#/talk?card=G7"]]) {
+      await step(`open ${form} ${hash}`, async () => {
+        await openApp(page, hash, "&cards=demo");
+        await waitHash(page, "#/talk/ag-1?card=G7", `${hash} did not open ag-1's chat at G7: ${hashOf(page)}`);
+        const card = page.locator('.agent-talk [data-testid=item-card][data-item="G7"]');
+        await waitCheck(card.and(page.locator(".is-marked")).waitFor({ timeout: 5_000 }), "the card G7 is not marked");
+        const field = page.locator(".agent-talk-form textarea");
+        check(await field.isEditable(), "the write field is not editable");
+        if (wide) await waitCheck(page.waitForFunction(() => document.activeElement?.matches(".agent-talk-form textarea"), null, { timeout: 3_000 }), "the write field has no focus");
+        return `${hashOf(page)}, card marked, field ${wide ? "focused" : "editable"}`;
+      });
+    }
+    await step("open the first row of what waits", async () => {
+      await openApp(page, "#/todos?at=first");
+      await waitHash(page, "#/todos", `the list kept ${hashOf(page)}`);
+      const focused = await page.evaluate(() => document.activeElement === document.querySelector("[data-testid=screen-todos] .todo-row .row-button"));
+      check(focused, "the first row has no focus");
+      return "#/todos, first row focused";
+    });
+  },
 };
 
 function featureFiles() {
