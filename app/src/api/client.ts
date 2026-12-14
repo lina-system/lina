@@ -56,7 +56,7 @@ export type Routes = {
 };
 export type RouteName = keyof Routes;
 
-export const BOARD_BASE = "/api/lina", NOTICE_PAGE = 100, FINAL_LIMIT = 50, ITEMS_PATH = `${BOARD_BASE}/goals/items`;
+export const BOARD_BASE = "/api/lina", NOTICE_PAGE = 100, FINAL_LIMIT = 50, ITEMS_PATH = `${BOARD_BASE}/goals/items`, ITEMS_CHECK_PATH = `${ITEMS_PATH}/check`;
 export const SETTINGS_PATH = `${BOARD_BASE}/settings`, SETTINGS_ROLLBACK_PATH = `${SETTINGS_PATH}/rollback`;
 export const SETTINGS_HISTORY = { recent: "5", all: "500" } as const;
 export const EVENTS_PATH = `${BOARD_BASE}/events`, EVENTS_TICKET_PATH = `${BOARD_BASE}/events/ticket`;

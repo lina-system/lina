@@ -1,5 +1,5 @@
 import {
-  agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_PATH,
+  agentPath, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, titlePath,
   type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
@@ -182,6 +182,7 @@ export class HttpSource implements Source {
 
   addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
   answer = (id: string, body: Answer) => this.post<Items>(answerPath(id), body, { client: true });
+  check = (ids: readonly string[]) => this.post<Items>(ITEMS_CHECK_PATH, { items: ids });
   reopen = (id: string) => this.post<Item>(reopenPath(id), {});
   takeOver = (id: string) => this.post<Item>(takeOverPath(id), {});
   handBack = (id: string, head: string) => this.post<Item>(handBackPath(id), { head });

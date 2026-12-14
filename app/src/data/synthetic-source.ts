@@ -471,6 +471,17 @@ export class SyntheticSource implements Source {
     return okData(itemsBody(this.scene.rows));
   }
 
+  async check(ids: readonly string[]): Promise<WriteResult<Items>> {
+    if (!ids.length) return fail(400, "items is empty", "invalid_check");
+    const rows = ids.map((id) => this.scene.rows.find((each): each is TodoItem => each.id === id && each.kind === "todo" && !closedItem(each) && !!each.todo.evidence && each.todo.endable));
+    const refused = ids.find((_, at) => !rows[at]);
+    if (refused !== undefined) return fail(409, `${refused} is not an open to-do with evidence`, "no_evidence");
+    const at = Math.floor(nowSeconds()), ended = rows as TodoItem[];
+    for (const row of ended) Object.assign(row, { state: "done", on_person: false, since: at }) && Object.assign(row.todo, { answer: "", answered_by: "person" });
+    this.changed(...ended.map((row) => work("answered", row.id)));
+    return okData<Items>({ items: ended });
+  }
+
   async addItem(body: NewItem): Promise<WriteResult<Item>> {
     const text = body.text.trim();
     if (!text) return fail(400, "text is required");

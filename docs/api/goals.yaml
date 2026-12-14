@@ -12,6 +12,12 @@ paths:
       parameters: [{$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewItem'}}}}
       responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/check:
+    post:
+      operationId: checkItems
+      description: "The person's one check on several to-dos with evidence (`todo.evidence`). Each ends as an empty answer of the person's does on its own card. All of the listed ones end or none does, and no other to-do ends with them, not even one that asks the same: 409 `no_evidence` names the first listed item that is not an open to-do with shown evidence the person ends by a check. A keyed to-do and an approval card are answered on their own cards, never here."
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, minItems: 1, items: {type: string, format: uuid}}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}:
     get:
       operationId: getItem
@@ -737,6 +743,7 @@ components:
             answer_source: {type: string, nullable: true, enum: [this_turn, earlier, evidence, null]}
             opened_by: {type: string, enum: [person, agent]}
             judgement: {type: boolean}
+            evidence: {type: object, additionalProperties: false, required: [kind, line], description: 'A stored message that settles the to-do, and one line of what was seen in it (lina#56). Evidence never ends a to-do: only the person does, on its card or with others at `POST /goals/items/check`. Absent when the to-do has none, while the to-do is still held back from the person, and while its source does not stand: its room was left out or its channel is held.', properties: {kind: {type: string, enum: [approval_mail, sent_mail, approval_notice]}, line: {type: string}}}
             shown: {type: boolean, description: 'The core has shown this to-do to the person. A recommendation can take effect before this happens.'}
             went_ahead: {type: boolean, description: 'It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal''s session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts.'}
             endable: {type: boolean}
