@@ -10,7 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 /// Client ids for messages after the first two, one per message.
-const MORE: [&str; 8] = [
+const MORE: [&str; 9] = [
     "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
     "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
     "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
@@ -19,6 +19,7 @@ const MORE: [&str; 8] = [
     "5b8eadc9-7ebf-4c01-a398-efcebdac9b87",
     "6c9fbeda-8fc0-4d12-b4a9-f0dfcebdac98",
     "7da0cfeb-90d1-4e23-85ba-01e0dfcebda9",
+    "8eb1d0fc-a1e2-4f34-96cb-12f1e0dfcebe",
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
@@ -163,6 +164,7 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "Did you use docs.python.org?",
         "Did you use version 1.2 or 1.3?",
         "Did you use\nMarch or April\nfor these numbers?",
+        "Could you show me which source you used?",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {
@@ -210,6 +212,11 @@ async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
     correct(&core, goal, MORE[1], regenerate).await;
     settle(&s, goal).await;
     assert_eq!(followed_by(&core, goal).await.len(), 4);
+
+    let descending = "Please list the rows in descending order instead of ascending order";
+    correct(&core, goal, MORE[2], descending).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 5);
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
 }
