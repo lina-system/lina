@@ -59,6 +59,7 @@ fn claim_sql() -> &'static str {
         let fit = machine_can_take(
             &tools_object("$2"),
             "f.facts",
+            "f.os_only",
             "q.tool",
             "t.needs->'joined'",
         );
@@ -134,6 +135,7 @@ fn open_sql() -> &'static str {
         let fit = machine_can_take(
             &tools_object("$1"),
             "m.facts",
+            "m.os_only",
             "t.tool",
             "t.needs->'joined'",
         );
@@ -199,8 +201,21 @@ fn gpu_ready_sql(facts: &str, needs: &str, free: &str) -> String {
     )
 }
 
-/// SQL predicate: whether a node with `tools` and `facts` meets `run_tool` and `needs`.
-pub(crate) fn machine_can_take(tools: &str, facts: &str, run_tool: &str, needs: &str) -> String {
+fn node_os_only_sql(facts: &str, os_only: &str, needs: &str) -> String {
+    format!(
+        "(NOT ({os_only} OR coalesce(({facts}->>'os_only')::boolean, false)) \
+         OR ({needs}->>'os' IS NOT NULL AND {needs}->>'os' = {facts}->>'os'))"
+    )
+}
+
+/// SQL predicate: whether a node with `tools`, `facts`, and `os_only` meets `run_tool` and `needs`.
+pub(crate) fn machine_can_take(
+    tools: &str,
+    facts: &str,
+    os_only: &str,
+    run_tool: &str,
+    needs: &str,
+) -> String {
     let rows = tool_rows();
     let names = rows
         .iter()
@@ -228,8 +243,9 @@ pub(crate) fn machine_can_take(tools: &str, facts: &str, run_tool: &str, needs: 
             .join(" AND ")
     };
     let gpu_fit = node_has_gpu_sql(facts, needs);
+    let os_fit = node_os_only_sql(facts, os_only, needs);
     format!(
-        "(CASE WHEN {run_tool} IS NULL THEN {plain} ELSE {offered} END AND goals.node_has({facts}, {needs}) AND {gpu_fit} AND ({row}))"
+        "(CASE WHEN {run_tool} IS NULL THEN {plain} ELSE {offered} END AND goals.node_has({facts}, {needs}) AND {gpu_fit} AND {os_fit} AND ({row}))"
     )
 }
 

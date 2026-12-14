@@ -20,8 +20,13 @@ const STAND: &str = "SELECT reading, detail, since FROM goals.goal_stand WHERE g
 /// Shared between the item read and goal digest so card and session agree on `no_node`.
 pub(crate) fn no_node() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
-        let fit =
-            super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
+        let fit = super::run::machine_can_take(
+            "able.tools",
+            "able.facts",
+            "able.os_only",
+            "r.tool",
+            "t.needs->'joined'",
+        );
         let pin = super::run::pin_allows_claim("r", "able.node_id");
         format!(
             "r.state = 'queued'

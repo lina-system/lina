@@ -243,6 +243,7 @@ async fn only_the_owner_can_edit_a_node_and_invalid_edits_leave_it_unchanged() {
         (json!({"name":"new", "typo":"x"}), 400, "invalid_request"),
         (json!({"name":null}), 400, "invalid_request"),
         (json!({"keeper":true}), 400, "invalid_request"),
+        (json!({"os_only":"true"}), 400, "invalid_request"),
         (json!({"name":"  "}), 400, "invalid_name"),
         (json!({"name":"x".repeat(65)}), 400, "invalid_name"),
         (
@@ -259,13 +260,35 @@ async fn only_the_owner_can_edit_a_node_and_invalid_edits_leave_it_unchanged() {
     assert_eq!(s.nodes().await, before);
     let (status, changed) = edit(device, "/nodes/box", json!({"name":"invites"})).await;
     assert_eq!(status, 200);
-    assert_eq!(changed, json!({"name":"invites", "keeper":"alpha"}));
+    assert_eq!(
+        changed,
+        json!({"name":"invites", "keeper":"alpha", "os_only":false})
+    );
     let (status, error) = edit(device, "/nodes/box", json!({"keeper":"alpha"})).await;
     assert_eq!(status, 404);
     assert_eq!(error["error"]["code"], "node_not_found");
     let (status, kept) = edit(device, "/nodes/invites", json!({"keeper":"alpha"})).await;
     assert_eq!(status, 200);
     assert_eq!(kept, changed);
+    let (status, restricted) = edit(device, "/nodes/invites", json!({"os_only":true})).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        restricted,
+        json!({"name":"invites", "keeper":"alpha", "os_only":true})
+    );
+    let invites_row = s
+        .nodes()
+        .await
+        .into_iter()
+        .find(|n| n["name"] == "invites")
+        .unwrap();
+    assert_eq!(invites_row["osOnly"], json!(true));
+    let (status, relaxed) = edit(device, "/nodes/invites", json!({"os_only":false})).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        relaxed,
+        json!({"name":"invites", "keeper":"alpha", "os_only":false})
+    );
 }
 
 #[tokio::test]
