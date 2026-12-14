@@ -1,5 +1,7 @@
 //! One budget and one durable queue for turn sources, kept messages and channel messages.
 
+use std::time::{Duration, SystemTime};
+
 use chrono::{Datelike as _, NaiveDate};
 use tokio_postgres::Row;
 use unicode_normalization::UnicodeNormalization as _;
@@ -10,7 +12,7 @@ use super::reads;
 use crate::memory::refine::{self, ModelSpec, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::quoted::{self, Quoted};
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
 
 const WHO_CHARS: usize = 80;
 const WHAT_CHARS: usize = 240;
@@ -118,6 +120,78 @@ const RETRY: &str = "UPDATE memory.extraction_jobs SET claim = NULL,
     shortened = shortened OR $3, invalid = invalid + $4, failures = failures + $5,
     due_at = now() + CASE WHEN $5 = 0 THEN interval '0' ELSE interval '1 minute' * power(5, failures) END,
     outcome = CASE WHEN failures + $5 >= 5 THEN 'failed' END WHERE kind = $1 AND item = $2 RETURNING outcome IS NOT NULL";
+const BUDGET_EXHAUSTED: &str = "SELECT coalesce((
+    SELECT calls >= 2000 FROM memory.extraction_calls
+    WHERE day = (now() AT TIME ZONE $1::text)::date
+), false)";
+const SOURCE_WAIT: &str = "SELECT extract(epoch FROM min(
+        CASE WHEN $3::bool THEN greatest(j.due_at, ((now() AT TIME ZONE $1::text)::date + 1)::timestamp AT TIME ZONE $1::text)
+             ELSE j.due_at END
+    ) - now())::float8
+    FROM memory.extraction_jobs j
+    JOIN memory.sources s ON s.source_id = j.item
+    WHERE j.kind = 'source'
+        AND j.outcome IS NULL
+        AND memory.source_is_live(s.source_id)
+        AND (j.due_at > coalesce($2::timestamptz, now()) OR $3::bool)";
+const ITEM_WAIT: &str = "SELECT extract(epoch FROM (
+        CASE WHEN $4::bool THEN greatest(due_at, ((now() AT TIME ZONE $3::text)::date + 1)::timestamp AT TIME ZONE $3::text)
+             ELSE due_at END
+    ) - now())::float8
+    FROM memory.extraction_jobs
+    WHERE kind = $1 AND item = $2 AND outcome IS NULL
+        AND (due_at > coalesce($5::timestamptz, now()) OR $4::bool)";
+
+pub(super) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Option<Duration> {
+    let agents = store
+        .shared(async |tx| refine::served_rows(tx).await)
+        .await
+        .map_err(|e| store::report(&e))
+        .ok()?;
+    let mut soonest: Option<f64> = None;
+    for agent in &agents {
+        match store
+            .scoped(agent, async |tx| {
+                let Some((_, model)) = refine::current_agent(tx).await? else {
+                    return Ok(None);
+                };
+                let exhausted: bool = tx
+                    .query_one(BUDGET_EXHAUSTED, &[&model.timezone])
+                    .await?
+                    .get(0);
+                let mut wait: Option<f64> = tx
+                    .query_one(SOURCE_WAIT, &[&model.timezone, &opened, &exhausted])
+                    .await?
+                    .try_get(0)?;
+                for (kind, sql) in [("kept", NEXT), ("channel", CHANNEL_NEXT)] {
+                    if let Some(row) = tx.query_opt(sql, &[&model.timezone]).await? {
+                        let id: i64 = row.get(0);
+                        if let Some(secs) = tx
+                            .query_opt(
+                                ITEM_WAIT,
+                                &[&kind, &id, &model.timezone, &exhausted, &opened],
+                            )
+                            .await?
+                            .and_then(|r| r.get::<_, Option<f64>>(0))
+                        {
+                            wait = Some(wait.map_or(secs, |e| e.min(secs)));
+                        }
+                    }
+                }
+                Ok(wait)
+            })
+            .await
+        {
+            Ok(Some(secs)) => soonest = Some(soonest.map_or(secs, |e| e.min(secs))),
+            Ok(None) => {}
+            Err(error) => {
+                store::report(&error);
+                return None;
+            }
+        }
+    }
+    soonest.map(|s| Duration::try_from_secs_f64(s).unwrap_or(Duration::ZERO))
+}
 
 async fn candidate(
     tx: &Transaction<'_>,

@@ -254,3 +254,110 @@ async fn kept_and_channel_messages_share_the_extraction_budget_and_queue() {
     );
     assert_eq!(sources, 2);
 }
+
+#[tokio::test]
+async fn deferred_retry_and_expired_claim_wake_an_idle_refiner() {
+    let db = db_init("extraction_wake", &["a"]);
+    let o = owner(&db).await;
+    let conv = open_conv(&o, "a", "app").await;
+    ex!(
+        o,
+        "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort)
+        VALUES(gen_random_uuid(),'a',$1,'running','test-model','medium')",
+        conv
+    );
+    batch!(
+        o,
+        "INSERT INTO talk.messages(uid,source,agent_id,role,content,content_sha256,turn_id)
+        SELECT 'wake','agent','a','tool','read','x',turn_id FROM talk.turns;
+        SET lina.agent_id='a';"
+    );
+    let sentinel: i64 = q1!(o, SOURCE, "sentinel", "Acme opened depot zero.");
+    let deferred: i64 = q1!(o, SOURCE, "deferred", "Acme opened depot one.");
+    let claimed: i64 = q1!(o, SOURCE, "claimed", "Acme opened depot two.");
+    batch!(
+        o,
+        "UPDATE talk.turns SET state='complete', ended_at=now();
+        SET ROLE lina_app;
+        SELECT memory.expand_turns();
+        RESET ROLE;"
+    );
+    ex!(
+        o,
+        "UPDATE memory.extraction_jobs SET failures=1, claim=NULL, due_at=now()+interval '1600 milliseconds'
+        WHERE kind='source' AND item=$1",
+        deferred
+    );
+    ex!(
+        o,
+        "UPDATE memory.extraction_jobs SET claim=gen_random_uuid(), due_at=now()+interval '2000 milliseconds'
+        WHERE kind='source' AND item=$1",
+        claimed
+    );
+    let kept: i64 = q1!(
+        o,
+        "INSERT INTO talk.messages(uid,source,scope,role,content,content_sha256,conversation_id)
+        VALUES('messages:wake','messages','agents','user','The depot opens at eight.','x','messages:room')
+        RETURNING message_id"
+    );
+    ex!(
+        o,
+        "INSERT INTO memory.extraction_jobs(kind,item,agent_id,failures,due_at)
+        VALUES('kept',$1,'*',1,now()+interval '1200 milliseconds')",
+        kept
+    );
+    let source_reply = |fact: &str, quote: &str| {
+        Reply::Stream(
+            vec![
+                serde_json::json!({"facts":[{
+                    "kind":"company","name":"Acme","date":"2026-01-01","fact":fact,"quote":quote
+                }]})
+                .to_string(),
+            ],
+            None,
+        )
+    };
+    let kept_reply = Reply::Stream(
+        vec![
+            serde_json::json!({
+                "source_id":"msg:messages:wake","who":"The operator","when":"2026-01-01","what":"Depot opens at eight"
+            })
+            .to_string(),
+        ],
+        None,
+    );
+    let model = Magpie::start(vec![
+        source_reply("Acme opened depot zero", "Acme opened depot zero."),
+        kept_reply,
+        source_reply("Acme opened depot one", "Acme opened depot one."),
+        source_reply("Acme opened depot two", "Acme opened depot two."),
+    ]);
+    let _core = Core::start(&db, &model);
+    wait_for(
+        &o,
+        "SELECT count(*)=1 FROM memory.extraction_jobs WHERE outcome='done'",
+    )
+    .await;
+    let sentinel_done: bool = q1!(
+        o,
+        "SELECT outcome='done' FROM memory.extraction_jobs WHERE kind='source' AND item=$1",
+        sentinel
+    );
+    assert!(sentinel_done);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !o
+            .query_one(
+                "SELECT count(*)=4 FROM memory.extraction_jobs WHERE outcome='done'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("deferred retry and expired claim did not wake an idle refiner");
+    assert_eq!(model.requests().len(), 4);
+}
