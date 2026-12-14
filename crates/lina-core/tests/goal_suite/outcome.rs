@@ -10,7 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 /// Client ids for messages after the first two, one per message.
-const MORE: [&str; 10] = [
+const MORE: [&str; 11] = [
     "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
     "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
     "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
@@ -21,6 +21,7 @@ const MORE: [&str; 10] = [
     "7da0cfeb-90d1-4e23-85ba-01e0dfcebda9",
     "8eb1d0fc-a1e2-4f34-96cb-12f1e0dfcebe",
     "9fc2e10d-b2f3-4a45-87dc-23a2f1e0dfcf",
+    "a0d3f21e-c3a4-4b56-98ed-34b3a2f1e0da",
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
@@ -167,6 +168,7 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "Did you use\nMarch or April\nfor these numbers?",
         "Could you show me which source you used?",
         "Thanks, why did you use March?",
+        "누가 승인했는지 궁금해",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {
@@ -229,6 +231,10 @@ async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
     correct(&core, goal, MORE[4], cancelled).await;
     settle(&s, goal).await;
     assert_eq!(followed_by(&core, goal).await.len(), 7);
+
+    correct(&core, goal, MORE[5], "누가 승인했는지 열을 추가해").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 8);
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
