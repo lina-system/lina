@@ -106,50 +106,33 @@ struct Intake<'a> {
 
 pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
     let reader = BufReader::new(File::open(path)?);
-    let mut messages = Vec::new();
+    let mut intake = Intake::open(client).await?;
+    let (mut read, mut wrote) = (0, 0);
     for (index, line) in reader.lines().enumerate() {
         let message = parse_line(&line?).map_err(|rule| KeepError::Export {
             line: index + 1,
             rule,
         })?;
-        messages.push(message);
+        wrote += intake.put(message).await?;
+        read += 1;
     }
-    let read = messages.len();
-    let wrote = ingest_checked(client, messages).await?;
+    intake.tx.commit().await?;
     println!("lina-core: read {read} messages, wrote {wrote} rows");
     Ok(())
 }
 
 /// Atomically validates, masks, and upserts a batch of channel messages into `memory.channel_*`.
 pub async fn ingest(client: &mut Client, messages: &[ChannelMessage]) -> Result<u64, KeepError> {
-    let mut checked = Vec::with_capacity(messages.len());
-    for (index, msg) in messages.iter().enumerate() {
-        checked.push(validate(msg).map_err(|rule| KeepError::Export {
-            line: index + 1,
-            rule,
-        })?);
-    }
-    ingest_checked(client, checked).await
-}
-
-async fn ingest_checked(client: &mut Client, messages: Vec<Message>) -> Result<u64, KeepError> {
     if messages.is_empty() {
         return Ok(0);
     }
-    let tx = client.transaction().await?;
-    tx.execute(LOCK, &[]).await?;
-    let mut intake = Intake {
-        own: tx.prepare(OWN).await?,
-        account: tx.prepare(ACCOUNT).await?,
-        room: tx.prepare(ROOM).await?,
-        message: tx.prepare(MESSAGE).await?,
-        tx,
-        owns: HashMap::new(),
-        accounts: HashMap::new(),
-        rooms: HashMap::new(),
-    };
+    let mut intake = Intake::open(client).await?;
     let mut wrote = 0;
-    for message in messages {
+    for (index, msg) in messages.iter().enumerate() {
+        let message = validate(msg).map_err(|rule| KeepError::Export {
+            line: index + 1,
+            rule,
+        })?;
         wrote += intake.put(message).await?;
     }
     intake.tx.commit().await?;
@@ -245,7 +228,22 @@ fn filled(value: &str, rule: &'static str) -> Result<String, &'static str> {
         .ok_or(rule)
 }
 
-impl Intake<'_> {
+impl<'a> Intake<'a> {
+    async fn open(client: &'a mut Client) -> Result<Self, KeepError> {
+        let tx = client.transaction().await?;
+        tx.execute(LOCK, &[]).await?;
+        Ok(Self {
+            own: tx.prepare(OWN).await?,
+            account: tx.prepare(ACCOUNT).await?,
+            room: tx.prepare(ROOM).await?,
+            message: tx.prepare(MESSAGE).await?,
+            tx,
+            owns: HashMap::new(),
+            accounts: HashMap::new(),
+            rooms: HashMap::new(),
+        })
+    }
+
     async fn put(&mut self, m: Message) -> Result<u64, KeepError> {
         let own = self.own(m.own).await?;
         // Room before sender so a left-out room writes no sender account.

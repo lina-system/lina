@@ -13,6 +13,7 @@ use std::collections::{HashSet, VecDeque};
 use base64::Engine as _;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
+use reqwest::StatusCode;
 use reqwest::header::AUTHORIZATION;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -83,8 +84,14 @@ struct Reader<'a> {
     max_calls: usize,
 }
 
+enum MessageFetch {
+    BudgetExhausted,
+    NotFound,
+    Found(Box<FullMessage>),
+}
+
 impl<'a> Reader<'a> {
-    async fn get<T: DeserializeOwned>(&mut self, call: Call) -> Result<Option<T>, ReadError> {
+    async fn send(&mut self, call: Call) -> Result<Option<reqwest::Response>, ReadError> {
         if self.calls >= self.max_calls {
             return Ok(None);
         }
@@ -96,6 +103,13 @@ impl<'a> Reader<'a> {
             .send()
             .await
             .map_err(ReadError::transport)?;
+        Ok(Some(response))
+    }
+
+    async fn get<T: DeserializeOwned>(&mut self, call: Call) -> Result<Option<T>, ReadError> {
+        let Some(response) = self.send(call).await? else {
+            return Ok(None);
+        };
         if !response.status().is_success() {
             return Err(ReadError::from_status(response.status()));
         }
@@ -103,6 +117,23 @@ impl<'a> Reader<'a> {
             .json::<T>()
             .await
             .map(Some)
+            .map_err(|e| ReadError::decode(e.to_string()))
+    }
+
+    async fn get_message(&mut self, id: String) -> Result<MessageFetch, ReadError> {
+        let Some(response) = self.send(Call::GetMessage(id)).await? else {
+            return Ok(MessageFetch::BudgetExhausted);
+        };
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(MessageFetch::NotFound);
+        }
+        if !response.status().is_success() {
+            return Err(ReadError::from_status(response.status()));
+        }
+        response
+            .json::<FullMessage>()
+            .await
+            .map(|msg| MessageFetch::Found(Box::new(msg)))
             .map_err(|e| ReadError::decode(e.to_string()))
     }
 }
@@ -234,12 +265,19 @@ pub async fn read_pass(
             drain.pending_ids.pop_front();
             continue;
         }
-        let Some(msg) = reader.get::<FullMessage>(Call::GetMessage(id)).await? else {
-            break;
-        };
-        drain.pending_ids.pop_front();
-        if let Some(converted) = convert_message(msg, &account, &shared, &cursor.left_out_rooms) {
-            out.push(converted);
+        match reader.get_message(id).await? {
+            MessageFetch::BudgetExhausted => break,
+            MessageFetch::NotFound => {
+                drain.pending_ids.pop_front();
+            }
+            MessageFetch::Found(msg) => {
+                drain.pending_ids.pop_front();
+                if let Some(converted) =
+                    convert_message(*msg, &account, &shared, &cursor.left_out_rooms)
+                {
+                    out.push(converted);
+                }
+            }
         }
     }
 

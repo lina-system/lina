@@ -1509,3 +1509,131 @@ async fn slack_and_discord_resume_room_traversal_when_call_budget_exhausts() {
     };
     eq! { slack_rooms, vec!["C-1", "C-2", "C-3"] };
 }
+
+fn handle_deleted_mail(
+    _state: State<()>,
+    _method: Method,
+    uri: Uri,
+    _headers: HeaderMap,
+    query: HashMap<String, String>,
+) -> Response {
+    match uri.path() {
+        "/gmail/v1/users/me/profile" => {
+            axum::Json(json!({"emailAddress": "rin@example.test"})).into_response()
+        }
+        "/gmail/v1/users/me/messages" => match query.get("labelIds").map(String::as_str) {
+            Some("INBOX") => axum::Json(json!({
+                "messages": [{"id": "m-gone-1"}, {"id": "m-alive"}, {"id": "m-gone-2"}]
+            }))
+            .into_response(),
+            Some("SENT") => axum::Json(json!({"messages": []})).into_response(),
+            _ => axum::Json(json!({"messages": []})).into_response(),
+        },
+        "/gmail/v1/users/me/messages/m-alive" => axum::Json(json!({
+            "id": "m-alive",
+            "threadId": "t-alive",
+            "labelIds": ["INBOX"],
+            "internalDate": "1764586800000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Mira <mira@example.test>"},
+                    {"name": "Subject", "value": "Still here"}
+                ],
+                "body": {"data": URL_SAFE_NO_PAD.encode("Delivered after deleted message.")}
+            }
+        }))
+        .into_response(),
+        "/gmail/v1/users/me/messages/m-gone-1" | "/gmail/v1/users/me/messages/m-gone-2" => (
+            StatusCode::NOT_FOUND,
+            axum::Json(
+                json!({"error": {"code": 404, "message": "Requested entity was not found."}}),
+            ),
+        )
+            .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn mail_reader_skips_permanently_deleted_pending_messages_and_finishes_drain() {
+    let db = support::database("channel_reader_mail_deleted");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"mail": true},
+            "channel_readers": {"mail": {"item": "Mail Reader"}}
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[("Mail Reader", "credential", "mail-oauth-token-12345")]).await;
+    let endpoints = Endpoints {
+        mail: start_mock((), handle_deleted_mail).await,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+
+    // Pass 1 (budget 3): Profile + INBOX + SENT queues [m-gone-1, m-alive, m-gone-2].
+    let r1 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        3,
+        ts("2026-12-01T16:00:00Z"),
+    )
+    .await;
+    eq! { (r1[0].messages, r1[0].written, r1[0].error_code), (0, 0, None) };
+    assert!(state.mail.drain.is_some());
+
+    // Pass 2 (budget 3): Profile + m-gone-1 (404 skipped) + m-alive (ingested).
+    let r2 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        3,
+        ts("2026-12-01T16:10:00Z"),
+    )
+    .await;
+    eq! { (r2[0].messages, r2[0].written, r2[0].error_code), (1, 1, None) };
+    assert_eq!(
+        state.mail.drain.as_ref().map(|d| d
+            .pending_ids
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()),
+        Some(vec!["m-gone-2"])
+    );
+
+    // Pass 3 (budget 2): Profile + m-gone-2 (404 skipped); drain completes with 0 written.
+    let r3 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        2,
+        ts("2026-12-01T16:20:00Z"),
+    )
+    .await;
+    eq! { (r3[0].messages, r3[0].written, r3[0].error_code), (0, 0, None) };
+    assert!(state.mail.drain.is_none());
+
+    let keys: Vec<String> = rows! {
+        c,
+        "SELECT m.key FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         WHERE own.channel = 'mail' ORDER BY m.key"
+    };
+    eq! { keys, vec!["m-alive"] };
+}
