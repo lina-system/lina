@@ -435,7 +435,7 @@ components:
           type: object
           additionalProperties: false
           properties:
-            discord: {$ref: '#/components/schemas/ChannelReader'}
+            discord: {$ref: '#/components/schemas/DiscordReader'}
             mail: {$ref: '#/components/schemas/MailReader'}
             slack: {$ref: '#/components/schemas/ChannelReader'}
         devices: {type: object, additionalProperties: false, properties: {nodes: {type: object, additionalProperties: {$ref: '#/components/schemas/Device'}}}}
@@ -448,6 +448,14 @@ components:
       properties:
         item: {type: string, minLength: 1, pattern: \S}
         field: {type: string, minLength: 1, pattern: \S}
+    DiscordReader:
+      type: object
+      additionalProperties: false
+      required: [item, account]
+      properties:
+        item: {type: string, minLength: 1, pattern: \S}
+        field: {type: string, minLength: 1, pattern: \S}
+        account: {type: string, minLength: 1, pattern: \S}
     MailReader:
       type: object
       additionalProperties: false

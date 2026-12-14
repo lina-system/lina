@@ -93,6 +93,7 @@ pub struct ModelChoice {
 pub struct ChannelReaderConfig {
     pub item: String,
     pub field: Option<String>,
+    pub account: Option<String>,
     #[serde(default)]
     pub shared_mailboxes: Vec<String>,
 }

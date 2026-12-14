@@ -8,10 +8,14 @@ pub mod mail;
 pub mod slack;
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
 use tokio_postgres::Client;
 
 use crate::memory::keep::{channels, passes};
@@ -64,6 +68,33 @@ impl Default for Endpoints {
             mail: mail::DEFAULT_API.to_owned(),
             slack: slack::DEFAULT_API.to_owned(),
         }
+    }
+}
+
+/// Non-secret continuation state carried across passes so call caps never drop or starve rooms.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReaderState {
+    #[serde(default)]
+    pub discord: discord::DiscordState,
+    #[serde(default)]
+    pub mail: mail::MailState,
+    #[serde(default)]
+    pub slack: slack::SlackState,
+}
+
+impl ReaderState {
+    pub fn load(path: &Path) -> Self {
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let bytes = serde_json::to_vec(self).map_err(io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, bytes)?;
+        fs::rename(&tmp, path)
     }
 }
 
@@ -178,6 +209,29 @@ pub async fn run_once(
     owner_store: &OwnerStore,
     vault: Option<&Vault>,
     endpoints: &Endpoints,
+    state: &mut ReaderState,
+    now: DateTime<Utc>,
+) -> Vec<PassReport> {
+    run_once_with_budget(
+        store,
+        owner_store,
+        vault,
+        endpoints,
+        state,
+        MAX_CALLS_PER_PASS,
+        now,
+    )
+    .await
+}
+
+/// Same as [`run_once`], with an explicit per-channel outbound call budget.
+pub async fn run_once_with_budget(
+    store: &Store,
+    owner_store: &OwnerStore,
+    vault: Option<&Vault>,
+    endpoints: &Endpoints,
+    state: &mut ReaderState,
+    max_calls: usize,
     now: DateTime<Utc>,
 ) -> Vec<PassReport> {
     let (channels, readers) = match store
@@ -219,17 +273,25 @@ pub async fn run_once(
 
     let mut reports = Vec::with_capacity(active.len());
     for (name, cfg) in active {
-        reports.push(run_channel(&mut owner, name, cfg, vault, endpoints, now).await);
+        reports.push(
+            run_channel(
+                &mut owner, name, cfg, vault, endpoints, state, max_calls, now,
+            )
+            .await,
+        );
     }
     reports
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_channel(
     owner: &mut Client,
     channel: &'static str,
     cfg: &ChannelReaderConfig,
     vault: Option<&Vault>,
     endpoints: &Endpoints,
+    state: &mut ReaderState,
+    max_calls: usize,
     now: DateTime<Utc>,
 ) -> PassReport {
     match passes::is_held(owner, channel, NODE).await {
@@ -285,21 +347,52 @@ async fn run_channel(
         }
     };
 
+    let mut next_state = state.clone();
     let result = match channel {
-        "discord" => {
-            discord::read_pass(&endpoints.discord, &token, &cursor, MAX_CALLS_PER_PASS).await
-        }
+        "discord" => match cfg
+            .account
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(account) => {
+                discord::read_pass(
+                    &endpoints.discord,
+                    &token,
+                    account,
+                    &cursor,
+                    &mut next_state.discord,
+                    max_calls,
+                )
+                .await
+            }
+            None => Err(ReadError::Failed {
+                code: "config_error",
+                detail: "discord reader requires settings.channel_readers.discord.account"
+                    .to_owned(),
+            }),
+        },
         "mail" => {
             mail::read_pass(
                 &endpoints.mail,
                 &token,
                 &cfg.shared_mailboxes,
                 &cursor,
-                MAX_CALLS_PER_PASS,
+                &mut next_state.mail,
+                max_calls,
             )
             .await
         }
-        "slack" => slack::read_pass(&endpoints.slack, &token, &cursor, MAX_CALLS_PER_PASS).await,
+        "slack" => {
+            slack::read_pass(
+                &endpoints.slack,
+                &token,
+                &cursor,
+                &mut next_state.slack,
+                max_calls,
+            )
+            .await
+        }
         _ => Ok(Vec::new()),
     };
 
@@ -308,6 +401,7 @@ async fn run_channel(
             let count = messages.len();
             match channels::ingest(owner, &messages).await {
                 Ok(written) => {
+                    *state = next_state;
                     let count_i32 = i32::try_from(count).unwrap_or(i32::MAX);
                     if let Err(error) =
                         passes::record_good(owner, channel, NODE, &at, count_i32).await

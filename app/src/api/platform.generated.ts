@@ -599,6 +599,11 @@ export interface components {
             /** @enum {string} */
             state: "started";
         };
+        DiscordReader: {
+            account: string;
+            field?: string;
+            item: string;
+        };
         Error: {
             error: {
                 code: string;
@@ -864,7 +869,7 @@ export interface components {
         };
         Settings: {
             channel_readers?: {
-                discord?: components["schemas"]["ChannelReader"];
+                discord?: components["schemas"]["DiscordReader"];
                 mail?: components["schemas"]["MailReader"];
                 slack?: components["schemas"]["ChannelReader"];
             };

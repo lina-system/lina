@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use lina_core::memory::keep::channels::{ChannelAttachment, ChannelMessage, ingest};
-use lina_core::memory::readers::{self, Endpoints, NODE};
+use lina_core::memory::readers::{self, Endpoints, NODE, ReaderState};
 use lina_core::permissions::secrets::{Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::settings::{SettingsEdit, SettingsWrite, settings_revision, settings_write};
 use lina_core::store::{OwnerStore, Store};
@@ -111,7 +111,7 @@ async fn discord_mail_and_slack_intake_is_idempotent_and_updates_changed_rows() 
     let initial = vec![
         ChannelMessage {
             channel: "discord".to_owned(),
-            account: "bot-1".to_owned(),
+            account: "u-rin".to_owned(),
             room: "ch-10".to_owned(),
             room_name: Some("Guild / #general".to_owned()),
             id: "1001".to_owned(),
@@ -237,7 +237,6 @@ fn handle_discord(
             .into_response();
     }
     match uri.path() {
-        "/users/@me" => axum::Json(json!({"id": "bot-99", "username": "lina-bot"})).into_response(),
         "/users/@me/guilds" => axum::Json(json!([{"id": "g-1", "name": "Hikers"}])).into_response(),
         "/guilds/g-1/channels" => axum::Json(json!([
             {"id": "c-text", "type": 0, "name": "trail-chat"},
@@ -286,7 +285,7 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
         &s,
         json!({
             "channels": {"discord": true},
-            "channel_readers": {"discord": {"item": "Discord Reader"}}
+            "channel_readers": {"discord": {"item": "Discord Reader", "account": "u-rin"}}
         }),
     )
     .await;
@@ -303,12 +302,14 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
         discord: base,
         ..Endpoints::default()
     };
+    let mut state = ReaderState::default();
 
     let r1 = readers::run_once(
         &s,
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T09:00:00Z"),
     )
     .await;
@@ -318,7 +319,6 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
     {
         let calls = mock.calls.lock().unwrap();
         let allowed = [
-            "/users/@me",
             "/users/@me/guilds",
             "/guilds/g-1/channels",
             "/channels/c-text/messages",
@@ -347,6 +347,7 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T09:10:00Z"),
     )
     .await;
@@ -366,18 +367,18 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
         );
     }
 
-    let stored: Vec<(String, String, Value)> = rows! {
+    let stored: Vec<(String, String, String, Value)> = rows! {
         c,
-        "SELECT m.key, m.text, m.attachments
+        "SELECT own.key, m.key, m.text, m.attachments
          FROM memory.channel_messages m
          JOIN memory.channel_rooms r USING (room_id)
          JOIN memory.channel_accounts own ON own.account_id = r.account_id
          WHERE own.channel = 'discord' ORDER BY m.key"
-        => |r| (r.get(0), r.get(1), r.get(2))
+        => |r| (r.get(0), r.get(1), r.get(2), r.get(3))
     };
     eq! { stored.len(), 2 };
-    eq! { stored[0], ("5001".to_owned(), "Trail opens at dawn.".to_owned(), json!([{"name": "route.png", "kind": "image/png"}])) };
-    eq! { stored[1], ("5002".to_owned(), "Bring headlamps.".to_owned(), json!([])) };
+    eq! { stored[0], ("u-rin".to_owned(), "5001".to_owned(), "Trail opens at dawn.".to_owned(), json!([{"name": "route.png", "kind": "image/png"}])) };
+    eq! { stored[1], ("u-rin".to_owned(), "5002".to_owned(), "Bring headlamps.".to_owned(), json!([])) };
 
     *mock.revoked.lock().unwrap() = true;
     mock.calls.lock().unwrap().clear();
@@ -386,6 +387,7 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T09:20:00Z"),
     )
     .await;
@@ -407,6 +409,7 @@ async fn discord_reader_uses_only_its_read_calls_skips_dms_and_resumes_from_last
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T09:30:00Z"),
     )
     .await;
@@ -454,7 +457,8 @@ fn handle_mail(
             axum::Json(json!({"emailAddress": "rin@example.test"})).into_response()
         }
         "/gmail/v1/users/me/messages" => match query.get("labelIds").map(String::as_str) {
-            Some("INBOX") => axum::Json(json!({"messages": [{"id": "m-in"}, {"id": "m-shared"}]})).into_response(),
+            Some("INBOX") => axum::Json(json!({"messages": [{"id": "m-in"}, {"id": "m-shared"}]}))
+                .into_response(),
             Some("SENT") => axum::Json(json!({"messages": [{"id": "m-sent"}]})).into_response(),
             _ => axum::Json(json!({"messages": []})).into_response(),
         },
@@ -546,12 +550,14 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
         mail: base,
         ..Endpoints::default()
     };
+    let mut state = ReaderState::default();
 
     let r1 = readers::run_once(
         &s,
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T10:30:00Z"),
     )
     .await;
@@ -598,6 +604,7 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T10:40:00Z"),
     )
     .await;
@@ -629,6 +636,7 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T10:50:00Z"),
     )
     .await;
@@ -746,12 +754,14 @@ async fn slack_reader_uses_only_its_read_calls_reads_channels_and_dms_and_handle
         slack: base,
         ..Endpoints::default()
     };
+    let mut state = ReaderState::default();
 
     let r1 = readers::run_once(
         &s,
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T12:10:00Z"),
     )
     .await;
@@ -782,6 +792,7 @@ async fn slack_reader_uses_only_its_read_calls_reads_channels_and_dms_and_handle
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T12:20:00Z"),
     )
     .await;
@@ -819,6 +830,7 @@ async fn slack_reader_uses_only_its_read_calls_reads_channels_and_dms_and_handle
         &os,
         Some(&vault),
         &endpoints,
+        &mut state,
         ts("2026-12-01T12:30:00Z"),
     )
     .await;
@@ -836,12 +848,23 @@ async fn channel_reader_settings_require_vault_item_and_reject_inline_credential
         &s,
         json!({
             "channel_readers": {
-                "discord": {"item": "Discord Reader", "token": "never-in-settings"}
+                "discord": {"item": "Discord Reader", "account": "u-rin", "token": "never-in-settings"}
             }
         }),
     )
     .await;
     assert!(matches!(bad, SettingsWrite::Invalid(_)));
+
+    let missing_account = apply_settings(
+        &s,
+        json!({
+            "channel_readers": {
+                "discord": {"item": "Discord Reader"}
+            }
+        }),
+    )
+    .await;
+    assert!(matches!(missing_account, SettingsWrite::Invalid(_)));
 
     let missing_item = apply_settings(
         &s,
@@ -859,7 +882,7 @@ async fn channel_reader_settings_require_vault_item_and_reject_inline_credential
         json!({
             "channels": {"discord": true, "mail": true, "slack": true},
             "channel_readers": {
-                "discord": {"item": "Discord Reader"},
+                "discord": {"item": "Discord Reader", "account": "u-rin"},
                 "mail": {"item": "Mail Reader", "shared_mailboxes": ["group@example.test"]},
                 "slack": {"item": "Slack Reader", "field": "credential"}
             }
@@ -867,4 +890,622 @@ async fn channel_reader_settings_require_vault_item_and_reject_inline_credential
     )
     .await;
     assert!(matches!(good, SettingsWrite::Written { .. }));
+}
+
+#[derive(Clone)]
+struct PagedMailMock {
+    calls: Arc<Mutex<Vec<RecordedCall>>>,
+}
+
+fn handle_paged_mail(
+    State(state): State<PagedMailMock>,
+    method: Method,
+    uri: Uri,
+    _headers: HeaderMap,
+    query: HashMap<String, String>,
+) -> Response {
+    state.calls.lock().unwrap().push(RecordedCall {
+        method,
+        path: uri.path().to_owned(),
+        query: uri.query().map(str::to_owned),
+    });
+    match uri.path() {
+        "/gmail/v1/users/me/profile" => {
+            axum::Json(json!({"emailAddress": "rin@example.test"})).into_response()
+        }
+        "/gmail/v1/users/me/messages" => {
+            match (
+                query.get("labelIds").map(String::as_str),
+                query.get("pageToken").map(String::as_str),
+            ) {
+                (Some("INBOX"), None) => axum::Json(json!({
+                    "messages": [{"id": "m-newest"}],
+                    "nextPageToken": "p2"
+                }))
+                .into_response(),
+                (Some("INBOX"), Some("p2")) => {
+                    axum::Json(json!({"messages": [{"id": "m-older"}]})).into_response()
+                }
+                (Some("SENT"), None) => {
+                    axum::Json(json!({"messages": [{"id": "m-sent-oldest"}]})).into_response()
+                }
+                _ => axum::Json(json!({"messages": []})).into_response(),
+            }
+        }
+        "/gmail/v1/users/me/messages/m-newest" => axum::Json(json!({
+            "id": "m-newest",
+            "threadId": "t-1",
+            "labelIds": ["INBOX"],
+            "internalDate": "1764586800000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Mira <mira@example.test>"},
+                    {"name": "Subject", "value": "Newest"}
+                ],
+                "body": {"data": URL_SAFE_NO_PAD.encode("Newest message")}
+            }
+        }))
+        .into_response(),
+        "/gmail/v1/users/me/messages/m-older" => axum::Json(json!({
+            "id": "m-older",
+            "threadId": "t-2",
+            "labelIds": ["INBOX"],
+            "internalDate": "1764583200000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Tavi <tavi@example.test>"},
+                    {"name": "Subject", "value": "Older"}
+                ],
+                "body": {"data": URL_SAFE_NO_PAD.encode("Older message on page 2")}
+            }
+        }))
+        .into_response(),
+        "/gmail/v1/users/me/messages/m-sent-oldest" => axum::Json(json!({
+            "id": "m-sent-oldest",
+            "threadId": "t-3",
+            "labelIds": ["SENT"],
+            "internalDate": "1764580000000",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {"name": "From", "value": "Rin <rin@example.test>"},
+                    {"name": "Subject", "value": "Oldest sent"}
+                ],
+                "body": {"data": URL_SAFE_NO_PAD.encode("Oldest sent message")}
+            }
+        }))
+        .into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn mail_reader_paginates_and_preserves_pending_ids_across_budget_exhaustion() {
+    let db = support::database("channel_reader_mail_paged");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"mail": true},
+            "channel_readers": {"mail": {"item": "Mail Reader"}}
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[("Mail Reader", "credential", "mail-oauth-token-12345")]).await;
+    let mock = PagedMailMock {
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let base = start_mock(mock.clone(), handle_paged_mail).await;
+    let endpoints = Endpoints {
+        mail: base,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+
+    // Pass 1 (budget 4): Profile + INBOX p1 + INBOX p2 + SENT p1. No budget left for GetMessage.
+    let r1 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        4,
+        ts("2026-12-01T13:00:00Z"),
+    )
+    .await;
+    eq! { (r1[0].messages, r1[0].written, r1[0].error_code), (0, 0, None) };
+    assert!(state.mail.drain.is_some());
+    assert!(
+        mock.calls.lock().unwrap().iter().any(|call| call
+            .query
+            .as_deref()
+            .unwrap_or("")
+            .contains("pageToken=p2"))
+    );
+
+    // Pass 2 (budget 2): Profile + GetMessage(m-newest). Ingests the newest timestamp first while
+    // retaining older pending IDs instead of skipping them via `after:<newest>`.
+    let r2 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        2,
+        ts("2026-12-01T13:10:00Z"),
+    )
+    .await;
+    eq! { (r2[0].messages, r2[0].written, r2[0].error_code), (1, 1, None) };
+    assert!(state.mail.drain.is_some());
+
+    // Pass 3 (budget 3): Profile + GetMessage(m-older) + GetMessage(m-sent-oldest). Drain finishes.
+    let r3 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        3,
+        ts("2026-12-01T13:20:00Z"),
+    )
+    .await;
+    eq! { (r3[0].messages, r3[0].written, r3[0].error_code), (2, 2, None) };
+    assert!(state.mail.drain.is_none());
+
+    let keys: Vec<String> = rows! {
+        c,
+        "SELECT m.key FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         WHERE own.channel = 'mail' ORDER BY m.ts"
+    };
+    eq! { keys, vec!["m-sent-oldest", "m-older", "m-newest"] };
+}
+
+#[derive(Clone)]
+struct PagedSlackMock {
+    calls: Arc<Mutex<Vec<RecordedCall>>>,
+}
+
+fn handle_paged_slack(
+    State(state): State<PagedSlackMock>,
+    method: Method,
+    uri: Uri,
+    _headers: HeaderMap,
+    query: HashMap<String, String>,
+) -> Response {
+    state.calls.lock().unwrap().push(RecordedCall {
+        method,
+        path: uri.path().to_owned(),
+        query: uri.query().map(str::to_owned),
+    });
+    match uri.path() {
+        "/auth.test" => axum::Json(json!({"ok": true, "user_id": "U-RIN"})).into_response(),
+        "/users.conversations" => axum::Json(json!({
+            "ok": true,
+            "channels": [{"id": "C-BIG", "name": "big-room", "is_im": false}]
+        }))
+        .into_response(),
+        "/conversations.history" => {
+            if query.get("oldest").is_some() {
+                return axum::Json(json!({"ok": true, "messages": [], "has_more": false}))
+                    .into_response();
+            }
+            match query.get("cursor").map(String::as_str) {
+                None => axum::Json(json!({
+                    "ok": true,
+                    "messages": [{
+                        "ts": "1764587200.000200",
+                        "user": "U-KES",
+                        "text": "Newer page message."
+                    }],
+                    "has_more": true,
+                    "response_metadata": {"next_cursor": "page-2"}
+                }))
+                .into_response(),
+                Some("page-2") => axum::Json(json!({
+                    "ok": true,
+                    "messages": [{
+                        "ts": "1764587100.000100",
+                        "user": "U-MIRA",
+                        "text": "Older page message."
+                    }],
+                    "has_more": false,
+                    "response_metadata": {"next_cursor": ""}
+                }))
+                .into_response(),
+                _ => axum::Json(json!({"ok": true, "messages": []})).into_response(),
+            }
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn slack_reader_drains_history_pages_before_advancing_oldest() {
+    let db = support::database("channel_reader_slack_paged");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"slack": true},
+            "channel_readers": {"slack": {"item": "Slack Reader"}}
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[("Slack Reader", "credential", "xoxp-user-token-12345")]).await;
+    let mock = PagedSlackMock {
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let base = start_mock(mock.clone(), handle_paged_slack).await;
+    let endpoints = Endpoints {
+        slack: base,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+
+    // Pass 1 (budget 3): auth.test + users.conversations + page 1 of C-BIG (has_more=true).
+    let r1 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        3,
+        ts("2026-12-01T14:00:00Z"),
+    )
+    .await;
+    eq! { (r1[0].messages, r1[0].written, r1[0].error_code), (1, 1, None) };
+    assert!(state.slack.pending_rooms.contains_key("C-BIG"));
+
+    // Pass 2 (budget 3): resumes C-BIG with cursor=page-2 and original oldest=None (not 1764587200).
+    mock.calls.lock().unwrap().clear();
+    let r2 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        3,
+        ts("2026-12-01T14:10:00Z"),
+    )
+    .await;
+    eq! { (r2[0].messages, r2[0].written, r2[0].error_code), (1, 1, None) };
+    assert!(state.slack.pending_rooms.is_empty());
+    {
+        let calls = mock.calls.lock().unwrap();
+        let hist = calls
+            .iter()
+            .find(|call| call.path == "/conversations.history")
+            .unwrap();
+        let q = hist.query.as_deref().unwrap_or("");
+        assert!(q.contains("cursor=page-2"));
+        assert!(!q.contains("oldest="));
+    }
+
+    // Pass 3: room is drained, so next pass advances to oldest=1764587200.000200.
+    mock.calls.lock().unwrap().clear();
+    let r3 = readers::run_once_with_budget(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        3,
+        ts("2026-12-01T14:20:00Z"),
+    )
+    .await;
+    eq! { (r3[0].messages, r3[0].written, r3[0].error_code), (0, 0, None) };
+    {
+        let calls = mock.calls.lock().unwrap();
+        let hist = calls
+            .iter()
+            .find(|call| call.path == "/conversations.history")
+            .unwrap();
+        let q = hist.query.as_deref().unwrap_or("");
+        assert!(q.contains("oldest=1764587200.000200"));
+        assert!(!q.contains("cursor="));
+    }
+
+    let keys: Vec<String> = rows! {
+        c,
+        "SELECT m.key FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         WHERE own.channel = 'slack' ORDER BY m.key"
+    };
+    eq! { keys, vec!["1764587100.000100", "1764587200.000200"] };
+}
+
+#[derive(Clone)]
+struct DiscordExtractMock {
+    pass: Arc<Mutex<u8>>,
+}
+
+fn handle_discord_extract(
+    State(state): State<DiscordExtractMock>,
+    _method: Method,
+    uri: Uri,
+    _headers: HeaderMap,
+    _query: HashMap<String, String>,
+) -> Response {
+    match uri.path() {
+        "/users/@me/guilds" => axum::Json(json!([{"id": "g-1", "name": "Hikers"}])).into_response(),
+        "/guilds/g-1/channels" => {
+            axum::Json(json!([{"id": "c-team", "type": 0, "name": "team"}])).into_response()
+        }
+        "/channels/c-team/messages" => {
+            let pass = *state.pass.lock().unwrap();
+            if pass == 1 {
+                axum::Json(json!([
+                    {
+                        "id": "6001",
+                        "author": {"id": "u-rin", "username": "rin", "global_name": "Rin Avel"},
+                        "content": "We are meeting at nine.",
+                        "timestamp": "2026-12-01T08:00:00+00:00",
+                        "attachments": []
+                    }
+                ]))
+                .into_response()
+            } else {
+                axum::Json(json!([
+                    {
+                        "id": "6002",
+                        "author": {"id": "u-mira", "username": "mira", "global_name": "Mira Solen"},
+                        "content": "Trail map is ready.",
+                        "timestamp": "2099-01-01T10:00:00+00:00",
+                        "attachments": []
+                    }
+                ]))
+                .into_response()
+            }
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn discord_reader_associates_rooms_with_owner_account_for_extraction() {
+    let db = support::database("channel_reader_discord_extract");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"discord": true},
+            "channel_readers": {"discord": {"item": "Discord Reader", "account": "u-rin"}}
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[("Discord Reader", "credential", "discord-bot-token-12345")]).await;
+    let mock = DiscordExtractMock {
+        pass: Arc::new(Mutex::new(1)),
+    };
+    let base = start_mock(mock.clone(), handle_discord_extract).await;
+    let endpoints = Endpoints {
+        discord: base,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+
+    // Pass 1 establishes read_since on own account `u-rin` and records `u-rin` participating in c-team.
+    let r1 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        ts("2026-12-01T09:00:00Z"),
+    )
+    .await;
+    eq! { (r1[0].written, r1[0].error_code), (1, None) };
+
+    // Pass 2 ingests a live message (ts > read_since) from Mira in c-team.
+    *mock.pass.lock().unwrap() = 2;
+    let r2 = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        ts("2026-12-01T09:10:00Z"),
+    )
+    .await;
+    eq! { (r2[0].written, r2[0].error_code), (1, None) };
+
+    let next: Option<(String, String)> = shared(&s, async |tx| {
+        Ok(tx
+            .query_opt(
+                "SELECT text, origin FROM memory.channel_extract_next('UTC')",
+                &[],
+            )
+            .await?
+            .map(|r| (r.get(0), r.get(1))))
+    })
+    .await;
+    eq! {
+        next,
+        Some((
+            "Trail map is ready.".to_owned(),
+            "discord:Mira Solen in Hikers / #team".to_owned(),
+        ))
+    };
+}
+
+fn handle_multi_room_slack(
+    _state: State<()>,
+    _method: Method,
+    uri: Uri,
+    _headers: HeaderMap,
+    query: HashMap<String, String>,
+) -> Response {
+    match uri.path() {
+        "/auth.test" => axum::Json(json!({"ok": true, "user_id": "U-RIN"})).into_response(),
+        "/users.conversations" => axum::Json(json!({
+            "ok": true,
+            "channels": [
+                {"id": "C-1", "name": "one", "is_im": false},
+                {"id": "C-2", "name": "two", "is_im": false},
+                {"id": "C-3", "name": "three", "is_im": false}
+            ]
+        }))
+        .into_response(),
+        "/conversations.history" => {
+            if query.get("oldest").is_some() {
+                return axum::Json(json!({"ok": true, "messages": []})).into_response();
+            }
+            match query.get("channel").map(String::as_str) {
+                Some("C-1") => axum::Json(json!({
+                    "ok": true,
+                    "messages": [{"ts": "1764586801.000100", "user": "U-A", "text": "Room 1"}]
+                }))
+                .into_response(),
+                Some("C-2") => axum::Json(json!({
+                    "ok": true,
+                    "messages": [{"ts": "1764586802.000100", "user": "U-B", "text": "Room 2"}]
+                }))
+                .into_response(),
+                Some("C-3") => axum::Json(json!({
+                    "ok": true,
+                    "messages": [{"ts": "1764586803.000100", "user": "U-C", "text": "Room 3"}]
+                }))
+                .into_response(),
+                _ => axum::Json(json!({"ok": true, "messages": []})).into_response(),
+            }
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn handle_multi_room_discord(
+    _state: State<()>,
+    _method: Method,
+    uri: Uri,
+    _headers: HeaderMap,
+    query: HashMap<String, String>,
+) -> Response {
+    match uri.path() {
+        "/users/@me/guilds" => axum::Json(json!([
+            {"id": "g-1", "name": "Alpha"},
+            {"id": "g-2", "name": "Beta"}
+        ]))
+        .into_response(),
+        "/guilds/g-1/channels" => axum::Json(json!([
+            {"id": "c-1", "type": 0, "name": "one"},
+            {"id": "c-2", "type": 0, "name": "two"}
+        ]))
+        .into_response(),
+        "/guilds/g-2/channels" => {
+            axum::Json(json!([{"id": "c-3", "type": 0, "name": "three"}])).into_response()
+        }
+        "/channels/c-1/messages" if query.get("after").is_none() => axum::Json(json!([{
+            "id": "7001",
+            "author": {"id": "u-a", "username": "alice"},
+            "content": "Alpha 1",
+            "timestamp": "2026-12-01T08:01:00+00:00",
+            "attachments": []
+        }]))
+        .into_response(),
+        "/channels/c-2/messages" if query.get("after").is_none() => axum::Json(json!([{
+            "id": "7002",
+            "author": {"id": "u-b", "username": "bob"},
+            "content": "Alpha 2",
+            "timestamp": "2026-12-01T08:02:00+00:00",
+            "attachments": []
+        }]))
+        .into_response(),
+        "/channels/c-3/messages" if query.get("after").is_none() => axum::Json(json!([{
+            "id": "7003",
+            "author": {"id": "u-c", "username": "carol"},
+            "content": "Beta 3",
+            "timestamp": "2026-12-01T08:03:00+00:00",
+            "attachments": []
+        }]))
+        .into_response(),
+        _ => axum::Json(json!([])).into_response(),
+    }
+}
+
+#[tokio::test]
+async fn slack_and_discord_resume_room_traversal_when_call_budget_exhausts() {
+    let db = support::database("channel_reader_traversal");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+
+    let res = apply_settings(
+        &s,
+        json!({
+            "channels": {"discord": true, "slack": true},
+            "channel_readers": {
+                "discord": {"item": "Discord Reader", "account": "u-rin"},
+                "slack": {"item": "Slack Reader"}
+            }
+        }),
+    )
+    .await;
+    assert!(matches!(res, SettingsWrite::Written { .. }));
+
+    let vault = vault_with(&[
+        ("Discord Reader", "credential", "discord-bot-token-12345"),
+        ("Slack Reader", "credential", "xoxp-user-token-12345"),
+    ])
+    .await;
+    let endpoints = Endpoints {
+        discord: start_mock((), handle_multi_room_discord).await,
+        slack: start_mock((), handle_multi_room_slack).await,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+
+    // Budget 3 allows only 1 room history fetch per pass for both Discord and Slack.
+    for minute in [0, 10, 20] {
+        let reports = readers::run_once_with_budget(
+            &s,
+            &os,
+            Some(&vault),
+            &endpoints,
+            &mut state,
+            3,
+            ts(&format!("2026-12-01T15:{minute:02}:00Z")),
+        )
+        .await;
+        eq! { reports.len(), 2 };
+        for r in reports {
+            eq! { (r.written, r.error_code), (1, None) };
+        }
+    }
+
+    let discord_rooms: Vec<String> = rows! {
+        c,
+        "SELECT r.key FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         WHERE own.channel = 'discord' ORDER BY r.key"
+    };
+    eq! { discord_rooms, vec!["c-1", "c-2", "c-3"] };
+
+    let slack_rooms: Vec<String> = rows! {
+        c,
+        "SELECT r.key FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING (room_id)
+         JOIN memory.channel_accounts own ON own.account_id = r.account_id
+         WHERE own.channel = 'slack' ORDER BY r.key"
+    };
+    eq! { slack_rooms, vec!["C-1", "C-2", "C-3"] };
 }

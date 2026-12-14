@@ -1,7 +1,6 @@
 //! Read-only Discord channel reader.
 //!
-//! Only four HTTP GET calls exist in this module:
-//! - `GET /users/@me`
+//! Only three HTTP GET calls exist in this module:
 //! - `GET /users/@me/guilds`
 //! - `GET /guilds/{guild_id}/channels`
 //! - `GET /channels/{channel_id}/messages`
@@ -9,8 +8,8 @@
 //! No direct-message endpoint, member list, search, send, react, mark-read, or delete call exists.
 
 use reqwest::header::AUTHORIZATION;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
 use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
 use crate::memory::readers::{ChannelCursor, ReadError, http_client};
@@ -20,8 +19,14 @@ const PAGE_LIMIT: usize = 100;
 const CHANNEL_GUILD_TEXT: u8 = 0;
 const CHANNEL_GUILD_ANNOUNCEMENT: u8 = 5;
 
+/// Traversal continuation state for Discord so a pass budget never starves later guilds or rooms.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscordState {
+    pub next_guild: Option<String>,
+    pub next_channel: Option<String>,
+}
+
 enum Call {
-    Me,
     Guilds,
     GuildChannels(String),
     ChannelMessages {
@@ -34,7 +39,6 @@ impl Call {
     fn url(&self, base: &str) -> String {
         let base = base.trim_end_matches('/');
         match self {
-            Self::Me => format!("{base}/users/@me"),
             Self::Guilds => format!("{base}/users/@me/guilds"),
             Self::GuildChannels(guild_id) => format!("{base}/guilds/{guild_id}/channels"),
             Self::ChannelMessages { channel_id, after } => match after {
@@ -80,11 +84,6 @@ impl<'a> Reader<'a> {
 }
 
 #[derive(Deserialize)]
-struct Me {
-    id: String,
-}
-
-#[derive(Deserialize)]
 struct Guild {
     id: String,
     name: String,
@@ -121,11 +120,14 @@ struct Attachment {
     content_type: Option<String>,
 }
 
-/// Reads new messages from all server text channels the bot was added to. Never reads DMs.
+/// Reads new messages from server text channels the bot was added to, associating rooms with
+/// `owner_account` (the person's own Discord user ID). Never reads direct messages.
 pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
+    owner_account: &str,
     cursor: &ChannelCursor,
+    state: &mut DiscordState,
     max_calls: usize,
 ) -> Result<Vec<ChannelMessage>, ReadError> {
     let mut reader = Reader {
@@ -136,28 +138,39 @@ pub async fn read_pass(
         max_calls,
     };
 
-    let Some(me) = reader.get::<Me>(Call::Me).await? else {
-        return Ok(Vec::new());
-    };
-    let Some(guilds) = reader.get::<Vec<Guild>>(Call::Guilds).await? else {
+    let Some(mut guilds) = reader.get::<Vec<Guild>>(Call::Guilds).await? else {
         return Ok(Vec::new());
     };
 
+    let mut resume_channel = None;
+    if let Some(target_guild) = state.next_guild.as_deref()
+        && let Some(pos) = guilds.iter().position(|g| g.id == target_guild)
+    {
+        guilds.rotate_left(pos);
+        resume_channel = state.next_channel.clone();
+    }
+
     let mut out = Vec::new();
     for guild in guilds {
-        let Some(channels) = reader
-            .get::<Vec<GuildChannel>>(Call::GuildChannels(guild.id))
+        let Some(mut channels) = reader
+            .get::<Vec<GuildChannel>>(Call::GuildChannels(guild.id.clone()))
             .await?
         else {
-            break;
+            state.next_guild = Some(guild.id);
+            state.next_channel = resume_channel;
+            return Ok(out);
         };
+        channels.retain(|ch| {
+            matches!(ch.kind, CHANNEL_GUILD_TEXT | CHANNEL_GUILD_ANNOUNCEMENT)
+                && !cursor.left_out_rooms.contains(&ch.id)
+        });
+        if let Some(target_channel) = resume_channel.take()
+            && let Some(pos) = channels.iter().position(|c| c.id == target_channel)
+        {
+            channels = channels.split_off(pos);
+        }
+
         for ch in channels {
-            if !matches!(ch.kind, CHANNEL_GUILD_TEXT | CHANNEL_GUILD_ANNOUNCEMENT) {
-                continue;
-            }
-            if cursor.left_out_rooms.contains(&ch.id) {
-                continue;
-            }
             let after = cursor.room_last_key.get(&ch.id).cloned();
             let Some(mut messages) = reader
                 .get::<Vec<Message>>(Call::ChannelMessages {
@@ -166,6 +179,8 @@ pub async fn read_pass(
                 })
                 .await?
             else {
+                state.next_guild = Some(guild.id);
+                state.next_channel = Some(ch.id);
                 return Ok(out);
             };
             // Discord returns newest-first when `after` is omitted; sort oldest-first for intake.
@@ -191,7 +206,7 @@ pub async fn read_pass(
                     .collect();
                 out.push(ChannelMessage {
                     channel: "discord".to_owned(),
-                    account: me.id.clone(),
+                    account: owner_account.to_owned(),
                     room: ch.id.clone(),
                     room_name: room_name.clone(),
                     id: msg.id,
@@ -206,5 +221,7 @@ pub async fn read_pass(
             }
         }
     }
+    state.next_guild = None;
+    state.next_channel = None;
     Ok(out)
 }

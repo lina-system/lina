@@ -88,13 +88,18 @@ const CHANNEL_READER: Object = obj!(true, ["item"], [
     "item" => Shape::Filled,
     "field" => Shape::Filled,
 ]);
+const DISCORD_READER: Object = obj!(true, ["item", "account"], [
+    "item" => Shape::Filled,
+    "field" => Shape::Filled,
+    "account" => Shape::Filled,
+]);
 const MAIL_READER: Object = obj!(true, ["item"], [
     "item" => Shape::Filled,
     "field" => Shape::Filled,
     "shared_mailboxes" => Shape::List(&Shape::Filled, Some(128)),
 ]);
 const CHANNEL_READERS: Object = obj!(true, [], [
-    "discord" => Shape::Fields(&CHANNEL_READER),
+    "discord" => Shape::Fields(&DISCORD_READER),
     "mail" => Shape::Fields(&MAIL_READER),
     "slack" => Shape::Fields(&CHANNEL_READER),
 ]);

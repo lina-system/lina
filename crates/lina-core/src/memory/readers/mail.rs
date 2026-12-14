@@ -2,20 +2,20 @@
 //!
 //! Only three HTTP GET calls exist in this module:
 //! - `GET /gmail/v1/users/me/profile`
-//! - `GET /gmail/v1/users/me/messages` (for INBOX and SENT)
+//! - `GET /gmail/v1/users/me/messages` (for INBOX and SENT, with `pageToken`)
 //! - `GET /gmail/v1/users/me/messages/{id}?format=full`
 //!
 //! No send, draft, modify, mark-read, trash, delete, or attachment download call exists.
 //! Mailboxes marked as shared by a group are left out. Attachments keep only name and kind.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use reqwest::header::AUTHORIZATION;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use url::form_urlencoded::Serializer;
 
 use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
@@ -25,11 +25,26 @@ pub const DEFAULT_API: &str = "https://gmail.googleapis.com";
 const LABELS: [&str; 2] = ["INBOX", "SENT"];
 const MAX_RESULTS: usize = 50;
 
+/// Continuation state for a mail drain cycle so partial fetches never advance past unfetched IDs.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MailState {
+    pub drain: Option<MailDrain>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MailDrain {
+    pub after: Option<i64>,
+    pub label_index: usize,
+    pub page_token: Option<String>,
+    pub pending_ids: VecDeque<String>,
+}
+
 enum Call {
     Profile,
     ListMessages {
         label: &'static str,
         after: Option<i64>,
+        page_token: Option<String>,
     },
     GetMessage(String),
 }
@@ -39,12 +54,19 @@ impl Call {
         let base = base.trim_end_matches('/');
         match self {
             Self::Profile => format!("{base}/gmail/v1/users/me/profile"),
-            Self::ListMessages { label, after } => {
+            Self::ListMessages {
+                label,
+                after,
+                page_token,
+            } => {
                 let mut qs = Serializer::new(String::new());
                 qs.append_pair("labelIds", label);
                 qs.append_pair("maxResults", &MAX_RESULTS.to_string());
                 if let Some(ts) = after {
                     qs.append_pair("q", &format!("after:{ts}"));
+                }
+                if let Some(token) = page_token {
+                    qs.append_pair("pageToken", token);
                 }
                 format!("{base}/gmail/v1/users/me/messages?{}", qs.finish())
             }
@@ -95,6 +117,8 @@ struct Profile {
 struct MessageList {
     #[serde(default)]
     messages: Vec<MessageRef>,
+    #[serde(rename = "nextPageToken")]
+    next_page_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -139,11 +163,13 @@ struct PartBody {
 }
 
 /// Reads new inbox and sent messages from the account's mail API, skipping shared mailboxes.
+/// Preserves pending IDs and the previous `after` watermark in `state` until both labels drain.
 pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
     shared_mailboxes: &[String],
     cursor: &ChannelCursor,
+    state: &mut MailState,
     max_calls: usize,
 ) -> Result<Vec<ChannelMessage>, ReadError> {
     let mut reader = Reader {
@@ -164,37 +190,63 @@ pub async fn read_pass(
         .filter(|s| !s.is_empty())
         .collect();
     if shared.iter().any(|s| s == &account) {
+        state.drain = None;
         return Ok(Vec::new());
     }
 
-    let mut seen_ids = HashSet::new();
-    let mut to_fetch = Vec::new();
-    for label in LABELS {
+    let drain = state.drain.get_or_insert_with(|| MailDrain {
+        after: cursor.latest_ts_secs,
+        label_index: 0,
+        page_token: None,
+        pending_ids: VecDeque::new(),
+    });
+
+    let mut seen_pending: HashSet<String> = drain.pending_ids.iter().cloned().collect();
+    while drain.label_index < LABELS.len() {
+        let label = LABELS[drain.label_index];
         let Some(list) = reader
             .get::<MessageList>(Call::ListMessages {
                 label,
-                after: cursor.latest_ts_secs,
+                after: drain.after,
+                page_token: drain.page_token.clone(),
             })
             .await?
         else {
-            break;
+            return Ok(Vec::new());
         };
         for item in list.messages {
-            if !cursor.known_keys.contains(&item.id) && seen_ids.insert(item.id.clone()) {
-                to_fetch.push(item.id);
+            if !cursor.known_keys.contains(&item.id) && seen_pending.insert(item.id.clone()) {
+                drain.pending_ids.push_back(item.id);
+            }
+        }
+        match list.next_page_token.filter(|t| !t.is_empty()) {
+            Some(next) => drain.page_token = Some(next),
+            None => {
+                drain.page_token = None;
+                drain.label_index += 1;
             }
         }
     }
 
     let mut out = Vec::new();
-    for id in to_fetch {
+    while let Some(id) = drain.pending_ids.front().cloned() {
+        if cursor.known_keys.contains(&id) {
+            drain.pending_ids.pop_front();
+            continue;
+        }
         let Some(msg) = reader.get::<FullMessage>(Call::GetMessage(id)).await? else {
             break;
         };
+        drain.pending_ids.pop_front();
         if let Some(converted) = convert_message(msg, &account, &shared, &cursor.left_out_rooms) {
             out.push(converted);
         }
     }
+
+    if drain.label_index >= LABELS.len() && drain.pending_ids.is_empty() {
+        state.drain = None;
+    }
+
     out.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.id.cmp(&b.id)));
     Ok(out)
 }

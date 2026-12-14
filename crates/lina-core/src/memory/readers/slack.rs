@@ -7,10 +7,12 @@
 //!
 //! No message send, react, mark-read, delete, search, or workspace member-list call exists.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use reqwest::header::AUTHORIZATION;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use url::form_urlencoded::Serializer;
 
 use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
@@ -21,12 +23,28 @@ const CONVERSATION_TYPES: &str = "public_channel,private_channel,mpim,im";
 const CONVERSATIONS_LIMIT: usize = 200;
 const HISTORY_LIMIT: usize = 100;
 
+/// Continuation state for Slack so pagination and call caps never skip messages or starve rooms.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SlackState {
+    pub pending_rooms: BTreeMap<String, SlackRoomContinuation>,
+    pub next_room: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SlackRoomContinuation {
+    pub oldest: Option<String>,
+    pub next_cursor: String,
+}
+
 enum Call {
     AuthTest,
-    UsersConversations,
+    UsersConversations {
+        cursor: Option<String>,
+    },
     ConversationsHistory {
         channel_id: String,
         oldest: Option<String>,
+        cursor: Option<String>,
     },
 }
 
@@ -35,20 +53,30 @@ impl Call {
         let base = base.trim_end_matches('/');
         match self {
             Self::AuthTest => format!("{base}/auth.test"),
-            Self::UsersConversations => {
+            Self::UsersConversations { cursor } => {
                 let mut qs = Serializer::new(String::new());
                 qs.append_pair("types", CONVERSATION_TYPES);
                 qs.append_pair("exclude_archived", "true");
                 qs.append_pair("limit", &CONVERSATIONS_LIMIT.to_string());
+                if let Some(c) = cursor {
+                    qs.append_pair("cursor", c);
+                }
                 format!("{base}/users.conversations?{}", qs.finish())
             }
-            Self::ConversationsHistory { channel_id, oldest } => {
+            Self::ConversationsHistory {
+                channel_id,
+                oldest,
+                cursor,
+            } => {
                 let mut qs = Serializer::new(String::new());
                 qs.append_pair("channel", channel_id);
                 qs.append_pair("limit", &HISTORY_LIMIT.to_string());
                 if let Some(ts) = oldest {
                     qs.append_pair("oldest", ts);
                     qs.append_pair("inclusive", "false");
+                }
+                if let Some(c) = cursor {
+                    qs.append_pair("cursor", c);
                 }
                 format!("{base}/conversations.history?{}", qs.finish())
             }
@@ -126,9 +154,16 @@ struct AuthTest {
 }
 
 #[derive(Deserialize)]
+struct ResponseMetadata {
+    #[serde(default)]
+    next_cursor: String,
+}
+
+#[derive(Deserialize)]
 struct ConversationsList {
     #[serde(default)]
     channels: Vec<Conversation>,
+    response_metadata: Option<ResponseMetadata>,
 }
 
 #[derive(Deserialize)]
@@ -144,6 +179,9 @@ struct Conversation {
 struct History {
     #[serde(default)]
     messages: Vec<Message>,
+    #[serde(default)]
+    has_more: bool,
+    response_metadata: Option<ResponseMetadata>,
 }
 
 #[derive(Deserialize)]
@@ -166,11 +204,17 @@ struct FileInfo {
     filetype: Option<String>,
 }
 
+fn non_empty_cursor(meta: Option<ResponseMetadata>) -> Option<String> {
+    meta.map(|m| m.next_cursor).filter(|c| !c.is_empty())
+}
+
 /// Reads new messages from the channels the person is in and their direct messages.
+/// Follows `conversations.history` pagination and preserves continuation state across passes.
 pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
     cursor: &ChannelCursor,
+    state: &mut SlackState,
     max_calls: usize,
 ) -> Result<Vec<ChannelMessage>, ReadError> {
     let mut reader = Reader {
@@ -188,79 +232,143 @@ pub async fn read_pass(
         return Err(ReadError::decode("auth.test returned no user_id"));
     }
 
-    let Some(list) = reader
-        .get::<ConversationsList>(Call::UsersConversations)
-        .await?
-    else {
-        return Ok(Vec::new());
-    };
-
-    let mut out = Vec::new();
-    for ch in list.channels {
-        if cursor.left_out_rooms.contains(&ch.id) {
-            continue;
-        }
-        let oldest = cursor.room_last_key.get(&ch.id).cloned();
-        let Some(mut history) = reader
-            .get::<History>(Call::ConversationsHistory {
-                channel_id: ch.id.clone(),
-                oldest,
+    let mut channels = Vec::new();
+    let mut list_cursor = None;
+    loop {
+        let Some(list) = reader
+            .get::<ConversationsList>(Call::UsersConversations {
+                cursor: list_cursor,
             })
             .await?
         else {
-            return Ok(out);
+            break;
         };
-        history.messages.sort_by(|a, b| a.ts.cmp(&b.ts));
+        channels.extend(list.channels);
+        match non_empty_cursor(list.response_metadata) {
+            Some(next) => list_cursor = Some(next),
+            None => break,
+        }
+    }
+
+    channels.retain(|ch| !cursor.left_out_rooms.contains(&ch.id));
+    state
+        .pending_rooms
+        .retain(|room, _| !cursor.left_out_rooms.contains(room));
+
+    if let Some(target_room) = state.next_room.as_deref()
+        && let Some(pos) = channels.iter().position(|ch| ch.id == target_room)
+    {
+        channels.rotate_left(pos);
+    }
+
+    let mut out = Vec::new();
+    for ch in channels {
         let room_name = ch.name.filter(|s| !s.is_empty()).or_else(|| {
             ch.is_im
                 .then(|| ch.user.map(|u| format!("dm:{u}")))
                 .flatten()
         });
+        let (oldest, mut page_cursor) = match state.pending_rooms.get(&ch.id) {
+            Some(cont) => (cont.oldest.clone(), Some(cont.next_cursor.clone())),
+            None => (cursor.room_last_key.get(&ch.id).cloned(), None),
+        };
 
-        for msg in history.messages {
-            let Some(sender) = msg
-                .user
-                .filter(|s| !s.is_empty())
-                .or_else(|| msg.bot_id.filter(|s| !s.is_empty()))
-            else {
-                continue;
-            };
-            let Some(ts) = slack_ts_to_rfc3339(&msg.ts) else {
-                continue;
-            };
-            let attachments = msg
-                .files
-                .into_iter()
-                .filter_map(|f| {
-                    let name = f
-                        .name
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| f.title.filter(|s| !s.is_empty()))?;
-                    let kind = f
-                        .mimetype
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| f.filetype.filter(|s| !s.is_empty()))
-                        .unwrap_or_else(|| "file".to_owned());
-                    Some(ChannelAttachment { name, kind })
+        let mut room_messages = Vec::new();
+        loop {
+            let Some(history) = reader
+                .get::<History>(Call::ConversationsHistory {
+                    channel_id: ch.id.clone(),
+                    oldest: oldest.clone(),
+                    cursor: page_cursor.clone(),
                 })
-                .collect();
-            out.push(ChannelMessage {
-                channel: "slack".to_owned(),
-                account: auth.user_id.clone(),
-                room: ch.id.clone(),
-                room_name: room_name.clone(),
-                id: msg.ts,
-                sender,
-                sender_name: msg.username.filter(|s| !s.is_empty()),
-                sender_phone: None,
-                sender_mail: None,
-                ts,
-                text: msg.text,
-                attachments,
-            });
+                .await?
+            else {
+                state.next_room = Some(ch.id.clone());
+                if let Some(c) = page_cursor {
+                    state.pending_rooms.insert(
+                        ch.id.clone(),
+                        SlackRoomContinuation {
+                            oldest,
+                            next_cursor: c,
+                        },
+                    );
+                }
+                room_messages.sort_by(|a: &ChannelMessage, b| a.id.cmp(&b.id));
+                out.extend(room_messages);
+                return Ok(out);
+            };
+
+            for msg in history.messages {
+                if let Some(converted) = convert_message(msg, &auth.user_id, &ch.id, &room_name) {
+                    room_messages.push(converted);
+                }
+            }
+
+            if history.has_more
+                && let Some(next_c) = non_empty_cursor(history.response_metadata)
+            {
+                page_cursor = Some(next_c.clone());
+                state.pending_rooms.insert(
+                    ch.id.clone(),
+                    SlackRoomContinuation {
+                        oldest: oldest.clone(),
+                        next_cursor: next_c,
+                    },
+                );
+            } else {
+                state.pending_rooms.remove(&ch.id);
+                break;
+            }
         }
+        room_messages.sort_by(|a: &ChannelMessage, b| a.id.cmp(&b.id));
+        out.extend(room_messages);
     }
+
+    state.next_room = None;
     Ok(out)
+}
+
+fn convert_message(
+    msg: Message,
+    account: &str,
+    room: &str,
+    room_name: &Option<String>,
+) -> Option<ChannelMessage> {
+    let sender = msg
+        .user
+        .filter(|s| !s.is_empty())
+        .or_else(|| msg.bot_id.filter(|s| !s.is_empty()))?;
+    let ts = slack_ts_to_rfc3339(&msg.ts)?;
+    let attachments = msg
+        .files
+        .into_iter()
+        .filter_map(|f| {
+            let name = f
+                .name
+                .filter(|s| !s.is_empty())
+                .or_else(|| f.title.filter(|s| !s.is_empty()))?;
+            let kind = f
+                .mimetype
+                .filter(|s| !s.is_empty())
+                .or_else(|| f.filetype.filter(|s| !s.is_empty()))
+                .unwrap_or_else(|| "file".to_owned());
+            Some(ChannelAttachment { name, kind })
+        })
+        .collect();
+    Some(ChannelMessage {
+        channel: "slack".to_owned(),
+        account: account.to_owned(),
+        room: room.to_owned(),
+        room_name: room_name.clone(),
+        id: msg.ts,
+        sender,
+        sender_name: msg.username.filter(|s| !s.is_empty()),
+        sender_phone: None,
+        sender_mail: None,
+        ts,
+        text: msg.text,
+        attachments,
+    })
 }
 
 fn slack_ts_to_rfc3339(ts: &str) -> Option<String> {
