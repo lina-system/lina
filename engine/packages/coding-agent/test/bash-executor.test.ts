@@ -27,7 +27,7 @@ import { encodeTerminalImage } from "@lina-engine/coding-agent/utils/terminal-gr
 import type { Shell, ShellRunResult } from "@lina-engine/natives";
 import * as piNatives from "@lina-engine/natives";
 import { $which, removeSyncWithRetries } from "@lina-engine/utils";
-import { isShellTrace } from "@lina-engine/wire";
+import { isShellTrace, type ShellTrace } from "@lina-engine/wire";
 import { liveAfterGc } from "./helpers/gc";
 
 // Schema default for `tools.artifactHeadBytes` (20 KB) used by the output sink.
@@ -212,7 +212,7 @@ describe("executeBash", () => {
 
 	it("does not retain finished native runs through persisted traces after GC", async () => {
 		const runs: WeakRef<object>[] = [];
-		const persistedTraces: ReturnType<typeof persistedShellTrace>[] = [];
+		const persistedTraces: ShellTrace[] = [];
 		for (let i = 0; i < 4; i++) {
 			const result = await run(`echo run-${i}`, { onTrace: () => {} });
 			const persisted = result.trace && persistedShellTrace(result.trace);
