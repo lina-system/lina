@@ -508,13 +508,13 @@ const drawsOwnDraft = (turns: readonly Sent[]) => turns.some((t) => t.state === 
 export interface Sent {
   readonly key: string; readonly message: string; readonly attached?: Attached; error?: string; bubbles: readonly TalkBubble[];
   state: "sending" | "unsent" | "streaming" | "queued" | "done" | "failed" | "stopped"; id: string | null;
-  readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null; readonly quote?: Quoted;
+  readonly after: string | null; readonly prior: string | null; readonly base: number | null; from: number | null; readonly quote?: Quoted; readonly overPrior?: true;
   readonly at: number; replyAt: number; told: boolean; replyTaken?: boolean;
   tools?: readonly { readonly call: string; readonly step: string }[]; restored?: boolean;
   /** The body this message posts, with the id made once for it. A send again posts it unchanged; only a refused id is replaced. */
   request?: TalkRequest;
 }
-interface Refusal { readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly goal?: TalkTarget; }
+interface Refusal { readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly overPrior?: true; readonly goal?: TalkTarget; }
 interface TalkWindow { redraw(): void; failed(line?: string): void; reread(): void; refused(refusal: Refusal): void; }
 interface Outbox { draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
@@ -743,7 +743,7 @@ async function deliver(source: Source, agent: string, box: Outbox, turn: Sent, r
     box.turns.splice(box.turns.indexOf(turn), 1);
     if (box.revision === rowAt) keepLastLine(source, agent, held);
     const refusal = talkError(result), attached = turn.attached ?? NO_ATTACHED, quote = turn.quote ? { ...turn.quote, gone: result.code === "source_unavailable" } : null;
-    const refused: Refusal = { line: refusal, message, attached, quote };
+    const refused: Refusal = { line: refusal, message, attached, quote, ...(turn.overPrior ? { overPrior: true } : {}) };
     if (box.window) box.window.refused(refused); else box.refusal = refused;
     box.window?.redraw(); return;
   }
@@ -897,9 +897,9 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     const boxNow = outbox(store.source, agent);
     const open: TalkWindow = {
       redraw: () => redraw((c) => c + 1), failed: (line) => setError(line ?? W.talkFailed), reread: () => read(boxNow.applied === 0),
-      refused: ({ line, message, attached: kept, quote, goal }) => {
+      refused: ({ line, message, attached: kept, quote, overPrior, goal }) => {
         setError(quote?.gone && !boxNow.draft.quote ? null : line);
-        const next = afterRefusal(boxNow.draft, message, kept, quote);
+        const next = afterRefusal(boxNow.draft, message, kept, quote, !!overPrior);
         if (next !== boxNow.draft) { edit(() => next); if (goal) setTalkTarget(store, agent, goal); }
       },
     };
@@ -961,7 +961,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     if ((quoted ? !message || quoted.gone : !message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
     showComplete(); setError(null); edit(restore);
     const sentAt = Date.now() / 1000, request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id: newMessageId(), ...(quoted ? { source_quote: quoted.source.reference } : {}) };
-    const turn: Sent = { key: `t${++sentKeys}`, message, ...(quoted ? { quote: quoted } : {}), ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
+    const turn: Sent = { key: `t${++sentKeys}`, message, ...(quoted ? { quote: quoted } : {}), ...(prior ? { overPrior: true as const } : {}), ...(hasAttached(sentAttached) ? { attached: sentAttached } : {}), request, bubbles: [], state: "sending", id: null, after: boxNow.last, prior: boxNow.turns.at(-1)?.id ?? null, base: boxNow.known, from: null, at: sentAt, replyAt: sentAt, told: false };
     boxNow.turns.push(turn); boxNow.window?.redraw();
     return deliver(store.source, agent, boxNow, turn, request);
   };

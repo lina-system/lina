@@ -159,6 +159,25 @@ describe("quoting a saved web source in an ordinary chat", () => {
     expect(send().disabled).toBe(false);
   });
 
+  test("a question refused after its quote was removed comes back with its picture, and the earlier draft is one cancel away", async () => {
+    const { source, box, field, send, quote } = await open();
+    typeText(field(), "먼저 쓰던 말");
+    await quote();
+    typeText(field(), QUESTION);
+    fireEvent.change(box().getByTestId("talk-picker"), { target: { files: [png()] } });
+    await waitFor(() => expect(box().getAllByTestId("attach-picture")).toHaveLength(1));
+    fireEvent.click(box().getByTestId("talk-quote-remove"));
+    vi.mocked(source.agentTalk).mockResolvedValueOnce({ ok: false, status: 413, code: "too_long", message: "" });
+    fireEvent.click(send());
+    await waitFor(() => expect(box().getByText(W.talkTooLong)).toBeTruthy());
+    expect(field().value).toBe(QUESTION);
+    expect(box().getAllByTestId("attach-picture")).toHaveLength(1);
+    expect(send().disabled).toBe(false);
+    fireEvent.click(box().getByRole("button", { name: W.cancel }));
+    expect(field().value).toBe("먼저 쓰던 말");
+    expect(box().queryByTestId("attach-picture")).toBeNull();
+  });
+
   test("a response that never arrives leaves the message unsent, and sending again posts the same body", async () => {
     const { bodies, box, field, send, quote } = await open(new SyntheticSource({ now: Math.floor(Date.now() / 1000), talk: "lost" }));
     await quote();

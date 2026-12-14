@@ -15,9 +15,11 @@ export function withQuote(draft: Draft, source: TalkSource): Draft {
 }
 
 export const restore = (draft: Draft): Draft => ({ ...EMPTY_DRAFT, ...draft.prior, prior: null, quote: null });
-export function afterRefusal(draft: Draft, text: string, attached: Attached, quote: Quoted | null): Draft {
+// A send from a draft with a prior one puts that prior back in the field, so on refusal the field is not the person's
+// new words: the refused message returns over it, and cancel brings it back.
+export function afterRefusal(draft: Draft, text: string, attached: Attached, quote: Quoted | null, overPrior: boolean): Draft {
   if (draft.quote) return draft;
-  if (quote) return { text, attached, afterThis: false, quote, prior: draft };
+  if (quote || overPrior) return { text, attached, afterThis: false, quote, prior: draft };
   return draft.text.trim() || hasAttached(draft.attached) ? draft : { ...draft, text, attached };
 }
 
