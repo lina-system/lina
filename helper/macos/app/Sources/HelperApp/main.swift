@@ -17,21 +17,45 @@ do {
     let cua = CuaDriverSupervisor(home: configuration.home, policyPath: configuration.policyPath, audit: audit,
                                   development: configuration.development)
     defer { cua.shutdown() }
-    let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: configuration.home, outbox: outbox, cua: cua))
+    let channels: ChannelReaderScheduler? = {
+        guard let intakeURL = configuration.channelIntakeURL,
+              let intakeToken = configuration.channelIntakeToken else { return nil }
+        let kakaoConfig: KakaoTalkStoreConfig? = {
+            guard let path = configuration.kakaoStorePath, let userID = configuration.kakaoUserID else { return nil }
+            return KakaoTalkStoreConfig(storePath: path, userID: userID)
+        }()
+        let messagesConfig = MessagesStoreConfig(storePath: configuration.messagesStorePath)
+        let settings = ChannelReaderSettings(
+            machine: configuration.machineName,
+            kakao: kakaoConfig,
+            messages: messagesConfig
+        )
+        let cursors = ChannelCursorStore(home: configuration.home)
+        let transport = HTTPChannelIntakeClient(baseURL: intakeURL, token: intakeToken)
+        return ChannelReaderScheduler(
+            settings: settings,
+            cursors: cursors,
+            transport: transport,
+            policyProvider: { Policy.load(path: configuration.policyPath) }
+        )
+    }()
+    defer { channels?.stop() }
+    let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: configuration.home, outbox: outbox, cua: cua, channels: channels))
     let server = HelperServer(configuration: configuration, dispatcher: dispatcher, audit: audit, outbox: outbox, cua: cua)
     try server.start()
-    let delegate = LifecycleDelegate { server.stop(); cua.shutdown() }
+    let delegate = LifecycleDelegate { server.stop(); channels?.stop(); cua.shutdown() }
     app.delegate = delegate
     signal(SIGTERM, SIG_IGN)
     signal(SIGINT, SIG_IGN)
     let signals = [SIGTERM, SIGINT].map { number in
         let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-        source.setEventHandler { server.stop(); cua.shutdown(); app.terminate(nil) }
+        source.setEventHandler { server.stop(); channels?.stop(); cua.shutdown(); app.terminate(nil) }
         source.resume()
         return source
     }
     cua.startMonitoring()
-    withExtendedLifetime((server, signals, cua, delegate)) { app.run() }
+    channels?.start()
+    withExtendedLifetime((server, signals, cua, channels, delegate)) { app.run() }
     server.stop()
 } catch {
     Logger(subsystem: "app.lina-os.helper", category: "startup").error("helper startup failed")
