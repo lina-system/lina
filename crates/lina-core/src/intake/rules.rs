@@ -473,6 +473,14 @@ pub fn extract_explicit_target(text: &str) -> Option<ExplicitTarget> {
     None
 }
 
+/// Parsed check description and schedule cadence for an owner recurring-check request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutineProposalSpec {
+    pub check: String,
+    pub cadence: String,
+    pub cron: String,
+}
+
 /// True when an owner message asks for long-running recurring checking/monitoring.
 pub fn is_recurring_check(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
@@ -493,6 +501,110 @@ pub fn is_recurring_check(text: &str) -> bool {
         "periodically check",
     ];
     PATTERNS.iter().any(|p| lower.contains(p))
+}
+
+fn parse_every_number(lower: &str, units: &[&str]) -> Option<u32> {
+    let mut rest = lower;
+    while let Some(pos) = rest.find("every ") {
+        let after = rest[pos + "every ".len()..].trim_start();
+        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if !digits.is_empty()
+            && let Ok(n) = digits.parse::<u32>()
+        {
+            let tail = after[digits.len()..].trim_start();
+            for unit in units {
+                if let Some(after_unit) = tail.strip_prefix(unit)
+                    && after_unit
+                        .chars()
+                        .next()
+                        .is_none_or(|c| !c.is_ascii_alphanumeric())
+                {
+                    return Some(n);
+                }
+            }
+        }
+        rest = &rest[pos + "every ".len()..];
+    }
+    None
+}
+
+/// Derive the human-readable check description, cadence label, and valid five-field cron
+/// expression (at least 15 minutes between runs) from an owner recurring-check request.
+pub fn parse_routine_proposal(text: &str) -> RoutineProposalSpec {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_else(|| text.trim());
+    let collapsed = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut check = collapsed;
+    if check.chars().count() > 200 {
+        check = check.chars().take(200).collect();
+    }
+    if check.is_empty() {
+        check = "recurring check".to_owned();
+    }
+
+    let lower = text.trim().to_ascii_lowercase();
+    let (cadence, cron) =
+        if let Some(mins) = parse_every_number(&lower, &["minutes", "minute", "mins", "min"]) {
+            match mins {
+                15 | 20 | 30 => (format!("every {mins} minutes"), format!("*/{mins} * * * *")),
+                60 => ("every hour".to_owned(), "0 * * * *".to_owned()),
+                _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
+            }
+        } else if let Some(hours) = parse_every_number(&lower, &["hours", "hour", "hrs", "hr"]) {
+            match hours {
+                1 => ("every hour".to_owned(), "0 * * * *".to_owned()),
+                2..=12 => (format!("every {hours} hours"), format!("0 */{hours} * * *")),
+                24 => ("every day".to_owned(), "0 9 * * *".to_owned()),
+                _ => ("every hour".to_owned(), "0 * * * *".to_owned()),
+            }
+        } else if lower.contains("every hour") || lower.contains("hourly") {
+            ("every hour".to_owned(), "0 * * * *".to_owned())
+        } else if lower.contains("every morning") {
+            ("every morning".to_owned(), "0 9 * * *".to_owned())
+        } else if lower.contains("every evening") {
+            ("every evening".to_owned(), "0 18 * * *".to_owned())
+        } else if lower.contains("every day") || lower.contains("daily") {
+            ("every day".to_owned(), "0 9 * * *".to_owned())
+        } else if lower.contains("every week") || lower.contains("weekly") {
+            ("every week".to_owned(), "0 9 * * 1".to_owned())
+        } else {
+            ("every hour".to_owned(), "0 * * * *".to_owned())
+        };
+
+    RoutineProposalSpec {
+        check,
+        cadence,
+        cron,
+    }
+}
+
+/// Build a stable, unique ASCII routine name for an intake routine proposal.
+pub fn routine_proposal_name(idea_id: Uuid, check: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in check.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+        if slug.len() >= 24 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let hex = idea_id.simple().to_string();
+    let suffix = &hex[..8];
+    if slug.is_empty() {
+        format!("intake-routine-{suffix}")
+    } else {
+        format!("intake-{slug}-{suffix}")
+    }
 }
 
 /// True when an owner message explicitly describes an owner to-do / deadline / action item.
@@ -969,6 +1081,41 @@ mod tests {
             }
             other => panic!("expected routine proposal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_routine_proposal_extracts_check_and_cadence() {
+        let hourly = parse_routine_proposal("Please keep checking the build queue every hour");
+        assert_eq!(
+            hourly.check,
+            "Please keep checking the build queue every hour"
+        );
+        assert_eq!(hourly.cadence, "every hour");
+        assert_eq!(hourly.cron, "0 * * * *");
+
+        let half_hour = parse_routine_proposal("check every 30 minutes for stuck jobs");
+        assert_eq!(half_hour.cadence, "every 30 minutes");
+        assert_eq!(half_hour.cron, "*/30 * * * *");
+
+        let two_hours = parse_routine_proposal("monitor every 2 hours for queue lag");
+        assert_eq!(two_hours.cadence, "every 2 hours");
+        assert_eq!(two_hours.cron, "0 */2 * * *");
+
+        let morning = parse_routine_proposal("check deploy status every morning");
+        assert_eq!(morning.cadence, "every morning");
+        assert_eq!(morning.cron, "0 9 * * *");
+
+        let evening = parse_routine_proposal("check error logs every evening");
+        assert_eq!(evening.cadence, "every evening");
+        assert_eq!(evening.cron, "0 18 * * *");
+
+        let weekly = parse_routine_proposal("keep watching disk usage every week");
+        assert_eq!(weekly.cadence, "every week");
+        assert_eq!(weekly.cron, "0 9 * * 1");
+
+        let fallback = parse_routine_proposal("keep checking the build queue");
+        assert_eq!(fallback.cadence, "every hour");
+        assert_eq!(fallback.cron, "0 * * * *");
     }
 
     #[test]

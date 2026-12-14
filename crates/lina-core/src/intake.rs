@@ -8,24 +8,30 @@ mod model;
 mod rules;
 mod store;
 
+use std::time::SystemTime;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub use rules::{
     AcceptMode, DEFAULT_OWNER_TODO_AGENT, DEFAULT_WORK_KIT, ExplicitTarget, GroundStrength,
-    IntakeConfig, KitRule, OutsideNotice, OutsideRule, Route, RuleOutcome, Source, SpeakerKind,
-    TodoDomainRule, WorkSize, default_todo_domain_rules, extract_explicit_target,
-    format_timeline_line, passes_model_prefilter, quote_for_session, select_todo_agent,
-    select_work_plan,
+    IntakeConfig, KitRule, OutsideNotice, OutsideRule, Route, RoutineProposalSpec, RuleOutcome,
+    Source, SpeakerKind, TodoDomainRule, WorkSize, default_todo_domain_rules,
+    extract_explicit_target, format_timeline_line, parse_routine_proposal, passes_model_prefilter,
+    quote_for_session, routine_proposal_name, select_todo_agent, select_work_plan,
 };
 
 use crate::goals::handoff::{self, Handed};
-use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy};
+use crate::goals::{self, GoalId, GoalTitle, NewTodo, OpenedBy, TodoId};
 use crate::model::Magpie;
+use crate::permissions::ask::todo::{APPROVE, REJECT};
 use crate::permissions::redact;
+use crate::scheduler::{self, RoutineChange};
 use crate::settings;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk;
+
+pub(crate) const ROUTINE_PROPOSAL_ONCE_PREFIX: &str = "intake:routine_proposal:";
 
 /// One item arriving at the receiving place.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -708,17 +714,81 @@ pub async fn receive_with_model(
                     target_kind = Some("idea".to_owned());
                 }
                 Route::RoutineProposal => {
+                    let spec = rules::parse_routine_proposal(&text);
+                    let raw_zone = goals::drive::zone_in_tx(tx, &agent).await?;
+                    let zone = if scheduler::cron::next_slot(
+                        &spec.cron,
+                        &raw_zone,
+                        SystemTime::now().into(),
+                    )
+                    .is_ok()
+                    {
+                        raw_zone
+                    } else {
+                        "UTC".to_owned()
+                    };
                     let idea_id = store::insert_idea(
                         tx,
                         &agent,
                         "routine_proposal",
-                        &title,
+                        &spec.check,
                         &text,
                         request.source,
                         request.request_key.trim(),
                     )
                     .await?;
-                    target_id = Some(idea_id);
+                    let routine_name = rules::routine_proposal_name(idea_id, &spec.check);
+                    let card_what = format!("Recurring check ({}): {}", spec.cadence, spec.check);
+                    let card_why = format!(
+                        "Schedule routine on cadence {} ({} {}) for {}. Accept to schedule once, or decline to dismiss.",
+                        spec.cadence,
+                        spec.cron,
+                        zone,
+                        agent.as_str()
+                    );
+                    let material = format!(
+                        "Check: {}\nCadence: {}\nCron: {}\nTime zone: {}",
+                        spec.check, spec.cadence, spec.cron, zone
+                    );
+                    let once_key = format!("{ROUTINE_PROPOSAL_ONCE_PREFIX}{idea_id}");
+                    let options = [APPROVE.to_owned(), REJECT.to_owned()];
+                    let new_todo = NewTodo {
+                        goal: None,
+                        task: None,
+                        what: &card_what,
+                        why: &card_why,
+                        recommend: "",
+                        material: &material,
+                        once_key: Some(&once_key),
+                        options: &options,
+                        due: None,
+                        judgement: true,
+                        held: false,
+                        opened_by: OpenedBy::Agent,
+                    };
+                    let todo_uuid = match goals::todo_open(tx, &agent, new_todo).await? {
+                        Some(todo_id) => {
+                            let approval = serde_json::json!({
+                                "target": card_what,
+                                "data": {
+                                    "kind": "routine_proposal",
+                                    "idea_id": idea_id,
+                                    "name": routine_name,
+                                    "check": spec.check,
+                                    "cadence": spec.cadence,
+                                    "cron": spec.cron,
+                                    "zone": zone,
+                                    "prompt": text,
+                                }
+                            });
+                            goals::todo_approval(tx, todo_id, &approval).await?;
+                            todo_id.0
+                        }
+                        None => store::find_open_todo_by_once_key(tx, &once_key)
+                            .await?
+                            .unwrap_or(idea_id),
+                    };
+                    target_id = Some(todo_uuid);
                     target_kind = Some("routine_proposal".to_owned());
                 }
                 Route::Pass => {
@@ -1107,6 +1177,106 @@ fn validate_request(request: &IntakeRequest) -> Result<(), IntakeError> {
         }
     }
     Ok(())
+}
+
+/// Settle an intake routine proposal when the owner answers its approval card.
+/// Approving schedules the proposed routine once in the keeper's app conversation;
+/// declining dismisses the proposal without scheduling anything.
+pub(crate) async fn routine_proposal_answered(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    once_key: &str,
+    answer: &str,
+) -> Result<(), StoreError> {
+    let Some(idea_id) = once_key
+        .strip_prefix(ROUTINE_PROPOSAL_ONCE_PREFIX)
+        .and_then(|s| Uuid::parse_str(s).ok())
+    else {
+        return Ok(());
+    };
+    match answer {
+        REJECT => {
+            let _ = store::set_routine_proposal_state(tx, idea_id, "dismissed").await?;
+            Ok(())
+        }
+        APPROVE => {
+            let Some(stored) = store::load_routine_proposal_for_answer(tx, idea_id, todo.0).await?
+            else {
+                return Ok(());
+            };
+            if stored.state != "open" {
+                return Ok(());
+            }
+            let fallback = rules::parse_routine_proposal(&stored.body);
+            let data = stored
+                .approval
+                .as_ref()
+                .and_then(|v| v.get("data"))
+                .filter(|v| v.is_object());
+            let str_field = |key: &str| {
+                data.and_then(|d| d.get(key))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            };
+            let name = str_field("name")
+                .map(str::to_owned)
+                .unwrap_or_else(|| rules::routine_proposal_name(idea_id, &fallback.check));
+            let cron = str_field("cron")
+                .map(str::to_owned)
+                .unwrap_or(fallback.cron);
+            let zone = match str_field("zone") {
+                Some(z) => z.to_owned(),
+                None => goals::drive::zone_in_tx(tx, &stored.agent).await?,
+            };
+            let prompt = str_field("prompt")
+                .map(str::to_owned)
+                .unwrap_or(stored.body);
+
+            let scheduled = crate::store::within(tx, &stored.agent, async || {
+                let Some(row) = talk::agent(tx, &stored.agent).await? else {
+                    return Ok(false);
+                };
+                tx.batch_execute("SAVEPOINT routine_proposal_set").await?;
+                let conv = talk::app_conversation(tx, &stored.agent, &row).await?;
+                let change = RoutineChange {
+                    cron: Some(&cron),
+                    zone: Some(&zone),
+                    prompt: Some(&prompt),
+                    on: Some(true),
+                };
+                match scheduler::routine_set(
+                    tx,
+                    &stored.agent,
+                    conv,
+                    &name,
+                    change,
+                    SystemTime::now().into(),
+                )
+                .await?
+                {
+                    Ok(_) => {
+                        tx.batch_execute("RELEASE SAVEPOINT routine_proposal_set")
+                            .await?;
+                        Ok(true)
+                    }
+                    Err(err) => {
+                        tx.batch_execute("ROLLBACK TO SAVEPOINT routine_proposal_set")
+                            .await?;
+                        eprintln!("lina-core: routine proposal {idea_id} not scheduled: {err}");
+                        Ok(false)
+                    }
+                }
+            })
+            .await?;
+
+            if scheduled {
+                let _ = store::set_routine_proposal_state(tx, idea_id, "accepted").await?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn effective_text(request: &IntakeRequest) -> String {

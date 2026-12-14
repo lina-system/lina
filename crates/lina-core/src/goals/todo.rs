@@ -114,6 +114,7 @@ const WENT_AHEAD: &str =
 const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND NOT starts_with(coalesce(once_key, ''), 'spend:')
+        AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
     RETURNING goal_id";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
@@ -600,6 +601,7 @@ pub async fn todo_close(
         crate::permissions::ask::todo::answered(tx, once_key, row.get(4), words).await?;
         super::acts::answered(tx, once_key, words).await?;
         super::outward::answered(tx, once_key, row.get(4), words).await?;
+        crate::intake::routine_proposal_answered(tx, todo, once_key, words).await?;
     }
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
         crate::permissions::ask::todo::show_next(tx, once_key).await?;
