@@ -92,13 +92,13 @@ const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= 
 /// addresses does not ring every open wait once more.
 const OWED: &str = concat!(
     wanted!("$1", "$2"),
-    "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, w.tag, w.message, false AS close
+    "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, w.tag, w.message, false AS close
     FROM public.push_subscriptions s CROSS JOIN wanted w
     LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
     WHERE p.message IS NULL
        OR (p.message::jsonb - 'badge' - 'navigate') IS DISTINCT FROM (w.message::jsonb - 'badge' - 'navigate')
     UNION ALL
-    SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, p.tag,
+    SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, p.tag,
            json_build_object('v', 1, 'type', 'close', 'tag', p.tag)::text, true
     FROM public.pushes p JOIN public.push_subscriptions s USING (subscription_id)
     WHERE NOT EXISTS (SELECT FROM wanted w WHERE w.tag = p.tag)
@@ -115,6 +115,7 @@ pub struct Subscription {
     pub endpoint: String,
     pub p256dh: Vec<u8>,
     pub auth: Vec<u8>,
+    pub pairing: Option<PairingId>,
 }
 
 pub struct Owed {
@@ -326,10 +327,11 @@ pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
                 endpoint: row.get(1),
                 p256dh: row.get(2),
                 auth: row.get(3),
+                pairing: row.get::<_, Option<uuid::Uuid>>(4).map(PairingId),
             },
-            tag: row.get(4),
-            message: row.get(5),
-            close: row.get(6),
+            tag: row.get(5),
+            message: row.get(6),
+            close: row.get(7),
         })
         .collect())
 }

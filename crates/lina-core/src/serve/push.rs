@@ -316,11 +316,25 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
     let (mut left, mut stopped) = (false, None);
     for owed in &owed {
         let device = owed.subscription.id.as_str();
-        if stopped == Some(device) {
+        if stopped == Some(device)
+            || owed
+                .subscription
+                .pairing
+                .is_some_and(|pairing| app.is_revoked(Caller::Paired(pairing)))
+        {
+            stopped = Some(device);
             continue;
         }
         let recorded = match post_message(client, vapid, owed).await {
             Ok(s) if s.is_success() => {
+                if owed
+                    .subscription
+                    .pairing
+                    .is_some_and(|pairing| app.is_revoked(Caller::Paired(pairing)))
+                {
+                    stopped = Some(device);
+                    continue;
+                }
                 let shown = (!owed.close).then_some(owed.message.as_str());
                 app.services
                     .store

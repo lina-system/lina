@@ -88,7 +88,7 @@ async fn next_ws_change(socket: &mut Socket) -> Value {
     }
 }
 
-async fn expect_closed_1008(socket: &mut Socket) {
+async fn expect_closed_1008(socket: &mut Socket, pre_cursor: &str) {
     let deadline = Instant::now() + WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
@@ -100,7 +100,15 @@ async fn expect_closed_1008(socket: &mut Socket) {
             }
             Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
             Ok(Some(Ok(Message::Text(text)))) => {
-                panic!("removed pairing socket received a batch instead of closing: {text}");
+                // An idle keepalive at the unchanged pre-removal cursor can be buffered before
+                // removal commits on a slow runner; any new event or cursor advance must fail.
+                let v: Value = serde_json::from_str(&text).unwrap();
+                let is_pre_removal_idle = v["cursor"].as_str() == Some(pre_cursor)
+                    && v["events"].as_array().is_some_and(Vec::is_empty)
+                    && v.get("resync").is_none();
+                if !is_pre_removal_idle {
+                    panic!("removed pairing socket received a batch instead of closing: {text}");
+                }
             }
             other => panic!("expected Close(1008), got {other:?}"),
         }
@@ -269,14 +277,16 @@ async fn removing_a_pairing_closes_its_events_socket_with_1008_and_sends_no_late
     let (phone_id, phone_tok) = pair_device(&core, "phone").await;
 
     let mut ws = ws_connect(&core, "", Some(&phone_tok)).await.unwrap();
-    eq! { next_ws_json(&mut ws).await["events"], json!([]) };
+    let initial = next_ws_json(&mut ws).await;
+    eq! { initial["events"], json!([]) };
+    let pre_cursor = initial["cursor"].as_str().unwrap().to_owned();
 
     let (st, body) = remove_pairing(&core, &phone_id).await;
     eq! { (st, &body["removed"]), (200, &json!(true)), "{body}" };
 
     // Trigger a store event so a still-open socket would receive a batch.
     let _ = pair_device(&core, "after").await;
-    expect_closed_1008(&mut ws).await;
+    expect_closed_1008(&mut ws, &pre_cursor).await;
 }
 
 #[tokio::test]
@@ -287,7 +297,9 @@ async fn disconnecting_during_pair_remove_still_closes_the_removed_pairing_socke
     let (phone_id, phone_tok) = pair_device(&core, "phone").await;
 
     let mut ws = ws_connect(&core, "", Some(&phone_tok)).await.unwrap();
-    eq! { next_ws_json(&mut ws).await["events"], json!([]) };
+    let initial = next_ws_json(&mut ws).await;
+    eq! { initial["events"], json!([]) };
+    let pre_cursor = initial["cursor"].as_str().unwrap().to_owned();
 
     // Hold the events advisory lock so pair_remove pauses inside its detached task, then drop the
     // HTTP client before releasing the lock.
@@ -313,7 +325,7 @@ async fn disconnecting_during_pair_remove_still_closes_the_removed_pairing_socke
     locker.batch_execute("ROLLBACK").await.unwrap();
     drop(locker);
 
-    expect_closed_1008(&mut ws).await;
+    expect_closed_1008(&mut ws, &pre_cursor).await;
     let (st, refused) = names(&core, &phone_tok).await.unwrap_err();
     eq! { (st, &refused["error"]["code"]), (401, &json!("unauthorized")) };
 }
@@ -331,14 +343,16 @@ async fn a_ticket_redeemed_around_removal_receives_no_batches() {
     let mut ws_before = ws_connect(&core, &format!("?ticket={ticket_before}"), None)
         .await
         .unwrap();
-    eq! { next_ws_json(&mut ws_before).await["events"], json!([]) };
+    let before_initial = next_ws_json(&mut ws_before).await;
+    eq! { before_initial["events"], json!([]) };
+    let before_cursor = before_initial["cursor"].as_str().unwrap().to_owned();
 
     let (st, body) = remove_pairing(&core, &phone_id).await;
     eq! { (st, &body["removed"]), (200, &json!(true)), "{body}" };
 
     // Trigger a change after removal: the ticket-opened socket closes without receiving it.
     let (phone2_id, phone2_tok) = pair_device(&core, "phone2").await;
-    expect_closed_1008(&mut ws_before).await;
+    expect_closed_1008(&mut ws_before, &before_cursor).await;
 
     // An unused ticket issued before removal is refused with 401.
     match ws_connect(&core, &format!("?ticket={ticket_unused}"), None).await {
@@ -375,14 +389,16 @@ async fn a_ticket_redeemed_around_removal_receives_no_batches() {
     let mut ws_race = ws_connect(&core, &format!("?ticket={ticket_race}"), None)
         .await
         .unwrap();
-    eq! { next_ws_json(&mut ws_race).await["events"], json!([]) };
+    let race_initial = next_ws_json(&mut ws_race).await;
+    eq! { race_initial["events"], json!([]) };
+    let race_cursor = race_initial["cursor"].as_str().unwrap().to_owned();
 
     locker.batch_execute("ROLLBACK").await.unwrap();
     drop(locker);
     eq! { remove_task.await.unwrap(), 200 };
 
     let _ = pair_device(&core, "after_race").await;
-    expect_closed_1008(&mut ws_race).await;
+    expect_closed_1008(&mut ws_race, &race_cursor).await;
 }
 
 #[tokio::test]
@@ -400,13 +416,15 @@ async fn other_pairings_and_app_token_events_sockets_stay_open_when_one_pairing_
         .unwrap();
     let mut ws_app = ws_connect(&core, "", Some(TOKEN)).await.unwrap();
 
-    eq! { next_ws_json(&mut ws_phone).await["events"], json!([]) };
+    let phone_initial = next_ws_json(&mut ws_phone).await;
+    eq! { phone_initial["events"], json!([]) };
+    let phone_cursor = phone_initial["cursor"].as_str().unwrap().to_owned();
     eq! { next_ws_json(&mut ws_laptop).await["events"], json!([]) };
     eq! { next_ws_json(&mut ws_app).await["events"], json!([]) };
 
     let (st, body) = remove_pairing(&core, &phone_id).await;
     eq! { (st, &body["removed"]), (200, &json!(true)), "{body}" };
-    expect_closed_1008(&mut ws_phone).await;
+    expect_closed_1008(&mut ws_phone, &phone_cursor).await;
 
     // Trigger a change: both the other pairing's socket and the app token socket stay open and get it.
     let _ = pair_device(&core, "tablet").await;
@@ -666,4 +684,146 @@ async fn removing_a_pairing_deletes_its_push_subscriptions_and_stops_future_push
     tokio::time::sleep(Duration::from_millis(3500)).await;
     let received = taken.lock().unwrap().clone();
     eq! { received, vec!["laptop".to_owned()] };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removing_a_pairing_mid_push_sweep_discards_its_already_queued_delivery() {
+    let db = support::database("pairing_push_mid_sweep");
+    db.lina_core(&[
+        "agent",
+        "set",
+        "alpha",
+        "--model",
+        "test-model",
+        "--display-name",
+        "Alpha",
+    ]);
+    let s = store(&db, 1).await;
+    let magpie = Magpie::start(Vec::new());
+    let vapid_key = URL_SAFE_NO_PAD.encode(SecretKey::generate().to_bytes());
+
+    #[derive(Clone)]
+    struct MidSweepSink {
+        taken: Arc<Mutex<Vec<String>>>,
+        arrived: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    let taken: Arc<Mutex<Vec<String>>> = Arc::default();
+    let first_arrived = Arc::new(tokio::sync::Notify::new());
+    let release_first = Arc::new(tokio::sync::Notify::new());
+    let sink_state = MidSweepSink {
+        taken: Arc::clone(&taken),
+        arrived: Arc::clone(&first_arrived),
+        release: Arc::clone(&release_first),
+    };
+    let app = Router::new()
+        .route(
+            "/{device}",
+            post(
+                |State(sink): State<MidSweepSink>, Path(device): Path<String>, _body: Bytes| async move {
+                    if device == "first" {
+                        sink.arrived.notify_one();
+                        sink.release.notified().await;
+                    }
+                    sink.taken.lock().unwrap().push(device);
+                    StatusCode::CREATED
+                },
+            ),
+        )
+        .with_state(sink_state);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let dir = tmp_dir("pairing_push_mid_sweep");
+    let owned = owner_args(&dir);
+    let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let core = Core::launch(
+        &db,
+        &magpie,
+        &[("LINA_PUSH_VAPID_PRIVATE_KEY", vapid_key.as_str())],
+        &args,
+    );
+
+    let (_a_id, a_tok) = pair_device(&core, "dev-a").await;
+    let (_b_id, b_tok) = pair_device(&core, "dev-b").await;
+
+    let sub_body = |name: &str| {
+        let key = SecretKey::generate();
+        let p256dh = URL_SAFE_NO_PAD.encode(key.public_key().to_sec1_point(false).as_bytes());
+        let mut auth = [0u8; 16];
+        getrandom::fill(&mut auth).unwrap();
+        json!({
+            "endpoint": format!("https://fcm.googleapis.com/fcm/send/{name}"),
+            "expirationTime": null,
+            "keys": {
+                "p256dh": p256dh,
+                "auth": URL_SAFE_NO_PAD.encode(auth),
+            }
+        })
+    };
+    for (name, tok) in [("dev-a", &a_tok), ("dev-b", &b_tok)] {
+        let r = api_req(Method::POST, &core, "/push/subscriptions", Some(tok), None)
+            .json(&sub_body(name))
+            .send()
+            .await
+            .unwrap();
+        eq! { r.status().as_u16(), 200 };
+    }
+
+    // Order by subscription_id so we know which pairing sweep() sends to first and which is queued second.
+    let ordered: Vec<Uuid> = sh! { &s, |tx| {
+        Ok(tx
+            .query(
+                "SELECT pairing_id FROM public.push_subscriptions ORDER BY subscription_id",
+                &[],
+            )
+            .await?
+            .iter()
+            .map(|r| r.get(0))
+            .collect())
+    } };
+    eq! { ordered.len(), 2 };
+    let (first_uuid, second_uuid) = (ordered[0], ordered[1]);
+
+    let first_local = format!("{origin}/first");
+    let second_local = format!("{origin}/second");
+    ex! {
+        &s,
+        "UPDATE public.push_subscriptions SET endpoint = $1 WHERE pairing_id = $2",
+        first_local,
+        first_uuid
+    };
+    ex! {
+        &s,
+        "UPDATE public.push_subscriptions SET endpoint = $1 WHERE pairing_id = $2",
+        second_local,
+        second_uuid
+    };
+
+    // Trigger a single sweep containing both devices, pause while sending to `first`, remove `second`,
+    // then let the sweep continue: `second` must not receive its already-queued delivery.
+    open_todo(&s, "alpha", new_todo(None, None, "Approve mid-sweep check"))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(20), first_arrived.notified())
+        .await
+        .expect("push sweep did not reach first device");
+
+    let (st, body) = remove_pairing(&core, &second_uuid.to_string()).await;
+    eq! { (st, &body["removed"]), (200, &json!(true)), "{body}" };
+
+    release_first.notify_one();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while taken.lock().unwrap().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "first device delivery did not complete"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(3500)).await;
+    let received = taken.lock().unwrap().clone();
+    eq! { received, vec!["first".to_owned()] };
 }
