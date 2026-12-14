@@ -576,6 +576,73 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
     assert_eq!(rows, (1, 1), "the note is stored once and was handed");
 }
 
+/// The person answers a to-do of `task` while its run runs.
+async fn person_answers(h: &Harness, task: TaskId, what: &str, answer: &str) {
+    h.shared(async |tx| {
+        let goal = "SELECT goal_id FROM goals.tasks WHERE task_id = $1";
+        let goal: Uuid = tx.query_one(goal, &[&task.0]).await?.get(0);
+        let new = goals::NewTodo {
+            goal: Some(goals::GoalId(goal)),
+            task: Some(task),
+            what,
+            why: "the vendors need it",
+            recommend: "",
+            material: "",
+            once_key: None,
+            options: &[],
+            due: None,
+            judgement: true,
+            held: false,
+            opened_by: goals::OpenedBy::Agent,
+        };
+        let todo = goals::todo_open(tx, &AgentId::new("alpha"), new)
+            .await?
+            .unwrap();
+        let person = goals::EndedBy::Person;
+        goals::todo_close(tx, todo, Some(answer), person, None).await?;
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_answer_given_while_a_run_runs_is_in_its_answers_file_before_the_note_reaches_the_tool()
+{
+    const WAITS: &str = "f=$(tail -n 1 ../brief.md | sed 's/^Answers file: //')\n\
+        echo \"$f\" > ../answers.path\n\
+        until grep -q 'Deliver to Berlin' \"$f\"; do sleep 0.2; done\n\
+        cp \"$f\" notes.md\n\
+        printf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md\n";
+    let h = Harness::with_args("runner_answer_note", &["--lease", LEASE]).await;
+    let (task, run_id) = queued_files(&h, WAITS, &["notes.md"]).await;
+    let (_, token) = h.join("answered").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    let folder = h.task_dir("machine", task);
+    let path = eventually("the run read no answers file", async || {
+        fs::read_to_string(folder.join("answers.path"))
+            .ok()
+            .filter(|p| p.ends_with('\n'))
+    })
+    .await;
+    let before = fs::read_to_string(path.trim()).unwrap();
+    assert!(before.contains("has not answered anything"), "{before}");
+
+    person_answers(&h, task, "Which city?", "Deliver to Berlin.").await;
+    let (cause, exit_code, _, _) = h.reaches(run_id, "proven").await;
+    assert_eq!((cause.as_str(), exit_code), ("exit", Some(0)));
+    let file = fs::read_to_string(folder.join("work/notes.md")).unwrap();
+    assert!(
+        file.contains("\n- Which city? -> Deliver to Berlin.\n"),
+        "{file}"
+    );
+    let notes = fs::read_to_string(folder.join("notes.txt")).unwrap();
+    assert!(
+        notes.contains("The answers file now holds the answer"),
+        "{notes}"
+    );
+    assert!(!notes.contains("Berlin"), "{notes}");
+}
+
 #[tokio::test]
 async fn a_runner_uploads_the_files_its_run_result_names_before_the_end_report() {
     const WITH_FILES: &str = "mkdir out; echo notes > notes.md; echo '1,2' > out/data.csv\nprintf 'result: done\\nstands: It is written.\\nnext: Read the notes.\\nartifacts: notes.md, out/data.csv\\n\\nSee the files.\\n' > RESULT.md\n";

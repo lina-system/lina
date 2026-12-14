@@ -88,7 +88,7 @@ pub async fn branch_hand_back(
     };
     tx.execute(HAND, &[&task.0, &head]).await?;
     let skills: Vec<String> = row.get(2);
-    let brief = drive::brief(tx, task, row.get::<_, &str>(0), &skills).await?;
+    let brief = drive::brief(row.get::<_, &str>(0), &skills);
     let new = NewRun {
         brief: &brief,
         started_by: StartedBy::Person,

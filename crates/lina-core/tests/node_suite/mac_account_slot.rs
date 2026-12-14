@@ -104,7 +104,7 @@ case "$cmd" in
     rm -f "$STATE/$account.acct" "$STATE/$account.pids"
     rm -rf "$home"
     ;;
-  grant|revoke)
+  grant|grant-read|revoke)
     exit 0
     ;;
   list)
@@ -241,6 +241,17 @@ async fn mac_account_slot_reclaims_detached_process_and_home_on_exit_and_stop() 
             .lines()
             .any(|l| { l.starts_with(&format!("grant {acct1} ")) && l.ends_with("/tmp") }),
         "tmp dir access must be granted to run account:\n{helper_log}"
+    );
+    // Only reading: the answers folder is never granted, or revoked, as one the account may write (lina#573).
+    let answers = format!("/runs/{}/answers", run1.0);
+    let to_answers: Vec<&str> = helper_log
+        .lines()
+        .filter(|l| l.ends_with(&answers))
+        .collect();
+    assert_eq!(to_answers.len(), 1, "{helper_log}");
+    assert!(
+        to_answers[0].starts_with(&format!("grant-read {acct1} /")),
+        "{helper_log}"
     );
     assert!(
         helper_log
