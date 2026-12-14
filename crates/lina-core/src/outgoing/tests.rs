@@ -493,6 +493,25 @@ fn push_payload_sets_interruption_level_and_omits_zero_badge() {
     )
     .unwrap();
     assert_eq!(digest["interruptionLevel"], "passive");
+    assert_eq!(digest["title"], "Waiting items");
+    assert_eq!(digest["worded"], true);
     assert_eq!(digest["body"], "alpha - Review draft");
     assert!(digest.get("badge").is_none());
+
+    let summary = payload_for_released(
+        &Released::DndSummary {
+            ids: vec![uuid::Uuid::new_v4()],
+            titles: vec!["Review draft".to_owned()],
+            agents: vec!["Alpha".to_owned()],
+            interruption: InterruptionLevel::Passive,
+            at: now.timestamp(),
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(summary["interruptionLevel"], "passive");
+    assert_eq!(summary["title"], "While quiet");
+    assert_eq!(summary["worded"], true);
+    assert_eq!(summary["body"], "Review draft");
+    assert!(summary.get("badge").is_none());
 }

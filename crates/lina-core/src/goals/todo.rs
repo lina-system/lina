@@ -11,7 +11,7 @@ use super::{
     Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event,
     exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
-use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError};
+use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError, OutgoingSync};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
@@ -118,7 +118,7 @@ const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks
     WHERE w.todo_id = $1 AND t.state = 'planned')";
 const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
-    WHERE todo_id = $1 RETURNING goal_id";
+    WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD')";
 /// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
 const ASKED: &str = "SELECT todo_id FROM goals.todos
     WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent' AND approval IS NULL
@@ -349,30 +349,11 @@ async fn insert(
     };
     event(tx, Kind::Todo, todo.0).await?;
     if new.opened_by == OpenedBy::Agent {
-        use chrono::TimeZone as _;
         let todo_str = todo.0.to_string();
         let once_key = format!("todo:{todo_str}");
         let zone = super::drive::zone_in_tx(tx, keeper).await?;
-        let tz = outgoing::dispatch::parse_zone(&zone);
-        let due_at = new.due.and_then(|d| {
-            let naive = d.and_hms_opt(23, 59, 59)?;
-            tz.from_local_datetime(&naive)
-                .earliest()
-                .or_else(|| tz.from_local_datetime(&naive).latest())
-                .map(|dt| dt.with_timezone(&Utc))
-        });
-        let (purpose, attention) = if !new.options.is_empty() && !new.recommend.trim().is_empty() {
-            (
-                outgoing::Purpose::Attention,
-                Some(Attention {
-                    question: new.what.to_owned(),
-                    options: new.options.to_vec(),
-                    recommended: new.recommend.to_owned(),
-                }),
-            )
-        } else {
-            (outgoing::Purpose::Answer, None)
-        };
+        let due_at = due_end_of_day(new.due, &zone);
+        let (purpose, attention) = outgoing_attention(new.what, new.options, new.recommend);
         let res = outgoing::record(
             tx,
             NewOutgoing {
@@ -741,28 +722,100 @@ pub async fn went_ahead(
     decision_add(tx, goal, decision).await
 }
 
+fn due_end_of_day(due: Option<NaiveDate>, zone: &str) -> Option<DateTime<Utc>> {
+    use chrono::TimeZone as _;
+    let tz = outgoing::dispatch::parse_zone(zone);
+    due.and_then(|d| {
+        let naive = d.and_hms_opt(23, 59, 59)?;
+        tz.from_local_datetime(&naive)
+            .earliest()
+            .or_else(|| tz.from_local_datetime(&naive).latest())
+            .map(|dt| dt.with_timezone(&Utc))
+    })
+}
+
+fn outgoing_attention(
+    what: &str,
+    options: &[String],
+    recommend: &str,
+) -> (outgoing::Purpose, Option<Attention>) {
+    let has_option = options.iter().any(|o| !o.trim().is_empty());
+    if !what.trim().is_empty() && has_option && !recommend.trim().is_empty() {
+        (
+            outgoing::Purpose::Attention,
+            Some(Attention {
+                question: what.to_owned(),
+                options: options.to_vec(),
+                recommended: recommend.to_owned(),
+            }),
+        )
+    } else {
+        (outgoing::Purpose::Answer, None)
+    }
+}
+
 pub async fn todo_revise(
     tx: &Transaction<'_>,
     todo: TodoId,
     revision: Revision<'_>,
 ) -> Result<bool, StoreError> {
+    revise_with_outgoing(tx, todo, revision, false, false).await
+}
+
+async fn revise_with_outgoing(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    revision: Revision<'_>,
+    requeue: bool,
+    promote_blocking: bool,
+) -> Result<bool, StoreError> {
     lock(tx).await?;
-    let Some(goal) = query_opt_col(
-        tx,
-        REVISE,
-        &[
-            &todo.0,
-            &revision.what,
-            &revision.why,
-            &revision.recommend,
-            &revision.material,
-            &revision.options,
-        ],
-    )
-    .await?
+    let Some(row) = tx
+        .query_opt(
+            REVISE,
+            &[
+                &todo.0,
+                &revision.what,
+                &revision.why,
+                &revision.recommend,
+                &revision.material,
+                &revision.options,
+            ],
+        )
+        .await?
     else {
         return Ok(false);
     };
+    let goal: Option<Uuid> = row.get(0);
+    let keeper = AgentId::new(row.get::<_, String>(1));
+    let due = row
+        .get::<_, Option<String>>(2)
+        .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok());
+    let zone = super::drive::zone_in_tx(tx, &keeper).await?;
+    let due_at = due_end_of_day(due, &zone);
+    let (purpose, attention) =
+        outgoing_attention(revision.what, revision.options, revision.recommend);
+    let todo_str = todo.0.to_string();
+    let res = outgoing::sync_for_item(
+        tx,
+        "todo",
+        &todo_str,
+        OutgoingSync {
+            title: revision.what,
+            body: revision.why,
+            purpose,
+            attention,
+            due_at,
+            requeue,
+            promote_blocking,
+        },
+        outgoing::now_utc(),
+        &zone,
+    )
+    .await;
+    if let Err(OutgoingError::Store(err)) = res {
+        return Err(err);
+    }
     emit(tx, Kind::Todo, todo.0, goal).await?;
     Ok(true)
 }
@@ -884,7 +937,7 @@ pub async fn todo_ask_again(
         return Ok(None);
     };
     let todo = TodoId(id);
-    // The trailing revise emits the event and marks the adopted goal changed.
+    // The trailing revise emits the event, marks the adopted goal changed, and syncs outgoing.
     exec(tx, ADOPT, &[&todo.0, &goal, &task, &new.judgement]).await?;
     exec(tx, DUE, &[&todo.0, &new.due.map(|d| d.to_string())]).await?;
     let rev = Revision {
@@ -894,7 +947,8 @@ pub async fn todo_ask_again(
         material: new.material,
         options: new.options,
     };
-    todo_revise(tx, todo, rev).await?;
+    let promote_blocking = !new.held || new.judgement || new.goal.is_some();
+    revise_with_outgoing(tx, todo, rev, true, promote_blocking).await?;
     Ok(Some(todo))
 }
 
