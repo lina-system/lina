@@ -788,3 +788,17 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
         })
         .collect())
 }
+
+/// SQL predicate: whether `node_id_expr` refers to an active (joined, not removed) node
+/// satisfying `predicate` on the `pinned` table alias.
+pub(crate) fn active_node_exists_sql(node_id_expr: &str, predicate: &str) -> String {
+    format!(
+        "EXISTS (
+            SELECT 1 FROM public.nodes pinned
+            WHERE pinned.node_id = {node_id_expr}
+              AND pinned.removed_at IS NULL
+              AND pinned.token_sha256 IS NOT NULL
+              AND {predicate}
+        )"
+    )
+}

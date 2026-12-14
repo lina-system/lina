@@ -154,7 +154,7 @@ import {
 	NON_VISION_IMAGE_PLACEHOLDER,
 } from "./vision-guard";
 import { createInitialAssistantMessage, failStream, finishStream } from "./assistant-stream";
-import { reportedCounts, tokenCount as count } from "./token-counts";
+import { reportedCache, reportedCounts, tokenCount as count } from "./token-counts";
 
 export { applyOpenRouterRoutingVariant } from "./openai-shared";
 
@@ -464,6 +464,7 @@ type OpenAICompletionsUsageLike = {
 	prompt_cache_miss_tokens?: unknown;
 	prompt_tokens_details?: unknown;
 	completion_tokens_details?: unknown;
+	prompt_cache?: unknown;
 	// Vertex/Gemini reports cache hits here (camelCase) when fronted by an
 	// OpenAI-compatible gateway; the OpenAI-shaped cached fields stay absent.
 	cachedContentTokenCount?: unknown;
@@ -1537,6 +1538,7 @@ const streamOpenAICompletionsOnce = (
 			let repetitionStop: string | undefined;
 			let nativeFinishError: string | undefined;
 			const applyUsagePayload = (rawUsage: object): void => {
+				const reported = output.usage.cache;
 				output.usage = parseChunkUsage(
 					rawUsage,
 					model,
@@ -1544,6 +1546,8 @@ const streamOpenAICompletionsOnce = (
 					output.timestamp,
 					parseFireworksCachedPromptTokens(responseHeaders),
 				);
+				// A later usage chunk may report only part of the evidence: each field keeps its last reported value.
+				if (reported) output.usage.cache = { ...reported, ...output.usage.cache };
 				sawUsagePayload = true;
 				awaitTrailingUsageDetails = !hasPositiveCacheReadTokenField(rawUsage);
 			};
@@ -2587,8 +2591,10 @@ export function parseChunkUsage(
 		cacheWriteDeepSeek: undefined,
 		hasDeepSeekCacheHitAndMiss: false,
 	});
+	const cache = reportedCache(usageLike.prompt_cache);
 	const usage: AssistantMessage["usage"] = {
 		...accounting,
+		...(cache && { cache }),
 		...(count(promptTokens) && { promptTokens, totalTokens: promptTokens + outputTokens }),
 		...reportedCounts({
 			input: promptTokens,

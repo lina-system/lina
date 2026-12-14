@@ -152,6 +152,23 @@ describe("a turn crosses the wire", () => {
 		expect(h.recorder.chatBodies[1]!.messages.at(-1)).toMatchObject({ role: "tool", content: "The last build passed." });
 	}, 90_000);
 
+	test("the usage frame carries the prompt cache evidence the gateway reported, and only that", async () => {
+		const engine = await h.open(await makeLayout());
+		h.recorder.script({
+			text: "pong",
+			usage: {
+				prompt_tokens: 11, completion_tokens: 3, total_tokens: 14,
+				prompt_tokens_details: { cache_write_tokens: 7 },
+				prompt_cache: { provider: "upstream-a", eligible_prefix_tokens: 9, new_suffix_write_tokens: 0, expires_at: "2030-01-02T03:04:05Z" },
+			},
+		});
+		engine.send(say("ping"));
+		await engine.untilSettled();
+		const [usage] = engine.framesOf("usage");
+		expect(usage).toMatchObject({ cache_write: 7 });
+		expect(usage!.cache).toStrictEqual({ provider: "upstream-a", eligible_prefix_tokens: 9, new_suffix_write_tokens: 0, expires_at: Date.UTC(2030, 0, 2, 3, 4, 5) });
+	}, 90_000);
+
 	test("an argument a host tool's schema does not allow is refused by name, and the call never runs without it", async () => {
 		const parameters = { type: "object", additionalProperties: false, required: ["query"], properties: { query: { type: "string" }, needs: { type: "object", additionalProperties: false, properties: { os: { type: "string" } } } } };
 		const engine = await h.open(await makeLayout(), { tools: [{ ...HOST_SEARCH, parameters }] });

@@ -157,6 +157,8 @@ On four build machines a transition placer used the same checks with a CPU press
 
 ### Where a run goes
 
+Eligibility comes before node preference. A node is a candidate only when it satisfies the run's required tool, OS, `os_only`, GPU, memory, and permission requirements. Any node preference or pin (such as an intake slot preference or a limit-resume pin) holds a run only while the preferred node is active and eligible for that run; when the preferred node cannot run it, any eligible node claims it immediately without waiting for the pin hold to expire.
+
 Among the nodes where the run fits, the core picks in this order.
 
 1. **Warm work tree first.** A node that already holds this run's work tree, or the build cache for it, goes first. Reusing a warm build folder saves more time than any balance of CPU and memory.

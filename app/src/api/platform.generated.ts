@@ -562,6 +562,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/usage/cache-breaks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The prompt-cache breaks of one local day of the person, every agent's read in that agent's own scope. A break is proven only from gateway-reported cache counts and prefix attribution; a request without them counts in insufficientCalls, never as a break or a zero. */
+        get: operations["getCacheBreaks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -592,11 +609,11 @@ export interface components {
                 at: number;
                 missed: number;
                 /**
-                 * @description The result reported by the routine. Absent if it reported neither outcome.
+                 * @description The run's result, set when the routine reports a failure or when a run that asked to finish quietly ends. Absent otherwise.
                  * @enum {string}
                  */
                 outcome?: "quiet" | "failed";
-                /** @description The reason the routine gave for a failed check. Only present for failed outcomes. */
+                /** @description The reason the routine gave for a failed check, or the call that failed or had no result. Only present for failed outcomes. */
                 reason?: string;
                 slot: number;
                 /** Format: uuid */
@@ -619,6 +636,47 @@ export interface components {
             kind: "cli" | "app" | "outside" | "rollback";
             principal: string;
         } | null;
+        CacheBreak: {
+            agent: string;
+            /**
+             * Format: date-time
+             * @description When the turn's first rewriting request was sent.
+             */
+            at: string;
+            /** @description The model call rows of the turn that rewrote the prefix. */
+            calls: number[];
+            /** @enum {string} */
+            cause: "compaction" | "memory_reinjection" | "restart" | "expiry_after_gap" | "model_switch" | "provider_switch" | "other";
+            /** Format: uuid */
+            conversation: string;
+            /**
+             * @description Set only when cause is other.
+             * @enum {string|null}
+             */
+            detail: "frozen_plugin_section_restore_failed" | "unknown" | null;
+            /** @enum {string} */
+            purpose: "turn" | "goal_turn";
+            /** @description Rewritten tokens times the reported write price. Null when a request reported no price. */
+            rewriteMicroUsd: number | null;
+            rewriteTokens: number;
+            /** Format: uuid */
+            turn: string;
+        };
+        CacheBreaksView: {
+            at: number;
+            /** @description In time order. */
+            breaks: components["schemas"]["CacheBreak"][];
+            /** Format: date */
+            date: string;
+            /** @description Requests of the day whose reported usage could not decide whether the prefix was rewritten. */
+            insufficientCalls: number;
+            /** @description The summed rewrite cost of the breaks with a reported write price */
+            knownMicroUsd: number;
+            /** @description Breaks whose rewrite has no reported write price. */
+            unpricedBreaks: number;
+            version: number;
+            zone: string;
+        };
         Change: {
             from: unknown;
             path: string;
@@ -1232,6 +1290,13 @@ export interface components {
             ok: true;
         };
         Settings: {
+            /** @description One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set. */
+            cache_break_alert?: {
+                /** @default false */
+                enabled: boolean;
+                /** @default 16000 */
+                threshold_micro_usd: number;
+            };
             channel_readers?: {
                 discord?: components["schemas"]["DiscordReader"];
                 mail?: components["schemas"]["MailReader"];
@@ -2556,6 +2621,40 @@ export interface operations {
                 content?: never;
             };
             401: components["responses"]["ErrorResponse"];
+        };
+    };
+    getCacheBreaks: {
+        parameters: {
+            query?: {
+                /** @description The local day, YYYY-MM-DD, in the person's time zone. Defaults to today. */
+                date?: string;
+            };
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CacheBreaksView"];
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
         };
     };
 }

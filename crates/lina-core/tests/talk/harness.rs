@@ -516,8 +516,10 @@ pub fn heard(msg: &Value, content: &Value) -> String {
     n.trim_end_matches('\n').to_owned()
 }
 
+/// The ledger's usage of a reply that reported its prompt and output tokens and no cache counts: those are missing,
+/// not zero.
 pub fn counted(p: u64, c: u64) -> Value {
-    json!({"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c, "prompt_tokens_details": {"cached_tokens": 0}})
+    json!({"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c, "missing_tokens": ["cache_read", "cache_write"]})
 }
 pub fn usage(p: u64, c: u64) -> Value {
     json!({"prompt_tokens": p, "completion_tokens": c, "total_tokens": p + c})

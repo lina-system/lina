@@ -887,6 +887,10 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
         r.gpu("two", "codex", 1).await,
         r.goal("failover").await,
     );
+    for name in ["one", "two"] {
+        sh! { &r.s, |tx| nodes::machine_join(tx, name, &format!("tok-{name}")).await }
+            .expect("join gpu node");
+    }
     let mut untyped = new_task("untyped", &[]);
     untyped.needs = goals::TaskNeeds::own(goals::Needs {
         gpu_memory: Some(16_000),
