@@ -7,6 +7,7 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { AccessibleNode, DesktopBackend, LaunchDesktop } from "../desktop.ts";
 
 const BRIDGE = path.join(import.meta.dirname, "atspi-bridge.py");
@@ -22,6 +23,19 @@ export function linuxDesktop(appsDir: string): LaunchDesktop {
   return ({ runDir, apps }) => LinuxDesktop.start(appsDir, runDir, apps);
 }
 
+/** Splits a byte stream into UTF-8 lines. A character that a pipe cut between two chunks is decoded whole. */
+export class Lines {
+  readonly #decoder = new StringDecoder("utf8");
+  #rest = "";
+
+  /** The lines that the chunk completed, without their newline. */
+  push(chunk: Buffer): string[] {
+    const lines = (this.#rest + this.#decoder.write(chunk)).split("\n");
+    this.#rest = lines.pop()!;
+    return lines;
+  }
+}
+
 interface Child {
   name: string;
   process: ChildProcess;
@@ -31,21 +45,24 @@ interface Child {
   stderr: string;
 }
 
-function spawnGroup(name: string, command: string, args: string[], env: NodeJS.ProcessEnv, stdio: ("pipe" | "ignore")[]): Child {
+/** Starts a process as the leader of its own group. Resolves once it runs, so every `Child` has a real group id; a
+ * program that cannot start rejects with the reason. */
+async function spawnGroup(name: string, command: string, args: string[], env: NodeJS.ProcessEnv, stdio: ("pipe" | "ignore")[]): Promise<Child> {
   const process = spawn(command, args, { env, detached: true, stdio: [stdio[0] ?? "ignore", stdio[1] ?? "ignore", "pipe", ...stdio.slice(3)] });
-  const child: Child = {
-    name,
-    process,
-    pgid: process.pid ?? 0,
-    exited: new Promise<void>((resolve) => process.once("close", () => resolve())),
-    stderr: "",
-  };
+  const exited = new Promise<void>((resolve) => process.once("close", () => resolve()));
+  await new Promise<void>((resolve, reject) => {
+    process.once("spawn", resolve);
+    process.once("error", (e) => reject(new Error(`${name} could not start: ${e.message}`)));
+  });
+  const child: Child = { name, process, pgid: process.pid!, exited, stderr: "" };
   process.stderr?.on("data", (chunk: Buffer) => (child.stderr = (child.stderr + chunk).slice(-2000)));
-  process.once("error", (e) => (child.stderr += `\n${e.message}`));
+  process.on("error", (e) => (child.stderr += `\n${e.message}`));
   return child;
 }
 
+// A group id of 0 or less would name the host's own process group (`kill(-0)`), so it is never signalled.
 const groupAlive = (pgid: number): boolean => {
+  if (pgid <= 0) return false;
   try {
     process.kill(-pgid, 0);
     return true;
@@ -55,6 +72,7 @@ const groupAlive = (pgid: number): boolean => {
 };
 
 function signalGroup(pgid: number, signal: NodeJS.Signals): void {
+  if (pgid <= 0) return;
   try {
     process.kill(-pgid, signal);
   } catch {
@@ -167,7 +185,7 @@ class LinuxDesktop implements DesktopBackend {
   readonly #appGroups = new Map<string, number>();
   readonly #pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   #bridge: Child | null = null;
-  #bridgeBuffer = "";
+  readonly #bridgeLines = new Lines();
   #nextRequest = 1;
   #windows = new Map<string, Window>();
   #closing: Promise<void> | null = null;
@@ -226,11 +244,11 @@ class LinuxDesktop implements DesktopBackend {
 
   async #boot(executables: { name: string; file: string }[]): Promise<void> {
     const deadline = Date.now() + READY_MS;
-    const wm = spawnGroup("openbox", "openbox", ["--sm-disable"], this.#env, ["ignore", "ignore"]);
+    const wm = await spawnGroup("openbox", "openbox", ["--sm-disable"], this.#env, ["ignore", "ignore"]);
     this.#children.push(wm);
     await this.#until(deadline, async () => ((await this.#rootProperty("_NET_SUPPORTING_WM_CHECK")) ? null : "the window manager is not up"));
 
-    const bridge = spawnGroup("atspi bridge", "dbus-run-session", ["--", "python3", BRIDGE], this.#env, ["pipe", "ignore", "pipe", "pipe"]);
+    const bridge = await spawnGroup("atspi bridge", "dbus-run-session", ["--", "python3", BRIDGE], this.#env, ["pipe", "ignore", "pipe", "pipe"]);
     this.#bridge = bridge;
     this.#children.push(bridge);
     // Activated services share the bridge's stdout and print on it, so replies travel on fd 3.
@@ -240,7 +258,7 @@ class LinuxDesktop implements DesktopBackend {
 
     const appEnv = { ...this.#env, DBUS_SESSION_BUS_ADDRESS: this.#busAddress ?? "" };
     for (const { name, file } of executables) {
-      const app = spawnGroup(name, file, [], appEnv, ["ignore", "ignore"]);
+      const app = await spawnGroup(name, file, [], appEnv, ["ignore", "ignore"]);
       this.#children.push(app);
       this.#appGroups.set(name, app.pgid);
       await this.#until(deadline, () => this.#appMissing([name]), () => app.stderr.trim());
@@ -255,11 +273,7 @@ class LinuxDesktop implements DesktopBackend {
   #busAddress: string | null = null;
 
   #onBridge(chunk: Buffer): void {
-    this.#bridgeBuffer += chunk.toString("utf8");
-    let newline: number;
-    while ((newline = this.#bridgeBuffer.indexOf("\n")) >= 0) {
-      const line = this.#bridgeBuffer.slice(0, newline);
-      this.#bridgeBuffer = this.#bridgeBuffer.slice(newline + 1);
+    for (const line of this.#bridgeLines.push(chunk)) {
       const message = JSON.parse(line) as BridgeReply & { hello?: string };
       if (message.hello !== undefined) {
         this.#busAddress = message.hello;
@@ -501,7 +515,7 @@ async function appPath(appsDir: string, name: string): Promise<{ name: string; f
 }
 
 async function startXvfb(env: NodeJS.ProcessEnv): Promise<{ display: string; child: Child }> {
-  const child = spawnGroup("Xvfb", "Xvfb", ["-displayfd", "3", "-nolisten", "tcp", "-nolisten", "local", "-auth", String(env.XAUTHORITY), "-screen", "0", SCREEN, "-noreset"], env, ["ignore", "ignore", "pipe", "pipe"]);
+  const child = await spawnGroup("Xvfb", "Xvfb", ["-displayfd", "3", "-nolisten", "tcp", "-nolisten", "local", "-auth", String(env.XAUTHORITY), "-screen", "0", SCREEN, "-noreset"], env, ["ignore", "ignore", "pipe", "pipe"]);
   const fd = child.process.stdio[3] as NodeJS.ReadableStream;
   const line = await new Promise<string>((resolve, reject) => {
     let seen = "";
