@@ -26,7 +26,7 @@ fn git(args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// The version this build reports (docs/versioning.md): the release version on its own tag's commit, else the last
+/// The version this build reports (docs/development/versioning.md): the release version on its own tag's commit, else the last
 /// release tag with `+dev.<commits since it>.<commit>`, so an untagged build never claims a release or sorts above the
 /// next one. Without Git (an unpacked source archive) it is the release version with `+dev`.
 fn build_version() -> String {

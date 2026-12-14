@@ -12,4 +12,4 @@ For example, `changelog.d/42.md` could contain the following text.
 - The search box keeps your text when you switch tabs (lina#42)
 ```
 
-Only the [release pull request](../docs/versioning.md#making-a-release) updates `CHANGELOG.md`.
+Only the [release pull request](../docs/development/versioning.md#making-a-release) updates `CHANGELOG.md`.

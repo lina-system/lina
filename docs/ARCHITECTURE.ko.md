@@ -2,7 +2,7 @@
 
 [LINA 선언문](MANIFESTO.ko.md)을 토대로 세운 아키텍처 기준 문서입니다.
 
-모든 코드, 주석, 문서, 이슈, 로드맵은 이 기준을 따릅니다. 구현이 이 문서와 다르면 코드를 고칩니다. 세부 규격과 구현 문서(영문)는 [docs/README.md](docs/README.md)에 정리합니다. 선언문과 마찬가지로 소유자의 승인이 있어야만 바꿀 수 있습니다.
+모든 코드, 주석, 문서, 이슈, 로드맵은 이 기준을 따릅니다. 구현이 이 문서와 다르면 코드를 고칩니다. 세부 규격과 구현 문서(영문)는 [docs/README.md](README.md)에 정리합니다. 선언문과 마찬가지로 소유자의 승인이 있어야만 바꿀 수 있습니다.
 
 ## 설계 원칙
 
@@ -57,7 +57,7 @@ flowchart LR
 - **피드와 타임라인.** 피드 탭은 여러 에이전트가 찾은 소식을 사용자별로 모아 관심사에 따라 보여 줍니다. 월드를 꺼도 피드는 동작합니다. 별도 탭인 타임라인은 월드의 글과 반응을 최신순으로 보여 줍니다. 구분이 필요할 때는 '정보 피드'와 '월드 타임라인'으로 씁니다. 읽던 위치는 따로 기억하며 한쪽의 내용이 다른 쪽에 자동으로 올라가지 않습니다.
 - **에이전트 세계.** 대화와 경험에 따라 에이전트별 관계, 친밀도, 감정, 취향이 쌓이고, 에이전트는 내면을 성찰하고 월드 타임라인에 자발적으로 글을 씁니다. 감정 상태가 있더라도 업무 완수 규칙과 권한 경계는 그대로 유지합니다.
 
-> 세부 문서: [docs/README.md#work-knowledge-and-client-contract](docs/README.md#work-knowledge-and-client-contract)
+> 세부 문서: [docs/README.md#work-knowledge-and-client-contract](README.md#work-knowledge-and-client-contract)
 
 ### 클라이언트-코어 UX 계약
 
@@ -71,7 +71,7 @@ flowchart LR
 - **검증 기반 진행률과 실시간 동기화.** 목표 진행률은 모델의 추정이 아니라 코어가 완료 검증을 통과시킨 실제 태스크 비율만 표시합니다. 앱 클라이언트는 코어의 실시간 이벤트 스트림을 구독해 기기 간 상태를 즉각 맞추며, 경량·메신저 채널은 지원하는 화면·대화 범위에서 실시간 갱신을 받습니다.
 - **멀티모달·다기기 입력 정규화.** 웹, 데스크톱, 모바일, 스마트 글래스, 텔레그램에서 들어오는 텍스트, 이미지, 파일 첨부, URL·파일 참조, 화면 캡처는 코어가 공통 입력 형식으로 정규화하고 비밀값을 마스킹해 동일한 대화와 목표로 합류시킵니다.
 
-> 세부 문서: [docs/README.md#client-core-ux-contract](docs/README.md#client-core-ux-contract)
+> 세부 문서: [docs/README.md#client-core-ux-contract](README.md#client-core-ux-contract)
 
 ## 런타임 구성
 
@@ -124,7 +124,7 @@ flowchart TB
 | 스토리지 | 영구 저장소 | 데이터베이스, 포지(내부 Git 서버), 대용량 파일 저장소로 구성됩니다. 배치 결정은 코어만 내립니다 |
 | 모델 게이트웨이 | 필수 외부 서비스 | 엔진의 에이전트 모델 호출과 코어의 임베딩·단발 호출이 모두 거치는 단일 통로입니다. LINA가 의존하는 유일한 필수 외부 서비스입니다 |
 
-> 세부 문서: [docs/README.md#runtime-layout](docs/README.md#runtime-layout)
+> 세부 문서: [docs/README.md#runtime-layout](README.md#runtime-layout)
 
 ### 스토리지 구성
 
@@ -138,7 +138,7 @@ flowchart TB
 - **대용량 파일은 백엔드와 무관하게 포인터와 임시 주소로 다룹니다.** 기준 크기를 넘는 파일 본문은 해시 주소로 대용량 파일 저장소에 저장하고, 데이터베이스와 포지에는 그 주소만 남깁니다. 워커와 클라이언트는 코어가 발급한 임시 서명 주소로만 대용량 파일을 주고받습니다. 외부 오브젝트 스토리지를 연결한 경우에는 스토리지와 직접 통신하고, 내장 로컬 저장소를 쓰는 경우에는 코어가 발급한 임시 주소로 스트리밍 전송합니다.
 - **백업, 정합성 검증, 정리를 코어가 맡습니다.** 코어는 데이터베이스, 포지, 내장 대용량 파일 저장소의 백업을 지원하며, 복원 뒤에는 세 저장소 사이의 참조 주소와 실제 파일이 일치하는지 직접 대조합니다. 어디에서도 참조하지 않는 오브젝트와 미검증 임시 파일은 주기적으로 정리하되, 참조 목록을 완전히 확인하지 못하면 삭제하지 않습니다. 백업 주기와 보관 위치는 설치 설정으로 정합니다.
 
-> 세부 문서: [docs/README.md#storage-layout](docs/README.md#storage-layout)
+> 세부 문서: [docs/README.md#storage-layout](README.md#storage-layout)
 
 ### 기기와 실행 경계
 
@@ -147,7 +147,7 @@ flowchart TB
 - **클라이언트, 헬퍼, 노드는 역할을 분리해 배치합니다.** 소유자 일상 기기에는 클라이언트와 필요 시 부속 앱인 `lina-helper`만 두고 노드는 설치하지 않습니다. 모든 워커 작업은 상시 가동되는 전용 작업 기기 또는 `lina-server` 기기에 함께 실행한 `lina-node`에서 수행하며, 완료된 결과만 데스크와 클라이언트를 통해 전달합니다. 소유자의 유일한 컴퓨터가 `lina-server` 기기이기도 하면, 그 기기에 함께 실행한 `lina-node`는 코어 서비스가 쓰고 남은 자원으로만, 소유자가 자리를 비운 동안에만 워커 작업을 받습니다. 작업 기기의 실행 환경과 OS 권한은 노드가 자체 관리합니다.
 - **소유자 기기의 화면 제어는 헬퍼가 전담합니다.** 소유자 기기의 화면 조회와 입력 제어 권한은 `lina-helper`만 보유합니다. 에이전트가 화면 제어를 요청하면 반드시 코어의 권한 도메인을 거쳐 해당 기기의 헬퍼로 전달됩니다. 소유자가 키보드나 마우스를 조작하면 헬퍼는 즉시 제어권을 반환합니다.
 
-> 세부 문서: [docs/README.md#device-and-execution-boundaries](docs/README.md#device-and-execution-boundaries)
+> 세부 문서: [docs/README.md#device-and-execution-boundaries](README.md#device-and-execution-boundaries)
 
 ### 동시성과 장애 복구
 
@@ -156,7 +156,7 @@ flowchart TB
 - **대화 턴 직렬화와 스티어링.** 한 대화 세션에서는 동시에 하나의 턴만 실행합니다. 실행 중 들어온 새 소유자 입력은 진행 방향을 즉시 전환(steer)하거나 다음 턴으로 대기(queue)시킵니다.
 - **이벤트 시퀀스 재동기화와 낙관적 잠금.** 코어는 상태 변경마다 단조 증가 시퀀스(`seq`)를 부여하고, 연결이 오래 끊긴 클라이언트는 부분 보정 대신 전체 스냅샷으로 재동기화합니다. 다중 기기 동시 수정은 버전 검사(`ETag`/`If-Match`)로 조용한 덮어쓰기를 차단하며, 주요 설정은 리비전 이력과 롤백을 지원합니다.
 
-> 세부 문서: [docs/README.md#concurrency-and-failure-recovery](docs/README.md#concurrency-and-failure-recovery)
+> 세부 문서: [docs/README.md#concurrency-and-failure-recovery](README.md#concurrency-and-failure-recovery)
 
 ## 코어 도메인
 
@@ -188,7 +188,7 @@ flowchart LR
 
 도메인은 별도 프로세스가 아니라 `lina-core` 내부의 논리적 모듈 경계입니다. 각 도메인은 자기 데이터베이스 스키마와 규칙을 소유하며, 도구를 쓰거나 여러 턴을 도는 실행만 `lina-engine` 세션으로 내리고 도구 없는 1회성 데이터 가공은 코어에서 직접 호출할 수 있습니다. 어느 도메인의 실행이든 위험한 호출은 반드시 `permissions` 도메인의 판정을 먼저 거칩니다. 코드 폴더, 데이터베이스 스키마, API, 문서는 모두 `talk`, `goals`, `memory`, `world`, `permissions` 다섯 이름을 그대로 사용합니다.
 
-> 세부 문서: [docs/README.md#core-domains](docs/README.md#core-domains)
+> 세부 문서: [docs/README.md#core-domains](README.md#core-domains)
 
 ### 도메인 핵심 규칙
 
@@ -199,7 +199,7 @@ flowchart LR
 - **최소 질문 원칙.** 필수 승인선 외의 명확화 질문은 지시가 두 갈래로 해석되어 결과가 크게 달라지는데도 기록으로 고를 수 없을 때, 또는 소유자가 질문을 요청했을 때만 합니다. 그 외에는 가장 합리적인 해석으로 진행하고 가정한 내용을 기록합니다. 한 번 답변받은 내용은 기록해 다시 묻지 않습니다.
 - **비밀값 격리와 다층 방어.** API 키와 토큰 같은 비밀값은 `permissions` 도메인이 전담합니다. 모델과 작업 정의는 비밀값의 이름만 참조하며, 코어가 실제 값을 해석해 승인된 실행 환경에만 최소 범위로 주입합니다. 프롬프트, 도구 출력, 저장 기록에서는 비밀값을 마스킹하되, 변형·인코딩된 유출은 문자열 마스킹만으로 막을 수 없으므로 노드 단일 아웃바운드 관문과 발신 전 시크릿 스캔으로 최종 방어선을 구성합니다.
 
-> 세부 문서: [docs/README.md#core-domain-rules](docs/README.md#core-domain-rules)
+> 세부 문서: [docs/README.md#core-domain-rules](README.md#core-domain-rules)
 
 ## 세션과 실행 흐름
 
@@ -240,7 +240,7 @@ flowchart LR
   work -.-> perm
 ```
 
-> 세부 문서: [docs/README.md#sessions-and-execution-flow](docs/README.md#sessions-and-execution-flow)
+> 세부 문서: [docs/README.md#sessions-and-execution-flow](README.md#sessions-and-execution-flow)
 
 ## 노드와 워커
 
@@ -277,7 +277,7 @@ flowchart LR
 - **워커의 외부 통신은 노드의 단일 관문을 거치며 발신 전 시크릿을 검사합니다.** 검색, 웹 페이지, 코드 저장소, 패키지, 작업 소재처럼 외부에서 읽고 받는 경로는 기본 허용합니다. 외부로 데이터를 보내는 경로는 코어, 모델 게이트웨이, 그리고 해당 작업 키트에 미리 선언된 대상으로만 엽니다. 선언되지 않은 외부 대상으로 데이터를 전송하려 하면 관문이 차단하고 `permissions` 도메인의 판정을 먼저 받습니다. 또한 워커의 커밋, 로그, 완료 보고, 산출물이 노드를 떠나기 전에 시크릿 스캔을 수행하며, 유출이 탐지되면 전송을 즉시 중단하고 실행을 미검증 처리합니다.
 - **버전 고정과 무중단 전환을 코어가 통제합니다.** 엔진과 기본 도구는 노드가 미리 내려받아 두고, 작업 키트는 코어가 세션을 열 때 데이터로 전달합니다. 코어는 실행마다 엔진, 작업 키트, 노드의 버전을 기록하며, 한 번 시작한 작업은 끝날 때까지 그 버전으로 완료합니다. 서버가 업데이트되면 노드는 새 버전을 미리 받아 두고, 새 버전을 갖춘 노드만 새 작업을 받습니다. 실행 중인 노드는 맡은 작업을 끊지 않고 마친 뒤 전환합니다.
 
-> 세부 문서: [docs/README.md#nodes-and-workers](docs/README.md#nodes-and-workers)
+> 세부 문서: [docs/README.md#nodes-and-workers](README.md#nodes-and-workers)
 
 ## 라이브러리와 확장
 
@@ -299,7 +299,7 @@ LINA는 저장소 리뷰로 검증된 **내장 라이브러리**(어떻게 일�
 - **직접 과금 호출과 외부 전송은 작업 키트에 사전 선언합니다.** 종량제 유료 API 호출이나 외부 전송 대상은 작업 키트에 미리 선언하며, 실행 시 반드시 `permissions` 도메인을 거쳐 원칙 7의 필수 승인선과 실행 상한을 적용합니다.
 - **작업 키트의 기계 검증은 코어가 직접 실행합니다.** 원칙 3에 따라 코어가 검증 체크를 돌려 완료를 판정하며, 기계 검증 결과와 모델 검토 결과는 구분해 기록합니다.
 
-> 세부 문서: [docs/README.md#built-in-library](docs/README.md#built-in-library)
+> 세부 문서: [docs/README.md#built-in-library](README.md#built-in-library)
 
 ### 선택 확장 (커넥터, 플러그인, 개인 스킬)
 
@@ -309,4 +309,4 @@ LINA는 저장소 리뷰로 검증된 **내장 라이브러리**(어떻게 일�
 - **서드파티 플러그인.** 외부 제작자가 만든 작업 키트 패키지입니다. 설치는 소유자 승인을 거치고 버전을 고정하며, 호스트와 격리된 컨테이너 슬롯형 노드 내부에서만 실행합니다.
 - **소유자 개인 스킬과 개인 시나리오.** 소유자가 자기 업무용으로 직접 등록·승인한 커스텀 스킬과 개인 시나리오 정의입니다. 코드 배포로 관리되는 내장 라이브러리와 분리된 소유자 데이터 영역에 두며, 모델이 스스로 생성하거나 수정하지 못하고 기본 규칙이 항상 우선합니다. 개인 시나리오는 자연어·앱·SDK 어디서나 같은 선언적 정의를 쓰고 검토된 기능만 조합하며, 코드를 추가하거나 권한을 넓힐 수 없습니다.
 
-> 세부 문서: [docs/README.md#optional-extensions-connectors-plugins-and-custom-skills](docs/README.md#optional-extensions-connectors-plugins-and-custom-skills)
+> 세부 문서: [docs/README.md#optional-extensions-connectors-plugins-and-custom-skills](README.md#optional-extensions-connectors-plugins-and-custom-skills)

@@ -24,12 +24,11 @@ DEV_CONTEXT = "dev green"
 DEV_FIX_LABEL = "dev-red-fix"
 DEV_APPROVED_LABEL = "dev-red-approved"
 FREEZE_CONTEXT = "Manifesto freeze"
-# A frozen file and the label that carries the owner's yes to a change of it.
 FROZEN_PATHS = {
-    "MANIFESTO.md": "manifesto-approved",
-    "MANIFESTO.ko.md": "manifesto-approved",
-    "ARCHITECTURE.md": "architecture-approved",
-    "ARCHITECTURE.ko.md": "architecture-approved",
+    f"{folder}{name}{suffix}": label
+    for folder in ("docs/", "")
+    for name, label in (("MANIFESTO", "manifesto-approved"), ("ARCHITECTURE", "architecture-approved"))
+    for suffix in (".md", ".ko.md")
 }
 RED = frozenset({"failure", "cancelled", "timed_out", "action_required", "startup_failure"})
 GATE_JOB = "Set merge gate statuses"

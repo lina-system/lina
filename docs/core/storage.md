@@ -1,8 +1,8 @@
 # Storage, backups, and consistency checks
 
-> Architecture: [Storage layout](../../ARCHITECTURE.md#storage-layout), [Work, knowledge, and client contract](../../ARCHITECTURE.md#work-knowledge-and-client-contract)
+> Architecture: [Storage layout](../ARCHITECTURE.md#storage-layout), [Work, knowledge, and client contract](../ARCHITECTURE.md#work-knowledge-and-client-contract)
 
-`lina-core` owns placement across three stores ([ARCHITECTURE.md](../../ARCHITECTURE.md#storage-layout)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`, `work/`) are caches and staging only, never source of truth. The one exception is `large-files/`, which holds the built-in large-file store.
+`lina-core` owns placement across three stores ([ARCHITECTURE.md](../ARCHITECTURE.md#storage-layout)): the PostgreSQL database ([docs/store.md](../store.md)), the Forge, and the large-file store. Local `LINA_HOME` folders (`artifacts/`, `desk/inbox/`, `forge/`, `scratch/`, `tool-results/`, `work/`) are caches and staging only, never source of truth. The one exception is `large-files/`, which holds the built-in large-file store.
 
 ## Addresses at startup
 
@@ -130,7 +130,7 @@ lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] 
 Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder>/<UTC date>.partial/` atomically before renaming to `<UTC date>`:
 1. `db.dump` (`pg_dump` custom format) written before Git bundles so commits match rows. With `--store-container <name>`
    the dump is taken by `docker exec <name> pg_dump` over the container's own socket, for a store that runs in Docker
-   on a machine with no PostgreSQL tools ([install.md](../install.md#upgrade)). Without the flag and with no `pg_dump`
+   on a machine with no PostgreSQL tools ([install.md](../operations/install.md#upgrade)). Without the flag and with no `pg_dump`
    on `PATH`, the backup stops and names the flag.
 2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` (missing area or `inbox` fails).
 

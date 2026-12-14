@@ -113,6 +113,8 @@ def test_what_already_ran_or_was_released_keeps_its_names(tmp_path: Path):
         "changelog.d/627.md": old,
         "docs/releases/v0.0.1.md": old,
         "ARCHITECTURE.md": old,
+        "docs/ARCHITECTURE.md": old,
+        "docs/MANIFESTO.ko.md": old,
     })
     assert proc.returncode == 0, proc.stderr
 

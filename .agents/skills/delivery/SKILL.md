@@ -6,7 +6,7 @@ description: "Take an issue to a merged pull request under LINA's required check
 # Delivery
 
 The command path from an issue to a merged pull request in a `lina-system` repository. The full
-rules live in [docs/delivery.md](../../../docs/delivery.md); this skill does not restate them.
+rules live in [docs/development/delivery.md](../../../docs/development/delivery.md); this skill does not restate them.
 
 ## When to use
 

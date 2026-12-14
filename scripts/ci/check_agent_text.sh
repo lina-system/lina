@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The text every agent is handed, the root AGENTS.md and .agents/skills, stays short and names
-# only files that exist (docs/ci.md). A path is a single backticked token with a `/` in it, or
+# only files that exist (docs/development/ci.md). A path is a single backticked token with a `/` in it, or
 # the target of a Markdown link; a token is taken for a path when it ends in an extension or a
 # `/`, or starts with a folder of this repository.
 set -euo pipefail

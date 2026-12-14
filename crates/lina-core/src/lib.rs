@@ -1,4 +1,4 @@
-/// The version this build reports: `--version`, the status read and the app (docs/versioning.md).
+/// The version this build reports: `--version`, the status read and the app (docs/development/versioning.md).
 pub const VERSION: &str = env!("LINA_VERSION");
 
 pub mod artifacts;

@@ -1,6 +1,6 @@
 # Nodes and worker runs (`lina-node`)
 
-> Architecture: [Nodes and workers](../../ARCHITECTURE.md#nodes-and-workers)
+> Architecture: [Nodes and workers](../ARCHITECTURE.md#nodes-and-workers)
 
 The core places work, [storage](storage.md) keeps the results, and **nodes** run the work. Each work machine runs one `lina-node` daemon. A **worker** lasts for one task run. A replacement machine joins with its own capacity. No default, brief, or placement rule names a host.
 

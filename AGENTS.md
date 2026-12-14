@@ -1,7 +1,7 @@
 # LINA development guide
 
-What every change in this repository needs and no check can hold. Read `engine/AGENTS.md` before
-editing under `engine/`, and open the matching skill when your task touches its area:
+Start with the [documentation map](docs/README.md) for the design rules and the primary docs for your task.
+Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill for your change.
 
 - Issue to merged pull request: `.agents/skills/delivery/SKILL.md`
 - PostgreSQL migrations and upgrades: `.agents/skills/store-migration/SKILL.md`
@@ -27,18 +27,18 @@ editing under `engine/`, and open the matching skill when your task touches its 
 - **Security:** `SECURITY.md` defines scope. Report in-scope vulnerabilities privately via GitHub
   Security Advisories, never in public issues, PRs, commits, or comments. Public hardening must
   name the boundary that fails with a repro on `dev`.
-- **Manifesto and architecture:** every change follows `MANIFESTO.md` and `ARCHITECTURE.md`
-  (detailed specs in `docs/`). Keep `ARCHITECTURE.md` and `ARCHITECTURE.ko.md` in sync, track
+- **Manifesto and architecture:** every change follows `docs/MANIFESTO.md` and `docs/ARCHITECTURE.md`.
+  Keep `docs/ARCHITECTURE.md` and `docs/ARCHITECTURE.ko.md` in sync, track
   gaps as issues, and never write "not yet" in architecture docs. PR authors never add
   `manifesto-approved` or `architecture-approved`; each requires the owner's explicit approval.
 - For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).
   Only the release pull request edits `CHANGELOG.md`.
 - **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge
-  commits (`docs/delivery.md`).
+  commits (`docs/development/delivery.md`).
 
 ## Code Review Rules
 
-`docs/delivery.md`. P1 unless noted:
+`docs/development/delivery.md`. P1 unless noted:
 - The diff misses an item of the PR's `## Done when`.
 - Behaviour changed outside the issue's scope (formatting and renames there: P2).
 - A test disabled, skipped, or weakened.

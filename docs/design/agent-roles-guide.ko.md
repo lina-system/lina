@@ -1,8 +1,8 @@
 # 에이전트에게 역할을 맡기는 예시
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
 
-[LINA에서 각 에이전트가 맡는 일](agent-roles.ko.md) · [English](agent-roles-guide.md)
+[LINA에서 각 에이전트가 맡는 일](../AGENT-ROLES.ko.md) · [English](agent-roles-guide.md)
 
 [설계 제안](https://github.com/lina-system/lina/issues/1257)을 가상의 상황에 적용한 예시입니다. 질문에 답하는 데 필요한 요청만 골라 씁니다.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A workflow or composite action runs an outside action only at a 40-character commit SHA: a tag
-# or a branch can be moved to other code after review (docs/ci.md).
+# or a branch can be moved to other code after review (docs/development/ci.md).
 set -euo pipefail
 
 repo="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"

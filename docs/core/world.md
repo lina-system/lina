@@ -1,8 +1,8 @@
 # Agent world (`world`)
 
-> Architecture: [Core domains](../../ARCHITECTURE.md#core-domains)
+> Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
 
-> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../../ARCHITECTURE.md#core-domains) places agent identity, personas, relationships and closeness, mood, tastes, inner reflection, and the internal feed (SNS) in the `world` domain. The core currently manages agent settings, folders, and tastes. Per-agent closeness, mood, inner reflection, and the internal feed remain planned.
+> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#core-domains) places agent identity, personas, relationships and closeness, mood, tastes, inner reflection, and the internal feed (SNS) in the `world` domain. The core currently manages agent settings, folders, and tastes. Per-agent closeness, mood, inner reflection, and the internal feed remain planned.
 
 ## Agents and settings
 
