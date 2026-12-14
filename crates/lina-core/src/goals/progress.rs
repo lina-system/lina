@@ -10,11 +10,13 @@ use crate::store::{StoreError, Transaction};
 pub const FILE: &str = "PROGRESS.md";
 
 const EARLIER: &str =
-    "SELECT FROM goals.runs WHERE task_id = $1 AND run_id <> $2 AND node_id IS NOT NULL";
+    "SELECT FROM goals.runs WHERE task_id = $1 AND run_id <> $2 AND node_id IS NOT NULL LIMIT 1";
+/// The core numbers a task's runs as it queues them, and a run numbers its own lines, so neither order rests on a
+/// node's clock: `at` is the time the node read, and nodes' clocks differ.
 const LATEST: &str =
     "SELECT a.data->>'text' FROM goals.run_activity a JOIN goals.runs r USING (run_id)
     WHERE r.task_id = $1 AND a.kind = 'text' AND a.data->>'message' = $2
-    ORDER BY a.at DESC, a.seq DESC LIMIT 1";
+    ORDER BY r.attempt DESC, a.seq DESC LIMIT 1";
 const ACTS: &str = "SELECT kind, summary, state, result FROM goals.acts WHERE task_id = $1
     ORDER BY created_at, act_id";
 /// A stored result is shown up to this many characters: the run reads it to go on, not to audit it.

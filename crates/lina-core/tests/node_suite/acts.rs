@@ -28,8 +28,9 @@ async fn take(node: &ScriptedRunner) -> Taken {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let taken: Value = response.json().await.unwrap();
+    let status = response.status();
+    let taken: Value = response.json().await.unwrap_or(Value::Null);
+    assert_eq!(status, StatusCode::OK, "{taken}");
     let run = &taken["run"];
     Taken {
         run: RunId(run["run"].as_str().unwrap().parse().unwrap()),
@@ -54,10 +55,16 @@ async fn act(node: &ScriptedRunner, run: &Taken, args: Value) -> (StatusCode, Va
 
 /// What the node sends after a step changed the run's PROGRESS.md.
 async fn progress(node: &ScriptedRunner, run: &Taken, text: &str) {
+    progress_at(node, run, text, 0).await;
+}
+
+/// The same, from a node whose clock reads `ahead` seconds past the core's.
+async fn progress_at(node: &ScriptedRunner, run: &Taken, text: &str, ahead: u64) {
     let at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
-        .as_secs();
+        .as_secs()
+        + ahead;
     let line = json!({"seq": 1, "at": at, "kind": "text", "data": {"message": "PROGRESS.md", "text": text}});
     let response = node
         .client
@@ -216,4 +223,31 @@ async fn an_act_cut_off_with_its_node_is_never_begun_again_and_a_stale_claim_dec
         "outcome_unknown"
     );
     assert_eq!(acts(&h, task).await, [("outcome_unknown".to_owned(), None)]);
+}
+
+#[tokio::test]
+async fn the_later_runs_progress_is_read_even_when_the_earlier_nodes_clock_runs_ahead() {
+    let h = Harness::with_args("acts_clocks", &["--lease", "90"]).await;
+    let (_, ahead_token) = h.join("ahead").await;
+    let ahead = h.scripted(&ahead_token);
+    let (_, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let one = take(&ahead).await;
+    progress_at(&ahead, &one, "Done: step 1 (the earlier run).", 86_400).await;
+    killed(&h, one.run).await;
+
+    later(&h, task).await;
+    let (_, behind_token) = h.join("behind").await;
+    let behind = h.scripted(&behind_token);
+    let two = take(&behind).await;
+    progress(&behind, &two, "Done: step 1 and step 2 (the later run).").await;
+    killed(&h, two.run).await;
+
+    later(&h, task).await;
+    let three = take(&behind).await;
+    assert!(three.brief.contains("(the later run)"), "{}", three.brief);
+    assert!(
+        !three.brief.contains("(the earlier run)"),
+        "{}",
+        three.brief
+    );
 }

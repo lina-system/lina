@@ -112,6 +112,8 @@ pub(super) async fn act(
     let (run, claim) = (RunId(run), Claim(request.claim));
     let answer = app
         .shared(async |tx| {
+            // The event lock before the run's row, in the order every writer of goals takes them.
+            tx.execute(crate::events::LOCK, &[]).await?;
             if tx
                 .query_opt(HELD, &[&run.0, &machine.0, &claim.0])
                 .await?
