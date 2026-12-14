@@ -7,6 +7,8 @@
   "gate": ["spend-gate"],
   "tool": "gpu.rent",
   "gpu": {"memory_gb": 24},
+  "generate": ["generate-cli", "run"],
+  "judge": ["judge-cli", "score", "{call}"],
   "max_minutes": 30,
   "judging": {"judges": ["judge-1", "judge-2", "judge-3"], "quorum": 2, "threshold": 7}
 }
