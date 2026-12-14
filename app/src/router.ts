@@ -48,6 +48,8 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
 }
 
 function sideOf(rest: readonly string[], query: URLSearchParams): SideItem | undefined {
+  if (rest[0] === "notebook" && rest.length === 1) return { kind: "notebook" };
+  if (rest[0] === "notebook" && rest.length === 2) return { kind: "entry", id: rest[1] };
   if (rest.length === 1 && rest[0] === "settings") return { kind: "agent-settings" };
   if (rest.length === 1 && (rest[0] === "me" || rest[0] === "activity")) return { kind: rest[0] === "me" ? "agent" : "activity" };
   if (rest.length === 2 && rest[0] === "automations") return { kind: "automation", id: rest[1] };
@@ -64,6 +66,8 @@ function talkRoute(id: string, rest: readonly string[], query: URLSearchParams):
 }
 function sidePath(side: SideItem): { path: string; query: Record<string, string> } {
   if (side.kind === "agent") return { path: "/me", query: {} };
+  if (side.kind === "notebook") return { path: "/notebook", query: {} };
+  if (side.kind === "entry") return { path: `/notebook/${encodeURIComponent(side.id)}`, query: {} };
   if (side.kind === "agent-settings") return { path: "/settings", query: {} };
   if (side.kind === "activity") return { path: "/activity", query: {} };
   if (side.kind === "automation") return { path: `/automations/${encodeURIComponent(side.id)}`, query: {} };

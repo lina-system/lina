@@ -1,4 +1,5 @@
-import { type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { NOTEBOOK } from "../fixtures/notebook";
+import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup } from "./desk-versions";
 import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
@@ -925,6 +926,15 @@ export class SyntheticSource implements Source {
   }
 
   private readonly agentEdits = new Map<string, Pick<AgentSettings, "timezone" | "reasoning_effort">>();
+  async notebook(agent: string): Promise<ReadResult<NotebookEntries>> {
+    const at = nowSeconds();
+    if (!this.scene.agents.agents.some(card => card.id === agent)) return { kind: "missing", at };
+    return { kind: "data", at, data: { entries: NOTEBOOK.map(row => row.entry).filter(entry => entry.agent === agent) } };
+  }
+  async notebookEntry(agent: string, id: string): Promise<ReadResult<NotebookDetail>> {
+    const at = nowSeconds(), data = NOTEBOOK.find(({ entry }) => entry.agent === agent && entry.id === id);
+    return data ? { kind: "data", at, data } : { kind: "missing", at };
+  }
   async agentSettings(agent: string): Promise<ReadResult<AgentSettings>> {
     const at = nowSeconds(), cards = this.scene.agents.agents;
     if (!this.scene.settings.writable) return { kind: "failed", denied: true, offline: false, at };

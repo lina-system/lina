@@ -3042,3 +3042,206 @@ async fn work_titled_only_by_bucket_words_opens_no_goal_and_goes_to_the_session(
         (vec!["Renew the office lease".to_owned()], 0)
     );
 }
+
+#[tokio::test]
+async fn model_attach_goal_without_valid_open_target_falls_back_to_pass() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let config = IntakeConfig {
+        model_enabled: true,
+        model: Some("test-model".into()),
+        ..IntakeConfig::default()
+    };
+
+    // Seed one goal and stop it so we can verify non-open goal IDs are rejected too.
+    let open_mock = lina_mock_magpie::Magpie::start(vec![lina_mock_magpie::Reply::Stream(
+        vec![r#"{"route":"new_goal","kind":"ops","size":"S","reason":"budget work"}"#.into()],
+        None,
+    )]);
+    let open_model = lina_core::model::Magpie::new(&open_mock.base_url(), "test-key").unwrap();
+    let opened = intake::receive_with_model(
+        &store,
+        &owner_req(
+            "model-attach-seed-stopped",
+            "alpha",
+            "Prepare quarterly budget review",
+        ),
+        &config,
+        Some(&open_model),
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let stopped_goal_id = opened.target_id.expect("seed goal id");
+    store
+        .shared(async |tx| goals::goal_stop(tx, GoalId(stopped_goal_id), "paused for test").await)
+        .await
+        .unwrap();
+
+    let unknown_goal_id = uuid::Uuid::new_v4();
+    let mock = lina_mock_magpie::Magpie::start(vec![
+        lina_mock_magpie::Reply::Stream(
+            vec![
+                r#"{"route":"attach_goal","kind":"ops","size":"S","reason":"missing target"}"#
+                    .into(),
+            ],
+            None,
+        ),
+        lina_mock_magpie::Reply::Stream(
+            vec![format!(
+                r#"{{"route":"attach_goal","target_id":"{unknown_goal_id}","kind":"ops","size":"S","reason":"unknown goal"}}"#
+            )],
+            None,
+        ),
+        lina_mock_magpie::Reply::Stream(
+            vec![format!(
+                r#"{{"route":"attach_goal","target_id":"{stopped_goal_id}","kind":"ops","size":"S","reason":"closed goal"}}"#
+            )],
+            None,
+        ),
+    ]);
+    let model = lina_core::model::Magpie::new(&mock.base_url(), "test-key").unwrap();
+
+    let cases = [
+        ("model-attach-missing-target", "Check the numbers again"),
+        ("model-attach-unknown-target", "Recheck the totals"),
+        ("model-attach-closed-target", "Update the stopped budget"),
+    ];
+    for (key, text) in cases {
+        let dec = intake::receive_with_model(
+            &store,
+            &owner_req(key, "alpha", text),
+            &config,
+            Some(&model),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dec.route, Route::Pass, "case {key} must fall back to pass");
+        assert_eq!(dec.decided_by, "rule:model_fallback_pass");
+        assert_eq!(dec.target_kind.as_deref(), Some("conversation"));
+        assert!(dec.target_id.is_some());
+    }
+
+    let keys: Vec<&str> = cases.iter().map(|(key, _)| *key).collect();
+    let bad_attach_count: i64 = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT count(*) FROM public.intake_decisions
+                     WHERE request_key = ANY($1)
+                       AND (route = 'attach_goal' OR target_id IS NULL)",
+                    &[&keys],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(bad_attach_count, 0);
+}
+
+#[tokio::test]
+async fn model_attach_goal_with_valid_open_target_attaches_and_delivers() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+    let alpha = AgentId::new("alpha");
+    let config = IntakeConfig {
+        model_enabled: true,
+        model: Some("test-model".into()),
+        ..IntakeConfig::default()
+    };
+
+    let open_mock = lina_mock_magpie::Magpie::start(vec![lina_mock_magpie::Reply::Stream(
+        vec![r#"{"route":"new_goal","kind":"ops","size":"S","reason":"budget work"}"#.into()],
+        None,
+    )]);
+    let open_model = lina_core::model::Magpie::new(&open_mock.base_url(), "test-key").unwrap();
+    let opened = intake::receive_with_model(
+        &store,
+        &owner_req(
+            "model-attach-seed-open",
+            "alpha",
+            "Prepare quarterly budget review",
+        ),
+        &config,
+        Some(&open_model),
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let open_goal_id = opened.target_id.expect("open goal id");
+
+    let goal_conv: uuid::Uuid = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
+                    &[&open_goal_id],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+
+    let attach_mock = lina_mock_magpie::Magpie::start(vec![lina_mock_magpie::Reply::Stream(
+        vec![format!(
+            r#"{{"route":"attach_goal","target_id":"{open_goal_id}","kind":"ops","size":"S","reason":"matches budget goal"}}"#
+        )],
+        None,
+    )]);
+    let attach_model = lina_core::model::Magpie::new(&attach_mock.base_url(), "test-key").unwrap();
+    let attached = intake::receive_with_model(
+        &store,
+        &owner_req(
+            "model-attach-valid-open",
+            "alpha",
+            "Add the Q4 marketing numbers to the sheet",
+        ),
+        &config,
+        Some(&attach_model),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attached.route, Route::AttachGoal);
+    assert_eq!(attached.decided_by, "model:test-model");
+    assert_eq!(attached.target_kind.as_deref(), Some("goal"));
+    assert_eq!(attached.target_id, Some(open_goal_id));
+
+    let requests = attach_mock.requests();
+    assert_eq!(requests.len(), 1);
+    let body_json = requests[0].body.to_string();
+    assert!(body_json.contains(&open_goal_id.to_string()));
+    assert!(body_json.contains("Prepare quarterly budget review"));
+
+    let (goal_msgs, goal_turns): (Vec<(String, String)>, i64) = store
+        .scoped(&alpha, async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT speaker, content FROM talk.messages
+                     WHERE agent_id = 'alpha' AND conversation_id = $1
+                     ORDER BY message_id",
+                    &[&goal_conv.to_string()],
+                )
+                .await?;
+            let msgs = rows
+                .into_iter()
+                .map(|r| (r.get::<_, String>(0), r.get::<_, String>(1)))
+                .collect();
+            let turns: i64 = tx
+                .query_one(
+                    "SELECT count(*) FROM talk.turns
+                     WHERE agent_id = 'alpha' AND conversation_id = $1 AND state = 'queued'",
+                    &[&goal_conv],
+                )
+                .await?
+                .get(0);
+            Ok((msgs, turns))
+        })
+        .await
+        .unwrap();
+    assert!(goal_msgs.iter().any(|(speaker, content)| {
+        speaker == "owner" && content.contains("Add the Q4 marketing numbers to the sheet")
+    }));
+    assert!(goal_turns >= 1);
+}

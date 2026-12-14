@@ -2,6 +2,7 @@
 //! task's kind of work and never by the goal agent's role, so `disable-model-invocation` does not keep a skill out.
 
 pub mod image;
+pub mod research;
 
 use std::sync::LazyLock;
 
@@ -63,17 +64,34 @@ static AGENTS: LazyLock<Vec<Agent>> = LazyLock::new(|| {
         .expect("library/kits/code/agent.md is compiled in and checked by the kit tests")
 });
 
-fn lists() -> &'static kits::Skills {
-    &kits::bundled()
+fn manifest(kind: &str) -> &'static kits::Manifest {
+    kits::bundled()
         .iter()
-        .find(|kit| kit.kind.as_str() == "code")
-        .expect("library/kits/code is compiled in and checked by the kit tests")
-        .skills
+        .find(|kit| kit.kind.as_str() == kind)
+        .expect("every library/kits folder is compiled in and checked by the kit tests")
+}
+
+fn lists() -> &'static kits::Skills {
+    &manifest("code").skills
 }
 
 /// `named` is the task's `skills`: the gated multi-model skills its brief asks for.
 pub fn code(folder: &Folder, named: &[String]) -> Result<Kit, GatherError> {
-    let lists = lists();
+    let (skills, mut prompt) = assemble(lists(), folder, named)?;
+    prompt.push_str(ADAPTER);
+    Ok(Kit {
+        skills,
+        agents: AGENTS.clone(),
+        prompt,
+    })
+}
+
+/// The skills a kit with `lists` gives a task that names `named`, and the prompt its entry skills open with.
+fn assemble(
+    lists: &kits::Skills,
+    folder: &Folder,
+    named: &[String],
+) -> Result<(Skills, String), GatherError> {
     let bundled = kits::bundled();
     if let Some(name) = named
         .iter()
@@ -81,9 +99,15 @@ pub fn code(folder: &Folder, named: &[String]) -> Result<Kit, GatherError> {
     {
         return Err(GatherError::Withheld(name.clone()));
     }
+    // A skill the kit lists by name is gathered by name, so a folder without it fails instead of leaving it out.
+    let listed = match &lists.listed {
+        kits::Listed::Names(names) => names.as_slice(),
+        kits::Listed::All => &[],
+    };
     let wanted: Vec<String> = lists
         .entry
         .iter()
+        .chain(listed)
         .map(kits::Name::as_str)
         .chain(folder.names().filter(|n| lists.gives(n, named, bundled)))
         .chain(named.iter().map(String::as_str))
@@ -101,12 +125,7 @@ pub fn code(folder: &Folder, named: &[String]) -> Result<Kit, GatherError> {
         prompt.push_str(body(&String::from_utf8_lossy(&entry.content)).trim_end());
         prompt.push_str("\n\n");
     }
-    prompt.push_str(ADAPTER);
-    Ok(Kit {
-        skills,
-        agents: AGENTS.clone(),
-        prompt,
-    })
+    Ok((skills, prompt))
 }
 
 fn body(text: &str) -> &str {

@@ -187,6 +187,11 @@ pub async fn receive_with_model(
                 Some(target) if store::entity_exists(tx, target).await? => Some(target),
                 _ => None,
             };
+            let open_goals = if config.model_enabled && model.is_some() {
+                store::list_open_goals(tx, &agent, model::MAX_OPEN_GOAL_CANDIDATES).await?
+            } else {
+                Vec::new()
+            };
             Ok(PreCheck::Ready(PreContext {
                 thread_key,
                 open_thread_goal,
@@ -194,6 +199,7 @@ pub async fn receive_with_model(
                 sender,
                 sender_on_roster,
                 explicit_valid,
+                open_goals,
             }))
         })
         .await?;
@@ -318,6 +324,7 @@ pub async fn receive_with_model(
                         source: request.source,
                         sender: &ctx.sender,
                         text: &text,
+                        open_goals: &ctx.open_goals,
                     },
                 )
                 .await
@@ -325,7 +332,7 @@ pub async fn receive_with_model(
                     Some(m) => (
                         m.route,
                         format!("model:{}", m.model_name),
-                        None,
+                        m.target_id,
                         m.reason,
                         None,
                         m.kind.or_else(|| request.kind.clone()),
@@ -1183,4 +1190,5 @@ struct PreContext {
     sender: String,
     sender_on_roster: bool,
     explicit_valid: Option<ExplicitTarget>,
+    open_goals: Vec<model::OpenGoalCandidate>,
 }

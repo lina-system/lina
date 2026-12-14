@@ -1492,6 +1492,42 @@ const drivers = {
     });
   },
 
+  "notebook": async (page, step) => {
+    const side = page.getByTestId("side-panel");
+    const open = async () => {
+      await page.getByTestId("talk-panel").click();
+      await side.getByRole("button", { name: "실험 노트" }).click();
+      await side.getByRole("list", { name: "실험 노트" }).waitFor();
+      await settled(page);
+      if (await side.getAttribute("data-height") === "half") {
+        await finishAnimations(side);
+        await dragBy(page, page.getByTestId("side-grab"), 0, -300);
+        await page.waitForFunction(() => document.querySelector("[data-testid=side-panel]")?.getAttribute("data-height") === "full");
+        await finishAnimations(side);
+      }
+    };
+    await step("read all three verdicts", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await open();
+      for (const label of ["유지", "버림", "진행 중"]) await side.getByText(label, { exact: true }).waitFor();
+      await page.screenshot({ path: path.join(evidenceRoot, "notebook", "ideas-" + page.viewportSize().width + ".png") });
+    });
+    await step("prepare a reopen request in the same chat", async () => {
+      await side.getByText("주간 묶음 발송").click();
+      await side.getByRole("button", { name: "다시 열기" }).click();
+      await side.waitFor({ state: "detached" });
+      const field = page.getByRole("textbox", { name: "메시지", exact: true });
+      check(/다시 열어 줘.*000000000002/.test(await field.inputValue()), "missing entry reference");
+    });
+    await step("read the prediction and both tries", async () => {
+      await open();
+      await side.getByText("이미지 크기 줄이기").click();
+      await side.getByText("첫 화면 2초 이내").waitFor();
+      const tries = await side.getByRole("listitem").allTextContents();
+      check(tries.length === 2 && tries[0].includes("첫 화면 3초") && tries[1].includes("새 압축 방식 지원") && tries[1].includes("첫 화면 2초"), "unexpected evidence");
+      await settled(page);
+    });
+  },
   "talk-tab": async (page, step) => {
     const wide = page.viewportSize().width >= 900;
     const box = () => page.getByTestId("agent-talk");
