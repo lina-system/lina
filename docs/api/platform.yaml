@@ -594,10 +594,13 @@ components:
     ShowMessage:
       type: object
       additionalProperties: false
-      required: [v, type, tag, kind, target, at, title, body]
-      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 1}}
+      required: [v, type, tag, kind, target, at, title, body, navigate]
+      properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, tag: {type: string}, kind: {type: string, enum: [ask, reply, blocked, question]}, target: {type: string}, at: {type: integer}, title: {type: string, maxLength: 300}, body: {type: string, maxLength: 300}, navigate: {type: string, pattern: '^#/'}, worded: {type: boolean, enum: [true]}, recommend: {type: string, maxLength: 300}, interruptionLevel: {type: string, enum: [time-sensitive, active, passive, none]}, badge: {type: integer, minimum: 1}}
       # `worded`: the title is the core's words for an approval (lina#323), shown as written. `recommend`: a question's
-      # recommended option, shown under the title.
+      # recommended option, shown under the title. `navigate` (lina#33): the app's address of what the push is about,
+      # relative to the app's scope, which the device resolves into the absolute address it opens: `#/talk/<agent>?card=<id>`
+      # for a to-do's or a goal's card in its agent's chat, `#/talk/<agent>/reports/<id>` for a report, and
+      # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own.
     CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
     ChannelAttachment:
       type: object

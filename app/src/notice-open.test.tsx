@@ -1,0 +1,112 @@
+import { act, cleanup, render, waitFor } from "@testing-library/preact";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import type { AgentTalkHistory, TodoItem } from "./api/client";
+import { App } from "./app";
+import type { ReadResult } from "./data/source";
+import { Store } from "./data/store";
+import { SyntheticSource } from "./data/synthetic-source";
+import type { RouteName, Routes } from "./api/client";
+import { approvalOf } from "./fixtures/approvals";
+import type { OpenRequest, PushHost } from "./push";
+
+afterEach(async () => {
+  await act(async () => cleanup());
+  vi.unstubAllGlobals();
+  document.body.innerHTML = "";
+});
+
+// A fine pointer, so the write field takes the focus as on a desktop; `wide` picks the split view or the phone stack.
+function screen(wide: boolean): void {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("min-width") ? wide : false, media: query, addEventListener() {}, removeEventListener() {} }));
+}
+
+const todo = (id: string, agent: string, extra: Partial<TodoItem["todo"]> = {}): TodoItem => ({
+  id, kind: "todo", title: "이사 날짜 정하기", state: "not_started", detail: [], since: 1, line: "", agent, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null,
+  todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: false, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["토요일", "일요일"], reason: "", recommend: "토요일", ...extra },
+});
+
+// The open app has loaded the lists, and the item of the notice is in none of them: only its own read finds it. Its card
+// is in its agent's chat, which is not the chat the app opens first.
+class Unloaded extends SyntheticSource {
+  constructor(readonly hidden: TodoItem) {
+    super({ now: Math.floor(Date.now() / 1000) });
+    this.scene.rows.push(hidden);
+  }
+  override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+    const result = await super.read(name, id);
+    if (name !== "items" || result.kind !== "data") return result;
+    const lists = result.data as Routes["items"];
+    return { ...result, data: { ...lists, items: lists.items.filter((each) => each.id !== this.hidden.id) } as Routes[N] };
+  }
+  override async agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>> {
+    const result = await super.agentTalkHistory(agent);
+    if (agent !== this.hidden.agent || result.kind !== "data") return result;
+    return { ...result, data: { ...result.data, messages: [...result.data.messages, { id: `card-${this.hidden.id}`, role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: this.hidden.id } }] } };
+  }
+}
+
+function host(): PushHost & { open(request: OpenRequest): void } {
+  let listener: (request: OpenRequest) => void = () => {};
+  return { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, show() {}, onOpen: (l) => ((listener = l), () => {}), open: (request) => act(() => listener(request)) as unknown as void };
+}
+
+async function openAt(address: string, source: SyntheticSource, wide: boolean, pushHost = host()) {
+  screen(wide);
+  window.history.replaceState(null, "", `/app/${address}`);
+  const store = new Store(source), view = render(<App store={store} pushHost={pushHost} />);
+  return Object.assign(view, { store, pushHost });
+}
+
+const marked = (view: { container: Element }, id: string) => view.container.querySelector<HTMLElement>(`.agent-talk [data-item="${id}"].is-marked`);
+const field = (view: { container: Element }) => view.container.querySelector<HTMLTextAreaElement>(".agent-talk-form textarea");
+
+describe("a notice opens the chat at its card (lina#33)", () => {
+  const front = new SyntheticSource().scene.agents.agents[0].id, other = new SyntheticSource().scene.agents.agents.at(-1)!.id;
+
+  for (const wide of [true, false]) {
+    for (const [form, address] of [["without its agent", (id: string) => `#/talk?card=${id}`], ["with its agent, as the core sends it", (id: string) => `#/talk/${other}?card=${id}`]] as const) {
+      test(`an item the app has not loaded, ${form}: its agent's chat at its card, the field ready (${wide ? "wide" : "phone"})`, async () => {
+        expect(other).not.toBe(front);
+        const source = new Unloaded(todo("T-unloaded", other)), view = await openAt(address("T-unloaded"), source, wide);
+        await waitFor(() => expect(window.location.hash).toBe(`#/talk/${other}?card=T-unloaded`));
+        await waitFor(() => expect(marked(view, "T-unloaded")).not.toBeNull());
+        expect(view.store.listed().some((each) => each.id === "T-unloaded")).toBe(false);
+        expect(field(view)?.disabled).toBe(false);
+        // A phone takes no focus for the field: the keyboard would cover the card it opened at.
+        if (wide) await waitFor(() => expect(document.activeElement).toBe(field(view)));
+      });
+    }
+  }
+
+  test("an open app goes to the address of the notice, and a notice with no item of its own opens the first row of what waits", async () => {
+    const source = new Unloaded(todo("T-later", other)), view = await openAt(`#/talk/${front}`, source, true);
+    await waitFor(() => expect(field(view)).not.toBeNull());
+    view.pushHost.open({ kind: "ask", target: "T-later", hash: `#/talk?card=T-later`, tag: "todo:T-later" });
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${other}?card=T-later`));
+    await waitFor(() => expect(marked(view, "T-later")).not.toBeNull());
+
+    view.pushHost.open({ kind: "ask", target: "", hash: "#/todos?at=first", tag: "later-digest:1" });
+    await waitFor(() => expect(window.location.hash).toBe("#/todos"));
+    const first = view.container.querySelector<HTMLElement>("[data-testid=screen-todos] .todo-row .row-button");
+    expect(first).not.toBeNull();
+    expect(document.activeElement).toBe(first);
+  });
+
+  test("loaded at the first row's address, the list takes it and the address becomes the plain list", async () => {
+    const view = await openAt("#/todos?at=first", new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), false);
+    await waitFor(() => expect(window.location.hash).toBe("#/todos"));
+    expect(document.activeElement).toBe(view.container.querySelector("[data-testid=screen-todos] .todo-row .row-button"));
+  });
+
+  test("a floor approval card's notice opens the card, and words typed to it are refused: only its own approve or reject ends it", async () => {
+    const approval = todo("AP-1", other, { options: ["approve", "reject"], recommend: "", judgement: true, approval: approvalOf("secret-share") });
+    const source = new Unloaded(approval), view = await openAt("#/talk?card=AP-1", source, true);
+    await waitFor(() => expect(window.location.hash).toBe(`#/talk/${other}?card=AP-1`));
+    await waitFor(() => expect(marked(view, "AP-1")).not.toBeNull());
+    const typed = await source.answer("AP-1", { text: "좋아요, 진행하세요" });
+    expect(typed).toMatchObject({ ok: false, status: 400, code: "not_an_option" });
+    expect(source.scene.rows.find((each) => each.id === "AP-1")).toMatchObject({ state: "not_started", on_person: true });
+    expect((await source.answer("AP-1", { option: "approve" })).ok).toBe(true);
+    expect(source.scene.rows.find((each) => each.id === "AP-1")).toMatchObject({ state: "done", on_person: false });
+  });
+});

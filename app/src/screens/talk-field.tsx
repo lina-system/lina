@@ -33,9 +33,11 @@ interface FieldProps {
   readonly attached: Attached; readonly onAttached: (next: Attached) => void; readonly onRefuse: (line: string) => void;
   readonly posting: boolean; readonly streaming: boolean; readonly open: boolean; readonly afterThis: boolean;
   readonly onAfterThis: () => void; readonly onSend: () => void; readonly onStop: () => void; readonly quote?: QuoteControl; readonly children?: ComponentChildren;
+  /** The card the chat was opened at: the field is ready to write again each time it opens at another (lina#33). */
+  readonly card?: string;
 }
 
-export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children }: FieldProps) {
+export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card }: FieldProps) {
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
   // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
@@ -48,7 +50,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   const listed = mention !== null && entries.length > 0 && dismissed !== `${mention.start}:${mention.query}`;
   const canSend = quote?.chosen ? text.trim().length > 0 && !quote.chosen.gone : text.trim().length > 0 || hasAttached(attached);
 
-  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, []);
+  useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, [card]);
   useEffect(() => {
     const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
     if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;

@@ -6,7 +6,8 @@ export type ListName = "settings" | "talks" | "todos" | "desk" | "nodes";
 export type TodoPanel = { readonly kind: "chat"; readonly agent: string; readonly card?: string } | { readonly kind: "detail"; readonly id: string };
 export type MessageTarget = { readonly session: string; readonly id: string };
 export type Route =
-  | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos"> } | { readonly name: "todos"; readonly panel?: TodoPanel }
+  | { readonly name: "home" } | { readonly name: Exclude<ListName, "todos" | "talks"> } | { readonly name: "todos"; readonly panel?: TodoPanel; readonly first?: true }
+  | { readonly name: "talks"; readonly card?: string }
   | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string; readonly message?: MessageTarget }
   | { readonly name: "setting"; readonly page: string } | { readonly name: "report"; readonly id: string; readonly version?: number }
   | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string }
@@ -33,8 +34,8 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts.length === 1 && Object.hasOwn(RETIRED_LISTS, parts[0])) route = RETIRED_LISTS[parts[0]];
   else if (parts.length === 1 && parts[0] === "todos") {
     const [chat, card, detail] = [q.get("chat"), q.get("card"), q.get("detail")];
-    route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : { name: "todos" };
-  } else if (parts.length === 1 && parts[0] === "talk") route = { name: "talks" };
+    route = chat ? { name: "todos", panel: card ? { kind: "chat", agent: chat, card } : { kind: "chat", agent: chat } } : detail ? { name: "todos", panel: { kind: "detail", id: detail } } : q.get("at") === "first" ? { name: "todos", first: true } : { name: "todos" };
+  } else if (parts.length === 1 && parts[0] === "talk") { const card = q.get("card"); route = card ? { name: "talks", card } : { name: "talks" }; }
   else if (parts.length >= 2 && parts[0] === "talk") route = talkRoute(parts[1], parts.slice(2), q);
   else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
@@ -82,8 +83,8 @@ export function href(route: Route): string {
     case "view": return `#/views/${encodeURIComponent(route.id)}`;
     case "report": return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;
     case "goal": case "item": return `#/${SEGMENT[route.name]}/${encodeURIComponent(route.id)}`;
-    case "todos": return !route.panel ? "#/todos" : `#/todos?${new URLSearchParams(route.panel.kind === "detail" ? { detail: route.panel.id } : route.panel.card ? { chat: route.panel.agent, card: route.panel.card } : { chat: route.panel.agent })}`;
-    case "talks": return "#/talk";
+    case "todos": return !route.panel ? (route.first ? "#/todos?at=first" : "#/todos") : `#/todos?${new URLSearchParams(route.panel.kind === "detail" ? { detail: route.panel.id } : route.panel.card ? { chat: route.panel.agent, card: route.panel.card } : { chat: route.panel.agent })}`;
+    case "talks": return route.card ? `#/talk?${new URLSearchParams({ card: route.card })}` : "#/talk";
     default: return `#/${route.name}`;
   }
 }
