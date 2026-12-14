@@ -8,7 +8,7 @@ import { extractRetryHint, logger, prompt } from "@lina-engine/utils";
 import { ModelRegistry } from "../packages/coding-agent/src/config/model-registry";
 import { setCommandConfigValuesEnabled } from "../packages/coding-agent/src/config/resolve-config-value";
 import { Settings } from "../packages/coding-agent/src/config/settings";
-import { heldShellProcesses } from "../packages/coding-agent/src/exec/bash-executor";
+import { heldShellProcesses, setCommandRunGuard } from "../packages/coding-agent/src/exec/bash-executor";
 import { listLeftoverProcesses } from "../packages/coding-agent/src/exec/session-processes";
 import type { MCPManager } from "../packages/coding-agent/src/mcp/manager";
 import { createAgentSession, DISKLESS_SESSION_OPTIONS } from "../packages/coding-agent/src/sdk";
@@ -70,6 +70,7 @@ import { ReportCards } from "./report-card";
 import { toolCatalog } from "./tool-search";
 import { resultBound } from "./result-bound";
 import { FrameSessionStorage } from "./session-lines";
+import { SessionFolderGuard } from "./session-guard";
 import subagentBlock from "./subagent-block.md" with { type: "text" };
 import { SubagentGate } from "./subagents";
 
@@ -110,6 +111,7 @@ export class Engine {
 	#subagentCalls = new Map<string, string>();
 	readonly #subagents: SubagentGate;
 	#parts: Parts | undefined;
+	#guard: SessionFolderGuard | undefined;
 	#failure: SettledError | undefined;
 	#lastAnswer: AssistantMessage | undefined;
 	#streaming: { answer: number; textParts: number; firstTokenMs?: number } | undefined;
@@ -248,10 +250,12 @@ export class Engine {
 		if (stored.length > 0) storage.seed(file, stored);
 		// Every text the session or its subagents keep in the folder is masked by the core before its first write, or not kept.
 		const kept = new Set<string>();
+		const guard = new SessionFolderGuard(path.join(sessionDir, open.session));
 		const sessionManager = await SessionManager.open(file, sessionDir, storage, {
 			initialCwd: cwd,
 			suppressBreadcrumb: true,
 			keepText: keepMasked(masks, kept),
+			writeLock: fn => guard.withWrite(fn),
 		});
 		if (stored.length > 0) {
 			const branch = sessionManager.getBranch();
@@ -266,6 +270,7 @@ export class Engine {
 			}
 		} else await sessionManager.ensureOnDisk();
 		setHostCommandEnv(open.env, SECRET_MASK);
+		setCommandRunGuard(() => guard.enterCommand());
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
 		const subagentEvents = new EventBus(),
@@ -323,7 +328,7 @@ export class Engine {
 					createDepthExtension(open.subagents.depth),
 					createScratchNoteExtension(open.write),
 					createToolLimitExtension(open.tool_limit),
-					createMaskExtension(hostToolNames, masks, searched, kept),
+					createMaskExtension(hostToolNames, masks, searched, kept, guard),
 				],
 				sessionManager,
 				...DISKLESS_SESSION_OPTIONS,
@@ -334,6 +339,8 @@ export class Engine {
 				noDateCwdReminder: true,
 			}));
 		} catch (error) {
+			setCommandRunGuard(undefined);
+			await guard.close();
 			if (mcp) await endMcp(mcp);
 			throw error;
 		}
@@ -354,6 +361,7 @@ export class Engine {
 		subagentEvents.on(TASK_SUBAGENT_EVENT_CHANNEL, payload => engine.#subagentEvent(payload as SubagentEventPayload));
 		engine.#mcp = mcp;
 		engine.#parts = parts;
+		engine.#guard = guard;
 		return engine;
 	}
 
@@ -380,6 +388,8 @@ export class Engine {
 	async close(): Promise<void> {
 		await this.endMcp();
 		await this.#session.dispose();
+		setCommandRunGuard(undefined);
+		await this.#guard?.close();
 	}
 
 	#say(frame: SayFrame): void {

@@ -31,6 +31,7 @@ import {
 	type VerdictFrame,
 } from "./frames";
 import { kMcpOriginal, type WithMcpOriginal } from "./mcp";
+import type { SessionFolderGuard } from "./session-guard";
 import type { SubagentGate } from "./subagents";
 import pastTheLimit from "./past-the-limit.md" with { type: "text" };
 import scratchOnly from "./scratch-only.md" with { type: "text" };
@@ -372,12 +373,15 @@ class Writers {
 	#masking: Promise<void> | undefined;
 	readonly #masks: Replies<MaskedFrame>;
 	readonly #done = new Map<string, number>();
+	readonly #guard: SessionFolderGuard | undefined;
 
 	constructor(
 		masks: Replies<MaskedFrame>,
 		readonly kept: Set<string>,
+		guard?: SessionFolderGuard,
 	) {
 		this.#masks = masks;
+		this.#guard = guard;
 	}
 
 	/** Registers a call that may write, after any masking pass in progress, and returns once the listing it is judged by exists. */
@@ -431,7 +435,11 @@ class Writers {
 				const written = [...(await sessionFiles(folder))]
 					.filter(([file, seen]) => earlier.get(file) !== seen)
 					.map(([file]) => file);
-				await maskWritten(written, this.#masks, this.#done, this.kept);
+				if (written.length > 0) {
+					const run = () => maskWritten(written, this.#masks, this.#done, this.kept);
+					if (this.#guard) await this.#guard.withWrite(run);
+					else await run();
+				}
 				this.kept.clear();
 				this.#left = await sessionFiles(folder);
 			} finally {
@@ -446,8 +454,9 @@ export function createMaskExtension(
 	masks: Replies<MaskedFrame>,
 	searched: Map<string, Set<string>>,
 	kept: Set<string>,
+	guard?: SessionFolderGuard,
 ): ExtensionFactory {
-	const writers = new Writers(masks, kept);
+	const writers = new Writers(masks, kept, guard);
 	return pi => {
 		pi.on("tool_call", async (event, ctx) => {
 			const folder = ctx.sessionManager.getArtifactsDir();
@@ -456,11 +465,11 @@ export function createMaskExtension(
 			if (!touchesFolder(ctx.agent.id, event.toolName, event.input, folder)) return undefined;
 			// A file tool writes in the folder what its arguments hold, so they are masked before it runs.
 			const artifacts = ctx.sessionManager.getArtifactManager();
-			const kept = await Promise.all(strings(event.input).map(text => artifacts.keep(text)));
-			if (kept.some(text => text === undefined)) return { block: true, reason: NOT_WRITTEN };
+			const masked = await Promise.all(strings(event.input).map(text => artifacts.keep(text)));
+			if (masked.some(text => text === undefined)) return { block: true, reason: NOT_WRITTEN };
 			if (event.toolName === "write") writers.masked(ctx.agent.id, event.toolCallId, artifacts);
 			let next = 0;
-			return { input: withStrings(event.input, () => kept[next++]!) as typeof event.input };
+			return { input: withStrings(event.input, () => masked[next++]!) as typeof event.input };
 		});
 		// What a call holds stays in the session's lines and in later requests; its tool runs with it as written.
 		pi.on("tool_call_strings", async event => {

@@ -364,7 +364,7 @@ fn sweep_files(folder: &Path, limit: i64, removed: &mut Vec<PathBuf>) {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             sweep_files(&path, limit, removed);
         } else if last_write(&path).is_ok_and(|at| at <= limit) {
-            match fs::remove_file(&path) {
+            match remove_session_file(folder, &path) {
                 Ok(()) => {
                     eprintln!(
                         "lina-core: removed {}, a file of an engine session last written more than {} hours ago",
@@ -379,9 +379,42 @@ fn sweep_files(folder: &Path, limit: i64, removed: &mut Vec<PathBuf>) {
     }
     // An error here means the folder still holds a file, or an engine wrote in it since the pass began.
     if newest <= limit {
-        let _ = fs::remove_dir(folder);
+        let _ = remove_session_dir(folder);
     }
 }
+
+/// Removes an expired session file, restoring owner write permission on its folder if an interrupted engine left it locked.
+fn remove_session_file(folder: &Path, path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            make_dir_writable(folder);
+            fs::remove_file(path)
+        }
+        other => other,
+    }
+}
+
+/// Removes an empty expired session folder, restoring owner write permission on its parent if needed.
+fn remove_session_dir(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            if let Some(parent) = folder.parent() {
+                make_dir_writable(parent);
+            }
+            fs::remove_dir(folder)
+        }
+        other => other,
+    }
+}
+
+#[cfg(unix)]
+fn make_dir_writable(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(not(unix))]
+fn make_dir_writable(_dir: &Path) {}
 
 fn last_write(path: &Path) -> io::Result<i64> {
     let meta = fs::symlink_metadata(path)?;

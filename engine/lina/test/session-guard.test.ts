@@ -1,0 +1,262 @@
+/**
+ * Verifies session-folder write isolation for external commands when OS scratch confinement is absent:
+ * normal completion, interruption (abort/SIGKILL), lingering background writers, subsequent-turn
+ * readability, existing user files, and multi-session isolation.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { isOsScratchConfined, SessionFolderGuard, unlockSessionTree } from "../session-guard";
+
+const RAW = "RAW-SECRET-1144";
+const MASKED = "MASKED-SECRET-1144";
+
+let root: string;
+let engineHome: string;
+let projectDir: string;
+let scratchDir: string;
+
+beforeEach(async () => {
+	root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "lina-session-guard-")));
+	engineHome = path.join(root, "engine-home");
+	projectDir = path.join(root, "project");
+	scratchDir = path.join(root, "scratch");
+	await Promise.all([
+		fs.mkdir(path.join(engineHome, "sessions"), { recursive: true }),
+		fs.mkdir(projectDir, { recursive: true }),
+		fs.mkdir(scratchDir, { recursive: true }),
+	]);
+});
+
+afterEach(async () => {
+	await unlockSessionTree(engineHome);
+	await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
+});
+
+async function runShell(command: string, cwd = projectDir): Promise<{ exitCode: number; stderr: string }> {
+	const proc = Bun.spawn(["/bin/sh", "-c", command], {
+		cwd,
+		env: { PATH: process.env.PATH ?? "/usr/bin:/bin", TMPDIR: scratchDir },
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+	const [exitCode, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()]);
+	return { exitCode, stderr };
+}
+
+async function listFiles(dir: string): Promise<string[]> {
+	const entries = await fs.readdir(dir, { recursive: true, withFileTypes: true }).catch(() => []);
+	return entries
+		.filter(entry => entry.isFile())
+		.map(entry => path.relative(dir, path.join(entry.parentPath, entry.name)))
+		.sort();
+}
+
+describe("isOsScratchConfined", () => {
+	test("is true only on Linux when both Landlock fd and write root are present", () => {
+		expect(isOsScratchConfined("linux", { LINA_LANDLOCK_FD: "7", LINA_WRITE_ROOT: "/tmp/s" })).toBe(true);
+		expect(isOsScratchConfined("linux", { LINA_WRITE_ROOT: "/tmp/s" })).toBe(false);
+		expect(isOsScratchConfined("linux", {})).toBe(false);
+		expect(isOsScratchConfined("darwin", { LINA_LANDLOCK_FD: "7", LINA_WRITE_ROOT: "/tmp/s" })).toBe(false);
+	});
+});
+
+describe("external command writes without OS sandboxing", () => {
+	test("normal completion: direct shell and external program writes into the session folder are denied", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-1");
+		const localDir = path.join(sessionFolder, "local");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+
+		// Seed an earlier masked artifact as a prior engine write would.
+		await guard.withWrite(async () => {
+			await fs.mkdir(localDir, { recursive: true });
+			await Bun.write(path.join(localDir, "0.log"), `${MASKED} earlier\n`);
+		});
+
+		const release = await guard.enterCommand();
+		try {
+			const createAttempt = await runShell(`printf '${RAW}\\n' > '${localDir}/direct.txt'`);
+			expect(createAttempt.exitCode).not.toBe(0);
+
+			const overwriteAttempt = await runShell(`printf '${RAW}\\n' >> '${localDir}/0.log'`);
+			expect(overwriteAttempt.exitCode).not.toBe(0);
+
+			const nestedAttempt = await runShell(`mkdir -p '${sessionFolder}/sub' && echo '${RAW}' > '${sessionFolder}/sub/out.txt'`);
+			expect(nestedAttempt.exitCode).not.toBe(0);
+
+			// Reading previously saved masked files still works while the guard is active.
+			const readAttempt = await runShell(`cat '${localDir}/0.log'`);
+			expect(readAttempt.exitCode).toBe(0);
+		} finally {
+			release();
+		}
+
+		expect(await listFiles(sessionFolder)).toEqual(["local/0.log"]);
+		expect(await Bun.file(path.join(localDir, "0.log")).text()).toBe(`${MASKED} earlier\n`);
+		await guard.close();
+	});
+
+	test("normal completion: background child spawned by a command cannot write after the command exits", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-bg");
+		const localDir = path.join(sessionFolder, "local");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+
+		await guard.withWrite(async () => {
+			await fs.mkdir(localDir, { recursive: true });
+			await Bun.write(path.join(localDir, "earlier.md"), MASKED);
+		});
+
+		const release = await guard.enterCommand();
+		try {
+			const result = await runShell(
+				`(sleep 0.15; printf '${RAW}\\n' > '${localDir}/late.md') >/dev/null 2>&1 & echo started`,
+			);
+			expect(result.exitCode).toBe(0);
+		} finally {
+			release();
+		}
+
+		// Wait past the background child's sleep while the engine is still alive (before close).
+		await Bun.sleep(350);
+		expect(await listFiles(sessionFolder)).toEqual(["local/earlier.md"]);
+		expect(await Bun.file(path.join(localDir, "earlier.md")).text()).toBe(MASKED);
+		await guard.close();
+	});
+
+	test("interruption: killed command and abruptly stopped engine leave no unmasked file, and a later turn can still read and write", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-int");
+		const localDir = path.join(sessionFolder, "local");
+		const turn1 = new SessionFolderGuard(sessionFolder, { osConfined: false });
+
+		// Turn 1 saves a masked file via the engine's own masked write path.
+		await turn1.withWrite(async () => {
+			await fs.mkdir(localDir, { recursive: true });
+			await Bun.write(path.join(localDir, "0.log"), `${MASKED} turn-1\n`);
+		});
+
+		// Turn 1 runs an external command that repeatedly tries to write RAW into the session folder
+		// and gets SIGKILLed mid-run (and turn1.close() is never called, simulating an abrupt engine kill).
+		const release = await turn1.enterCommand();
+		const proc = Bun.spawn(
+			[
+				"/bin/sh",
+				"-c",
+				`while true; do printf '${RAW}\\n' > '${localDir}/interrupted.txt' 2>/dev/null; sleep 0.02; done`,
+			],
+			{ cwd: projectDir, stdout: "pipe", stderr: "pipe" },
+		);
+		await Bun.sleep(120);
+		proc.kill("SIGKILL");
+		await proc.exited;
+		release();
+		// Intentionally do NOT call turn1.close(): simulates SIGKILL of the engine process.
+
+		// Zero unmasked files were written during the interrupted command.
+		expect(await listFiles(sessionFolder)).toEqual(["local/0.log"]);
+		expect(await Bun.file(path.join(localDir, "0.log")).text()).toBe(`${MASKED} turn-1\n`);
+
+		// Turn 2 opens the same session folder: earlier masked files remain readable, and new masked writes succeed.
+		const turn2 = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		expect(await Bun.file(path.join(localDir, "0.log")).text()).toBe(`${MASKED} turn-1\n`);
+		await turn2.withWrite(async () => {
+			await Bun.write(path.join(localDir, "1.log"), `${MASKED} turn-2\n`);
+		});
+		expect(await listFiles(sessionFolder)).toEqual(["local/0.log", "local/1.log"]);
+		expect(await Bun.file(path.join(localDir, "1.log")).text()).toBe(`${MASKED} turn-2\n`);
+		await turn2.close();
+	});
+
+	test("preserves existing user files outside the session folder and normal access rules", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-user");
+		const userFile = path.join(projectDir, "notes.txt");
+		const scratchFile = path.join(scratchDir, "work.txt");
+		await Bun.write(userFile, "original user content\n");
+
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const release = await guard.enterCommand();
+		try {
+			const res = await runShell(
+				`printf 'updated\\n' >> '${userFile}' && printf 'scratch-ok\\n' > '${scratchFile}'`,
+			);
+			expect(res.exitCode).toBe(0);
+		} finally {
+			release();
+		}
+
+		expect(await Bun.file(userFile).text()).toBe("original user content\nupdated\n");
+		expect(await Bun.file(scratchFile).text()).toBe("scratch-ok\n");
+		// An empty session folder created solely for locking is cleaned up on close.
+		await guard.close();
+		expect(await fs.readdir(path.join(engineHome, "sessions"))).toEqual([]);
+	});
+
+	test("preserves session isolation across concurrent sessions on one engine home", async () => {
+		const folderA = path.join(engineHome, "sessions", "conversation-a");
+		const folderB = path.join(engineHome, "sessions", "conversation-b");
+		const guardA = new SessionFolderGuard(folderA, { osConfined: false });
+		const guardB = new SessionFolderGuard(folderB, { osConfined: false });
+
+		// Session A locks its own folder during a command; session B can still perform its own masked writes.
+		const releaseA = await guardA.enterCommand();
+		try {
+			await guardB.withWrite(async () => {
+				await fs.mkdir(path.join(folderB, "local"), { recursive: true });
+				await Bun.write(path.join(folderB, "local", "b.md"), "ONLY-IN-B");
+			});
+			// Session A's command cannot write into A's locked folder nor into B's locked folder.
+			const writeToA = await runShell(`echo '${RAW}' > '${folderA}/leak.txt'`);
+			const writeToB = await runShell(`echo '${RAW}' > '${folderB}/local/leak.txt'`);
+			expect(writeToA.exitCode).not.toBe(0);
+			expect(writeToB.exitCode).not.toBe(0);
+		} finally {
+			releaseA();
+		}
+
+		expect(await listFiles(folderA)).toEqual([]);
+		expect(await listFiles(folderB)).toEqual(["local/b.md"]);
+		expect(await Bun.file(path.join(folderB, "local", "b.md")).text()).toBe("ONLY-IN-B");
+
+		await guardA.close();
+		await guardB.close();
+	});
+
+	test("serializes concurrent engine masked writes with running commands without deadlock", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-serial");
+		const localDir = path.join(sessionFolder, "local");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+		const events: string[] = [];
+
+		const release = await guard.enterCommand();
+		events.push("cmd-start");
+
+		const writePromise = guard.withWrite(async () => {
+			events.push("write-start");
+			await fs.mkdir(localDir, { recursive: true });
+			await Bun.write(path.join(localDir, "note.md"), MASKED);
+			events.push("write-end");
+		});
+
+		await Bun.sleep(40);
+		expect(events).toEqual(["cmd-start"]);
+
+		events.push("cmd-end");
+		release();
+		await writePromise;
+
+		expect(events).toEqual(["cmd-start", "cmd-end", "write-start", "write-end"]);
+		expect(await Bun.file(path.join(localDir, "note.md")).text()).toBe(MASKED);
+		await guard.close();
+	});
+
+	test("is a no-op when OS scratch confinement is already active", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-landlock");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: true });
+		expect(guard.enabled).toBe(false);
+		const release = await guard.enterCommand();
+		release();
+		// Does not create or chmod the session folder when Landlock handles confinement.
+		expect(await fs.readdir(path.join(engineHome, "sessions"))).toEqual([]);
+		await guard.close();
+	});
+});
