@@ -946,30 +946,46 @@ pub async fn check_resume_grounds(
     let Some(grounds) = store::load_goal_grounds(tx, goal_id.0).await? else {
         return Ok(GroundsCheck::NotOutside);
     };
+    Ok(validate_grounds(grounds, config))
+}
+
+/// Check whether an outside-opened goal's recorded grounds still hold against stored settings.
+pub async fn check_stored_resume_grounds(
+    tx: &Transaction<'_>,
+    goal_id: GoalId,
+) -> Result<GroundsCheck, StoreError> {
+    let Some(grounds) = store::load_goal_grounds(tx, goal_id.0).await? else {
+        return Ok(GroundsCheck::NotOutside);
+    };
+    let config = load_config(tx).await?;
+    Ok(validate_grounds(grounds, &config))
+}
+
+fn validate_grounds(grounds: GoalGrounds, config: &IntakeConfig) -> GroundsCheck {
     if config.accept_mode_for(Source::Outside) != AcceptMode::Auto {
-        return Ok(GroundsCheck::Invalid {
+        return GroundsCheck::Invalid {
             grounds,
             reason: "outside accept_mode is no longer auto".to_owned(),
-        });
+        };
     }
     let Some(rule) = config.find_outside_rule(&grounds.matched_rule) else {
-        return Ok(GroundsCheck::Invalid {
+        return GroundsCheck::Invalid {
             grounds,
             reason: "matched outside rule was removed".to_owned(),
-        });
+        };
     };
     if !rule.enabled {
-        return Ok(GroundsCheck::Invalid {
+        return GroundsCheck::Invalid {
             grounds,
             reason: format!("matched outside rule {} is disabled", rule.name),
-        });
+        };
     }
     if rule.version != grounds.rule_version {
         let reason = format!(
             "outside rule {} changed from version {} to {}",
             rule.name, grounds.rule_version, rule.version
         );
-        return Ok(GroundsCheck::Invalid { grounds, reason });
+        return GroundsCheck::Invalid { grounds, reason };
     }
     if let Some(req_sender) = rule.sender.as_deref()
         && !req_sender.eq_ignore_ascii_case(&grounds.sender)
@@ -978,9 +994,9 @@ pub async fn check_resume_grounds(
             "sender {} no longer matches outside rule {}",
             grounds.sender, rule.name
         );
-        return Ok(GroundsCheck::Invalid { grounds, reason });
+        return GroundsCheck::Invalid { grounds, reason };
     }
-    Ok(GroundsCheck::Valid(grounds))
+    GroundsCheck::Valid(grounds)
 }
 
 /// Resume a stopped goal only if any recorded outside grounds still hold.
@@ -992,7 +1008,7 @@ pub async fn resume_goal(
     if let GroundsCheck::Invalid { reason, .. } = check_resume_grounds(tx, goal_id, config).await? {
         return Err(IntakeError::GroundsInvalid(reason));
     }
-    Ok(goals::goal_resume(tx, goal_id).await?)
+    Ok(goals::goal_resume_checked(tx, goal_id).await?)
 }
 
 /// List recent intake decisions (optionally filtered to one agent).

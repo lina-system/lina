@@ -226,8 +226,21 @@ pub async fn goal_stop(tx: &Transaction<'_>, goal: GoalId, why: &str) -> Result<
     Ok(true)
 }
 
-pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+pub(crate) async fn goal_resume_checked(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<bool, StoreError> {
     lock_exec_event(tx, RESUME, &[&goal.0], Kind::Goal, goal.0).await
+}
+
+pub async fn goal_resume(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
+    if matches!(
+        crate::intake::check_stored_resume_grounds(tx, goal).await?,
+        crate::intake::GroundsCheck::Invalid { .. }
+    ) {
+        return Ok(false);
+    }
+    goal_resume_checked(tx, goal).await
 }
 
 /// Words that name a place to put work rather than a piece of work.

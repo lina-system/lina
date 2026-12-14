@@ -47,7 +47,7 @@ mod todo;
 pub mod verify;
 pub mod worker;
 
-pub(crate) use goal::goal_link;
+pub(crate) use goal::{goal_link, goal_resume_checked};
 pub(crate) use read::no_node;
 pub(crate) use run::Admission;
 

@@ -1646,3 +1646,151 @@ async fn accept_mode_off_with_observe_outside_rule_records_would_route_observe()
     assert_eq!(stored_route, "aside");
     assert_eq!(stored_would_route.as_deref(), Some("observe"));
 }
+
+#[tokio::test]
+async fn goal_resume_refuses_outside_goal_when_stored_rule_is_disabled_or_removed() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "spend-watch".into(),
+        version: "v1".into(),
+        channel: Some("mail".into()),
+        sender: Some("ops@example.com".into()),
+        contains: Some("invoice".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("ops".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    let save_intake_config = |cfg: &IntakeConfig| {
+        let patch = serde_json::json!({ "intake": cfg });
+        let by = serde_json::json!({"kind": "cli", "principal": "owner", "device": "local"});
+        let store = store.clone();
+        async move {
+            let written = store
+                .shared(async |tx| {
+                    let rev = lina_core::settings::settings_revision(tx, None)
+                        .await?
+                        .expect("settings revision must exist");
+                    let etag = rev.etag();
+                    lina_core::settings::settings_write(
+                        tx,
+                        &etag,
+                        lina_core::settings::SettingsEdit::Patch(&patch),
+                        &by,
+                        false,
+                    )
+                    .await
+                })
+                .await
+                .unwrap();
+            assert!(matches!(
+                written,
+                lina_core::settings::SettingsWrite::Written { .. }
+            ));
+        }
+    };
+
+    save_intake_config(&config).await;
+
+    let opened = intake::receive(
+        &store,
+        &IntakeRequest {
+            request_key: "spend-resume-open-1".into(),
+            agent: "alpha".into(),
+            source: Source::Outside,
+            sender: "ops@example.com".into(),
+            text: String::new(),
+            outside: Some(OutsideNotice {
+                who: "ops@example.com".into(),
+                when: "2026-12-14T13:20:00Z".into(),
+                what: "Process vendor invoice approval".into(),
+                source_id: "mail-spend-1".into(),
+                channel: Some("mail".into()),
+                thread_key: Some("thread-spend-1".into()),
+                is_bot: false,
+            }),
+            reply_to: None,
+            thread_key: None,
+            is_bot: false,
+            kind: None,
+            size: None,
+        },
+        &config,
+    )
+    .await
+    .unwrap();
+    assert_eq!(opened.route, Route::NewGoal);
+    let goal_id = GoalId(opened.target_id.expect("new goal must record target_id"));
+
+    let goal_state = || {
+        let store = store.clone();
+        async move {
+            store
+                .shared(async |tx| {
+                    let state: String = tx
+                        .query_one(
+                            "SELECT state FROM goals.goals WHERE goal_id = $1",
+                            &[&goal_id.0],
+                        )
+                        .await?
+                        .get(0);
+                    Ok(state)
+                })
+                .await
+                .unwrap()
+        }
+    };
+
+    // 1. While the stored rule is enabled and accept_mode is auto, goals::goal_resume succeeds.
+    let resumed_while_valid = store
+        .shared(async |tx| {
+            goals::goal_stop(tx, goal_id, "spending review").await?;
+            goals::goal_resume(tx, goal_id).await
+        })
+        .await
+        .unwrap();
+    assert!(resumed_while_valid);
+    assert_eq!(goal_state().await, "open");
+
+    // 2. After stopping and disabling the matching rule in settings, goals::goal_resume refuses.
+    store
+        .shared(async |tx| goals::goal_stop(tx, goal_id, "spending review").await)
+        .await
+        .unwrap();
+    let mut disabled = config.clone();
+    disabled.outside_rules[0].enabled = false;
+    save_intake_config(&disabled).await;
+
+    let resumed_when_disabled = store
+        .shared(async |tx| goals::goal_resume(tx, goal_id).await)
+        .await
+        .unwrap();
+    assert!(
+        !resumed_when_disabled,
+        "goals::goal_resume must refuse to resume when outside rule is disabled"
+    );
+    assert_eq!(goal_state().await, "stopped");
+
+    // 3. After removing the rule completely from settings, goals::goal_resume still refuses.
+    let mut removed = config.clone();
+    removed.outside_rules.clear();
+    save_intake_config(&removed).await;
+
+    let resumed_when_removed = store
+        .shared(async |tx| goals::goal_resume(tx, goal_id).await)
+        .await
+        .unwrap();
+    assert!(
+        !resumed_when_removed,
+        "goals::goal_resume must refuse to resume when outside rule is removed"
+    );
+    assert_eq!(goal_state().await, "stopped");
+}
