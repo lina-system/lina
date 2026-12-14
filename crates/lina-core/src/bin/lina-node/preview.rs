@@ -3,8 +3,10 @@
 //! requests to it over calls it makes to the core. Nothing here listens or accepts a connection.
 
 use std::collections::BTreeSet;
-use std::io;
-use std::net::{Ipv4Addr, TcpListener};
+use std::io::{self, Write as _};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -12,17 +14,21 @@ use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use reqwest::{Method, Url, redirect};
 use rustix::process::Pid;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use uuid::Uuid;
 
 use crate::PAUSE;
 use crate::protocol::{Core, Handed, Held, Next, PreviewAnswer, PreviewAsk};
 use crate::secrets::Search;
+use crate::slot::NODE_BIN_IN_CONTAINER;
 
 mod modules;
 
 pub const PORT_ENV: &str = "LINA_PREVIEW_PORT";
 /// The path the owner opens the preview at, for a server that takes a base path.
 pub const BASE_ENV: &str = "LINA_PREVIEW_BASE";
+/// Default in-container loopback port used for container slots (never published on the host).
+pub const CONTAINER_PREVIEW_PORT: u16 = 18080;
 /// Added to the brief only of a run whose task asked for a preview and that holds a port with both variables set.
 pub const NOTICE: &str = "\n\nFor this requested preview, you may run one server at 127.0.0.1:$LINA_PREVIEW_PORT under \
     $LINA_PREVIEW_BASE. Serve only this run's web result. Stop the server when the run ends. Start no other background \
@@ -32,6 +38,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(2);
 /// Under the core's 30 s wait for the answer.
 const RUN_ANSWER: Duration = Duration::from_secs(25);
 const ANSWER_LIMIT: usize = 8 * 1024 * 1024;
+const HEADER_LIMIT: usize = 64 * 1024;
+const LISTEN: &str = "0A";
 
 /// Ports handed to runs on this node, so two runs never get the same one.
 static TAKEN: Mutex<BTreeSet<u16>> = Mutex::new(BTreeSet::new());
@@ -40,8 +48,12 @@ fn taken() -> std::sync::MutexGuard<'static, BTreeSet<u16>> {
     TAKEN.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// A port of 127.0.0.1 that was free when the run started, given back when the run's drive ends.
-pub struct Port(u16);
+/// A port of 127.0.0.1 handed to a run. For host runs it reserves a free host port until dropped;
+/// for container slots it names a container-internal loopback port without opening any host port.
+pub struct Port {
+    number: u16,
+    host_reserved: bool,
+}
 
 impl Port {
     pub fn reserve() -> io::Result<Self> {
@@ -50,14 +62,37 @@ impl Port {
                 .local_addr()?
                 .port();
             if taken().insert(port) {
-                return Ok(Self(port));
+                return Ok(Self {
+                    number: port,
+                    host_reserved: true,
+                });
             }
         }
     }
 
-    pub fn number(&self) -> u16 {
-        self.0
+    pub fn container() -> Self {
+        Self {
+            number: CONTAINER_PREVIEW_PORT,
+            host_reserved: false,
+        }
     }
+
+    pub fn number(&self) -> u16 {
+        self.number
+    }
+}
+
+/// Where the run's preview server listens.
+#[derive(Clone, Debug)]
+pub enum Target {
+    Host {
+        port: u16,
+    },
+    Container {
+        port: u16,
+        runtime: PathBuf,
+        container: String,
+    },
 }
 
 /// A run's share of a preview, all or none: a port only for a task that asked, and the notice in its brief only when
@@ -84,14 +119,22 @@ pub fn variables(port: Option<&Port>, run: Uuid) -> Vec<(&'static str, String)> 
 
 impl Drop for Port {
     fn drop(&mut self) {
-        taken().remove(&self.0);
+        if self.host_reserved {
+            taken().remove(&self.number);
+        }
     }
 }
 
 /// Carries the owner's requests to the run's server for as long as it is polled; the drive drops it when the run
 /// ends, which ends every request still being carried. It returns early only when it can carry nothing more: no HTTP
 /// client, or the claim no longer holds the run.
-pub async fn carry(core: &Core, held: Held, port: u16, led: &OnceLock<Pid>, secrets: &[Handed]) {
+pub async fn carry(
+    core: &Core,
+    held: Held,
+    target: Target,
+    led: &OnceLock<Pid>,
+    secrets: &[Handed],
+) {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())
@@ -107,7 +150,7 @@ pub async fn carry(core: &Core, held: Held, port: u16, led: &OnceLock<Pid>, secr
             tokio::time::sleep(LOOK_AGAIN).await;
             continue;
         };
-        if !owned(port, group).await {
+        if !target_ready(&target, group).await {
             drain_for(&mut carrying, LOOK_AGAIN).await;
             continue;
         }
@@ -121,7 +164,7 @@ pub async fn carry(core: &Core, held: Held, port: u16, led: &OnceLock<Pid>, secr
         };
         match next {
             Ok(Next::Ask(ask)) => {
-                carrying.push(answer(core, &client, held, port, group, secrets, ask))
+                carrying.push(answer(core, &client, held, &target, group, secrets, ask))
             }
             Ok(Next::Idle) => {}
             Ok(Next::Stale) => {
@@ -130,6 +173,17 @@ pub async fn carry(core: &Core, held: Held, port: u16, led: &OnceLock<Pid>, secr
             }
             Err(_) => drain_for(&mut carrying, PAUSE).await,
         }
+    }
+}
+
+async fn target_ready(target: &Target, group: Pid) -> bool {
+    match target {
+        Target::Host { port } => owned(*port, group).await,
+        Target::Container {
+            port,
+            runtime,
+            container,
+        } => container_listening(runtime, container, *port).await,
     }
 }
 
@@ -143,15 +197,22 @@ async fn answer(
     core: &Core,
     client: &reqwest::Client,
     held: Held,
-    port: u16,
+    target: &Target,
     group: Pid,
     secrets: &[Handed],
     ask: PreviewAsk,
 ) {
     let id = ask.ask;
-    let answer = if owned(port, group).await {
+    let answer = if target_ready(target, group).await {
         let base = format!("/preview/{}/", held.run);
-        relay(client, port, &base, ask, secrets).await
+        match target {
+            Target::Host { port } => relay(client, *port, &base, ask, secrets).await,
+            Target::Container {
+                port,
+                runtime,
+                container,
+            } => relay_container(runtime, container, *port, &base, ask, secrets).await,
+        }
     } else {
         None
     };
@@ -261,6 +322,374 @@ fn address(port: u16, path: &str) -> Option<Url> {
     (url.host_str() == Some("127.0.0.1") && url.port() == Some(port)).then_some(url)
 }
 
+/// Bridges stdin/stdout to `127.0.0.1:<port>` inside a container (`lina-node preview-connect <port>`).
+pub fn connect_loopback(port: u16) -> io::Result<()> {
+    let mut reader = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    let mut writer = reader.try_clone()?;
+    let send = std::thread::spawn(move || {
+        let mut stdin = io::stdin().lock();
+        let _ = io::copy(&mut stdin, &mut writer);
+        let _ = writer.shutdown(Shutdown::Write);
+    });
+    let mut stdout = io::stdout().lock();
+    let res = io::copy(&mut reader, &mut stdout).and_then(|_| stdout.flush());
+    drop(reader);
+    drop(send);
+    res
+}
+
+/// Relays one preview request to `127.0.0.1:<port>` inside `container` via `runtime exec -i` without
+/// opening any host port.
+async fn relay_container(
+    runtime: &Path,
+    container: &str,
+    port: u16,
+    base: &str,
+    ask: PreviewAsk,
+    secrets: &[Handed],
+) -> Option<PreviewAnswer> {
+    let started = tokio::time::Instant::now();
+    let url = address(port, &ask.path)?;
+    let method = Method::from_bytes(ask.method.as_bytes()).ok()?;
+    let get = method == Method::GET;
+    let path_and_query = url_path_and_query(&url);
+    let (status, mut headers, mut body) = container_http_request(
+        runtime,
+        container,
+        port,
+        method.as_str(),
+        &path_and_query,
+        &ask.headers,
+        &ask.body,
+        started + RUN_ANSWER,
+    )
+    .await?;
+    let html = headers
+        .iter()
+        .any(|(k, v)| k == "content-type" && v.to_ascii_lowercase().starts_with("text/html"));
+    if get && status == 200 && html {
+        let page = std::str::from_utf8(&body).ok();
+        let deadline = started + RUN_ANSWER;
+        let read = |file: Url| container_file(runtime, container, port, file, deadline);
+        let carried = match page {
+            Some(page) => tokio::time::timeout_at(
+                deadline,
+                modules::carried(&url, base, page, ANSWER_LIMIT, read),
+            )
+            .await
+            .ok()
+            .flatten(),
+            None => None,
+        };
+        if let Some(carried) = carried {
+            body = carried.into_bytes();
+            headers.retain(|(k, _)| {
+                !matches!(k.as_str(), "content-length" | "etag" | "last-modified")
+            });
+        }
+    }
+    let leaks = |bytes: &[u8]| Search::new(secrets).feed(bytes).is_some();
+    if leaks(&body) || headers.iter().any(|(_, v)| leaks(v.as_bytes())) {
+        return None;
+    }
+    Some(PreviewAnswer {
+        status,
+        headers,
+        body,
+    })
+}
+
+async fn container_file(
+    runtime: &Path,
+    container: &str,
+    port: u16,
+    url: Url,
+    deadline: tokio::time::Instant,
+) -> Option<modules::Fetched> {
+    let path_and_query = url_path_and_query(&url);
+    let (status, headers, body) = container_http_request(
+        runtime,
+        container,
+        port,
+        "GET",
+        &path_and_query,
+        &[],
+        &[],
+        deadline,
+    )
+    .await?;
+    if status != 200 {
+        return None;
+    }
+    let kind = headers
+        .iter()
+        .find(|(k, _)| k == "content-type")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    Some(modules::Fetched { kind, body })
+}
+
+fn url_path_and_query(url: &Url) -> String {
+    match url.query() {
+        Some(q) => format!("{}?{q}", url.path()),
+        None => url.path().to_owned(),
+    }
+}
+
+fn container_connect_script() -> String {
+    format!(
+        r#"port="$1"
+if [ -x "{node_bin}" ] && "{node_bin}" --version >/dev/null 2>&1; then
+  exec "{node_bin}" preview-connect "$port"
+elif command -v python3 >/dev/null 2>&1; then
+  exec python3 -c '
+import select, socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10)
+s.settimeout(25)
+stdin_fd = sys.stdin.buffer.fileno()
+stdout = sys.stdout.buffer
+stdin_open = True
+while True:
+    rlist = [s] + ([stdin_fd] if stdin_open else [])
+    r, _, _ = select.select(rlist, [], [], 25)
+    if not r:
+        break
+    if stdin_fd in r:
+        data = sys.stdin.buffer.read1(65536)
+        if not data:
+            stdin_open = False
+            try:
+                s.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+        else:
+            s.sendall(data)
+    if s in r:
+        data = s.recv(65536)
+        if not data:
+            break
+        stdout.write(data)
+        stdout.flush()
+' "$port"
+elif command -v socat >/dev/null 2>&1; then
+  exec socat STDIO "TCP:127.0.0.1:$port"
+elif command -v nc >/dev/null 2>&1; then
+  exec nc 127.0.0.1 "$port"
+else
+  exit 127
+fi"#,
+        node_bin = NODE_BIN_IN_CONTAINER,
+    )
+}
+
+type ParsedHttpResponse = (u16, Vec<(String, String)>, Vec<u8>);
+
+#[allow(clippy::too_many_arguments)]
+async fn container_http_request(
+    runtime: &Path,
+    container: &str,
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    deadline: tokio::time::Instant,
+) -> Option<ParsedHttpResponse> {
+    let raw_req = build_http_request(method, path, port, headers, body);
+    let mut cmd = tokio::process::Command::new(runtime);
+    cmd.args([
+        "exec",
+        "-i",
+        container,
+        "/bin/sh",
+        "-c",
+        &container_connect_script(),
+        "sh",
+        &port.to_string(),
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take()?;
+    let mut stdout = child.stdout.take()?;
+
+    let io_fut = async {
+        stdin.write_all(&raw_req).await.ok()?;
+        let _ = stdin.shutdown().await;
+        drop(stdin);
+
+        let max_wire = HEADER_LIMIT + ANSWER_LIMIT + (ANSWER_LIMIT / 16) + 4096;
+        let mut raw_resp = Vec::new();
+        let mut chunk = [0u8; 16 * 1024];
+        loop {
+            let n = stdout.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            if raw_resp.len().saturating_add(n) > max_wire {
+                return None;
+            }
+            raw_resp.extend_from_slice(&chunk[..n]);
+        }
+        let _ = child.wait().await;
+        parse_http_response(&raw_resp, ANSWER_LIMIT, method)
+    };
+    tokio::time::timeout_at(deadline, io_fut)
+        .await
+        .ok()
+        .flatten()
+}
+
+fn build_http_request(
+    method: &str,
+    path: &str,
+    port: u16,
+    headers: &[(String, String)],
+    body: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(256 + body.len());
+    out.extend_from_slice(format!("{method} {path} HTTP/1.1\r\n").as_bytes());
+    out.extend_from_slice(format!("Host: 127.0.0.1:{port}\r\n").as_bytes());
+    out.extend_from_slice(b"Connection: close\r\n");
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host" | "connection" | "content-length" | "transfer-encoding"
+        ) || name.contains(['\r', '\n'])
+            || value.contains(['\r', '\n'])
+        {
+            continue;
+        }
+        out.extend_from_slice(format!("{name}: {value}\r\n").as_bytes());
+    }
+    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+        out.extend_from_slice(format!("Content-Length: {}\r\n", body.len()).as_bytes());
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
+    out
+}
+
+fn parse_http_response(
+    raw: &[u8],
+    limit: usize,
+    request_method: &str,
+) -> Option<ParsedHttpResponse> {
+    let header_end = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    if header_end > HEADER_LIMIT {
+        return None;
+    }
+    let head = std::str::from_utf8(&raw[..header_end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let status_line = lines.next()?;
+    let mut parts = status_line.split_whitespace();
+    let version = parts.next()?;
+    if !version.starts_with("HTTP/1.") {
+        return None;
+    }
+    let status: u16 = parts.next()?.parse().ok()?;
+    let mut headers = Vec::new();
+    let mut chunked = false;
+    let mut content_length: Option<usize> = None;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line.split_once(':')?;
+        let key = name.trim().to_ascii_lowercase();
+        let val = value.trim().to_owned();
+        if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+            chunked = true;
+        } else if key == "content-length" {
+            content_length = val.parse().ok();
+        }
+        headers.push((key, val));
+    }
+    let rest = &raw[header_end + 4..];
+    let no_body =
+        request_method.eq_ignore_ascii_case("HEAD") || matches!(status, 100..=199 | 204 | 304);
+    let body = if no_body {
+        Vec::new()
+    } else if chunked {
+        decode_chunked(rest, limit)?
+    } else if let Some(len) = content_length {
+        if len > limit || rest.len() < len {
+            return None;
+        }
+        rest[..len].to_vec()
+    } else {
+        if rest.len() > limit {
+            return None;
+        }
+        rest.to_vec()
+    };
+    Some((status, headers, body))
+}
+
+fn decode_chunked(mut input: &[u8], limit: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    loop {
+        let crlf = input.windows(2).position(|w| w == b"\r\n")?;
+        let size_line = std::str::from_utf8(&input[..crlf]).ok()?;
+        let hex = size_line.split(';').next()?.trim();
+        let size = usize::from_str_radix(hex, 16).ok()?;
+        input = &input[crlf + 2..];
+        if size == 0 {
+            return Some(out);
+        }
+        if out.len().saturating_add(size) > limit || input.len() < size + 2 {
+            return None;
+        }
+        out.extend_from_slice(&input[..size]);
+        if &input[size..size + 2] != b"\r\n" {
+            return None;
+        }
+        input = &input[size + 2..];
+    }
+}
+
+/// Checks whether a process inside `container` is listening on `port` by reading its `/proc/net/tcp*`.
+/// Because the container has its own network namespace, any listener there belongs to this run.
+async fn container_listening(runtime: &Path, container: &str, port: u16) -> bool {
+    let mut cmd = tokio::process::Command::new(runtime);
+    cmd.args([
+        "exec",
+        container,
+        "/bin/sh",
+        "-c",
+        "cat /proc/net/tcp /proc/net/tcp6 2>/dev/null || true",
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null())
+    .kill_on_drop(true);
+    let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let table = String::from_utf8_lossy(&out.stdout);
+    !proc_net_tcp_sockets(&table, port).is_empty()
+}
+
+/// Socket inodes listening on `port` in `/proc/net/tcp*`.
+pub(crate) fn proc_net_tcp_sockets(table: &str, port: u16) -> BTreeSet<u64> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let local = fields.get(1)?;
+            let (_, hex) = local.rsplit_once(':')?;
+            let listens = u16::from_str_radix(hex, 16).ok()? == port && *fields.get(3)? == LISTEN;
+            listens.then(|| fields.get(9)?.parse().ok()).flatten()
+        })
+        .collect()
+}
+
 /// Whether something listens on `port` and every listener there is a process of the run's group. A port nothing of
 /// the run holds, or one another process took, is never carried.
 async fn owned(port: u16, group: Pid) -> bool {
@@ -302,29 +731,11 @@ mod linux {
 
     use rustix::process::{self, Pid};
 
-    const LISTEN: &str = "0A";
-
-    /// The socket inodes listening on `port` in `/proc/net/tcp*`.
-    pub fn sockets(table: &str, port: u16) -> BTreeSet<u64> {
-        table
-            .lines()
-            .skip(1)
-            .filter_map(|line| {
-                let fields: Vec<&str> = line.split_whitespace().collect();
-                let local = fields.get(1)?;
-                let (_, hex) = local.rsplit_once(':')?;
-                let listens =
-                    u16::from_str_radix(hex, 16).ok()? == port && *fields.get(3)? == LISTEN;
-                listens.then(|| fields.get(9)?.parse().ok()).flatten()
-            })
-            .collect()
-    }
-
     pub fn listeners(port: u16) -> Option<Vec<Pid>> {
         let mut sockets: BTreeSet<u64> = ["/proc/net/tcp", "/proc/net/tcp6"]
             .iter()
             .filter_map(|t| fs::read_to_string(t).ok())
-            .flat_map(|t| self::sockets(&t, port))
+            .flat_map(|t| super::proc_net_tcp_sockets(&t, port))
             .collect();
         let mut groups = Vec::new();
         for entry in fs::read_dir("/proc").ok()?.flatten() {
@@ -484,5 +895,72 @@ mod tests {
             !owned(port.number(), group).await,
             "nothing listens any more"
         );
+    }
+
+    #[test]
+    fn container_port_opens_no_host_port_and_parses_proc_net_and_http() {
+        let port = Port::container();
+        assert_eq!(port.number(), CONTAINER_PREVIEW_PORT);
+        assert!(!taken().contains(&port.number()));
+        drop(port);
+
+        // 18080 == 0x46A0
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:46A0 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 424242 1 0000000000000000 100 0 0 10 0\n   1: 0100007F:1F90 00000000:0000 01 00000000:00000000 00:00000000 00000000  1000        0 999999 1 0000000000000000 100 0 0 10 0\n";
+        let inodes = proc_net_tcp_sockets(table, CONTAINER_PREVIEW_PORT);
+        assert_eq!(inodes, BTreeSet::from([424242]));
+        assert!(proc_net_tcp_sockets(table, 8080).is_empty());
+
+        let req = build_http_request(
+            "GET",
+            "/preview/run/index.html",
+            18080,
+            &[
+                ("Accept".to_owned(), "text/html".to_owned()),
+                ("Host".to_owned(), "evil.example".to_owned()),
+            ],
+            &[],
+        );
+        let req_str = String::from_utf8(req).unwrap();
+        assert!(req_str.starts_with("GET /preview/run/index.html HTTP/1.1\r\n"));
+        assert!(req_str.contains("Host: 127.0.0.1:18080\r\n"));
+        assert!(!req_str.contains("evil.example"));
+
+        let fixed = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello";
+        let (st, hdrs, body) = parse_http_response(fixed, 1024, "GET").unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body, b"hello");
+        assert!(
+            hdrs.iter()
+                .any(|(k, v)| k == "content-type" && v == "text/html")
+        );
+
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        let (st, _, body) = parse_http_response(chunked, 1024, "GET").unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(body, b"hello world");
+
+        assert!(parse_http_response(fixed, 3, "GET").is_none());
+
+        // HEAD and bodyless status codes (204/304) must parse cleanly with an empty body even when
+        // Content-Length advertises a non-zero entity length.
+        let head_resp =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 123\r\n\r\n";
+        let (st, hdrs, body) = parse_http_response(head_resp, 1024, "HEAD").unwrap();
+        assert_eq!(st, 200);
+        assert!(body.is_empty());
+        assert!(
+            hdrs.iter()
+                .any(|(k, v)| k == "content-length" && v == "123")
+        );
+
+        let no_content = b"HTTP/1.1 204 No Content\r\n\r\n";
+        let (st, _, body) = parse_http_response(no_content, 1024, "GET").unwrap();
+        assert_eq!(st, 204);
+        assert!(body.is_empty());
+
+        let not_modified = b"HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n";
+        let (st, _, body) = parse_http_response(not_modified, 1024, "GET").unwrap();
+        assert_eq!(st, 304);
+        assert!(body.is_empty());
     }
 }

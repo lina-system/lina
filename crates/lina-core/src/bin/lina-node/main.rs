@@ -13,16 +13,17 @@ pub mod protocol;
 mod seal;
 mod secrets;
 pub mod skills;
+pub mod slot;
 mod upkeep;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use lina_core::goals::node_tools::{self, Mode};
@@ -44,8 +45,12 @@ const USAGE: &str = "\
 usage: lina-node --version
        lina-node join <core url> <code> [--room <n>] [--gpu <indexes>|none] [--gpu-slots <n>]
                         [--unsteady] [--slow-link] [--unconfined] [--folder <path>]
+                        [--container-image <image>] [--container-runtime <path>]
+                        [--slot-memory <MiB>] [--slot-cpus <n>]
        lina-node run [<folder>] [--push-every <seconds>] [--wall <seconds>]
                         [--update-every <seconds>] [--retry-every <seconds>] [--disk <GiB>]
+                        [--container-image <image>] [--container-runtime <path>]
+                        [--slot-memory <MiB>] [--slot-cpus <n>]
        lina-node fetch [--disk <GiB>] <pointer path | sha256>";
 
 const DEFAULT_LIMITS: Limits = Limits {
@@ -100,6 +105,8 @@ struct State {
     gpus: Option<Vec<u32>>,
     #[serde(default = "one")]
     gpu_slots: u32,
+    #[serde(default)]
+    container: Option<slot::ContainerConfig>,
 }
 
 fn yes() -> bool {
@@ -196,6 +203,9 @@ struct Runner {
     limits: Limits,
     every: Every,
     unconfined: bool,
+    container: Option<slot::ContainerConfig>,
+    active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    sweep_gate: Arc<tokio::sync::Mutex<()>>,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
     batches: Vec<Batch>,
@@ -203,6 +213,48 @@ struct Runner {
     drives: HashMap<Uuid, JoinHandle<()>>,
     reported: mpsc::UnboundedSender<Uuid>,
     notes: mpsc::UnboundedSender<(usize, Note)>,
+}
+
+/// Removes `run` from `active_runs` when the drive task finishes, stops, or panics.
+struct ActiveRunGuard {
+    run: Uuid,
+    active_runs: Arc<Mutex<HashSet<Uuid>>>,
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        self.active_runs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.run);
+    }
+}
+
+async fn run_sweep(
+    folder: PathBuf,
+    container: Option<slot::ContainerConfig>,
+    active_runs: Arc<Mutex<HashSet<Uuid>>>,
+    sweep_gate: Arc<tokio::sync::Mutex<()>>,
+) {
+    let Some(container) = container else {
+        return;
+    };
+    let _gate = sweep_gate.lock().await;
+    let _ = tokio::task::spawn_blocking(move || {
+        let runtime = container.resolve_runtime().ok();
+        let is_active = |run: Uuid| {
+            active_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&run)
+        };
+        let report =
+            slot::sweep_once_with_active(&folder, runtime.as_ref(), &is_active, slot::unix_now());
+        for err in report.errors {
+            eprintln!("lina-node: sweep: {err}");
+        }
+    })
+    .await;
 }
 
 fn try_lock(file: &File) -> io::Result<bool> {
@@ -258,7 +310,18 @@ impl Runner {
         fits
     }
 
+    async fn sweep(&self) {
+        run_sweep(
+            self.folder.clone(),
+            self.container.clone(),
+            Arc::clone(&self.active_runs),
+            Arc::clone(&self.sweep_gate),
+        )
+        .await;
+    }
+
     async fn poll(&mut self) -> Duration {
+        self.sweep().await;
         self.facts.permissions = upkeep::read_permissions().await;
         let names_if = |pred: fn(&Kept) -> bool| -> Vec<String> {
             self.tools
@@ -305,7 +368,7 @@ impl Runner {
             }
         }
         if let Some(given) = answer.run {
-            self.start(given);
+            self.start(given).await;
         }
         if let Some(given) = answer.probe {
             self.run_probe(given);
@@ -343,7 +406,7 @@ impl Runner {
         eprintln!("lina-node: took probe {}", given.probe);
     }
 
-    fn start(&mut self, given: Given) {
+    async fn start(&mut self, given: Given) {
         let (run, task) = (given.run, given.task);
         let tool = self
             .tools
@@ -366,13 +429,29 @@ impl Runner {
                 notes,
             },
         );
-        let (folder, limits) = (self.folder.clone(), self.limits);
+        let (folder, limits, container) =
+            (self.folder.clone(), self.limits, self.container.clone());
+        let active_runs = Arc::clone(&self.active_runs);
+        let sweep_gate = Arc::clone(&self.sweep_gate);
+        {
+            // Serialize run registration with any in-flight sweep so newly started runs cannot be
+            // reclaimed by a concurrent after-run sweep.
+            let _gate = sweep_gate.lock().await;
+            active_runs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(run);
+        }
         let (core, reported) = (Arc::clone(&self.core), self.reported.clone());
         let before = self.drives.remove(&task);
         self.drives.retain(|_, d| !d.is_finished());
         let (gpu, group) = (given.gpu, Arc::new(OnceLock::new()));
         let led = Arc::clone(&group);
         let drive = tokio::spawn(async move {
+            let guard = ActiveRunGuard {
+                run,
+                active_runs: Arc::clone(&active_runs),
+            };
             if let Some(before) = before {
                 let _ = before.await;
             }
@@ -380,10 +459,13 @@ impl Runner {
                 led: &led,
                 reported: &reported,
                 notes: noted,
+                container: container.as_ref(),
             };
-            let Some(report) =
-                drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await
-            else {
+            let report =
+                drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
+            drop(guard);
+            run_sweep(folder, container, active_runs, sweep_gate).await;
+            let Some(report) = report else {
                 return;
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
@@ -420,6 +502,7 @@ impl Runner {
         mut reported: mpsc::UnboundedReceiver<Uuid>,
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
+        self.sweep().await;
         loop {
             self.facts.gpus = upkeep::read_gpus(self.offered.as_deref(), self.facts.memory).await;
             let free = self.free_gpus();
@@ -446,7 +529,11 @@ impl Runner {
             loop {
                 tokio::select! {
                     () = &mut sleep => break,
-                    Some(run) = reported.recv() => { self.held.remove(&run); break; }
+                    Some(run) = reported.recv() => {
+                        self.held.remove(&run);
+                        self.sweep().await;
+                        break;
+                    }
                     Some((index, note)) = notes.recv() => {
                         self.tools[index].apply(note);
                         if self.standing() != standing { break; }
@@ -460,6 +547,11 @@ impl Runner {
 fn gib(text: &str) -> Option<u64> {
     text.parse().ok().filter(|&n| n > 0)
 }
+fn positive_f64(text: &str) -> Option<f64> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|n| n.is_finite() && *n > 0.0)
+}
 fn seconds(text: &str) -> Option<Duration> {
     text.parse::<f64>()
         .ok()
@@ -467,10 +559,53 @@ fn seconds(text: &str) -> Option<Duration> {
         .and_then(|s| Duration::try_from_secs_f64(s).ok())
 }
 
+#[derive(Default)]
+struct ContainerFlags {
+    image: Option<String>,
+    runtime: Option<PathBuf>,
+    memory_mib: Option<u64>,
+    cpus: Option<f64>,
+}
+
+impl ContainerFlags {
+    fn into_config(
+        self,
+        base: Option<slot::ContainerConfig>,
+    ) -> Option<Option<slot::ContainerConfig>> {
+        let any = self.image.is_some()
+            || self.runtime.is_some()
+            || self.memory_mib.is_some()
+            || self.cpus.is_some();
+        if !any {
+            return Some(base);
+        }
+        let image = self
+            .image
+            .or_else(|| base.as_ref().map(|b| b.image.clone()))?;
+        let cfg = slot::ContainerConfig {
+            image,
+            runtime: self
+                .runtime
+                .or_else(|| base.as_ref().and_then(|b| b.runtime.clone())),
+            memory_mib: self
+                .memory_mib
+                .or_else(|| base.as_ref().map(|b| b.memory_mib))
+                .unwrap_or_else(slot::default_slot_memory_mib),
+            cpus: self
+                .cpus
+                .or_else(|| base.as_ref().map(|b| b.cpus))
+                .unwrap_or_else(slot::default_slot_cpus),
+        };
+        cfg.validate().ok()?;
+        Some(Some(cfg))
+    }
+}
+
 fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> {
     let (mut room, mut folder) = (DEFAULT_ROOM, None);
     let (mut steady, mut fast_link, mut unconfined) = (true, true, false);
     let (mut gpus, mut gpu_slots) = (None, None);
+    let mut container = ContainerFlags::default();
     let mut it = flags.iter();
     while let Some(flag) = it.next() {
         match flag.as_str() {
@@ -491,12 +626,17 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
             "--slow-link" => fast_link = false,
             "--unconfined" => unconfined = true,
             "--folder" => folder = Some(PathBuf::from(it.next()?)),
+            "--container-image" => container.image = Some(it.next()?.clone()),
+            "--container-runtime" => container.runtime = Some(PathBuf::from(it.next()?)),
+            "--slot-memory" => container.memory_mib = Some(gib(it.next()?)?),
+            "--slot-cpus" => container.cpus = Some(positive_f64(it.next()?)?),
             _ => return None,
         }
     }
     if gpu_slots.is_some_and(|s| !(1..=room).contains(&s)) {
         return None;
     }
+    let container = container.into_config(None)?;
     let state = State {
         core: core.to_owned(),
         token: String::new(),
@@ -506,6 +646,7 @@ fn parse_join(core: &str, flags: &[String]) -> Option<(State, Option<PathBuf>)> 
         unconfined,
         gpus,
         gpu_slots: gpu_slots.unwrap_or_else(one),
+        container,
     };
     Some((state, folder))
 }
@@ -522,6 +663,7 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
                 flags => (home_folder()?, flags),
             };
             let (mut limits, mut every) = (DEFAULT_LIMITS, DEFAULT_EVERY);
+            let mut container = ContainerFlags::default();
             for pair in flags.chunks(2) {
                 let [flag, val] = pair else {
                     return Err(Error::Usage);
@@ -532,10 +674,14 @@ async fn dispatch(args: &[String]) -> Result<(), Error> {
                     "--wall" => limits.wall = seconds(val).ok_or(Error::Usage)?,
                     "--update-every" => every.update = seconds(val).ok_or(Error::Usage)?,
                     "--retry-every" => every.retry = seconds(val).ok_or(Error::Usage)?,
+                    "--container-image" => container.image = Some(val.clone()),
+                    "--container-runtime" => container.runtime = Some(PathBuf::from(val)),
+                    "--slot-memory" => container.memory_mib = Some(gib(val).ok_or(Error::Usage)?),
+                    "--slot-cpus" => container.cpus = Some(positive_f64(val).ok_or(Error::Usage)?),
                     _ => return Err(Error::Usage),
                 }
             }
-            run(&folder, limits, every).await
+            run(&folder, limits, every, container).await
         }
         [cmd, flags @ .., target] if cmd == "fetch" => {
             let disk = match flags {
@@ -620,11 +766,25 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
         joined.node,
         folder.display()
     );
-    run(&folder, DEFAULT_LIMITS, DEFAULT_EVERY).await
+    run(
+        &folder,
+        DEFAULT_LIMITS,
+        DEFAULT_EVERY,
+        ContainerFlags::default(),
+    )
+    .await
 }
 
-async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
+async fn run(
+    folder: &Path,
+    limits: Limits,
+    every: Every,
+    container_flags: ContainerFlags,
+) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
+    let container = container_flags
+        .into_config(state.container)
+        .ok_or(Error::Usage)?;
     let ((reported, reports), (notes, noted)) =
         (mpsc::unbounded_channel(), mpsc::unbounded_channel());
     let tools: Vec<Kept> = node_tools::found()
@@ -641,6 +801,9 @@ async fn run(folder: &Path, limits: Limits, every: Every) -> Result<(), Error> {
         limits,
         every,
         unconfined: state.unconfined,
+        container,
+        active_runs: Arc::new(Mutex::new(HashSet::new())),
+        sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
         tools,
         held: HashMap::new(),
         batches: Vec::new(),
@@ -663,6 +826,21 @@ async fn main() -> ExitCode {
     if args.as_deref() == Some(&["--version".to_owned()]) {
         println!("lina-node {}", lina_core::VERSION);
         return ExitCode::SUCCESS;
+    }
+    if let Some([cmd, port_str]) = args.as_deref()
+        && cmd == "preview-connect"
+    {
+        let Ok(port) = port_str.parse::<u16>() else {
+            eprintln!("lina-node: invalid preview port: {port_str}");
+            return ExitCode::FAILURE;
+        };
+        return match preview::connect_loopback(port) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("lina-node: preview-connect: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     if let Some([cmd, endpoint, token, run_root, real_bin, rest @ ..]) = args.as_deref()
         && cmd == "oci-wrap"
