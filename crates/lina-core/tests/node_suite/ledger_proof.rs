@@ -195,7 +195,12 @@ read -r closing || exit 0
     assert!(completed);
     let first = worker.journal.pending().unwrap().clone();
     drop(worker);
-    assert!(Worker::start(&root.join(file), &root, spec, Start::Resume).is_err());
+    assert_eq!(
+        Worker::start(&root.join(file), &root, spec, Start::Resume)
+            .err()
+            .map(|e| e.kind()),
+        Some(std::io::ErrorKind::InvalidData)
+    );
     let recovered = Journal::recover_usage(&root, given.run).unwrap();
     assert_eq!(recovered.pending(), Some(&first));
     client
