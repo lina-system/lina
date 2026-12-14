@@ -39,6 +39,7 @@
   .todos .todo-row:hover, .todo-filters button[aria-pressed="false"]:hover { background: var(--hover); }
   .todos .todo-line > .row-button:hover { background: transparent; }
 }
+.phone-main .list.todos { padding-bottom: 0; }
 [data-layout="phone"] .todo-filters button { padding: 6px 9px; }
 [data-layout="phone"] .todos .todo-line > .row-button { gap: 5px; }
 [data-layout="phone"] .todos .todo-goal { padding-inline: 5px; }
