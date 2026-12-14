@@ -39,6 +39,18 @@ impl Worker {
         variables: Vec<(&'static str, String)>,
         tmp: Option<&Path>,
     ) -> io::Result<Self> {
+        Self::start_with_outbound(program, root, open, start, variables, tmp, Vec::new())
+    }
+
+    pub fn start_with_outbound(
+        program: &Path,
+        root: &Path,
+        open: Open,
+        start: Start<'_>,
+        variables: Vec<(&'static str, String)>,
+        tmp: Option<&Path>,
+        outbound_ports: Vec<u16>,
+    ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
         let dir = root.join(run.to_string());
         if matches!(start, Start::First(_)) {
@@ -52,6 +64,7 @@ impl Worker {
         let mut launch =
             Launch::worker(program.into(), root.join("work"), dir.join("home"), tmp_dir);
         launch.variables = variables;
+        launch.outbound_ports = outbound_ports;
         Self::start_launch(root, run, open, start, launch)
     }
 

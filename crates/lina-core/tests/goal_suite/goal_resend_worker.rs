@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpListener;
+use tokio::net::UnixListener;
 
 use crate::common::*;
 use crate::lina_node;
@@ -13,11 +13,12 @@ const AGAIN: &str = "Again: leave Beta out of the review.";
 const REVIEW: &str = "Write the review";
 const WITHOUT: &str = "Write the review without Beta";
 
-fn brief(out: &str, port: u16) -> String {
+fn brief(out: &str, sock: &std::path::Path) -> String {
     format!(
         "printf 'Alpha\\nBeta\\nGamma\\n' | grep -vx -e '{out}' > review.md\n\
-         curl -fsS -X POST http://127.0.0.1:{port}/sent > /dev/null\n\
-         printf 'result: done\\nstands: The review is written.\\nnext: Read the review.\\nartifacts: review.md\\nproof 1: review.md\\n\\nSee the review.\\n' > RESULT.md\n"
+         curl --noproxy '*' --unix-socket '{}' -fsS -X POST http://localhost/sent > /dev/null\n\
+         printf 'result: done\\nstands: The review is written.\\nnext: Read the review.\\nartifacts: review.md\\nproof 1: review.md\\n\\nSee the review.\\n' > RESULT.md\n",
+        sock.display()
     )
 }
 /// The run is proven when it uploads review.md and the file is not empty.
@@ -49,10 +50,10 @@ fn key(req: &Request) -> &'static str {
         other => other,
     }
 }
-/// A local stand-in for an outside service: it answers every request and counts them.
-async fn outside() -> (u16, Arc<AtomicUsize>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
+/// A local stand-in for an outside service over a Unix socket (so the worker's outbound TCP gate
+/// still confines external network traffic): it answers every request and counts them.
+fn outside(sock: &std::path::Path) -> Arc<AtomicUsize> {
+    let listener = UnixListener::bind(sock).unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&calls);
     tokio::spawn(async move {
@@ -68,7 +69,7 @@ async fn outside() -> (u16, Arc<AtomicUsize>) {
                 .await;
         }
     });
-    (port, calls)
+    calls
 }
 async fn ended_runs(s: &Store, goal: GoalId) -> Vec<(i32, String, Uuid)> {
     let sql = "SELECT t.n, r.state, r.run_id FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 ORDER BY t.n, r.attempt";
@@ -108,7 +109,9 @@ async fn a_real_worker_runs_the_review_with_the_vendor_left_out_once_after_a_fai
  {
     let (db, s) = store("resend_worker").await;
     let (_, token) = invite_join(&s, "box").await;
-    let (port, calls) = outside().await;
+    let scratch = lina_node::Scratch::new("resend-worker");
+    let sock = scratch.0.join("outside.sock");
+    let calls = outside(&sock);
     let (goal, conv, _) = open_goal(&s, "alpha", "Review the vendors", "do it well", &[]).await;
     let (other, other_conv, _) = open_goal(&s, "alpha", "Plan the launch", "do it well", &[]).await;
     let question = open_todo(
@@ -125,21 +128,21 @@ async fn a_real_worker_runs_the_review_with_the_vendor_left_out_once_after_a_fai
     let mut replies = vec![
         (
             "goal",
-            call("plan", json!({"add": [review(REVIEW, brief("", port))]})),
+            call("plan", json!({"add": [review(REVIEW, brief("", &sock))]})),
         ),
         ("goal", text("The review is planned.")),
         (
             "said",
             call(
                 "plan",
-                json!({"add": [review(WITHOUT, brief("Beta", port))]}),
+                json!({"add": [review(WITHOUT, brief("Beta", &sock))]}),
             ),
         ),
         (
             "retry",
             call(
                 "plan",
-                json!({"add": [review(WITHOUT, brief("Beta", port))]}),
+                json!({"add": [review(WITHOUT, brief("Beta", &sock))]}),
             ),
         ),
         ("retry", text("The next review leaves Beta out.")),
@@ -148,13 +151,12 @@ async fn a_real_worker_runs_the_review_with_the_vendor_left_out_once_after_a_fai
     for omit in ["", "Beta"] {
         replies.push((
             "worker",
-            call("bash", json!({"command": brief(omit, port)})),
+            call("bash", json!({"command": brief(omit, &sock)})),
         ));
         replies.push(("worker", text("The review is written.")));
     }
     let m = Magpie::keyed(key, replies);
     let core = driver(&db, &m);
-    let scratch = lina_node::Scratch::new("resend-worker");
     let bin = scratch.0.join("bin");
     std::fs::create_dir(&bin).unwrap();
     std::os::unix::fs::symlink(

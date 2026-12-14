@@ -1,0 +1,33 @@
+//! The destination decision for a send a node's gate did not find listed (lina#619). The gate
+//! holds the request until this answers, and reads no answer as refuse. It decides where a run
+//! may send, never whether the act itself is approved: an act on the approval floor asks on its
+//! own card (`crate::permissions::outward`).
+
+use serde_json::json;
+use tokio_postgres::types::Json;
+use uuid::Uuid;
+
+use crate::nodes::outbound::Answer;
+use crate::store::{AgentId, StoreError, Transaction};
+
+const REFUSED: &str =
+    "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+    VALUES ($1, NULL, 'refused', $2, $3, $4)";
+const REASON: &str =
+    "the host is not one the run's kit declared, and nothing has approved a send to it";
+
+/// Decides a send of `size` bytes (unknown when the gate cannot count them) from `run` to the
+/// origin `host`. Unlisted destinations are refused and recorded as a `refused` decision row.
+pub async fn decide(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    run: Uuid,
+    host: &str,
+    size: Option<u64>,
+) -> Result<(Answer, &'static str), StoreError> {
+    let what = format!("a send from run {run} to {host}");
+    let evidence = json!({"run": run, "host": host, "size": size});
+    tx.execute(REFUSED, &[&agent.as_str(), &what, &REASON, &Json(evidence)])
+        .await?;
+    Ok((Answer::Refuse, REASON))
+}

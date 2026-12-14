@@ -12,7 +12,8 @@ use sha2::{Digest as _, Sha256};
 use super::lina_node::{self, Runner, Scratch};
 use super::owner::{EXPIRES_LABEL, GOAL_LABEL, Ledger, NODE_LABEL, ObjectKind, RUN_LABEL, Runtime};
 use super::slot::{
-    FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, container_name, sweep_once, unix_now,
+    FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, OUTBOUND_CA_IN_CONTAINER,
+    OUTBOUND_SOCK_IN_CONTAINER, container_name, sweep_once, unix_now,
 };
 use super::support::s3::hex;
 use super::{Harness, LEASE, TaskOpts, eventually};
@@ -82,9 +83,24 @@ case "$cmd" in
               src="${{src%%,*}}"
               printf '%s\n' "$src" > "$STATE/.fetch_sock.$$"
               ;;
+            *target={node_bin}*)
+              src="${{2#*source=}}"
+              src="${{src%%,*}}"
+              printf '%s\n' "$src" > "$STATE/.node_bin.$$"
+              ;;
+            *target={outbound_sock}*)
+              src="${{2#*source=}}"
+              src="${{src%%,*}}"
+              printf '%s\n' "$src" > "$STATE/.outbound_sock.$$"
+              ;;
+            *target={outbound_ca}*)
+              src="${{2#*source=}}"
+              src="${{src%%,*}}"
+              printf '%s\n' "$src" > "$STATE/.outbound_ca.$$"
+              ;;
           esac
           shift 2 ;;
-        --memory|--cpus|--user|--group-add|--gpus|--device|--pull) shift 2 ;;
+        --memory|--cpus|--user|--group-add|--gpus|--device|--pull|--network) shift 2 ;;
         --pull=*|--init|--interactive|-i) shift ;;
         --) shift; break ;;
         -*) shift ;;
@@ -100,6 +116,15 @@ case "$cmd" in
     mv "$env_file" "$STATE/$name.env"
     if [ -f "$STATE/.fetch_sock.$$" ]; then
       mv "$STATE/.fetch_sock.$$" "$STATE/$name.fetch_sock"
+    fi
+    if [ -f "$STATE/.node_bin.$$" ]; then
+      mv "$STATE/.node_bin.$$" "$STATE/$name.node_bin"
+    fi
+    if [ -f "$STATE/.outbound_sock.$$" ]; then
+      mv "$STATE/.outbound_sock.$$" "$STATE/$name.outbound_sock"
+    fi
+    if [ -f "$STATE/.outbound_ca.$$" ]; then
+      mv "$STATE/.outbound_ca.$$" "$STATE/$name.outbound_ca"
     fi
     : > "$STATE/$name.cmd"
     for c in "$@"; do
@@ -117,18 +142,38 @@ case "$cmd" in
     workdir=$(cat "$STATE/$name.workdir")
     printf '%s\n' "$$" > "$STATE/$name.pid"
     cd "$workdir"
+    outbound_ca_src=""
+    if [ -f "$STATE/$name.outbound_ca" ]; then
+      outbound_ca_src=$(cat "$STATE/$name.outbound_ca")
+    fi
     while IFS= read -r kv; do
       [ -n "$kv" ] || continue
       k=${{kv%%=*}}
       v=${{kv#*=}}
+      if [ -n "$outbound_ca_src" ] && [ "$v" = "{outbound_ca}" ]; then
+        v="$outbound_ca_src"
+      fi
       export "$k=$v"
     done < "$STATE/$name.env"
     if [ -f "$STATE/$name.fetch_sock" ]; then
       LINA_FETCH_SOCKET=$(cat "$STATE/$name.fetch_sock")
       export LINA_FETCH_SOCKET
     fi
+    node_bin_src=""
+    if [ -f "$STATE/$name.node_bin" ]; then
+      node_bin_src=$(cat "$STATE/$name.node_bin")
+    fi
+    outbound_sock_src=""
+    if [ -f "$STATE/$name.outbound_sock" ]; then
+      outbound_sock_src=$(cat "$STATE/$name.outbound_sock")
+    fi
     set --
     while IFS= read -r arg; do
+      if [ -n "$node_bin_src" ] && [ "$arg" = "{node_bin}" ]; then
+        arg="$node_bin_src"
+      elif [ -n "$outbound_sock_src" ] && [ "$arg" = "{outbound_sock}" ]; then
+        arg="$outbound_sock_src"
+      fi
       set -- "$@" "$arg"
     done < "$STATE/$name.cmd"
     exec "$@"
@@ -170,9 +215,10 @@ case "$cmd" in
     name="$1"
     if [ -f "$STATE/$name.pid" ]; then
       pid=$(cat "$STATE/$name.pid")
+      pkill -9 -P "$pid" 2>/dev/null || true
       kill -9 "$pid" 2>/dev/null || true
     fi
-    rm -f "$STATE/$name.meta" "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd" "$STATE/$name.pid" "$STATE/$name.fetch_sock"
+    rm -f "$STATE/$name.meta" "$STATE/$name.workdir" "$STATE/$name.env" "$STATE/$name.cmd" "$STATE/$name.pid" "$STATE/$name.fetch_sock" "$STATE/$name.node_bin" "$STATE/$name.outbound_sock" "$STATE/$name.outbound_ca"
     ;;
   volume|network)
     exit 0
@@ -185,6 +231,9 @@ esac
         exp_lbl = EXPIRES_LABEL,
         node_lbl = NODE_LABEL,
         fetch_sock = FETCH_SOCK_IN_CONTAINER,
+        node_bin = NODE_BIN_IN_CONTAINER,
+        outbound_sock = OUTBOUND_SOCK_IN_CONTAINER,
+        outbound_ca = OUTBOUND_CA_IN_CONTAINER,
     );
     write_executable(&bin, &script);
     bin
@@ -251,6 +300,7 @@ async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_an
         .find(|l| l.starts_with("create ") && l.contains(&c1))
         .expect("create invocation recorded");
     assert!(create_line.contains("--init"), "{create_line}");
+    assert!(create_line.contains("--network none"), "{create_line}");
     assert!(create_line.contains("--memory 4096m"), "{create_line}");
     assert!(create_line.contains("--cpus 2"), "{create_line}");
     assert!(

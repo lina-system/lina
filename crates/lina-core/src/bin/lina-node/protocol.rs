@@ -126,6 +126,9 @@ pub struct Given {
     /// The one path outside its folders the person allowed this run to write (lina#403).
     #[serde(default)]
     pub write: Option<String>,
+    /// Destinations this run may send to besides the core (lina#619).
+    #[serde(default)]
+    pub outbound: lina_core::nodes::outbound::Outbound,
 }
 
 /// Vault secret handed to a run. No Debug, Clone, or Serialize so values never leak via formatting.
@@ -294,6 +297,14 @@ pub async fn join(core: &str, code: &str) -> Result<Joined, CallError> {
     Ok(check_status(req, false).await?.json().await?)
 }
 
+#[derive(Deserialize)]
+pub struct SendAnswer {
+    pub answer: lina_core::nodes::outbound::Answer,
+    #[allow(dead_code)]
+    pub reason: String,
+}
+
+#[derive(Clone)]
 pub struct Core {
     client: reqwest::Client,
     api: String,
@@ -309,6 +320,33 @@ impl Core {
             base: base_url(core),
             token,
         })
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
+    pub async fn ask_send(
+        &self,
+        held: Held,
+        host: &str,
+        size: Option<u64>,
+        timeout: Duration,
+    ) -> Result<SendAnswer, CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/sends", self.base, held.run))?;
+        let resp = self
+            .req(Method::POST, url)
+            .timeout(timeout)
+            .header("x-lina-claim", held.claim.to_string())
+            .json(&json!({"host": host, "size": size}))
+            .send()
+            .await?;
+        let status = resp.status();
+        if status.is_success() {
+            Ok(resp.json().await?)
+        } else {
+            Err(CallError::Status(status))
+        }
     }
 
     fn req(&self, method: Method, url: Url) -> RequestBuilder {
