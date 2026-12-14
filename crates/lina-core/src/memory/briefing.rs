@@ -304,7 +304,8 @@ async fn card(
     let newest = tx.query(LINES, &[&pages, &said, &limit]).await?;
     let contested_ids: Vec<i64> = newest
         .iter()
-        .filter_map(|r| (r.get::<_, &str>(4) == "contested").then(|| r.get(0)))
+        .filter(|r| r.get::<_, &str>(4) == "contested")
+        .map(|r| r.get(0))
         .collect();
     let verdicts = trust::verdicts_among(tx, &contested_ids).await?;
     let rendered: Vec<String> = newest

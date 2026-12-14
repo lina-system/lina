@@ -73,7 +73,8 @@ impl Refiner for Consolidate {
             let rows = tx.query(&lines_sql, &[&slug, &LINES]).await?;
             let contested_ids: Vec<i64> = rows
                 .iter()
-                .filter_map(|r| (r.get::<_, &str>(4) == "contested").then(|| r.get(0)))
+                .filter(|r| r.get::<_, &str>(4) == "contested")
+                .map(|r| r.get(0))
                 .collect();
             let verdicts = trust::verdicts_among(tx, &contested_ids).await?;
             let shown: Vec<_> = rows
