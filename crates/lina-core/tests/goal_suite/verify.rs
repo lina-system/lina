@@ -410,18 +410,74 @@ fn research_uploads(figure: &str) -> [(&'static str, Vec<u8>); 3] {
     ]
 }
 
+/// The core's own copy of the library skills `names`, as the kits' checks read them.
+fn core_skills(home: &Path, names: &[&str]) {
+    fs::create_dir_all(home.join("skills")).unwrap();
+    for name in names {
+        let copied = std::process::Command::new("cp")
+            .arg("-R")
+            .arg(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../library/skills")
+                    .join(name),
+            )
+            .arg(home.join("skills"))
+            .status()
+            .unwrap();
+        assert!(copied.success());
+    }
+}
+
+/// One `lina-engine` run of a task other than code that names `skills`: it uploads `uploads`, names each of them in
+/// RESULT.md and is verified. Returns the state, cause and verifier stored for it.
+async fn verified_run(
+    s: &Store,
+    home: &Path,
+    machine: MachineId,
+    skills: &[&str],
+    done_when: &str,
+    uploads: Vec<(&str, Vec<u8>)>,
+) -> (String, String, Option<String>) {
+    let mut spec = new_task("Do the work", other());
+    spec.done_when = done_when.into();
+    spec.skills = skills.iter().map(|s| (*s).to_owned()).collect();
+    spec.tool = Some("lina-engine".into());
+    let (_, _, tasks) = open_goal(s, "alpha", "Work", "Do it", &[spec]).await;
+    let nr = NewRun {
+        brief: "do the work",
+        started_by: StartedBy::Plan,
+        tool: Some("lina-engine"),
+    };
+    let run = shared(s, async |tx| {
+        Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
+    })
+    .await;
+    let cl = try_claim(s, machine, "lina-engine").await.unwrap();
+    assert_eq!(cl.run, run);
+    let names: Vec<&str> = uploads.iter().map(|(name, _)| *name).collect();
+    let named = format!("artifacts: {}\n{RUN_RESULT}", names.join(", "));
+    for (name, bytes) in uploads {
+        assert!(
+            artifacts::keep(s, home, run, cl.claim, name, bytes)
+                .await
+                .unwrap()
+        );
+    }
+    end(s, &cl, &named).await;
+    verify::one(s, home, run, None).await.unwrap();
+    shared(s, async |tx| {
+        let sql = "SELECT state, cause, verified_by FROM goals.runs WHERE run_id = $1";
+        let r = tx.query_one(sql, &[&run.0]).await?;
+        Ok((r.get(0), r.get(1), r.get(2)))
+    })
+    .await
+}
+
 #[tokio::test]
 async fn the_research_kits_source_check_decides_a_research_run_the_upload_check_proves() {
     let (_db, s) = store("verify_research").await;
     let home = temp_dir("verify-research");
-    fs::create_dir_all(home.join("skills")).unwrap();
-    let copied = std::process::Command::new("cp")
-        .arg("-R")
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills/sourcechk"))
-        .arg(home.join("skills"))
-        .status()
-        .unwrap();
-    assert!(copied.success());
+    core_skills(&home, &["sourcechk"]);
     let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
     for (skills, figure, state, cause) in [
         (
@@ -439,37 +495,14 @@ async fn the_research_kits_source_check_decides_a_research_run_the_upload_check_
         // A task that names no research skill is not the kit's: its upload check alone proves it.
         (&[][..], "1,420", "proven", "exit"),
     ] {
-        let mut spec = new_task("Report the rainfall", other());
-        spec.done_when = r#"{"nonempty_files":["report.md","sources.json"]}"#.into();
-        spec.skills = skills.iter().map(|s| (*s).to_owned()).collect();
-        spec.tool = Some("lina-engine".into());
-        let (_, _, tasks) = open_goal(&s, "alpha", "Rainfall", "Report it", &[spec]).await;
-        let nr = NewRun {
-            brief: "report the rainfall",
-            started_by: StartedBy::Plan,
-            tool: Some("lina-engine"),
-        };
-        let run = shared(&s, async |tx| {
-            Ok(goals::run_queue(tx, tasks[0], nr).await?.unwrap())
-        })
-        .await;
-        let cl = try_claim(&s, machine, "lina-engine").await.unwrap();
-        assert_eq!(cl.run, run);
-        for (name, bytes) in research_uploads(figure) {
-            assert!(
-                artifacts::keep(&s, &home, run, cl.claim, name, bytes)
-                    .await
-                    .unwrap()
-            );
-        }
-        let named = format!("artifacts: report.md, sources.json, page.html\n{RUN_RESULT}");
-        end(&s, &cl, &named).await;
-        verify::one(&s, &home, run, None).await.unwrap();
-        let stored: (String, String, Option<String>) = shared(&s, async |tx| {
-            let sql = "SELECT state, cause, verified_by FROM goals.runs WHERE run_id = $1";
-            let r = tx.query_one(sql, &[&run.0]).await?;
-            Ok((r.get(0), r.get(1), r.get(2)))
-        })
+        let stored = verified_run(
+            &s,
+            &home,
+            machine,
+            skills,
+            r#"{"nonempty_files":["report.md","sources.json"]}"#,
+            research_uploads(figure).to_vec(),
+        )
         .await;
         assert_eq!(
             (stored.0.as_str(), stored.1.as_str(), stored.2.as_deref()),
@@ -477,4 +510,108 @@ async fn the_research_kits_source_check_decides_a_research_run_the_upload_check_
             "{skills:?} {figure}"
         );
     }
+}
+
+/// The operations kit's uploads: a change record and the health of `web` and `db` before and after it. After the
+/// change, `web` is checked by `web_check` and answers `web_healthy`.
+fn operations_uploads(
+    web_healthy: bool,
+    rolled_back: bool,
+    web_check: &str,
+) -> Vec<(&'static str, Vec<u8>)> {
+    let before = json!({"taken_at": "2026-12-15T10:00:00+09:00", "checks": [
+        {"service": "web", "check": "http", "healthy": true, "detail": "HTTP 200"},
+        {"service": "db", "check": "tcp", "healthy": true}
+    ]});
+    let after = json!({"taken_at": "2026-12-15T10:05:00+09:00", "rolled_back": rolled_back, "checks": [
+        {"service": "web", "check": web_check, "healthy": web_healthy,
+            "detail": if web_healthy { "HTTP 200" } else { "HTTP 503" }},
+        {"service": "db", "check": "tcp", "healthy": true}
+    ]});
+    vec![
+        ("change.md", b"Moved web to the new release.\n".to_vec()),
+        ("health-before.json", before.to_string().into_bytes()),
+        ("health-after.json", after.to_string().into_bytes()),
+    ]
+}
+
+#[tokio::test]
+async fn the_operations_kits_health_check_decides_an_operations_run_the_upload_check_proves() {
+    let (_db, s) = store("verify_operations").await;
+    let home = temp_dir("verify-operations");
+    core_skills(&home, &["operations-health"]);
+    let (machine, _) = join_machine(&s, "box", &["lina-engine"], &[]).await;
+    let done_when = r#"{"nonempty_files":["change.md","health-before.json","health-after.json"]}"#;
+    let checker = "exit: operations-health/scripts/check.mjs";
+    for (skills, (web_healthy, rolled_back, web_check), state, cause) in [
+        (
+            &["operations-change"][..],
+            (false, false, "http"),
+            "rejected",
+            format!("{checker} failed: web/http: not healthy after the change: HTTP 503"),
+        ),
+        (
+            &["operations-change"][..],
+            (true, true, "http"),
+            "rejected",
+            format!("{checker} failed: the change was rolled back, so it is not proven"),
+        ),
+        (
+            &["operations-change"][..],
+            (true, false, "https"),
+            "rejected",
+            format!(
+                "{checker} refused the uploads: web/http is in health-before.json and not in health-after.json; \
+                 web/https is in health-after.json and not in health-before.json"
+            ),
+        ),
+        (
+            &["operations-change"][..],
+            (true, false, "http"),
+            "proven",
+            format!(
+                "{checker} passed: 2 health checks of 2 services healthy after the change in change.md, \
+                 health-after.json, health-before.json"
+            ),
+        ),
+        // A task that names no operations skill is not the kit's: its upload check alone proves it.
+        (&[][..], (false, true, "http"), "proven", "exit".to_owned()),
+    ] {
+        let stored = verified_run(
+            &s,
+            &home,
+            machine,
+            skills,
+            done_when,
+            operations_uploads(web_healthy, rolled_back, web_check),
+        )
+        .await;
+        assert_eq!(
+            (stored.0.as_str(), stored.1.as_str(), stored.2.as_deref()),
+            (state, cause.as_str(), Some("core")),
+            "{skills:?} {web_healthy} {rolled_back} {web_check}"
+        );
+    }
+    // A check the core cannot run never proves a run, even one whose health files pass.
+    fs::remove_dir_all(home.join("skills/operations-health")).unwrap();
+    let (state, cause, verified_by) = verified_run(
+        &s,
+        &home,
+        machine,
+        &["operations-change"],
+        done_when,
+        operations_uploads(true, false, "http"),
+    )
+    .await;
+    assert_eq!(
+        (state.as_str(), verified_by),
+        ("unverified", None),
+        "{cause}"
+    );
+    assert!(
+        cause.starts_with(&format!(
+            "{checker} did not run: the check's skill is not read"
+        )),
+        "{cause}"
+    );
 }

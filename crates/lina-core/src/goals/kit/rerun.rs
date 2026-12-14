@@ -44,6 +44,19 @@ pub(super) struct Check {
 }
 
 impl Check {
+    /// The kit's rerun proof, a script's path in the folder of one of its skills, such as `sourcechk/scripts/check.mjs`.
+    pub fn script(&self) -> &'static str {
+        self.kit
+            .checks
+            .proof
+            .iter()
+            .find_map(|proof| match proof {
+                Proof::Rerun(script) => Some(script.as_str()),
+                _ => None,
+            })
+            .expect("a kit that reruns its check names it, as the kit tests check")
+    }
+
     /// Reruns the kit's `rerun` proof on a run's uploads, by name, in a private folder removed afterwards. The script
     /// and its skill come from `skills`, the core's own folder, so no uploaded file is ever run.
     pub async fn rerun(
@@ -56,18 +69,8 @@ impl Check {
         if !problems.is_empty() {
             return Verdict::Refused(problems);
         }
-        let script = self
-            .kit
-            .checks
-            .proof
-            .iter()
-            .find_map(|proof| match proof {
-                Proof::Rerun(script) => Some(script),
-                _ => None,
-            })
-            .expect("a kit that reruns its check names it, as the kit tests check");
-        let (skill, path) = script
-            .as_str()
+        let (skill, path) = self
+            .script()
             .split_once('/')
             .expect("a rerun script is a path in a skill's folder");
         let files = match skills.gather(&[skill.to_owned()], |_, _| true) {
