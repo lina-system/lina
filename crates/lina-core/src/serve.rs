@@ -334,6 +334,36 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
+    let reading = Arc::clone(&app);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let endpoints = crate::memory::readers::Endpoints::default();
+        let state_path = reading.services.home.join("channel-readers-state.json");
+        let mut state = crate::memory::readers::ReaderState::load(&state_path);
+        loop {
+            interval.tick().await;
+            let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+            let before = state.clone();
+            let reports = crate::memory::readers::run_once(
+                &reading.services.store,
+                &reading.owner_store,
+                reading.services.secrets.as_deref(),
+                &endpoints,
+                &mut state,
+                now,
+            )
+            .await;
+            if state != before
+                && let Err(error) = state.save(&state_path)
+            {
+                eprintln!("lina-core: saving channel reader state failed: {error}");
+            }
+            if reports.iter().any(|r| r.written > 0) {
+                reading.services.refine.notify_one();
+            }
+        }
+    });
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
         let s = &removing.services;

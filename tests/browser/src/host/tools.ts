@@ -1,7 +1,6 @@
 // `Tools` over the browser host's tool API: each method is one `POST <host>/v1/runs/<id>/call`, so the scripted
 // reference solutions prove the host's tools. The host answers 422 with the tool's error text, which is thrown here.
-// Persistent profiles and approvals are not served by the host. The desktop and hand-offs are: the desktop calls map
-// to the `desktop_*` actions and `handOff` to `hand_off`.
+// The desktop calls map to the `desktop_*` actions, `handOff` to `hand_off` and `approve` to `approve`.
 
 import type * as files from "../reference/files.ts";
 import type * as http from "../reference/http.ts";
@@ -19,7 +18,6 @@ interface HostResult {
 }
 
 const target = (element: Element) => ("ref" in element ? { ref: element.ref } : { role: element.role, name: element.name });
-const unsupported = (name: string) => Promise.reject(new Error(`the browser host has no ${name} tool`));
 
 export class HostTools implements Tools {
   readonly #host: string;
@@ -65,13 +63,12 @@ export class HostTools implements Tools {
     return this.#text({ action: "keep", tab });
   }
 
-  /** A named, empty, non-persistent profile of the run. Persistent profiles are not served by the host. */
+  /** A named profile of the run; a persistent one is saved under the run folder. */
   profile(name: string, options: { persistent?: boolean } = {}) {
-    if (options.persistent) return unsupported("persistent profile");
-    return this.#text({ action: "profile", name });
+    return this.#text({ action: "profile", name, persistent: options.persistent });
   }
-  closeProfile() {
-    return unsupported("closeProfile");
+  closeProfile(name: string) {
+    return this.#text({ action: "close_profile", name });
   }
 
   snapshot(options: SnapshotOptions = {}) {
@@ -124,8 +121,8 @@ export class HostTools implements Tools {
     const { returned, url } = (await this.#call({ action: "hand_off", reason })).value as handoff.HandoffResult;
     return { returned, url };
   }
-  approve(): Promise<boolean> {
-    return unsupported("approve");
+  async approve(action: string, detail: string) {
+    return ((await this.#call({ action: "approve", act: action, detail })).value as { granted: boolean }).granted;
   }
   async desktop<K extends keyof desktop.Calls>(call: K, args: desktop.Calls[K]["args"]): Promise<desktop.Calls[K]["result"]> {
     const a = args as Record<string, string | number>;

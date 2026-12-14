@@ -4,6 +4,7 @@ use chrono::{Datelike as _, NaiveDate};
 use serde::Deserialize;
 
 use super::extract::{copies, field};
+use crate::memory::learn;
 use crate::store::{StoreError, Transaction};
 
 pub(super) const NEXT: &str = "SELECT s.source_id, 'source:' || s.source_id, s.body,
@@ -99,12 +100,30 @@ pub(super) async fn store(
     lines: Vec<Line>,
 ) -> Result<(), StoreError> {
     for line in lines {
-        tx.execute("WITH page AS MATERIALIZED (SELECT memory.page_for($1, $2, '{}', false, true) AS slug)
-            SELECT memory.add_line(slug, NULL, $3::text::date, $4, '{}', ARRAY[memory.add_span($5, $6, $7)],
+        let row = tx
+            .query_opt(
+                "WITH page AS MATERIALIZED (SELECT memory.page_for($1, $2, '{}', false, true) AS slug)
+            SELECT page.slug, memory.add_line(slug, NULL, $3::text::date, $4, '{}', ARRAY[memory.add_span($5, $6, $7)],
                 CASE WHEN EXISTS (SELECT FROM memory.spans WHERE source_id = $5 AND span_id = ANY($8)
                     AND start_char < $7 AND end_char > $6) THEN 'used' ELSE 'read' END)
-            FROM page WHERE slug IS NOT NULL", &[&line.kind, &line.name, &line.date.to_string(), &line.text,
-                &source, &line.start, &line.end, &cited]).await?;
+            FROM page WHERE slug IS NOT NULL",
+                &[
+                    &line.kind,
+                    &line.name,
+                    &line.date.to_string(),
+                    &line.text,
+                    &source,
+                    &line.start,
+                    &line.end,
+                    &cited,
+                ],
+            )
+            .await?;
+        if let Some(row) = row {
+            let slug: String = row.get(0);
+            let summary = format!("{} ({}): {}", line.name, line.date, line.text);
+            learn::record_source_page_change(tx, source, Some(&slug), &slug, &summary).await?;
+        }
     }
     Ok(())
 }

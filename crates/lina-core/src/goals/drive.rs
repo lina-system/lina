@@ -514,7 +514,11 @@ pub async fn pass(services: &Services) -> (Vec<Turn>, Vec<Say>) {
             Driven::None => {}
         }
     }
-    turns.extend(end::admit(store, services.forge.is_some()).await);
+    let ended = end::admit(store, services.forge.is_some()).await;
+    if !ended.is_empty() {
+        services.refine.notify_one();
+    }
+    turns.extend(ended);
     (turns, says)
 }
 

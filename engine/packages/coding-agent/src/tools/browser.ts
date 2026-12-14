@@ -18,6 +18,7 @@ export const BROWSER_ACTIONS = [
 	"close",
 	"keep",
 	"profile",
+	"close_profile",
 	"sign_in",
 	"snapshot",
 	"read_text",
@@ -39,9 +40,10 @@ export const BROWSER_ACTIONS = [
 	"desktop_type",
 	"desktop_click",
 	"hand_off",
+	"approve",
 ] as const;
 
-/** Actions that only look; the rest change a page, a tab, or something on a server. */
+/** Actions that change no page (`approve` only asks a person); the rest change a page, a tab, or something on a server. */
 const LOOKING: ReadonlySet<string> = new Set([
 	"tabs",
 	"snapshot",
@@ -50,6 +52,7 @@ const LOOKING: ReadonlySet<string> = new Set([
 	"screenshot",
 	"downloads",
 	"desktop_tree",
+	"approve",
 ]);
 
 const string = { type: "string" },
@@ -68,11 +71,14 @@ const BROWSER_PARAMETERS = {
 		ref: string,
 		role: string,
 		name: string,
+		persistent: boolean,
 		item: string,
 		node: string,
 		window: string,
 		do: string,
 		reason: string,
+		act: string,
+		detail: string,
 		value: string,
 		key: string,
 		files: { type: "array", items: string },
@@ -94,8 +100,22 @@ const CALL_TIMEOUT_MS = 60_000;
 /** The host waits `timeout_ms` for the text itself, so the request outlives that. */
 const WAIT_FOR_TEXT_MARGIN_MS = 15_000;
 const WAIT_FOR_TEXT_DEFAULT_MS = 120_000;
-/** A hand-off waits for a person, who may take a long time. */
-const HAND_OFF_TIMEOUT_MS = 30 * 60_000;
+/** A hand-off or an approval waits for a person, who may take a long time. */
+const PERSON_TIMEOUT_MS = 30 * 60_000;
+/** Actions that may wait for a person: the host asks for approval itself before it types into a sensitive field,
+ * follows an OAuth authorization, or keeps a download one of them started. A shorter wait would report a failure
+ * while the host goes on and acts once the person approves, and a retry would act twice. */
+const PERSON_WAITS: ReadonlySet<string> = new Set([
+	"hand_off",
+	"approve",
+	"open",
+	"goto",
+	"click",
+	"click_at",
+	"fill",
+	"select",
+	"press",
+]);
 
 interface HostResult {
 	text: string;
@@ -126,7 +146,7 @@ function hostObject(text: string): Record<string, unknown> | undefined {
 }
 
 function timeoutFor(params: Record<string, unknown>): number {
-	if (params.action === "hand_off") return HAND_OFF_TIMEOUT_MS;
+	if (PERSON_WAITS.has(String(params.action))) return PERSON_TIMEOUT_MS;
 	if (params.action !== "wait_for_text") return CALL_TIMEOUT_MS;
 	const asked = typeof params.timeout_ms === "number" && params.timeout_ms > 0 ? params.timeout_ms : undefined;
 	return asked === undefined ? WAIT_FOR_TEXT_DEFAULT_MS : asked + WAIT_FOR_TEXT_MARGIN_MS;

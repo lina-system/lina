@@ -127,6 +127,10 @@ pub enum Purpose<'a> {
     Sentence {
         agent: &'a AgentId,
     },
+    /// One-shot learning review gated by independent sessions (lina#154).
+    LearningReview {
+        agent: &'a AgentId,
+    },
     /// The comparing model of an offline check (the voice check, the goals' grade), which belongs to no agent.
     Comparison,
     /// The judge's reading of one decision point (lina#176), for whichever agent and turn asked, if any did.
@@ -206,6 +210,7 @@ impl<'a> Purpose<'a> {
             Self::Consolidation { .. } => "consolidation",
             Self::Person { .. } => "person",
             Self::Sentence { .. } => "sentence",
+            Self::LearningReview { .. } => "learning_review",
             Self::Comparison => "comparison",
             Self::Judge { .. } => "judge",
             Self::Index { .. } => "index",
@@ -229,6 +234,7 @@ impl<'a> Purpose<'a> {
             | Self::Consolidation { agent }
             | Self::Person { agent }
             | Self::Sentence { agent }
+            | Self::LearningReview { agent }
             | Self::Index { agent }
             | Self::Search { agent, .. }
             | Self::Worker { agent, .. } => Some(agent),

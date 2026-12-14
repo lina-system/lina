@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::reads;
 
+use crate::memory::learn;
 use crate::memory::refine::{self, ModelSpec, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::quoted::{self, Quoted};
@@ -38,7 +39,7 @@ const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text
 macro_rules! line {
     ($add:literal, $source:literal) => {
         concat!(
-            "WITH page AS (SELECT memory.page_for('person', $1, '{}', false, false) AS slug) SELECT ",
+            "WITH page AS (SELECT memory.page_for('person', $1, '{}', false, false) AS slug) SELECT page.slug, ",
             $add, "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ", $source, ") FROM page"
         )
     };
@@ -402,11 +403,39 @@ impl Refiner for Extract {
                     Source::Channel => line!("memory.add_channel_line", "$4::bigint"),
                     Source::Original { .. } => unreachable!(),
                 };
-                tx.execute(
-                    sql,
-                    &[&item.who, &item.when.to_string(), &item.what, &batch.id],
-                )
-                .await?;
+                let row = tx
+                    .query_one(
+                        sql,
+                        &[&item.who, &item.when.to_string(), &item.what, &batch.id],
+                    )
+                    .await?;
+                if let Some(slug) = row.get::<_, Option<String>>(0) {
+                    let summary = format!("{} ({}): {}", item.who, item.when, item.what);
+                    match batch.source {
+                        Source::Kept => {
+                            learn::record_kept_page_change(
+                                tx,
+                                batch.id,
+                                Some(&slug),
+                                &slug,
+                                &summary,
+                            )
+                            .await?;
+                        }
+                        Source::Channel => {
+                            learn::record_channel_page_change(
+                                tx,
+                                batch.id,
+                                &batch.reference,
+                                Some(&slug),
+                                &slug,
+                                &summary,
+                            )
+                            .await?;
+                        }
+                        Source::Original { .. } => unreachable!(),
+                    }
+                }
             }
             Outcome::Facts(lines) => {
                 if let Source::Original { cited, .. } = &batch.source {

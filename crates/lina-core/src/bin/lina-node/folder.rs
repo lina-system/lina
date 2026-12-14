@@ -453,7 +453,13 @@ impl Folder {
         ]
     }
 
-    pub async fn prepare(&self, given: &Given, tool: &Tool, disk: u64) -> Result<Prepared, SetUp> {
+    pub async fn prepare(
+        &self,
+        given: &Given,
+        tool: &Tool,
+        disk: u64,
+        in_container: bool,
+    ) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
@@ -524,7 +530,7 @@ impl Folder {
             )?);
         }
         brief.push_str(&secrets::brief_note(&given.secrets));
-        brief.push_str(&fetch::brief_note(disk)?);
+        brief.push_str(&fetch::brief_note(disk, in_container)?);
         fs::write(self.root.join("brief.md"), &brief)?;
         Ok(Prepared {
             continued,

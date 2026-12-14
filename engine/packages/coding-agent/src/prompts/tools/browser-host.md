@@ -9,7 +9,9 @@ Start by reading the page. Call `snapshot` first, then act on elements by the `r
 
 Tabs: `open` a `url` (optionally in the `background`), `goto` a `url` in the current tab, list them with `tabs`, switch with `use`, and `close` a tab. `keep` a tab you want left open when the run ends.
 
-Sign-in and profiles: to sign in, call `sign_in` with the vault `item` the task names. Never type a password yourself. `profile` with a `name` switches to a new empty profile of that name (the first time) or back to one you made; tabs you open next and `request` use it.
+Sign-in and profiles: to sign in, call `sign_in` with the vault `item` the task names. Never type a password yourself. `profile` with a `name` switches to a new empty profile of that name (the first time) or back to one you made; tabs you open next and `request` use it. Add `persistent` to save the profile on disk. `close_profile` (`name`) closes a profile and its tabs, but not the default one. Open a persistent profile again with the same `name` and `persistent` to get its cookies back, so you need not sign in again. After `sign_in`, a tab is protected while its page shows a credential. Snapshots of it are refused, so go to another page or `hand_off`.
+
+Approval: before an action the task says needs approval, call `approve` with `act` (what you will do) and `detail` (the exact target, such as ids, amounts, recipients). If it is denied, do not do it and say so. The host also asks the person before some actions: typing into password or card fields, OAuth authorization links, and downloads. A refusal means nothing was done.
 
 Acting: `click`, `fill` (`value`), `select` (`value`), `press` (`key`, optionally on a target), and `upload` (`files`). Upload only by the file names staged for you. Never invent a path.
 
