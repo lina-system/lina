@@ -1024,3 +1024,55 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     let a1 = sent.iter().find(|f| f["id"] == "a1").unwrap();
     assert_eq!(a1["verdict"], "block");
 }
+
+#[test]
+fn throwaway_voice_agents_are_retired_and_never_listed_as_other_agents() {
+    let rep = saids(&[
+        "First answer.",
+        VERDICT_OK,
+        "First, briefly.",
+        r#"{"more_complete": "same"}"#,
+        "Second answer.",
+        VERDICT_OK,
+        "Long reply.",
+        "After first.",
+        VERDICT_OK,
+        "After second.",
+        VERDICT_OK,
+    ]);
+    let e = Env::new("voice_retire", rep);
+    let mut sits = tern_sits(&[("first", "Accepted first."), ("second", "Accepted second.")]);
+    sits[0]["taste"] = json!("Be even briefer.");
+    write_tern(&e.set, json!([]), json!([TERN_Q]), sits);
+    let mut file = jp(&e.set.join("set.json"));
+    file["long"] = json!({"context_window": 20000, "turns": ["Long turn."]});
+    fs::write(e.set.join("set.json"), file.to_string()).unwrap();
+
+    let _scores = e.check(&[], &[], "tern");
+    let turns = e.reqs("test-model");
+    assert_eq!(turns.len(), 6);
+    for req in &turns {
+        let sys = req.body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            !sys.contains("The other LINA agents, with the id the tools take for each:")
+                && !sys.contains("voice-"),
+            "{sys}"
+        );
+    }
+    let dsn = e.db.owner_dsn();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let served: i64 = rt.block_on(async {
+        let (c, conn) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        c.query_one(
+            "SELECT count(*) FROM world.agents WHERE agent_id LIKE 'voice-%' AND model IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    });
+    assert_eq!(served, 0);
+}
