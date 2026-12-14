@@ -1,7 +1,7 @@
 -- The result a routine reports for one run (lina#672): quiet when the check found nothing to tell, failed with a
 -- reason when it could not finish. NULL on every run from before this column and on a run that reported neither.
--- talk.routine_hidden keeps a routine turn out of the conversation while it runs and after a quiet result, also when
--- the turn was stopped or cut off after that result.
+-- talk.routine_hidden keeps a routine turn out of the conversation while it runs and after a quiet result, however the
+-- turn ends after that result: completed, stopped, cut off, or failed.
 -- Rollback: CREATE OR REPLACE VIEW world.agent_list from 0190; DROP FUNCTION talk.routine_turn(uuid);
 -- DROP FUNCTION talk.routine_hidden(uuid, text);
 -- DROP INDEX public.fires_turn; ALTER TABLE public.fires DROP CONSTRAINT fire_outcome, DROP COLUMN reason, DROP COLUMN outcome;
@@ -20,7 +20,7 @@ CREATE INDEX fires_turn ON public.fires (turn_id);
 CREATE FUNCTION talk.routine_hidden(id uuid, turn_state text) RETURNS boolean
     LANGUAGE sql STABLE STRICT AS $$
     SELECT EXISTS (SELECT FROM public.fires AS f WHERE f.turn_id = id
-        AND (turn_state IN ('queued', 'running') OR (turn_state IN ('complete', 'interrupted') AND f.outcome = 'quiet')))
+        AND (turn_state IN ('queued', 'running') OR f.outcome = 'quiet'))
 $$;
 REVOKE ALL ON FUNCTION talk.routine_hidden(uuid, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION talk.routine_hidden(uuid, text) TO lina_app;

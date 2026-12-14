@@ -6,7 +6,7 @@ A scheduled check and a run started from the automation controls use the same ro
 
 | Tool | When to call it | What the person sees |
 | --- | --- | --- |
-| `routine_no_update {}` | The check finished and has nothing to report. | The run appears as `quiet` in the automation history. The conversation and its unread mark stay unchanged, even if the model adds a sentence or the turn is stopped or cut off afterwards. |
+| `routine_no_update {}` | The check finished and has nothing to report. | The run appears as `quiet` in the automation history. The conversation and its unread mark stay unchanged, even if the model adds a sentence or the turn is stopped, cut off, or fails afterwards. |
 | `routine_report_failure {"reason":"The source timed out."}` | The check could not finish. Give a short explanation without private values. | The history shows `failed` and the reason, even when the engine finishes normally. A reply remains visible. |
 
 A routine that has news can reply as usual. A person who writes during the check gets a separate turn. A routine's reply does not answer the person's earlier messages: a message that no reply followed is carried by the person's next turn. A quiet report leaves approval requests in place. Work one agent returns to another stays in the linked goal. The agent responsible for the main goal can still report its result.

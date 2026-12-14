@@ -930,6 +930,22 @@ async fn a_quiet_routine_cut_off_by_a_restart_stays_out_of_the_conversation() {
 }
 
 #[tokio::test]
+async fn a_quiet_routine_whose_turn_then_fails_stays_out_of_the_conversation() {
+    let (db, s, conv) = due_routine("tick_quiet_failed", PROMPT).await;
+    let refused = Reply::Status(400, json!({"error": {"message": "refused"}}).to_string());
+    let m = Magpie::start(vec![call("routine_no_update", json!({})), refused]);
+    let core = Core::start(&db, &m);
+    until("the turn failed after the quiet report", async || {
+        turns(&s, conv).await.iter().any(|(_, st)| st == "failed")
+    })
+    .await;
+    let sql = "SELECT outcome FROM public.fires";
+    assert_eq!(q1::<String>(&s, sql, &[]).await, "quiet");
+    assert!(history(&core, "/agents/alpha/talk").await.is_empty());
+    assert_eq!(agent_last_message_at(&core).await, Value::Null);
+}
+
+#[tokio::test]
 async fn a_routine_reply_does_not_answer_the_persons_failed_message() {
     const LABEL: &str = "Messages from the person that no reply has followed yet";
     let (db, s) = store("tick_owed").await;
