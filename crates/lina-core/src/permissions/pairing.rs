@@ -23,11 +23,13 @@ const PAIRING_REMOVE: &str = "UPDATE permissions.pairings
     WHERE pairing_id = $1 AND removed_at IS NULL";
 const PAIRING_BY_TOKEN: &str = "SELECT pairing_id FROM permissions.pairings
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
+const PAIRING_ACTIVE: &str = "SELECT 1 FROM permissions.pairings
+    WHERE pairing_id = $1 AND removed_at IS NULL FOR SHARE";
 const PAIRED: &str =
     "SELECT pairing_id, name, extract(epoch FROM paired_at)::bigint FROM permissions.pairings
     WHERE token_sha256 IS NOT NULL AND removed_at IS NULL ORDER BY paired_at, pairing_id";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PairingId(pub Uuid);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +109,10 @@ pub async fn pairing_by_token(
         .query_opt(PAIRING_BY_TOKEN, &[&token])
         .await?
         .map(|row| PairingId(row.get(0))))
+}
+
+pub async fn pairing_active(tx: &Transaction<'_>, pairing: PairingId) -> Result<bool, StoreError> {
+    Ok(tx.query_opt(PAIRING_ACTIVE, &[&pairing.0]).await?.is_some())
 }
 
 pub async fn pairings(tx: &Transaction<'_>) -> Result<Vec<Pairing>, StoreError> {

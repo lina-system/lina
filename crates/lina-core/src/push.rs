@@ -9,7 +9,7 @@ use tokio_postgres::types::{Json, ToSql};
 use crate::outgoing::{
     self, Class, DigestEntry, InterruptionLevel, Kind, OutgoingRow, Released, interruption_level,
 };
-use crate::permissions::words;
+use crate::permissions::{PairingId, words};
 use crate::store::{StoreError, Transaction};
 
 /// What waits on the owner, one push for each: its tag, its item, since when, and what the message says of it.
@@ -74,11 +74,11 @@ fn address(item_kind: Option<&str>, item_id: Option<&str>, agent: &str) -> Strin
 }
 
 const SUBSCRIBE: &str =
-    "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, expires_at)
-    VALUES (left(encode(sha256(convert_to($1, 'UTF8')), 'hex'), 32), $1, $2, $3, $4)
+    "INSERT INTO public.push_subscriptions (subscription_id, endpoint, p256dh, auth, expires_at, pairing_id)
+    VALUES (left(encode(sha256(convert_to($1, 'UTF8')), 'hex'), 32), $1, $2, $3, $4, $5)
     ON CONFLICT (endpoint) DO NOTHING RETURNING subscription_id";
 const REFRESH: &str =
-    "UPDATE public.push_subscriptions SET p256dh = $2, auth = $3, expires_at = $4, updated_at = now()
+    "UPDATE public.push_subscriptions SET p256dh = $2, auth = $3, expires_at = $4, pairing_id = $5, updated_at = now()
     WHERE endpoint = $1 RETURNING subscription_id";
 /// Seed a new device with already-open items so it only gets changes from now on.
 const SEED: &str = concat!(
@@ -86,18 +86,19 @@ const SEED: &str = concat!(
     "INSERT INTO public.pushes (subscription_id, tag, message) SELECT $1, tag, message FROM wanted"
 );
 const UNSUBSCRIBE: &str = "DELETE FROM public.push_subscriptions WHERE endpoint = $1";
+const REMOVE_PAIRING: &str = "DELETE FROM public.push_subscriptions WHERE pairing_id = $1";
 const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= now()";
 /// A device is not shown a wait again when only its badge or its address changed, so a core that starts sending
 /// addresses does not ring every open wait once more.
 const OWED: &str = concat!(
     wanted!("$1", "$2"),
-    "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, w.tag, w.message, false AS close
+    "SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, w.tag, w.message, false AS close
     FROM public.push_subscriptions s CROSS JOIN wanted w
     LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
     WHERE p.message IS NULL
        OR (p.message::jsonb - 'badge' - 'navigate') IS DISTINCT FROM (w.message::jsonb - 'badge' - 'navigate')
     UNION ALL
-    SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, p.tag,
+    SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, p.tag,
            json_build_object('v', 1, 'type', 'close', 'tag', p.tag)::text, true
     FROM public.pushes p JOIN public.push_subscriptions s USING (subscription_id)
     WHERE NOT EXISTS (SELECT FROM wanted w WHERE w.tag = p.tag)
@@ -114,6 +115,7 @@ pub struct Subscription {
     pub endpoint: String,
     pub p256dh: Vec<u8>,
     pub auth: Vec<u8>,
+    pub pairing: Option<PairingId>,
 }
 
 pub struct Owed {
@@ -288,8 +290,10 @@ pub async fn push_subscribe(
     p256dh: &[u8],
     auth: &[u8],
     expires: Option<SystemTime>,
+    pairing: Option<PairingId>,
 ) -> Result<(String, bool), StoreError> {
-    let values: [&(dyn ToSql + Sync); 4] = [&endpoint, &p256dh, &auth, &expires];
+    let pairing_id = pairing.map(|p| p.0);
+    let values: [&(dyn ToSql + Sync); 5] = [&endpoint, &p256dh, &auth, &expires, &pairing_id];
     if let Some(row) = tx.query_opt(SUBSCRIBE, &values).await? {
         let id: String = row.get(0);
         let (tags, messages) = wanted(tx).await?;
@@ -301,6 +305,13 @@ pub async fn push_subscribe(
 
 pub async fn push_unsubscribe(tx: &Transaction<'_>, endpoint: &str) -> Result<bool, StoreError> {
     Ok(tx.execute(UNSUBSCRIBE, &[&endpoint]).await? > 0)
+}
+
+pub async fn push_remove_pairing(
+    tx: &Transaction<'_>,
+    pairing: PairingId,
+) -> Result<u64, StoreError> {
+    Ok(tx.execute(REMOVE_PAIRING, &[&pairing.0]).await?)
 }
 
 pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
@@ -316,10 +327,11 @@ pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
                 endpoint: row.get(1),
                 p256dh: row.get(2),
                 auth: row.get(3),
+                pairing: row.get::<_, Option<uuid::Uuid>>(4).map(PairingId),
             },
-            tag: row.get(4),
-            message: row.get(5),
-            close: row.get(6),
+            tag: row.get(5),
+            message: row.get(6),
+            close: row.get(7),
         })
         .collect())
 }

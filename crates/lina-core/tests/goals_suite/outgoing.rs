@@ -876,6 +876,7 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
             &[4u8; 65],
             &[1u8; 16],
             None,
+            None,
         )
         .await?;
         Ok(())
@@ -1056,6 +1057,7 @@ async fn badge_count_change_does_not_resend_shown_push_and_approval_keeps_wordin
             "https://fcm.googleapis.com/fcm/send/test-dev",
             &[4u8; 65],
             &[1u8; 16],
+            None,
             None,
         )
         .await?;
@@ -1496,6 +1498,7 @@ async fn digest_and_dnd_summary_push_resolve_display_name_and_mark_worded() {
             "https://fcm.googleapis.com/fcm/send/test-digest-name",
             &[4u8; 65],
             &[1u8; 16],
+            None,
             None,
         )
         .await?;
