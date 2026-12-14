@@ -1,3 +1,5 @@
+ALTER TABLE talk.conversations ADD COLUMN prompt_rules jsonb NOT NULL DEFAULT '[]'::jsonb;
+
 -- A receipt belongs to a turn or to the brief of a run. A retry cannot replace the original receipt.
 CREATE TABLE memory.reads (
     agent_id text NOT NULL DEFAULT public.lina_current_agent(),
@@ -53,7 +55,8 @@ CREATE POLICY visible_read_items ON memory.reads AS RESTRICTIVE FOR INSERT TO li
     AND (span_id IS NULL OR EXISTS (SELECT FROM memory.spans s WHERE s.span_id = reads.span_id))
     AND (rule_id IS NULL OR EXISTS (
         SELECT FROM memory.standing_rules s WHERE s.rule_id = reads.rule_id AND s.version = reads.rule_version
-            AND s.kind = 'conduct' AND s.status = 'active' AND s.scope IN ('all', 'agent')))
+            AND s.kind = 'conduct' AND s.scope IN ('all', 'agent')
+            AND (s.status = 'active' OR (reads.turn_id IS NOT NULL AND s.status IN ('replaced', 'ended')))))
     AND (via <> 'inner' OR (run_id IS NULL AND EXISTS (
         SELECT FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
         WHERE t.turn_id = reads.turn_id AND c.kind = 'app')))
@@ -198,3 +201,24 @@ BEGIN ATOMIC
 END;
 REVOKE ALL ON FUNCTION memory.span_readable(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.span_readable(bigint) TO lina_app;
+
+CREATE FUNCTION memory.rule_readable(rule uuid, ver integer) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT EXISTS (
+        SELECT FROM memory.standing_rules s
+        WHERE s.rule_id = rule_readable.rule
+          AND s.version = rule_readable.ver
+          AND s.kind = 'conduct'
+          AND s.scope IN ('all', 'agent')
+          AND s.status IN ('active', 'replaced', 'ended')
+          AND s.forgotten_at IS NULL
+          AND (s.agent_id = '*' OR s.agent_id = 'agent:' || public.lina_current_agent())
+          AND NOT EXISTS (
+              SELECT FROM talk.messages m
+              WHERE m.uid = s.source_uid AND m.forgotten_at IS NOT NULL
+          )
+    );
+END;
+REVOKE ALL ON FUNCTION memory.rule_readable(uuid, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.rule_readable(uuid, integer) TO lina_app;

@@ -1,8 +1,7 @@
 //! Stored system prompt briefing (docs/core/pages.md): fixed rules, owner card, and agent relationship card.
 //! Rendered inside the caller's agent-scoped transaction so RLS controls visibility.
 
-use std::collections::HashSet;
-
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::goals::session::one_line;
@@ -32,7 +31,7 @@ const LINES: &str = "SELECT '- ' || text || ' (' || at || CASE WHEN grade = 'ext
         AND state IN ('current', 'contested') AND strpos(memory.fold($2), memory.fold(text)) = 0 ORDER BY at DESC, line_id DESC LIMIT $3";
 const SHARED_PAGE: &str = "person:owner";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleReceipt {
     pub rule_id: Uuid,
     pub version: i32,
@@ -42,6 +41,7 @@ pub struct RuleReceipt {
 #[derive(Default)]
 pub struct Briefing {
     rules: String,
+    rule_receipts: Vec<RuleReceipt>,
     person: String,
     relationship: String,
 }
@@ -57,11 +57,17 @@ impl Briefing {
             .chain(parts.map(String::as_str))
             .collect()
     }
+
+    pub fn rule_receipts(&self) -> &[RuleReceipt] {
+        &self.rule_receipts
+    }
 }
 
 pub async fn render(tx: &Transaction<'_>, agent: &AgentId) -> Result<Briefing, StoreError> {
+    let (rules, rule_receipts) = rules_with_receipts(tx, agent).await?;
     Ok(Briefing {
-        rules: rules(tx, agent).await?,
+        rules,
+        rule_receipts,
         person: person(tx, agent).await?,
         relationship: relationship(tx).await?,
     })
@@ -75,25 +81,24 @@ pub async fn rules_with_receipts(
     tx: &Transaction<'_>,
     agent: &AgentId,
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
-    let (text, items) = rules_with_receipts_and_lines(tx, agent).await?;
-    Ok((text, items.into_iter().map(|(_, r)| r).collect()))
-}
-
-pub(crate) async fn prompt_rules(
-    tx: &Transaction<'_>,
-    agent: &AgentId,
-    stored: &str,
-) -> Result<Vec<RuleReceipt>, StoreError> {
-    let Some(section) = prompt_section(stored, RULES_HEADING) else {
-        return Ok(Vec::new());
-    };
-    let present: HashSet<&str> = section.lines().collect();
-    let (_, items) = rules_with_receipts_and_lines(tx, agent).await?;
-    Ok(items
-        .into_iter()
-        .filter(|(line, _)| present.contains(line.as_str()))
-        .map(|(_, receipt)| receipt)
-        .collect())
+    let items: Vec<(String, RuleReceipt)> = tx
+        .query(RULES, &[&agent.as_str()])
+        .await?
+        .iter()
+        .map(|r| {
+            let statement: &str = r.get(2);
+            let rendered = format!("- {} ({})", one_line(statement), r.get::<_, &str>(3));
+            let receipt = RuleReceipt {
+                rule_id: r.get(0),
+                version: r.get(1),
+                words: statement.to_owned(),
+            };
+            (rendered, receipt)
+        })
+        .collect();
+    let lines: Vec<String> = items.iter().map(|(line, _)| line.clone()).collect();
+    let (text, kept) = listed(&lines);
+    Ok((text, items.into_iter().take(kept).map(|(_, r)| r).collect()))
 }
 
 pub(crate) fn prompt_line_ids(stored: &str) -> Vec<i64> {
@@ -112,30 +117,6 @@ pub(crate) fn prompt_line_ids(stored: &str) -> Vec<i64> {
         }
     }
     ids
-}
-
-async fn rules_with_receipts_and_lines(
-    tx: &Transaction<'_>,
-    agent: &AgentId,
-) -> Result<(String, Vec<(String, RuleReceipt)>), StoreError> {
-    let items: Vec<(String, RuleReceipt)> = tx
-        .query(RULES, &[&agent.as_str()])
-        .await?
-        .iter()
-        .map(|r| {
-            let statement: &str = r.get(2);
-            let rendered = format!("- {} ({})", one_line(statement), r.get::<_, &str>(3));
-            let receipt = RuleReceipt {
-                rule_id: r.get(0),
-                version: r.get(1),
-                words: statement.to_owned(),
-            };
-            (rendered, receipt)
-        })
-        .collect();
-    let lines: Vec<String> = items.iter().map(|(line, _)| line.clone()).collect();
-    let (text, kept) = listed(&lines);
-    Ok((text, items.into_iter().take(kept).collect()))
 }
 
 fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {

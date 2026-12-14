@@ -32,6 +32,7 @@ const RECORD_RULES: &str =
     "INSERT INTO memory.reads (turn_id, run_id, via, rule_id, rule_version, words)
     SELECT $1, $2, 'rule', r.rule_id, r.rule_version, r.words
     FROM unnest($3::uuid[], $4::integer[], $5::text[]) AS r(rule_id, rule_version, words)
+    WHERE memory.rule_readable(r.rule_id, r.rule_version)
     ON CONFLICT DO NOTHING";
 
 const RECORD_INNER: &str =

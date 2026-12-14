@@ -56,7 +56,8 @@ const SETUP: &str =
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
-        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting')
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting'),
+        conversations.prompt_rules
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -261,6 +262,7 @@ struct Setup {
     window: i32,
     role: String,
     prompt: String,
+    prompt_rules: Vec<crate::memory::briefing::RuleReceipt>,
     timezone: String,
     talk: bool,
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
@@ -772,17 +774,33 @@ async fn start(
         .map_err(Failure::store)?;
     let mut base = 0;
     if setup.kind == Kind::App {
-        if let Some(prompt) = compact::compact(services, turn)
+        if let Some((prompt, rules)) = compact::compact(services, turn)
             .await
             .map_err(Failure::store)?
         {
             setup.prompt = prompt;
+            setup.prompt_rules = rules;
         }
         let session = turn.session();
         base = turn
             .scoped(&services.store, async |tx| lines::count(tx, &session).await)
             .await
             .map_err(Failure::store)?;
+    }
+    if !setup.final_record {
+        let line_ids = crate::memory::briefing::prompt_line_ids(&setup.prompt);
+        let rules = &setup.prompt_rules;
+        turn.scoped(&services.store, async |tx| {
+            crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
+            crate::memory::reads::record_rules(
+                tx,
+                crate::memory::reads::Target::Turn(turn.id),
+                rules,
+            )
+            .await
+        })
+        .await
+        .map_err(Failure::store)?;
     }
     let tools = if setup.final_record {
         Tools::new(services.home.clone(), services.tool_limit)
@@ -954,18 +972,17 @@ async fn setup(
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
-    let prompt = if final_record {
-        "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned()
+    let (prompt, prompt_rules) = if final_record {
+        (
+            "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned(),
+            Vec::new(),
+        )
     } else {
-        row.get(5)
+        (
+            row.get(5),
+            serde_json::from_value(row.get::<_, Value>(12)).unwrap_or_default(),
+        )
     };
-    if !final_record {
-        let line_ids = crate::memory::briefing::prompt_line_ids(&prompt);
-        crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
-        let rules = crate::memory::briefing::prompt_rules(tx, &turn.agent, &prompt).await?;
-        crate::memory::reads::record_rules(tx, crate::memory::reads::Target::Turn(turn.id), &rules)
-            .await?;
-    }
     Ok(Setup {
         kind,
         final_record,
@@ -980,6 +997,7 @@ async fn setup(
         window: row.get(3),
         role,
         prompt,
+        prompt_rules,
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         awaiting: row.get(11),

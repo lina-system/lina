@@ -247,3 +247,176 @@ async fn talk_turn_records_receipts_survives_restart_keeps_rule_words_and_hides_
         .collect();
     assert_eq!(remaining, vec!["skill"]);
 }
+
+#[tokio::test]
+async fn retained_frozen_rules_and_startup_compaction_record_delivered_receipts() {
+    let db = alpha_db("talk_reads_frozen_and_compact");
+    let h = home("talk_reads_frozen_and_compact");
+    let own = owner(&db).await;
+    let seed_msg_id: i64 = own
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ('alpha:seed2', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'Use tables.', 'x', now())
+             RETURNING message_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let rule_id = Uuid::new_v4();
+    let app_store = store(&db).await;
+    let alpha_id = AgentId::new("alpha");
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed2', 'conduct', 'all', '*', NULL, 'Use tables.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    own.execute(
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+         VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')",
+        &[],
+    )
+    .await
+    .unwrap();
+    let line_1: i64 = own
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+             VALUES ('*', 'person:owner', '2026-11-20', 'agent', 'Rowan reviews on Mondays.')
+             RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    own.execute(
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'alpha')",
+        &[&line_1, &seed_msg_id],
+    )
+    .await
+    .unwrap();
+
+    let m = Magpie::start(rs! {
+        says("First reply."),
+        says("Second reply."),
+        says("Third reply.")
+    });
+    let core = core_at(&db, &m, &h);
+
+    // Turn 1 freezes the prompt with rule v1 and line_1.
+    done(&say(&core, "First turn.").await);
+
+    // Update the standing rule to v2, end line_1, and add line_2 while the conversation is still warm.
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed2', 'conduct', 'all', '*', NULL, 'Use lists.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    own.execute(
+        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'changed' WHERE line_id = $1",
+        &[&line_1],
+    )
+    .await
+    .unwrap();
+    let line_2: i64 = own
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+             VALUES ('*', 'person:owner', '2026-11-22', 'agent', 'Rowan prefers tea.')
+             RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    own.execute(
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'alpha')",
+        &[&line_2, &seed_msg_id],
+    )
+    .await
+    .unwrap();
+
+    // Turn 2 retains the frozen prompt, so it must still record rule v1 ("Use tables.") and line_1.
+    done(&say(&core, "Second turn.").await);
+
+    // Mark the conversation stale so Turn 3 triggers startup compaction and re-renders the briefing.
+    own.execute(
+        "UPDATE talk.conversations SET stale = true WHERE kind = 'app'",
+        &[],
+    )
+    .await
+    .unwrap();
+    done(&say(&core, "Third turn.").await);
+
+    let turn_ids: Vec<Uuid> = own
+        .query(
+            "SELECT t.turn_id FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
+             WHERE c.kind = 'app' ORDER BY t.seq",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(turn_ids.len(), 3);
+
+    // Turn 2 (retained frozen prompt): rule v1 and line_1.
+    let t2_rules: Vec<(i32, String)> = own
+        .query(
+            "SELECT rule_version, words FROM memory.reads WHERE turn_id = $1 AND via = 'rule'",
+            &[&turn_ids[1]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(t2_rules, vec![(1, "Use tables.".to_owned())]);
+    let t2_briefing: Vec<i64> = own
+        .query(
+            "SELECT line_id FROM memory.reads WHERE turn_id = $1 AND via = 'briefing'",
+            &[&turn_ids[1]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(t2_briefing, vec![line_1]);
+
+    // Turn 3 (post-compaction briefing): rule v2 and line_2 only.
+    let t3_rules: Vec<(i32, String)> = own
+        .query(
+            "SELECT rule_version, words FROM memory.reads WHERE turn_id = $1 AND via = 'rule'",
+            &[&turn_ids[2]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(t3_rules, vec![(2, "Use lists.".to_owned())]);
+    let t3_briefing: Vec<i64> = own
+        .query(
+            "SELECT line_id FROM memory.reads WHERE turn_id = $1 AND via = 'briefing'",
+            &[&turn_ids[2]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(t3_briefing, vec![line_2]);
+}

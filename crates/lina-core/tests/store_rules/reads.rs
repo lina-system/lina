@@ -89,6 +89,28 @@ async fn a_goal_collects_only_its_own_turn_and_run_rules_as_delivered() {
     }
     exec(
         &owner,
+        "INSERT INTO talk.turns(turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+         VALUES ('00000000-0000-0000-0000-0000000000d3', 'a', '00000000-0000-0000-0000-0000000000c1', 'complete', 'm', 'medium')",
+    )
+    .await;
+    exec(
+        &a,
+        "INSERT INTO memory.reads(turn_id, via, rule_id, rule_version, words)
+         SELECT '00000000-0000-0000-0000-0000000000d3', 'rule', rule_id, 1, 'Use tables.'
+         FROM memory.standing_rules WHERE version = 1",
+    )
+    .await;
+    assert_eq!(
+        query_strs(
+            &a,
+            "SELECT rule_version::text || ':' || words FROM memory.reads
+             WHERE turn_id = '00000000-0000-0000-0000-0000000000d3' AND via = 'rule'"
+        )
+        .await,
+        ["1:Use tables."]
+    );
+    exec(
+        &owner,
         "UPDATE memory.standing_rules SET forgotten_at=now() WHERE version=2",
     )
     .await;
