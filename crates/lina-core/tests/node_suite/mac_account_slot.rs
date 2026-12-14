@@ -104,6 +104,9 @@ case "$cmd" in
     rm -f "$STATE/$account.acct" "$STATE/$account.pids"
     rm -rf "$home"
     ;;
+  grant|revoke)
+    exit 0
+    ;;
   list)
     want_node="${{1:-}}"
     for f in "$STATE"/*.acct; do
@@ -225,6 +228,26 @@ async fn mac_account_slot_reclaims_detached_process_and_home_on_exit_and_stop() 
         },
     )
     .await;
+
+    let helper_log = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        helper_log
+            .lines()
+            .any(|l| { l.starts_with(&format!("grant {acct1} ")) && l.ends_with("/work") }),
+        "work dir access must be granted to run account:\n{helper_log}"
+    );
+    assert!(
+        helper_log
+            .lines()
+            .any(|l| { l.starts_with(&format!("grant {acct1} ")) && l.ends_with("/tmp") }),
+        "tmp dir access must be granted to run account:\n{helper_log}"
+    );
+    assert!(
+        helper_log
+            .lines()
+            .any(|l| { l.starts_with(&format!("revoke {acct1} ")) && l.ends_with("/work") }),
+        "work dir access must be revoked on teardown:\n{helper_log}"
+    );
 
     // 2. Stop interruption with a detached process: stop kills detached process and removes home.
     let pid2_file = scratch.0.join("detached2.pid");

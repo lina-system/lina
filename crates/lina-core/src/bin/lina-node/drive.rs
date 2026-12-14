@@ -848,13 +848,28 @@ async fn start(
         let node_root = dirs.node_root.to_path_buf();
         let cfg = mac_cfg.clone();
         let owner = dirs.owner.clone();
-        let mac_slot =
-            tokio::task::spawn_blocking(move || MacAccountSlot::create(&node_root, &cfg, &owner))
-                .await
-                .map_err(io::Error::other)?
-                .map_err(io::Error::other)?;
-        let run_home = mac_slot.home().to_path_buf();
+        let task_work = slot::absolute_mount_path(&folder.work);
         let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
+        let allowed_real = allowed
+            .map(allowed_target)
+            .transpose()?
+            .map(|p| slot::absolute_mount_path(&p));
+        let work_for_grant = task_work.clone();
+        let tmp_for_grant = run_tmp.clone();
+        let mac_slot = tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
+            let slot =
+                MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
+            let mut grant_paths: Vec<&Path> =
+                vec![work_for_grant.as_path(), tmp_for_grant.as_path()];
+            if let Some(ref extra) = allowed_real {
+                grant_paths.push(extra.as_path());
+            }
+            slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+            Ok(slot)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let run_home = mac_slot.home().to_path_buf();
         let mut account_env = vec![
             ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
             ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
@@ -891,7 +906,7 @@ async fn start(
                 .map(|s| (*s).to_owned()),
         );
         let spec = AccountSpec {
-            workdir: slot::absolute_mount_path(&folder.work),
+            workdir: task_work,
             env: account_env,
             secret_env,
             command: argv,

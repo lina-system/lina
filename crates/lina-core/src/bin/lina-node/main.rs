@@ -269,10 +269,19 @@ async fn run_sweep(
             }
         }
         if let Some(mac_account) = mac_account {
+            let node_id = owner::node_id_for_folder(&folder);
+            let is_active_account = |acct: &str| {
+                active_runs
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .iter()
+                    .any(|&r| mac_slot::account_name(&node_id, r) == acct)
+            };
             let report = mac_slot::sweep_once_with_active(
                 &folder,
                 &mac_account,
                 &is_active,
+                &is_active_account,
                 slot::unix_now(),
             );
             for err in report.errors {
