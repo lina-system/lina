@@ -31,6 +31,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot};
 use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
@@ -325,12 +326,16 @@ struct Process {
     /// The receipts of the answer notes in the tool's input.
     read: Arc<Mutex<Vec<Uuid>>>,
     slot: Option<SlotContainer>,
+    mac_slot: Option<MacAccountSlot>,
 }
 
 impl Process {
     async fn stop(&mut self) {
         if let Some(slot) = &self.slot {
             slot.remove_async().await;
+        }
+        if let Some(mac_slot) = &self.mac_slot {
+            mac_slot.remove_async().await;
         }
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
@@ -689,6 +694,7 @@ struct RunDirs<'a> {
     ledger: &'a LedgerServer,
     owner: &'a Owner,
     container: Option<&'a ContainerConfig>,
+    mac_account: Option<&'a MacAccountConfig>,
 }
 
 async fn start(
@@ -738,7 +744,7 @@ async fn start(
             ),
         );
     }
-    let (mut command, slot) = if let Some(container_cfg) = dirs.container {
+    let (mut command, slot, mac_slot) = if let Some(container_cfg) = dirs.container {
         let task_root = slot::absolute_mount_path(&folder.root);
         let task_work = slot::absolute_mount_path(&folder.work);
         let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
@@ -837,7 +843,62 @@ async fn start(
         .map_err(io::Error::other)?;
         let mut command = slot.start_command();
         command.process_group(0).stdin(stdin);
-        (command, Some(slot))
+        (command, Some(slot), None)
+    } else if let Some(mac_cfg) = dirs.mac_account {
+        let node_root = dirs.node_root.to_path_buf();
+        let cfg = mac_cfg.clone();
+        let owner = dirs.owner.clone();
+        let mac_slot =
+            tokio::task::spawn_blocking(move || MacAccountSlot::create(&node_root, &cfg, &owner))
+                .await
+                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
+        let run_home = mac_slot.home().to_path_buf();
+        let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
+        let mut account_env = vec![
+            ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+            ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+            ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ];
+        if let Some(gpu) = given.gpu {
+            account_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
+            account_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
+        }
+        for (k, v) in preview::variables(port, given.run) {
+            account_env.push((k.to_owned(), v));
+        }
+        let secret_env: Vec<(String, String)> = given
+            .secrets
+            .iter()
+            .map(|s| {
+                (
+                    s.env.clone(),
+                    String::from_utf8_lossy(&s.value).into_owned(),
+                )
+            })
+            .collect();
+        let mut argv = vec![
+            slot::absolute_mount_path(&binary)
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(
+            tool.notes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        let spec = AccountSpec {
+            workdir: slot::absolute_mount_path(&folder.work),
+            env: account_env,
+            secret_env,
+            command: argv,
+        };
+        let mut command = mac_slot.start_command(&spec);
+        command.process_group(0).stdin(stdin);
+        (command, None, Some(mac_slot))
     } else {
         let mut command = held_command(
             &binary,
@@ -869,7 +930,7 @@ async fn start(
                 .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
         }
         command.envs(preview::variables(port, given.run));
-        (command, None)
+        (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
@@ -916,6 +977,7 @@ async fn start(
             events,
             read,
             slot,
+            mac_slot,
         })),
         prepared.checkout,
     ))
@@ -1050,6 +1112,7 @@ pub struct Ties<'a> {
     pub reported: &'a mpsc::UnboundedSender<Uuid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
     pub container: Option<&'a ContainerConfig>,
+    pub mac_account: Option<&'a MacAccountConfig>,
 }
 
 pub async fn drive(
@@ -1062,6 +1125,7 @@ pub async fn drive(
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
     let container = ties.container;
+    let mac_account = ties.mac_account;
     let node_root = folder.to_owned();
     let (root, task) = (folder.to_owned(), given.task);
     let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
@@ -1166,6 +1230,7 @@ pub async fn drive(
                 ledger: &ledger_server,
                 owner: &owner,
                 container,
+                mac_account,
             },
             &mut given,
             tool,
@@ -1353,6 +1418,7 @@ mod tests {
                 events: true,
                 read: Arc::default(),
                 slot: None,
+                mac_slot: None,
             };
             let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
             assert_eq!(
