@@ -9,27 +9,32 @@ use chrono_tz::Tz;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{Call, Event, EventKind, Ledger, Report, day_bounds, ledger};
+use super::{Call, Event, EventKind, Ledger, Report, day_bounds, ledger, local_day};
 use crate::store::{StoreError, Transaction};
 use crate::wire::frame::CacheReport;
 
-/// The requests of the main streams that started in `[$1, $2)`, and the last earlier request of each of those
-/// streams, which the first of the day is assessed against. A failed request carries no usage and stays out.
-const DAY: &str = "WITH day AS (
-        SELECT * FROM public.model_calls
+/// Every request of each main-stream turn with a request in `[$1, $2)`, whenever it was sent, so a turn across midnight
+/// keeps all its rewrites and its first one; and the last earlier request of each of those streams, which the first of
+/// them is assessed against. A failed request carries no usage and stays out of a stream.
+const DAY: &str = "WITH touched AS (
+        SELECT DISTINCT agent_id, conversation_id, purpose, turn_id FROM public.model_calls
         WHERE conversation_id IS NOT NULL AND purpose IN ('turn', 'goal_turn')
             AND started_at >= $1 AND started_at < $2
+    ), turns AS (
+        SELECT c.* FROM public.model_calls AS c
+            JOIN touched USING (agent_id, conversation_id, purpose, turn_id)
+    ), first AS (
+        SELECT agent_id, conversation_id, purpose, min(started_at) AS at FROM turns
+        GROUP BY agent_id, conversation_id, purpose
     ), before AS (
         SELECT DISTINCT ON (c.agent_id, c.conversation_id, c.purpose) c.*
-        FROM public.model_calls AS c
-            JOIN (SELECT DISTINCT agent_id, conversation_id, purpose FROM day) AS s
-                USING (agent_id, conversation_id, purpose)
-        WHERE c.started_at < $1 AND NOT c.failed
+        FROM public.model_calls AS c JOIN first USING (agent_id, conversation_id, purpose)
+        WHERE c.started_at < first.at AND NOT c.failed
         ORDER BY c.agent_id, c.conversation_id, c.purpose, c.started_at DESC, c.call_id DESC
     )
     SELECT call_id, agent_id, conversation_id, purpose, turn_id,
         (extract(epoch FROM started_at) * 1000)::bigint, failed, model, usage, cache_evidence
-    FROM (SELECT * FROM day UNION ALL SELECT * FROM before) AS calls
+    FROM (SELECT * FROM turns UNION ALL SELECT * FROM before) AS calls
     ORDER BY started_at, call_id";
 
 /// This process of the core: every request it records names it, so a request after a restart names another.
@@ -118,7 +123,10 @@ fn event(agent: &str, conversation: &str, row: &Value) -> Option<Event> {
     })
 }
 
-/// The breaks of `day` in `zone` among the requests this transaction can see: one agent's in its scope.
+/// The breaks among the requests this transaction can see (one agent's, in its scope) of the turns with a request on
+/// `day` in `zone`. A break belongs to the day of its first rewrite, so the ledger also holds the breaks of turns that
+/// began breaking the day before: they are not that day's, but their rewrites after midnight count in its cost. The
+/// undecided requests are only `day`'s.
 pub async fn day_of(tx: &Transaction<'_>, zone: Tz, day: NaiveDate) -> Result<Ledger, StoreError> {
     let (start, end) = day_bounds(zone, day);
     let at = |ms: i64| {
@@ -163,5 +171,12 @@ pub async fn day_of(tx: &Transaction<'_>, zone: Tz, day: NaiveDate) -> Result<Le
             conversation,
         });
     }
-    Ok(ledger(&calls, &events, zone, &[day]))
+    let before = day.pred_opt().expect("a day before exists");
+    let mut found = ledger(&calls, &events, zone, &[before, day]);
+    found.insufficient.retain(|id| {
+        calls
+            .iter()
+            .any(|c| &c.id == id && local_day(zone, c.started_at) == day)
+    });
+    Ok(found)
 }

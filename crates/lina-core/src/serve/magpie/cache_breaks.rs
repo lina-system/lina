@@ -19,7 +19,7 @@ async fn zone(store: &Store) -> Result<Tz, StoreError> {
     Ok(person_zone(store).await?.parse().unwrap_or(Tz::UTC))
 }
 
-/// Every agent's breaks of `day`, each read in that agent's own scope.
+/// Every agent's breaks of the turns with a request on `day`, each read in that agent's own scope.
 async fn owner_day(store: &Store, zone: Tz, day: NaiveDate) -> Result<Ledger, StoreError> {
     let agents = store.shared(async |tx| goals::agents(tx).await).await?;
     let mut all = Ledger::default();
@@ -73,7 +73,9 @@ pub(super) async fn cache_breaks(State(app): AppState, uri: Uri, headers: Header
             Refusal::bad_request("invalid_date", "date is a day written YYYY-MM-DD")
         })?,
     };
-    let ledger = owner_day(store, zone, day).await.map_err(Refusal::store)?;
+    let mut ledger = owner_day(store, zone, day).await.map_err(Refusal::store)?;
+    // The rewrites after midnight of a turn that began breaking the day before stay in that day's break.
+    ledger.breaks.retain(|b| b.day == day);
     let known = ledger
         .breaks
         .iter()
@@ -146,7 +148,7 @@ pub(in crate::serve) async fn alert(store: &Store) -> Result<bool, StoreError> {
     );
     let body = format!(
         "{} cache breaks so far on {day}. Open usage for each conversation, time and cause.",
-        ledger.breaks.len()
+        ledger.breaks.iter().filter(|b| b.day == day).count()
     );
     let day_text = day.to_string();
     let written = store

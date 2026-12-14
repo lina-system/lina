@@ -359,3 +359,50 @@ fn a_usage_object_keeps_only_reported_counts_and_names_the_missing_ones() {
     }
     assert_eq!(rejected, 14);
 }
+
+#[test]
+fn a_turn_across_midnight_is_one_break_and_each_rewrite_costs_on_its_own_day() {
+    let zone: Tz = "Asia/Seoul".parse().unwrap();
+    let request = |id: &str, turn: &str, at: &str| Call {
+        id: id.into(),
+        agent: "a".into(),
+        conversation: "c".into(),
+        purpose: "turn".into(),
+        turn: turn.into(),
+        started_at: millis(at),
+        failed: false,
+        model: "m".into(),
+        cache_read: Some(0),
+        cache_write: Some(8192),
+        report: Report {
+            eligible_prefix: Some(8192),
+            new_suffix_write: Some(0),
+            write_micro_usd_per_mtok: Some(1_000_000),
+            ..Report::default()
+        },
+        instance: None,
+    };
+    // Midnight in Seoul is 15:00 UTC.
+    let calls = [
+        request("0", "t0", "2032-01-02T14:58:00Z"),
+        request("1", "t1", "2032-01-02T14:59:00Z"),
+        request("2", "t1", "2032-01-02T15:01:00Z"),
+    ];
+    let (first, next) = (day("2032-01-02"), day("2032-01-03"));
+    let found = ledger(&calls, &[], zone, &[first, next]);
+    assert_eq!(found.breaks.len(), 1);
+    let only = &found.breaks[0];
+    assert_eq!((only.day, only.tokens()), (first, 16_384));
+    // 8,192 tokens at one micro-dollar each fall on either side of midnight.
+    let over = Picodollars::of_micro(8_191);
+    assert_eq!(
+        crossing(&found.breaks, zone, first, over).map(|c| c.call.as_str()),
+        Some("1")
+    );
+    assert_eq!(
+        crossing(&found.breaks, zone, next, over).map(|c| c.call.as_str()),
+        Some("2")
+    );
+    let exactly_one = Picodollars::of_micro(8_192);
+    assert_eq!(crossing(&found.breaks, zone, next, exactly_one), None);
+}
