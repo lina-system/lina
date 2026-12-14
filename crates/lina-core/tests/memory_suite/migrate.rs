@@ -601,11 +601,13 @@ const PLATFORM_ROWS: &str = "
         SELECT routine_id, next_due, '00000000-0000-4000-8000-000000000005' FROM goals.routines WHERE name = 'tea';";
 
 const MOVED: [&str; 4] = ["fires", "node_asks", "nodes", "routines"];
+/// The constraint and index a later migration adds to a moved table (lina#672), left out of the comparison like a later column.
+const ADDED_AFTER_MOVE: [&str; 2] = ["fire_outcome", "fires_turn"];
 
 /// Each scheduler and node table in `schema`: its rows, the digest of its rows over `columns` (one comma-separated list
 /// per table, as the tables had them before the move; a later migration may add one), its table constraints (excluding
 /// PostgreSQL 18 `contype = 'n'` NOT NULL rows so post-move NOT NULL columns do not fail the comparison), the NOT NULL
-/// state of the pre-move `columns`, indexes and grants.
+/// state of the pre-move `columns`, indexes and grants. Objects in [`ADDED_AFTER_MOVE`] are left out.
 async fn platform_tables(c: &Client, schema: &str, columns: &[String]) -> Vec<String> {
     let mut tables = Vec::new();
     for (table, columns) in MOVED.into_iter().zip(columns) {
@@ -616,15 +618,15 @@ async fn platform_tables(c: &Client, schema: &str, columns: &[String]) -> Vec<St
         let shape: String = q1! { c, "SELECT concat_ws(' | ', c.relname,
                 (SELECT string_agg(conname || ' ' || contype::text, ', ' ORDER BY conname)
                     FROM pg_constraint WHERE conrelid = c.oid
-                    AND contype <> 'n'
+                    AND contype <> 'n' AND NOT (conname = ANY ($4::text[]))
                     AND NOT ($1::text = 'goals' AND c.relname = 'nodes' AND conname = 'nodes_name_key' AND contype = 'u')),
                 (SELECT string_agg(attname::text || ':' || attnotnull::text, ', ' ORDER BY attname)
                     FROM pg_attribute WHERE attrelid = c.oid AND attnum > 0 AND NOT attisdropped
                     AND attname::text = ANY ($3::text[])),
                 (SELECT string_agg(i.relname, ', ' ORDER BY i.relname) FROM pg_index AS x JOIN pg_class AS i ON i.oid = x.indexrelid
-                    WHERE x.indrelid = c.oid),
+                    WHERE x.indrelid = c.oid AND NOT (i.relname = ANY ($4::text[]))),
                 c.relacl::text, 'row security ' || c.relrowsecurity)
-            FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table, col_names };
+            FROM pg_class AS c WHERE c.relnamespace = $1::text::regnamespace AND c.relname = $2", schema, table, col_names, ADDED_AFTER_MOVE.map(str::to_owned).to_vec() };
         let rows: String = q1! { c, &format!("SELECT count(*) || ' rows ' || coalesce(md5(string_agg(t::text, '|' ORDER BY t::text)), '')
         FROM (SELECT {columns} FROM {schema}.{table}) AS t") };
         tables.push(format!("{shape} | {rows}"));
@@ -671,6 +673,11 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
     let unchanged: i64 =
         q1! { c, "SELECT count(*) FROM public.fires WHERE outcome IS NULL AND reason IS NULL" };
     eq! { unchanged, 1 };
+    let added: i64 = q1! { c, "SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.fires'::regclass AND conname = 'fire_outcome'" };
+    eq! { added, 1 };
+    let added: i64 =
+        q1! { c, "SELECT count(*) FROM pg_index WHERE indexrelid = 'public.fires_turn'::regclass" };
+    eq! { added, 1 };
     let left: i64 = q1! { c, "SELECT count(*) FROM pg_class WHERE relnamespace = 'goals'::regnamespace
     AND relname IN ('nodes', 'node_asks', 'routines', 'fires')" };
     eq! { left, 0 };
