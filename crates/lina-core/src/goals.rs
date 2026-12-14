@@ -81,10 +81,11 @@ pub use end::admit as ends;
 pub use evidence::{TodosChecked, todos_check};
 pub use goal::{
     AreaSet, CatchAll, Closed, Content, Decision, GoalFolder, GoalTitle, Marked, Origin, Renamed,
-    decision_add, goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done,
-    goal_done_and_verified, goal_done_by_person, goal_expect, goal_folders, goal_follow,
-    goal_known, goal_open, goal_rename, goal_rename_by_person, goal_resume, goal_set_work_plan,
-    goal_stop, goal_wake, item_has_active_run, line_set, valid_area,
+    StandaloneShellRun, StandaloneShellRunAttempt, decision_add, goal_area, goal_area_by_person,
+    goal_area_kept, goal_closed, goal_done, goal_done_and_verified, goal_done_by_person,
+    goal_expect, goal_folders, goal_follow, goal_known, goal_open, goal_rename,
+    goal_rename_by_person, goal_resume, goal_set_work_plan, goal_stop, goal_wake,
+    item_has_active_run, line_set, standalone_shell_run, valid_area,
 };
 pub use handoff::{Handoff, Outward, Proof, ProofKind, proof_missing};
 pub use outward::{OutwardAct, outward_begin};

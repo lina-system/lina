@@ -185,6 +185,12 @@ impl TaskNeeds {
         })
     }
 
+    pub fn standalone_shell(own: Needs) -> Result<Self, String> {
+        let mut needs = Self::planned(own, Some(node_tools::SHELL))?;
+        needs.no_wake = true;
+        Ok(needs)
+    }
+
     pub(crate) fn with_metadata_from(mut self, previous: &Self) -> Self {
         self.work_kit = previous.work_kit.clone();
         self.work_size = previous.work_size.clone();
