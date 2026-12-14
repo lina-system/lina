@@ -11,7 +11,8 @@ const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
-const PICTURE: &str = "data:image/png;base64,aGVsbG8=";
+/// A 1x1 PNG the engine decodes: a picture it cannot decode is left out of the request.
+const PICTURE: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 /// A goal its agent ends after its check, holding the kind of decision that opened an owner to-do at the end before
 /// #615. Its one task's run was accepted by the agent, not proven by the core.
@@ -217,7 +218,8 @@ async fn a_correction_with_a_picture_hands_the_picture_to_the_goal_it_opens() {
     let after = followed_by(&core, goal).await;
     assert_eq!(after.len(), 1, "{after:?}");
     let request = follow_up_woken(&m).await.body.to_string();
-    assert!(request.contains(PICTURE), "{request}");
+    let bytes = PICTURE.strip_prefix("data:image/png;base64,").unwrap();
+    assert!(request.contains(bytes), "{request}");
 }
 
 #[tokio::test]
