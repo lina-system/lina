@@ -278,6 +278,8 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
     host?.style.setProperty("--chat-docked", dock.current ? `${dock.current.getBoundingClientRect().height + 16}px` : "0px");
   });
   const marked = useRef<string | MessageTarget | undefined>(undefined);
+  // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
+  const markDrawn = mark !== undefined && itemOf(mark) !== undefined;
   useLayoutEffect(() => {
     const target = message ?? mark;
     if (!target) marked.current = undefined;
@@ -292,7 +294,7 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
     lastTop.current = scroller.scrollTop;
     atEnd.current = atBottom(scroller); setAway(!atEnd.current); noteTop();
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
-  }, [mark, message, lines.length]);
+  }, [mark, message, lines.length, markDrawn]);
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>

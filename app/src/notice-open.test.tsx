@@ -53,6 +53,18 @@ class Lagging extends SyntheticSource {
   }
 }
 
+// The chat's history answers at once, and the item's own read only when the test lets it: the card is drawn after
+// the lines it sits among.
+class LateItem extends Unloaded {
+  private release: () => void = () => {};
+  private readonly held = new Promise<void>((resolve) => (this.release = resolve));
+  let(): void { this.release(); }
+  override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+    if (name === "item" && id === this.hidden.id) await this.held;
+    return super.read(name, id);
+  }
+}
+
 function host(): PushHost & { open(request: OpenRequest): void } {
   let listener: (request: OpenRequest) => void = () => {};
   return { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, show() {}, onOpen: (l) => ((listener = l), () => {}), open: (request) => act(() => listener(request)) as unknown as void };
@@ -96,6 +108,20 @@ describe("a notice opens the chat at its card (lina#33)", () => {
       await waitFor(() => expect(marked(view, "G7")).not.toBeNull());
     });
   }
+
+  test("an unloaded item read after the history: once its card is drawn, the chat scrolls to it and marks it", async () => {
+    const source = new LateItem(todo("T-late", other)), view = await openAt(`#/talk/${other}?card=T-late`, source, true);
+    await waitFor(() => expect(view.container.querySelector(".agent-talk .talk")).not.toBeNull());
+    expect(view.container.querySelector('.agent-talk [data-item="T-late"]')).toBeNull();
+    const scrolled: string[] = [];
+    // jsdom has no scrollIntoView; the chat calls it when present, so the test gives it one to count the scroll.
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value(this: HTMLElement) { if (this.dataset.item) scrolled.push(this.dataset.item); } });
+    try {
+      await act(async () => source.let());
+      await waitFor(() => expect(marked(view, "T-late")).not.toBeNull());
+      expect(scrolled).toEqual(["T-late"]);
+    } finally { delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
+  });
 
   test("an open app goes to the address of the notice, and a notice with no item of its own opens the first row of what waits", async () => {
     const source = new Unloaded(todo("T-later", other)), view = await openAt(`#/talk/${front}`, source, true);
