@@ -16,6 +16,8 @@ use super::{
     owner_client, scalar, skill_md, wait_until,
 };
 
+#[path = "turn/figure_checks.rs"]
+mod figure_checks;
 #[path = "notebook.rs"]
 mod notebook;
 #[path = "turn/source_dates.rs"]

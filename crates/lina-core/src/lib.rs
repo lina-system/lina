@@ -29,6 +29,7 @@ pub mod skills;
 pub mod store;
 pub mod talk;
 pub use talk::calculate;
+pub use talk::figures;
 mod tools;
 pub use tools::RESULT_MAX;
 pub mod views;

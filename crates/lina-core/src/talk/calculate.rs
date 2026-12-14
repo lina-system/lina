@@ -4,7 +4,9 @@ pub use crate::memory::source_times::Source;
 use crate::memory::source_times::{self, Origin};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction};
-pub use math::{Comparison, Operation, Quantity, format_quantity, parse_quantity};
+pub use math::{
+    Comparison, Operation, Quantity, compare_quantities, format_quantity, parse_quantity,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -114,6 +116,20 @@ pub(crate) async fn record(
     }))
 }
 
+pub(crate) async fn rerun_tx(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+    link: &str,
+) -> Result<Option<Calculation>, StoreError> {
+    Run {
+        tx,
+        turn,
+        remaining: math::MAX_INPUTS,
+    }
+    .load(link, None)
+    .await
+}
+
 pub async fn rerun(
     store: &Store,
     agent: &AgentId,
@@ -121,15 +137,7 @@ pub async fn rerun(
     link: &str,
 ) -> Result<Option<Calculation>, StoreError> {
     store
-        .scoped(agent, async |tx| {
-            Run {
-                tx,
-                turn,
-                remaining: math::MAX_INPUTS,
-            }
-            .load(link, None)
-            .await
-        })
+        .scoped(agent, async |tx| rerun_tx(tx, turn, link).await)
         .await
 }
 

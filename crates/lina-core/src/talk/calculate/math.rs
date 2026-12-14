@@ -188,6 +188,12 @@ pub fn parse_quantity(value: &str, unit: &str) -> Result<Quantity, &'static str>
     })
 }
 
+pub fn compare_quantities(source: &Quantity, printed: &Quantity) -> Option<Comparison> {
+    let source_scaled = normalized(&source.value)?;
+    let exact = Exact::Fraction(source_scaled, power(MAX_FRACTION_DIGITS));
+    exact.compare_printed(&source.unit, printed)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Comparison {
     Matched,

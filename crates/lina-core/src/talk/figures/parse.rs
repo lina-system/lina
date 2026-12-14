@@ -1,0 +1,752 @@
+//! Parsing figures, figure links, and source quantities outside code spans and fenced code blocks.
+
+use crate::talk::calculate::{Quantity, parse_quantity};
+
+/// Korean large-number scale words, longest match first so compound words match before prefixes.
+const SCALES: [&str; 11] = [
+    "\u{c2ed}\u{b9cc}",
+    "\u{bc31}\u{b9cc}",
+    "\u{cc9c}\u{b9cc}",
+    "\u{c2ed}\u{c5b5}",
+    "\u{bc31}\u{c5b5}",
+    "\u{cc9c}\u{c5b5}",
+    "\u{cc9c}",
+    "\u{b9cc}",
+    "\u{c5b5}",
+    "\u{c870}",
+    "\u{acbd}",
+];
+
+const TRAILING_WORDS: [(&str, &str); 11] = [
+    ("\u{d37c}\u{c13c}\u{d2b8}", "%"),
+    ("percent", "%"),
+    ("ratio", "ratio"),
+    ("pct", "%"),
+    ("krw", "\u{c6d0}"),
+    ("won", "\u{c6d0}"),
+    ("usd", "USD"),
+    ("eur", "EUR"),
+    ("gbp", "GBP"),
+    ("jpy", "JPY"),
+    ("cny", "CNY"),
+];
+
+const LEADING_WORDS: [(&str, &str); 6] = [
+    ("usd", "USD"),
+    ("krw", "\u{c6d0}"),
+    ("eur", "EUR"),
+    ("gbp", "GBP"),
+    ("jpy", "JPY"),
+    ("cny", "CNY"),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Link {
+    Span(String),
+    Tool(String),
+    Data(String),
+    Calc(String),
+}
+
+impl Link {
+    pub fn raw(&self) -> String {
+        match self {
+            Self::Span(id) => format!("span:{id}"),
+            Self::Tool(id) => format!("tool:{id}"),
+            Self::Data(id) => format!("data:{id}"),
+            Self::Calc(id) => format!("calc:{id}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedFigure {
+    pub text: String,
+    pub quantity: Quantity,
+    pub link: Option<Link>,
+}
+
+/// Parses a printed figure (including leading currency symbols or codes) into a normalized [`Quantity`].
+pub fn parse_printed_quantity(raw: &str) -> Result<Quantity, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Empty figure.");
+    }
+    let (sign, rest) = match trimmed.as_bytes()[0] {
+        b'-' => ("-", &trimmed[1..]),
+        b'+' => ("+", &trimmed[1..]),
+        _ => ("", trimmed),
+    };
+    let (prefix_unit, after_prefix) = strip_leading_currency(rest.trim_start());
+    let (sign, body) = if sign.is_empty() && !prefix_unit.is_empty() {
+        match after_prefix.as_bytes().first() {
+            Some(b'-') => ("-", &after_prefix[1..]),
+            Some(b'+') => ("+", &after_prefix[1..]),
+            _ => ("", after_prefix),
+        }
+    } else {
+        (sign, after_prefix)
+    };
+    let value = if sign.is_empty() {
+        body.to_owned()
+    } else {
+        format!("{sign}{body}")
+    };
+    let mut quantity = parse_quantity(&value, prefix_unit)?;
+    quantity.unit = normalize_unit(&quantity.unit);
+    Ok(quantity)
+}
+
+fn normalize_unit(unit: &str) -> String {
+    match unit.to_ascii_lowercase().as_str() {
+        "eur" => "EUR".to_owned(),
+        "gbp" => "GBP".to_owned(),
+        "jpy" => "JPY".to_owned(),
+        "cny" => "CNY".to_owned(),
+        _ => unit.to_owned(),
+    }
+}
+
+fn strip_leading_currency(text: &str) -> (&'static str, &str) {
+    if let Some(rest) = text.strip_prefix('$') {
+        return ("USD", rest.trim_start());
+    }
+    if let Some(rest) = text.strip_prefix('\u{20a9}') {
+        return ("\u{c6d0}", rest.trim_start());
+    }
+    for (word, canonical) in LEADING_WORDS {
+        if let Some(rest) = strip_ascii_prefix_ci(text, word)
+            && rest.starts_with(|c: char| c.is_ascii_whitespace())
+        {
+            let trimmed = rest.trim_start();
+            if trimmed.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+')) {
+                return (canonical, trimmed);
+            }
+        }
+    }
+    ("", text)
+}
+
+fn strip_ascii_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    if text.len() < prefix.len() || !text.is_char_boundary(prefix.len()) {
+        return None;
+    }
+    text[..prefix.len()]
+        .eq_ignore_ascii_case(prefix)
+        .then_some(&text[prefix.len()..])
+}
+
+/// Extracts all figures and their links from markdown prose outside fenced code blocks, inline code spans, and web URLs.
+pub fn extract_figures(text: &str) -> Vec<ParsedFigure> {
+    let mut out = Vec::new();
+    for (start, end) in prose_ranges(text) {
+        scan_prose(text, start, end, &mut out);
+    }
+    out
+}
+
+/// Extracts all quantities from a source passage or tool output text.
+pub fn extract_quantities(text: &str) -> Vec<Quantity> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while pos < text.len() {
+        if valid_before_boundary(text, pos)
+            && let Some(skip) = date_or_time_len(&text[pos..])
+        {
+            pos += skip;
+            continue;
+        }
+        if let Some((fig_end, quantity)) = scan_figure_at(text, pos, text.len()) {
+            out.push(quantity);
+            pos = fig_end;
+            continue;
+        }
+        pos += next_char_len(text, pos);
+    }
+    out
+}
+
+/// Standard Levenshtein edit distance (insert, delete, substitute = 1).
+pub fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
+
+fn next_char_len(text: &str, pos: usize) -> usize {
+    text[pos..].chars().next().map_or(1, char::len_utf8)
+}
+
+/// Returns non-overlapping byte ranges of `text` that lie outside fenced code blocks, inline code spans, and URL destinations.
+fn prose_ranges(text: &str) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut fence: Option<(u8, usize)> = None;
+    let mut offset = 0;
+    let mut non_fenced: Vec<(usize, usize)> = Vec::new();
+
+    for line in text.split_inclusive('\n') {
+        let line_start = offset;
+        let line_end = offset + line.len();
+        offset = line_end;
+
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some((ch, count)) = fence {
+            if is_closing_fence(trimmed, ch, count) {
+                fence = None;
+            }
+            continue;
+        }
+        if let Some(opened) = opening_fence(trimmed) {
+            fence = Some(opened);
+            continue;
+        }
+        if let Some(last) = non_fenced.last_mut()
+            && last.1 == line_start
+        {
+            last.1 = line_end;
+        } else {
+            non_fenced.push((line_start, line_end));
+        }
+    }
+
+    for (seg_start, seg_end) in non_fenced {
+        split_inline_code_and_urls(text, seg_start, seg_end, &mut ranges);
+    }
+    ranges
+}
+
+fn opening_fence(line: &str) -> Option<(u8, usize)> {
+    let bytes = line.as_bytes();
+    let indent = bytes.iter().take_while(|&&b| b == b' ').count();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &bytes[indent..];
+    let first = *rest.first()?;
+    if first != b'`' && first != b'~' {
+        return None;
+    }
+    let count = rest.iter().take_while(|&&b| b == first).count();
+    if count < 3 {
+        return None;
+    }
+    // Backtick fences cannot contain backticks in their info string (CommonMark).
+    if first == b'`' && rest[count..].contains(&b'`') {
+        return None;
+    }
+    Some((first, count))
+}
+
+fn is_closing_fence(line: &str, ch: u8, min_count: usize) -> bool {
+    let bytes = line.as_bytes();
+    let indent = bytes.iter().take_while(|&&b| b == b' ').count();
+    if indent > 3 {
+        return false;
+    }
+    let rest = &bytes[indent..];
+    let count = rest.iter().take_while(|&&b| b == ch).count();
+    count >= min_count && rest[count..].iter().all(|b| matches!(b, b' ' | b'\t'))
+}
+
+fn split_inline_code_and_urls(
+    text: &str,
+    seg_start: usize,
+    seg_end: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
+    let bytes = text.as_bytes();
+    let mut chunk_start = seg_start;
+    let mut i = seg_start;
+    while i < seg_end {
+        if bytes[i] == b'`' {
+            let ticks = bytes[i..seg_end].iter().take_while(|&&b| b == b'`').count();
+            if let Some(close_end) = find_closing_backticks(bytes, i + ticks, seg_end, ticks) {
+                if chunk_start < i {
+                    out.push((chunk_start, i));
+                }
+                i = close_end;
+                chunk_start = i;
+                continue;
+            }
+            i += ticks;
+            continue;
+        }
+        if bytes[i] == b']' && i + 1 < seg_end && bytes[i + 1] == b'(' {
+            let dest_start = i + 2;
+            if let Some(dest_end) = find_url_destination_end(text, dest_start, seg_end) {
+                if chunk_start < dest_start {
+                    out.push((chunk_start, dest_start));
+                }
+                i = dest_end;
+                chunk_start = i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    if chunk_start < seg_end {
+        out.push((chunk_start, seg_end));
+    }
+}
+
+fn find_closing_backticks(bytes: &[u8], mut i: usize, end: usize, ticks: usize) -> Option<usize> {
+    while i < end {
+        if bytes[i] == b'`' {
+            let run = bytes[i..end].iter().take_while(|&&b| b == b'`').count();
+            if run == ticks {
+                return Some(i + run);
+            }
+            i += run;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn find_url_destination_end(text: &str, start: usize, end: usize) -> Option<usize> {
+    let rest = &text[start..end];
+    if !(rest.starts_with("http://")
+        || rest.starts_with("https://")
+        || rest.starts_with("mailto:")
+        || rest.starts_with("file://"))
+    {
+        return None;
+    }
+    let mut depth = 1usize;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(start + idx);
+                }
+            }
+            '\n' | '\r' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn scan_prose(text: &str, start: usize, end: usize, out: &mut Vec<ParsedFigure>) {
+    let bytes = text.as_bytes();
+    let mut pos = start;
+    while pos < end {
+        if bytes[pos] == b'[' {
+            if let Some((next_pos, figure)) = scan_markdown_linked_figure(text, pos, end) {
+                out.push(figure);
+                pos = next_pos;
+                continue;
+            }
+            if let Some((next_pos, _)) = scan_bracket_link(text, pos, end) {
+                pos = next_pos;
+                continue;
+            }
+        }
+        if valid_before_boundary(text, pos)
+            && let Some(skip) = date_or_time_len(&text[pos..end])
+        {
+            pos += skip;
+            continue;
+        }
+        if let Some((fig_end, quantity)) = scan_figure_at(text, pos, end) {
+            let raw_text = text[pos..fig_end].to_owned();
+            let (next_pos, link) = scan_trailing_link(text, fig_end, end);
+            out.push(ParsedFigure {
+                text: raw_text,
+                quantity,
+                link,
+            });
+            pos = next_pos;
+            continue;
+        }
+        pos += next_char_len(text, pos);
+    }
+}
+
+/// Parses `[10%](calc:1)` or `[1.2eok](span:5)` markdown-style figure links.
+fn scan_markdown_linked_figure(
+    text: &str,
+    start: usize,
+    end: usize,
+) -> Option<(usize, ParsedFigure)> {
+    let slice = &text[start..end];
+    let inner_start = start + 1;
+    let close_bracket = slice[1..].find(']')? + inner_start;
+    let label = &text[inner_start..close_bracket];
+    if label.contains(['\n', '\r', '[']) {
+        return None;
+    }
+    let after = &text[close_bracket + 1..end];
+    if !after.starts_with('(') {
+        return None;
+    }
+    let close_paren = after[1..].find(')')? + close_bracket + 2;
+    let target = &text[close_bracket + 2..close_paren];
+    let link = parse_link_body(target)?;
+    let quantity = parse_printed_quantity(label).ok()?;
+    Some((
+        close_paren + 1,
+        ParsedFigure {
+            text: label.trim().to_owned(),
+            quantity,
+            link: Some(link),
+        },
+    ))
+}
+
+fn scan_trailing_link(text: &str, start: usize, end: usize) -> (usize, Option<Link>) {
+    let mut i = start;
+    while i < end && matches!(text.as_bytes()[i], b' ' | b'\t') {
+        i += 1;
+    }
+    if i < end && text.as_bytes()[i] == b'(' {
+        let mut inner = i + 1;
+        while inner < end && matches!(text.as_bytes()[inner], b' ' | b'\t') {
+            inner += 1;
+        }
+        if let Some((after_bracket, link)) = scan_bracket_link(text, inner, end) {
+            let mut close = after_bracket;
+            while close < end && matches!(text.as_bytes()[close], b' ' | b'\t') {
+                close += 1;
+            }
+            if close < end && text.as_bytes()[close] == b')' {
+                return (close + 1, Some(link));
+            }
+        }
+    }
+    if let Some((after_bracket, link)) = scan_bracket_link(text, i, end) {
+        return (after_bracket, Some(link));
+    }
+    (start, None)
+}
+
+fn scan_bracket_link(text: &str, start: usize, end: usize) -> Option<(usize, Link)> {
+    if start >= end || text.as_bytes()[start] != b'[' {
+        return None;
+    }
+    let rest = &text[start + 1..end];
+    let close = rest.find(']')?;
+    let body = &rest[..close];
+    if body.contains(['\n', '\r', '[']) {
+        return None;
+    }
+    let link = parse_link_body(body)?;
+    Some((start + 1 + close + 1, link))
+}
+
+fn parse_link_body(body: &str) -> Option<Link> {
+    let body = body.trim();
+    let (prefix, id) = body.split_once(':')?;
+    let id = id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    match prefix {
+        "span" => Some(Link::Span(id.to_owned())),
+        "tool" => Some(Link::Tool(id.to_owned())),
+        "data" => Some(Link::Data(id.to_owned())),
+        "calc" => Some(Link::Calc(id.to_owned())),
+        _ => None,
+    }
+}
+
+fn scan_figure_at(text: &str, start: usize, end: usize) -> Option<(usize, Quantity)> {
+    if !valid_before_boundary(text, start) {
+        return None;
+    }
+    let slice = &text[start..end];
+    if is_list_marker(text, start, end) || date_or_time_len(slice).is_some() {
+        return None;
+    }
+
+    let mut pos = start;
+    // Optional leading sign.
+    let has_sign = matches!(text.as_bytes().get(pos), Some(b'-' | b'+'));
+    if has_sign {
+        pos += 1;
+        if pos >= end {
+            return None;
+        }
+    }
+
+    // Optional leading currency symbol or code.
+    let mut has_leading_currency = false;
+    let rest = &text[pos..end];
+    if let Some(after) = rest.strip_prefix('$') {
+        has_leading_currency = true;
+        pos = end - after.len();
+    } else if let Some(after) = rest.strip_prefix('\u{20a9}') {
+        has_leading_currency = true;
+        pos = end - after.len();
+    } else if !has_sign {
+        for (word, _) in LEADING_WORDS {
+            if let Some(after) = strip_ascii_prefix_ci(rest, word)
+                && after.starts_with(|c: char| c.is_ascii_whitespace())
+            {
+                let trimmed = after.trim_start();
+                if trimmed.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+                    has_leading_currency = true;
+                    pos = end - trimmed.len();
+                    break;
+                }
+            }
+        }
+    }
+    if has_leading_currency {
+        while pos < end && text.as_bytes()[pos] == b' ' {
+            pos += 1;
+        }
+        if !has_sign && matches!(text.as_bytes().get(pos), Some(b'-' | b'+')) {
+            pos += 1;
+        }
+    }
+
+    // Must start with a digit or `.digit`.
+    let body_start = pos;
+    if !starts_number(&text[pos..end]) {
+        return None;
+    }
+
+    // Scan one or more number (+ optional Korean scale) segments.
+    let mut last_end = body_start;
+    let mut had_scale = false;
+    loop {
+        let num_end = scan_number_token(text, pos, end)?;
+        pos = num_end;
+        let has_dot = text[body_start..num_end].contains('.');
+
+        // Check for a Korean scale word after optional single space.
+        let scale_probe = skip_inline_spaces(text, pos, end);
+        if let Some(scale_word) = match_scale(&text[scale_probe..end]) {
+            pos = scale_probe + scale_word.len();
+            had_scale = true;
+            last_end = pos;
+
+            // Compound Korean amount continuation (e.g., 3jo 2,000eok or 1eok 3cheonman or 1eok 0.25won).
+            if !has_dot {
+                let next_probe = skip_inline_spaces(text, pos, end);
+                if next_probe < end
+                    && starts_number(&text[next_probe..end])
+                    && date_or_time_len(&text[next_probe..end]).is_none()
+                {
+                    // Only continue if the next number is followed by a scale or won.
+                    if let Some(next_num_end) = scan_number_token(text, next_probe, end) {
+                        let after_next = skip_inline_spaces(text, next_num_end, end);
+                        let continues = match_scale(&text[after_next..end]).is_some()
+                            || text[after_next..end].starts_with('\u{c6d0}');
+                        if continues {
+                            pos = next_probe;
+                            continue;
+                        }
+                    }
+                }
+            }
+            break;
+        }
+        last_end = pos;
+        break;
+    }
+
+    // Optional trailing unit (attached or space-separated known unit).
+    let fig_end = scan_trailing_unit(text, last_end, end, had_scale);
+
+    // Reject if jammed directly against an unrecognized ASCII letter/digit/underscore (e.g., "10px", "3rd", "1e5").
+    if !valid_after_boundary(text, fig_end, end) {
+        return None;
+    }
+
+    // Reject Korean date suffixes (year/month/day markers) when there is no unit or scale.
+    if !has_leading_currency
+        && !had_scale
+        && fig_end == last_end
+        && text[fig_end..end].starts_with(['\u{b144}', '\u{c6d4}', '\u{c77c}'])
+    {
+        return None;
+    }
+
+    let raw = &text[start..fig_end];
+    let quantity = parse_printed_quantity(raw).ok()?;
+    Some((fig_end, quantity))
+}
+
+fn valid_before_boundary(text: &str, start: usize) -> bool {
+    let Some(prev) = text[..start].chars().next_back() else {
+        return true;
+    };
+    if prev.is_ascii_alphanumeric() || matches!(prev, '_' | '#' | '/' | '.') {
+        return false;
+    }
+    if prev == ':' {
+        let before_colon = text[..start - 1].chars().next_back();
+        if before_colon.is_some_and(|c| c.is_ascii_alphanumeric()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_after_boundary(text: &str, fig_end: usize, end: usize) -> bool {
+    if fig_end >= end {
+        return true;
+    }
+    let next = text[fig_end..end].chars().next().unwrap();
+    if next.is_ascii_alphanumeric() || next == '_' {
+        return false;
+    }
+    // Reject `1.2.3` or `2024-02-29` tails.
+    if next == '.' && text[fig_end + 1..end].starts_with(|c: char| c.is_ascii_digit()) {
+        return false;
+    }
+    true
+}
+
+fn is_list_marker(text: &str, start: usize, end: usize) -> bool {
+    let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    if !text[line_start..start]
+        .bytes()
+        .all(|b| matches!(b, b' ' | b'\t'))
+    {
+        return false;
+    }
+    let rest = &text[start..end];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 || digits > 4 {
+        return false;
+    }
+    let after = &rest[digits..];
+    (after.starts_with('.') || after.starts_with(')'))
+        && after[1..].starts_with(|c: char| matches!(c, ' ' | '\t' | '\n' | '\r'))
+}
+
+fn date_or_time_len(slice: &str) -> Option<usize> {
+    let b = slice.as_bytes();
+    // YYYY-MM-DD, YYYY/MM/DD, YYYY.MM.DD
+    if b.len() >= 10
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && matches!(b[4], b'-' | b'/' | b'.')
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[7] == b[4]
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && !b.get(10).is_some_and(u8::is_ascii_digit)
+    {
+        return Some(10);
+    }
+    // YYYY-MM (not followed by digit)
+    if b.len() >= 7
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[4] == b'-'
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && !b.get(7).is_some_and(u8::is_ascii_digit)
+    {
+        return Some(7);
+    }
+    // HH:MM or HH:MM:SS
+    let h = b.iter().take_while(|c| c.is_ascii_digit()).count();
+    if (1..=2).contains(&h)
+        && b.get(h) == Some(&b':')
+        && b.len() >= h + 3
+        && b[h + 1..h + 3].iter().all(u8::is_ascii_digit)
+    {
+        if b.get(h + 3) == Some(&b':')
+            && b.len() >= h + 6
+            && b[h + 4..h + 6].iter().all(u8::is_ascii_digit)
+        {
+            return Some(h + 6);
+        }
+        return Some(h + 3);
+    }
+    None
+}
+
+fn starts_number(slice: &str) -> bool {
+    let b = slice.as_bytes();
+    b.first().is_some_and(u8::is_ascii_digit)
+        || (b.first() == Some(&b'.') && b.get(1).is_some_and(u8::is_ascii_digit))
+}
+
+fn scan_number_token(text: &str, start: usize, end: usize) -> Option<usize> {
+    let b = text.as_bytes();
+    let mut i = start;
+    let mut seen_digit = false;
+    while i < end && b[i].is_ascii_digit() {
+        seen_digit = true;
+        i += 1;
+    }
+    // Comma-separated thousands groups: `,ddd`
+    while seen_digit
+        && i + 4 <= end
+        && b[i] == b','
+        && b[i + 1..i + 4].iter().all(u8::is_ascii_digit)
+        && !b.get(i + 4).is_some_and(u8::is_ascii_digit)
+    {
+        i += 4;
+    }
+    // Optional decimal fraction `.digits` (only if at least one digit follows `.`).
+    if i + 1 < end && b[i] == b'.' && b[i + 1].is_ascii_digit() {
+        i += 1;
+        while i < end && b[i].is_ascii_digit() {
+            seen_digit = true;
+            i += 1;
+        }
+    }
+    seen_digit.then_some(i)
+}
+
+fn skip_inline_spaces(text: &str, mut pos: usize, end: usize) -> usize {
+    while pos < end && text.as_bytes()[pos] == b' ' {
+        pos += 1;
+    }
+    pos
+}
+
+fn match_scale(slice: &str) -> Option<&'static str> {
+    SCALES.iter().copied().find(|word| slice.starts_with(word))
+}
+
+fn scan_trailing_unit(text: &str, num_end: usize, end: usize, had_scale: bool) -> usize {
+    let attached = &text[num_end..end];
+    if !had_scale && attached.starts_with('%') {
+        return num_end + 1;
+    }
+    if attached.starts_with('$') {
+        return num_end + 1;
+    }
+    if attached.starts_with('\u{20a9}') {
+        return num_end + '\u{20a9}'.len_utf8();
+    }
+    if attached.starts_with('\u{c6d0}') {
+        return num_end + '\u{c6d0}'.len_utf8();
+    }
+
+    let spaced = skip_inline_spaces(text, num_end, end);
+    let rest = &text[spaced..end];
+    if rest.starts_with('\u{c6d0}') {
+        return spaced + '\u{c6d0}'.len_utf8();
+    }
+    for (word, _) in TRAILING_WORDS {
+        if had_scale && matches!(word, "\u{d37c}\u{c13c}\u{d2b8}" | "percent" | "pct") {
+            continue;
+        }
+        if let Some(after) = strip_ascii_prefix_ci(rest, word) {
+            let next_char = after.chars().next();
+            let boundary = next_char.is_none_or(|c| !c.is_ascii_alphabetic() && c != '\'');
+            if boundary {
+                return spaced + word.len();
+            }
+        }
+    }
+    num_end
+}
