@@ -56,7 +56,8 @@ const SETUP: &str =
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
-        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting')
+        EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting'),
+        conversations.prompt_rules
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -261,6 +262,7 @@ struct Setup {
     window: i32,
     role: String,
     prompt: String,
+    prompt_rules: Vec<crate::memory::briefing::RuleReceipt>,
     timezone: String,
     talk: bool,
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
@@ -772,11 +774,12 @@ async fn start(
         .map_err(Failure::store)?;
     let mut base = 0;
     if setup.kind == Kind::App {
-        if let Some(prompt) = compact::compact(services, turn)
+        if let Some((prompt, rules)) = compact::compact(services, turn)
             .await
             .map_err(Failure::store)?
         {
             setup.prompt = prompt;
+            setup.prompt_rules = rules;
         }
         let session = turn.session();
         base = turn
@@ -784,6 +787,7 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
+    record_prompt_reads(services, turn, &setup).await?;
     let tools = if setup.final_record {
         Tools::new(services.home.clone(), services.tool_limit)
     } else {
@@ -804,6 +808,25 @@ async fn start(
     setup.servers = granted.servers;
     let (handle, reports) = launch(services, engine, turn, &setup, &tools, base).await?;
     Ok((setup, tools, granted.access, handle, reports, base))
+}
+
+async fn record_prompt_reads(
+    services: &Services,
+    turn: &Turn,
+    setup: &Setup,
+) -> Result<(), Failure> {
+    if setup.final_record {
+        return Ok(());
+    }
+    let line_ids = crate::memory::briefing::prompt_line_ids(&setup.prompt);
+    let rules = &setup.prompt_rules;
+    turn.scoped(&services.store, async |tx| {
+        crate::memory::reads::record_briefing(tx, turn.id, &line_ids).await?;
+        crate::memory::reads::record_rules(tx, crate::memory::reads::Target::Turn(turn.id), rules)
+            .await
+    })
+    .await
+    .map_err(Failure::store)
 }
 
 async fn launch(
@@ -954,6 +977,17 @@ async fn setup(
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
+    let (prompt, prompt_rules) = if final_record {
+        (
+            "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned(),
+            Vec::new(),
+        )
+    } else {
+        (
+            row.get(5),
+            serde_json::from_value(row.get::<_, Value>(12)).unwrap_or_default(),
+        )
+    };
     Ok(Setup {
         kind,
         final_record,
@@ -967,11 +1001,8 @@ async fn setup(
         folder: folder(services, turn, row.get(2)),
         window: row.get(3),
         role,
-        prompt: if final_record {
-            "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned()
-        } else {
-            row.get(5)
-        },
+        prompt,
+        prompt_rules,
         timezone,
         talk: kind == Kind::App && row.get::<_, bool>(9),
         awaiting: row.get(11),
@@ -1363,6 +1394,7 @@ impl<'a> Conversing<'a, '_> {
             return Ok(false);
         };
         self.setup.prompt = placed.prompt;
+        self.setup.prompt_rules = placed.rules;
         self.base = placed.base;
         Ok(true)
     }
@@ -1383,6 +1415,7 @@ impl<'a> Conversing<'a, '_> {
         let mut heard = compact::heard(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?;
+        record_prompt_reads(self.services, self.turn, &self.setup).await?;
         (self.handle, self.reports) = launch(
             self.services,
             self.engine,

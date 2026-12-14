@@ -66,6 +66,7 @@ pub enum ObjectKind {
     Network,
     Image,
     TempDir,
+    Account,
 }
 
 impl ObjectKind {
@@ -76,6 +77,7 @@ impl ObjectKind {
             Self::Network => "ledger_network",
             Self::Image => "ledger_image",
             Self::TempDir => "ledger_temp_dir",
+            Self::Account => "ledger_account",
         }
     }
 }
@@ -88,6 +90,7 @@ impl fmt::Display for ObjectKind {
             Self::Network => "network",
             Self::Image => "image",
             Self::TempDir => "temp_dir",
+            Self::Account => "account",
         };
         f.write_str(name)
     }
@@ -556,7 +559,7 @@ impl Runtime {
             ObjectKind::Volume => &["volume", "create", "--help"],
             ObjectKind::Network => &["network", "create", "--help"],
             ObjectKind::Image => &["build", "--help"],
-            ObjectKind::TempDir => return Ok(()),
+            ObjectKind::TempDir | ObjectKind::Account => return Ok(()),
         };
         let output = Command::new(&self.binary)
             .args(help_args)
@@ -742,8 +745,15 @@ fn crash_seam(stage: &str) {
     if std::env::var("LINA_NODE_KILL_AFTER").as_deref() == Ok(stage) {
         if let Ok(raw) = i32::try_from(std::process::id())
             && let Some(pid) = rustix::process::Pid::from_raw(raw)
+            && rustix::process::kill_process(pid, rustix::process::Signal::KILL).is_ok()
         {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            // On multithreaded runtimes (notably macOS/XNU), kill(getpid(), SIGKILL) can
+            // return to the calling thread while another thread handles process teardown.
+            // Sleep until the kernel terminates the process so this thread cannot race
+            // into abort() (SIGABRT) or continue past the crash seam.
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
         }
         std::process::abort();
     }

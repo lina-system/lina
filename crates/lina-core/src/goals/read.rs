@@ -20,8 +20,13 @@ const STAND: &str = "SELECT reading, detail, since FROM goals.goal_stand WHERE g
 /// Shared between the item read and goal digest so card and session agree on `no_node`.
 pub(crate) fn no_node() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
-        let fit =
-            super::run::machine_can_take("able.tools", "able.facts", "r.tool", "t.needs->'joined'");
+        let fit = super::run::machine_can_take(
+            "able.tools",
+            "able.facts",
+            "able.os_only",
+            "r.tool",
+            "t.needs->'joined'",
+        );
         let pin = super::run::pin_allows_claim("r", "able.node_id");
         format!(
             "r.state = 'queued'
@@ -39,6 +44,23 @@ pub(crate) fn no_node() -> &'static str {
     SQL.as_str()
 }
 
+/// What a decision's data row records, by kind, read back without ids or reasoning (lina#109, lina#1094); null for a
+/// sentence and for an area correction, whose sentence is the line it applied.
+macro_rules! decision_data {
+    () => {
+        "CASE
+            WHEN d.data ? 'action' THEN jsonb_strip_nulls(jsonb_build_object(
+                'kind', 'vault_write', 'action', d.data -> 'action', 'title', d.data -> 'title',
+                'vault', d.data -> 'vault', 'fields', d.data -> 'fields', 'restorable', d.data -> 'restorable'))
+            WHEN d.data ? 'secret_grounds' THEN jsonb_build_object(
+                'kind', 'secret_grounds', 'n', d.data #> '{secret_grounds,task}',
+                'item', d.data #> '{secret_grounds,item}', 'verdict', d.data #> '{secret_grounds,verdict}')
+            WHEN d.data ->> 'kind' IN ('node_quiet', 'node_revoked') THEN jsonb_strip_nulls(jsonb_build_object(
+                'kind', d.data -> 'kind', 'task', d.data -> 'task_id', 'quiet_seconds', d.data -> 'quiet_seconds'))
+        END"
+    };
+}
+
 macro_rules! item_select {
     ($hold:literal, $desk:literal) => {
         concat!(
@@ -54,7 +76,7 @@ macro_rules! item_select {
                         'decided', ARRAY(SELECT d.choice FROM ", super::drift::current!(), " d
                             WHERE d.goal_id = g.goal_id AND d.choice IS NOT NULL ORDER BY d.decision_id),
                         'decisions', coalesce((SELECT json_agg(jsonb_build_object(
-                                    'sentence', ", super::drift::history_sentence!(), ", 'data', CASE WHEN d.data -> 'area_correction' IS NULL THEN d.data END, 'origin', d.origin, 'tier', d.tier)
+                                    'sentence', ", super::drift::history_sentence!(), ", 'data', ", decision_data!(), ", 'origin', d.origin, 'tier', d.tier)
                                 || CASE WHEN held.todo_id IS NULL THEN '{}'::jsonb
                                         ELSE jsonb_build_object('held_todo', held.todo_id) END
                                 ORDER BY d.decision_id)
@@ -86,20 +108,7 @@ macro_rules! item_select {
                             'result', CASE WHEN g.state_why = 'person' THEN NULL ELSE g.line END,
                             'decisions', coalesce((SELECT json_agg(json_build_object(
                                         'decision', d.decision_id, 'sentence', ", super::drift::history_sentence!(), ",
-                                        -- Each kind of data row the core writes, read back without ids or reasoning; an
-                                        -- area correction has no data here, its sentence is the line it applied.
-                                        'data', CASE
-                                            WHEN d.data ? 'action' THEN jsonb_strip_nulls(jsonb_build_object(
-                                                'kind', 'vault_write', 'action', d.data -> 'action', 'title', d.data -> 'title',
-                                                'vault', d.data -> 'vault', 'fields', d.data -> 'fields',
-                                                'restorable', d.data -> 'restorable'))
-                                            WHEN d.data ? 'secret_grounds' THEN jsonb_build_object(
-                                                'kind', 'secret_grounds', 'n', d.data #> '{secret_grounds,task}',
-                                                'item', d.data #> '{secret_grounds,item}',
-                                                'verdict', d.data #> '{secret_grounds,verdict}')
-                                            WHEN d.data ->> 'kind' IN ('node_quiet', 'node_revoked') THEN jsonb_strip_nulls(jsonb_build_object(
-                                                'kind', d.data -> 'kind', 'task', d.data -> 'task_id',
-                                                'quiet_seconds', d.data -> 'quiet_seconds')) END,
+                                        'data', ", decision_data!(), ",
                                         'origin', d.origin)
                                     ORDER BY d.decision_id)
                                 FROM goals.decisions d WHERE d.goal_id = g.goal_id AND d.origin <> 'person'), '[]')) END,

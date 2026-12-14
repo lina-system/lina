@@ -106,16 +106,39 @@ pub struct Facts {
     /// say it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hostname: String,
+    /// When true, the node accepts only tasks whose joined needs explicitly require its OS (lina#1059).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub os_only: bool,
 }
 
 fn one_slot() -> u32 {
     1
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GpuVendor {
+    Nvidia,
+    Amd,
+    Apple,
+}
+
+impl GpuVendor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GpuVendor::Nvidia => "nvidia",
+            GpuVendor::Amd => "amd",
+            GpuVendor::Apple => "apple",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Gpu {
     pub index: u32,
     pub memory: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<GpuVendor>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -360,6 +383,7 @@ pub enum NodeChange<'a> {
 pub struct NodeDetails {
     name: String,
     keeper: String,
+    os_only: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -372,7 +396,7 @@ pub enum UpdateError {
     InvalidKeeper,
     #[error("a node already has this name")]
     NameExists,
-    #[error("supply a name or keeper")]
+    #[error("supply a name, keeper, or os_only")]
     Empty,
 }
 
@@ -381,9 +405,10 @@ pub async fn machine_update(
     name: &str,
     new_name: Option<&str>,
     new_keeper: Option<&AgentId>,
+    os_only: Option<bool>,
 ) -> Result<Result<NodeDetails, UpdateError>, StoreError> {
     let new_name = new_name.map(str::trim);
-    if new_name.is_none() && new_keeper.is_none() {
+    if new_name.is_none() && new_keeper.is_none() && os_only.is_none() {
         return Ok(Err(UpdateError::Empty));
     }
     if new_name.is_some_and(|s| s.is_empty() || s.chars().count() > 64 || s.contains('\0')) {
@@ -411,15 +436,22 @@ pub async fn machine_update(
     {
         return Ok(Err(UpdateError::NameExists));
     }
-    let sql = "UPDATE public.nodes SET name = coalesce($2, name), keeper = coalesce($3, keeper)
-        WHERE node_id = $1 RETURNING name, keeper";
+    let sql = "UPDATE public.nodes
+        SET name = coalesce($2, name),
+            keeper = coalesce($3, keeper),
+            os_only = coalesce($4, os_only)
+        WHERE node_id = $1 RETURNING name, keeper, os_only";
     let updated = tx
-        .query_one(sql, &[&id, &new_name, &new_keeper.map(AgentId::as_str)])
+        .query_one(
+            sql,
+            &[&id, &new_name, &new_keeper.map(AgentId::as_str), &os_only],
+        )
         .await?;
     event(tx, id).await?;
     Ok(Ok(NodeDetails {
         name: updated.get(0),
         keeper: updated.get(1),
+        os_only: updated.get(2),
     }))
 }
 
@@ -525,7 +557,7 @@ pub async fn machine_ask_end(
 
 #[cfg(test)]
 mod tests {
-    use super::valid_code;
+    use super::*;
 
     #[test]
     fn code_validators_reject_malformed_codes() {
@@ -541,6 +573,85 @@ mod tests {
         ] {
             assert_eq!(valid_code(code), ok, "{code:?}");
         }
+    }
+
+    #[test]
+    fn gpu_without_vendor_deserializes_for_older_nodes() {
+        let legacy: Gpu = serde_json::from_value(json!({"index": 0, "memory": 24564})).unwrap();
+        assert_eq!(
+            legacy,
+            Gpu {
+                index: 0,
+                memory: 24564,
+                vendor: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            json!({"index": 0, "memory": 24564})
+        );
+
+        let facts: Facts = serde_json::from_value(json!({
+            "os": "linux",
+            "arch": "x86_64",
+            "cpus": 16,
+            "memory": 65536,
+            "gpus": [{"index": 0, "memory": 24564}],
+            "slots": 2,
+            "steady": true,
+            "fast_link": true
+        }))
+        .unwrap();
+        assert_eq!(facts.gpus, vec![legacy]);
+    }
+
+    #[test]
+    fn gpu_vendor_round_trips_for_nvidia_amd_and_apple() {
+        for (vendor, text) in [
+            (GpuVendor::Nvidia, "nvidia"),
+            (GpuVendor::Amd, "amd"),
+            (GpuVendor::Apple, "apple"),
+        ] {
+            let gpu = Gpu {
+                index: 1,
+                memory: 16384,
+                vendor: Some(vendor),
+            };
+            let raw = serde_json::to_value(gpu).unwrap();
+            assert_eq!(raw, json!({"index": 1, "memory": 16384, "vendor": text}));
+            assert_eq!(serde_json::from_value::<Gpu>(raw).unwrap(), gpu);
+            assert_eq!(vendor.as_str(), text);
+        }
+    }
+
+    #[test]
+    fn facts_os_only_defaults_false_and_round_trips_when_true() {
+        let base = json!({
+            "os": "macos",
+            "arch": "aarch64",
+            "cpus": 12,
+            "memory": 32768,
+            "slots": 2,
+            "steady": true,
+            "fast_link": true
+        });
+        let legacy: Facts = serde_json::from_value(base.clone()).unwrap();
+        assert!(!legacy.os_only);
+        assert!(
+            serde_json::to_value(&legacy)
+                .unwrap()
+                .get("os_only")
+                .is_none()
+        );
+
+        let mut restricted = base;
+        restricted["os_only"] = json!(true);
+        let parsed: Facts = serde_json::from_value(restricted).unwrap();
+        assert!(parsed.os_only);
+        assert_eq!(
+            serde_json::to_value(&parsed).unwrap()["os_only"],
+            json!(true)
+        );
     }
 }
 
@@ -586,6 +697,9 @@ pub struct Machine {
     /// When the node last passed a probe, cleared by a failed or timed-out one.
     #[serde(rename = "provenAt")]
     pub proven_at: Option<i64>,
+    /// When true, the node accepts only tasks whose joined needs explicitly require its OS.
+    #[serde(rename = "osOnly")]
+    pub os_only: bool,
 }
 
 /// The nodes the person has, each with how many runs are running on it and which GPUs they hold: `$1` and `$2`
@@ -616,17 +730,18 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
             CASE WHEN jsonb_typeof(m.facts->'unconfined') = 'array' THEN m.facts->'unconfined' ELSE '[]' END)),
         ARRAY(SELECT jsonb_array_elements_text(
             CASE WHEN jsonb_typeof(m.facts->'user_setup') = 'array' THEN m.facts->'user_setup' ELSE '[]' END)),
-        (SELECT coalesce(json_agg(json_build_object(
-                'index', g->'index', 'memory', g->'memory',
+        (SELECT coalesce(json_agg(jsonb_strip_nulls(jsonb_build_object(
+                'index', g->'index', 'memory', g->'memory', 'vendor', g->'vendor',
                 'busy', EXISTS (SELECT 1 FROM unnest($1::uuid[], $2::bigint[]) AS r(node, gpu)
-                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint))
+                                WHERE r.node = m.node_id AND r.gpu = (g->>'index')::bigint)))
                 ORDER BY (g->>'index')::bigint), '[]')
             FROM jsonb_array_elements(
                 CASE WHEN jsonb_typeof(m.facts->'gpus') = 'array' THEN m.facts->'gpus' ELSE '[]' END) AS g),
         -- A probe past its deadline has failed even when nobody waited for it to end.
         CASE WHEN EXISTS (SELECT 1 FROM public.node_probes p
                           WHERE p.node_id = m.node_id AND p.ended_at IS NULL AND p.deadline_at <= now())
-            THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END
+            THEN NULL ELSE floor(extract(epoch FROM m.proven_at))::bigint END,
+        (m.os_only OR coalesce((m.facts->>'os_only')::boolean, false))
     FROM public.nodes m WHERE m.removed_at IS NULL ORDER BY m.name";
 
 const NAMES: &str = "SELECT node_id, name FROM public.nodes WHERE node_id = ANY($1)";
@@ -668,6 +783,7 @@ pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> 
             user_setup: r.get(14),
             gpus: r.get(15),
             proven_at: r.get(16),
+            os_only: r.get(17),
         })
         .collect())
 }

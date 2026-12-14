@@ -7,6 +7,12 @@ public struct Configuration: Sendable {
     public let policyPath: String
     public let auditDirectory: String
     public let development: Bool
+    public let channelIntakeURL: URL?
+    public let channelIntakeToken: String?
+    public let machineName: String
+    public let kakaoStorePath: String?
+    public let kakaoUserID: String?
+    public let messagesStorePath: String
     public init(environment: [String: String] = ProcessInfo.processInfo.environment,
                 ownTeam: String? = PeerAuthorization.ownIdentity().team) {
         let userHome = FileManager.default.homeDirectoryForCurrentUser.path
@@ -16,6 +22,15 @@ public struct Configuration: Sendable {
         policyPath = development ? environment["LINA_HELPER_POLICY"] ?? Self.defaultPolicy : Self.defaultPolicy
         // Keep all state isolated when using a test home, including the audit log.
         auditDirectory = environment["LINA_HELPER_HOME"] != nil ? home + "/logs" : userHome + "/Library/Logs/LINA Helper"
+        channelIntakeURL = environment["LINA_CORE_URL"].flatMap { URL(string: $0) }
+        channelIntakeToken = environment["LINA_CORE_TOKEN"].flatMap { $0.isEmpty ? nil : $0 }
+        machineName = environment["LINA_HELPER_MACHINE"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? Host.current().localizedName
+            ?? ProcessInfo.processInfo.hostName
+        kakaoStorePath = environment["LINA_KAKAO_STORE"].flatMap { $0.isEmpty ? nil : $0 }
+        kakaoUserID = environment["LINA_KAKAO_USER_ID"].flatMap { $0.isEmpty ? nil : $0 }
+        messagesStorePath = environment["LINA_MESSAGES_STORE"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? userHome + "/Library/Messages/chat.db"
     }
     public static let defaultPolicy = "/Library/Application Support/LINA Helper/policy.json"
 }

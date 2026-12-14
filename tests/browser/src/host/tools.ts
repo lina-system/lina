@@ -1,12 +1,13 @@
 // `Tools` over the browser host's tool API: each method is one `POST <host>/v1/runs/<id>/call`, so the scripted
 // reference solutions prove the host's tools. The host answers 422 with the tool's error text, which is thrown here.
-// Persistent profiles, hand-offs, approvals and the desktop are not served by the host.
+// The desktop calls map to the `desktop_*` actions, `handOff` to `hand_off` and `approve` to `approve`.
 
 import type * as files from "../reference/files.ts";
 import type * as http from "../reference/http.ts";
 import type * as signin from "../reference/signin.ts";
 import type * as visual from "../reference/visual.ts";
 import type { Element, SnapshotOptions, TabInfo, Tools } from "../tools.ts";
+import type * as desktop from "../reference/desktop.ts";
 import type * as handoff from "../reference/handoff.ts";
 
 interface HostResult {
@@ -17,7 +18,6 @@ interface HostResult {
 }
 
 const target = (element: Element) => ("ref" in element ? { ref: element.ref } : { role: element.role, name: element.name });
-const unsupported = (name: string) => Promise.reject(new Error(`the browser host has no ${name} tool`));
 
 export class HostTools implements Tools {
   readonly #host: string;
@@ -63,13 +63,12 @@ export class HostTools implements Tools {
     return this.#text({ action: "keep", tab });
   }
 
-  /** A named, empty, non-persistent profile of the run. Persistent profiles are not served by the host. */
+  /** A named profile of the run; a persistent one is saved under the run folder. */
   profile(name: string, options: { persistent?: boolean } = {}) {
-    if (options.persistent) return unsupported("persistent profile");
-    return this.#text({ action: "profile", name });
+    return this.#text({ action: "profile", name, persistent: options.persistent });
   }
-  closeProfile() {
-    return unsupported("closeProfile");
+  closeProfile(name: string) {
+    return this.#text({ action: "close_profile", name });
   }
 
   snapshot(options: SnapshotOptions = {}) {
@@ -118,13 +117,37 @@ export class HostTools implements Tools {
   signIn(options: signin.SignInOptions) {
     return this.#text({ action: "sign_in", item: options.item });
   }
-  handOff(): Promise<handoff.HandoffResult> {
-    return unsupported("handOff");
+  async handOff(reason: string): Promise<handoff.HandoffResult> {
+    const { returned, url } = (await this.#call({ action: "hand_off", reason })).value as handoff.HandoffResult;
+    return { returned, url };
   }
-  approve(): Promise<boolean> {
-    return unsupported("approve");
+  async approve(action: string, detail: string) {
+    return ((await this.#call({ action: "approve", act: action, detail })).value as { granted: boolean }).granted;
   }
-  desktop(): never {
-    throw new Error("the browser host has no desktop tool");
+  async desktop<K extends keyof desktop.Calls>(call: K, args: desktop.Calls[K]["args"]): Promise<desktop.Calls[K]["result"]> {
+    const a = args as Record<string, string | number>;
+    switch (call) {
+      case "tree":
+        return (await this.#call({ action: "desktop_tree" })).value as desktop.Calls[K]["result"];
+      case "doAction":
+        await this.#call({ action: "desktop_do", node: a.nodeId, do: a.action });
+        break;
+      case "setText":
+        await this.#call({ action: "desktop_set_text", node: a.nodeId, text: a.text });
+        break;
+      case "focus":
+        await this.#call({ action: "desktop_focus", window: a.windowId });
+        break;
+      case "key":
+        await this.#call({ action: "desktop_key", key: a.combo });
+        break;
+      case "type":
+        await this.#call({ action: "desktop_type", text: a.text });
+        break;
+      case "click":
+        await this.#call({ action: "desktop_click", x: a.x, y: a.y });
+        break;
+    }
+    return null as desktop.Calls[K]["result"];
   }
 }

@@ -14,6 +14,8 @@ mod grants;
 mod heart;
 #[path = "store_rules/identity.rs"]
 mod identity;
+#[path = "store_rules/learning.rs"]
+mod learning;
 #[path = "store_rules/line_events.rs"]
 mod line_events;
 #[path = "store_rules/line_states.rs"]
@@ -22,6 +24,8 @@ mod line_states;
 mod memory_pages;
 #[path = "store_rules/pages.rs"]
 mod pages;
+#[path = "store_rules/reads.rs"]
+mod reads;
 #[path = "store_rules/repeated.rs"]
 mod repeated;
 #[path = "store_rules/reports.rs"]

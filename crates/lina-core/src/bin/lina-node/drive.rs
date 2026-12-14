@@ -30,7 +30,9 @@ use tokio::task::JoinHandle;
 use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
+use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
+use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
 use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
@@ -38,6 +40,7 @@ use crate::protocol::{
 };
 use crate::secrets::{self, Search};
 use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
+use crate::upkeep::AssignedGpu;
 use crate::{PAUSE, check};
 
 const GRACE: Duration = Duration::from_secs(5);
@@ -325,12 +328,16 @@ struct Process {
     /// The receipts of the answer notes in the tool's input.
     read: Arc<Mutex<Vec<Uuid>>>,
     slot: Option<SlotContainer>,
+    mac_slot: Option<MacAccountSlot>,
 }
 
 impl Process {
     async fn stop(&mut self) {
         if let Some(slot) = &self.slot {
             slot.remove_async().await;
+        }
+        if let Some(mac_slot) = &self.mac_slot {
+            mac_slot.remove_async().await;
         }
         kill_group(self.group, Signal::TERM);
         let _ = time::timeout(GRACE, self.child.wait()).await;
@@ -687,8 +694,10 @@ struct RunDirs<'a> {
     folder: &'a Folder,
     temp: &'a RunTemp,
     ledger: &'a LedgerServer,
+    fetch: Option<&'a FetchServer>,
     owner: &'a Owner,
     container: Option<&'a ContainerConfig>,
+    mac_account: Option<&'a MacAccountConfig>,
 }
 
 async fn start(
@@ -703,7 +712,9 @@ async fn start(
     let (folder, run_temp) = (dirs.folder, dirs.temp);
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-    let prepared = folder.prepare(given, tool, disk).await?;
+    let prepared = folder
+        .prepare(given, tool, disk, dirs.container.is_some())
+        .await?;
     if let Some(at) = given.branch_at.as_deref() {
         let held = Held {
             run: given.run,
@@ -712,7 +723,8 @@ async fn start(
         handed(core, held, at, &folder.log).await?;
     }
     if tool.name == ENGINE {
-        let session = engine::Session::start(core, dirs, given, &binary, &prepared, port).await?;
+        let session =
+            engine::Session::start(core, dirs, given, ties.gpu, &binary, &prepared, port).await?;
         if let Some(group) = session.group() {
             let _ = ties.led.set(group);
         }
@@ -738,7 +750,7 @@ async fn start(
             ),
         );
     }
-    let (mut command, slot) = if let Some(container_cfg) = dirs.container {
+    let (mut command, slot, mac_slot) = if let Some(container_cfg) = dirs.container {
         let task_root = slot::absolute_mount_path(&folder.root);
         let task_work = slot::absolute_mount_path(&folder.work);
         let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
@@ -763,13 +775,15 @@ async fn start(
                 readonly: false,
             },
         ];
-        if files.exists() {
-            let files = slot::absolute_mount_path(&files);
-            mounts.push(SlotMount {
-                source: files.clone(),
-                target: files,
-                readonly: true,
-            });
+        fs::create_dir_all(&files)?;
+        let files = slot::absolute_mount_path(&files);
+        mounts.push(SlotMount {
+            source: files.clone(),
+            target: files,
+            readonly: true,
+        });
+        if let Some(fetch_server) = dirs.fetch {
+            mounts.push(fetch_server.container_mount());
         }
         if let Some(allowed_real) = allowed_real {
             let allowed_real = slot::absolute_mount_path(&allowed_real);
@@ -791,11 +805,15 @@ async fn start(
             ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
             ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
         ];
-        container_env.extend(slot::container_gpu_env(given.gpu));
+        let container_gpu = ties.gpu.and_then(AssignedGpu::container_slot_gpu);
+        container_env.extend(slot::container_gpu_env(container_gpu.as_ref()));
         for (k, v) in preview::variables(port, given.run) {
             container_env.push((k.to_owned(), v));
         }
-        let secret_env: Vec<(String, String)> = given
+        if let Some(fetch_server) = dirs.fetch {
+            container_env.push(fetch_server.container_socket_env());
+        }
+        let mut secret_env: Vec<(String, String)> = given
             .secrets
             .iter()
             .map(|s| {
@@ -805,6 +823,9 @@ async fn start(
                 )
             })
             .collect();
+        if let Some(fetch_server) = dirs.fetch {
+            secret_env.push(fetch_server.container_token_env());
+        }
         let mut argv = vec![cmd_bin];
         argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
         argv.extend(
@@ -822,7 +843,7 @@ async fn start(
             mounts,
             env: container_env,
             secret_env,
-            gpu: given.gpu,
+            gpu: container_gpu,
             user: Some(slot::current_uid_gid()),
             command: argv,
         };
@@ -837,7 +858,71 @@ async fn start(
         .map_err(io::Error::other)?;
         let mut command = slot.start_command();
         command.process_group(0).stdin(stdin);
-        (command, Some(slot))
+        (command, Some(slot), None)
+    } else if let Some(mac_cfg) = dirs.mac_account {
+        let node_root = dirs.node_root.to_path_buf();
+        let cfg = mac_cfg.clone();
+        let owner = dirs.owner.clone();
+        let task_work = slot::absolute_mount_path(&folder.work);
+        let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
+        let allowed_real = allowed
+            .map(allowed_target)
+            .transpose()?
+            .map(|p| slot::absolute_mount_path(&p));
+        let work_for_grant = task_work.clone();
+        let tmp_for_grant = run_tmp.clone();
+        let allowed_for_grant = allowed_real.clone();
+        let mac_slot = tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
+            let slot =
+                MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
+            let mut grant_paths: Vec<&Path> =
+                vec![work_for_grant.as_path(), tmp_for_grant.as_path()];
+            if let Some(ref extra) = allowed_for_grant {
+                grant_paths.push(extra.as_path());
+            }
+            slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+            Ok(slot)
+        })
+        .await
+        .map_err(io::Error::other)??;
+        let run_home = mac_slot.home().to_path_buf();
+        let mut safe_dirs: Vec<&Path> = vec![folder.work.as_path(), task_work.as_path()];
+        if let Some(ref extra) = allowed_real {
+            safe_dirs.push(extra.as_path());
+        }
+        let account_env =
+            mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+        let secret_env: Vec<(String, String)> = given
+            .secrets
+            .iter()
+            .map(|s| {
+                (
+                    s.env.clone(),
+                    String::from_utf8_lossy(&s.value).into_owned(),
+                )
+            })
+            .collect();
+        let mut argv = vec![
+            slot::absolute_mount_path(&binary)
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        argv.extend(tool.args(mode, &prepared.brief, prepared.continued));
+        argv.extend(
+            tool.notes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| (*s).to_owned()),
+        );
+        let spec = AccountSpec {
+            workdir: task_work,
+            env: account_env,
+            secret_env,
+            command: argv,
+        };
+        let mut command = mac_slot.start_command(&spec);
+        command.process_group(0).stdin(stdin);
+        (command, None, Some(mac_slot))
     } else {
         let mut command = held_command(
             &binary,
@@ -862,14 +947,11 @@ async fn start(
             .env("TMP", &run_temp.tmp)
             .process_group(0)
             .stdin(stdin);
-        if let Some(gpu) = given.gpu {
-            // Index is nvidia-smi's PCI bus order, which can differ from CUDA's default order.
-            command
-                .env("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-                .env("CUDA_VISIBLE_DEVICES", gpu.to_string());
+        if let Some(gpu) = ties.gpu {
+            command.envs(gpu.env_vars());
         }
         command.envs(preview::variables(port, given.run));
-        (command, None)
+        (command, None, None)
     };
     let writer_log = folder.log.try_clone()?;
     let (result, resulted) = oneshot::channel();
@@ -916,6 +998,7 @@ async fn start(
             events,
             read,
             slot,
+            mac_slot,
         })),
         prepared.checkout,
     ))
@@ -1049,7 +1132,9 @@ pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
     pub reported: &'a mpsc::UnboundedSender<Uuid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
+    pub gpu: Option<AssignedGpu>,
     pub container: Option<&'a ContainerConfig>,
+    pub mac_account: Option<&'a MacAccountConfig>,
 }
 
 pub async fn drive(
@@ -1062,6 +1147,7 @@ pub async fn drive(
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
     let container = ties.container;
+    let mac_account = ties.mac_account;
     let node_root = folder.to_owned();
     let (root, task) = (folder.to_owned(), given.task);
     let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
@@ -1124,6 +1210,21 @@ pub async fn drive(
             });
         }
     };
+    let fetch_server = if container.is_some() {
+        match FetchServer::start(node_root.clone(), limits.disk).await {
+            Ok(server) => Some(server),
+            Err(error) => {
+                let line = format!("could not start run fetch server: {error}");
+                note(&folder.log, &line);
+                return Some(Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                });
+            }
+        }
+    } else {
+        None
+    };
     // A core from before this node may still ask for a file; the value is dropped unwritten and no tool starts.
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
@@ -1164,8 +1265,10 @@ pub async fn drive(
                 folder: &folder,
                 temp: &run_temp,
                 ledger: &ledger_server,
+                fetch: fetch_server.as_ref(),
                 owner: &owner,
                 container,
+                mac_account,
             },
             &mut given,
             tool,
@@ -1286,6 +1389,31 @@ pub async fn drive(
     }
 }
 
+fn mac_account_env(
+    run_home: &Path,
+    run_tmp: &Path,
+    gpu: Option<u32>,
+    port: Option<&preview::Port>,
+    run: Uuid,
+    safe_dirs: &[&Path],
+) -> Vec<(String, String)> {
+    let mut account_env = vec![
+        ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+        ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+    ];
+    if let Some(gpu) = gpu {
+        account_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
+        account_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
+    }
+    for (k, v) in preview::variables(port, run) {
+        account_env.push((k.to_owned(), v));
+    }
+    append_git_safe_directories(&mut account_env, safe_dirs);
+    account_env
+}
+
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
@@ -1353,6 +1481,7 @@ mod tests {
                 events: true,
                 read: Arc::default(),
                 slot: None,
+                mac_slot: None,
             };
             let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
             assert_eq!(
@@ -1381,5 +1510,54 @@ mod tests {
         ] {
             assert_eq!(failure(text, now).1, expected, "{text}");
         }
+    }
+
+    #[test]
+    fn mac_account_env_configures_scoped_git_safe_directories() {
+        let temp = TempDir::new("drive_mac_git_safe");
+        let run_home = temp.path().join("home");
+        let run_tmp = temp.path().join("tmp");
+        let work = temp.path().join("work");
+        let allowed = temp.path().join("allowed");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&allowed).unwrap();
+        let abs_work = slot::absolute_mount_path(&work);
+        let abs_allowed = slot::absolute_mount_path(&allowed);
+        let abs_tmp = slot::absolute_mount_path(&run_tmp);
+
+        let env = mac_account_env(
+            &run_home,
+            &abs_tmp,
+            None,
+            None,
+            Uuid::new_v4(),
+            &[work.as_path(), abs_work.as_path(), abs_allowed.as_path()],
+        );
+        let count: usize = env
+            .iter()
+            .find(|(k, _)| k == "GIT_CONFIG_COUNT")
+            .expect("GIT_CONFIG_COUNT present")
+            .1
+            .parse()
+            .unwrap();
+        let mut safe_values = Vec::new();
+        for idx in 0..count {
+            let key = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_KEY_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            let val = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_VALUE_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            assert_eq!(key, "safe.directory");
+            assert_ne!(val, "*", "wildcard safe.directory is forbidden");
+            safe_values.push(val.to_owned());
+        }
+        assert!(safe_values.contains(&abs_work.to_string_lossy().into_owned()));
+        assert!(safe_values.contains(&abs_allowed.to_string_lossy().into_owned()));
+        assert!(!safe_values.contains(&abs_tmp.to_string_lossy().into_owned()));
     }
 }

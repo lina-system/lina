@@ -59,16 +59,18 @@ fn claim_sql() -> &'static str {
         let fit = machine_can_take(
             &tools_object("$2"),
             "f.facts",
+            "f.os_only",
             "q.tool",
             "t.needs->'joined'",
         );
         let pin = pin_allows_claim("q", "$1");
         let where_queued = queued_match(&fit, &pin);
+        let gpu_for = gpu_for_sql("m.facts", "task.needs->'joined'", "$6");
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
         line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
-        gpu = goals.gpu_for(m.facts, task.needs->'joined', $6),
+        gpu = {gpu_for},
         cause = CASE WHEN r.limit_until IS NOT NULL THEN '' ELSE r.cause END, limit_until = NULL
     FROM goals.tasks task, public.nodes m
     WHERE r.run_id = (
@@ -98,6 +100,7 @@ fn claim_candidates_sql() -> &'static str {
 }
 
 fn queued_match(fit: &str, pin: &str) -> String {
+    let gpu_ready = gpu_ready_sql("f.facts", "t.needs->'joined'", "$6");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
@@ -105,7 +108,7 @@ fn queued_match(fit: &str, pin: &str) -> String {
           AND {pin}
           AND ($4::uuid IS NULL OR q.run_id = $4)
           AND ($5 OR cardinality(t.skills) = 0)
-          AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(f.facts, t.needs->'joined', $6) IS NOT NULL)"
+          AND {gpu_ready}"
     )
 }
 
@@ -132,9 +135,11 @@ fn open_sql() -> &'static str {
         let fit = machine_can_take(
             &tools_object("$1"),
             "m.facts",
+            "m.os_only",
             "t.tool",
             "t.needs->'joined'",
         );
+        let gpu_ready = gpu_ready_sql("m.facts", "t.needs->'joined'", "$4");
         format!(
             "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2) AS node_quiet,
@@ -145,7 +150,7 @@ fn open_sql() -> &'static str {
     WHERE m.node_id = $3 AND r.state = 'running'
       AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND {fit}
-      AND (t.needs->'joined'->>'gpu_memory' IS NULL OR goals.gpu_for(m.facts, t.needs->'joined', $4) IS NOT NULL)
+      AND {gpu_ready}
       AND (r.lease_until < now() - make_interval(secs => $2)
                AND n.seen_at < now() - make_interval(secs => $2)
            OR (n.seen_at IS NULL OR n.seen_at > r.lease_until)
@@ -164,8 +169,53 @@ fn tools_object(tools: &str) -> String {
     )
 }
 
-/// SQL predicate: whether a node with `tools` and `facts` meets `run_tool` and `needs`.
-pub(crate) fn machine_can_take(tools: &str, facts: &str, run_tool: &str, needs: &str) -> String {
+fn node_has_gpu_sql(facts: &str, needs: &str) -> String {
+    format!(
+        "(({needs}->>'gpu_memory' IS NULL AND {needs}->>'gpu_vendor' IS NULL) \
+         OR EXISTS (SELECT 1 FROM jsonb_array_elements(\
+             CASE WHEN jsonb_typeof({facts}->'gpus') = 'array' THEN {facts}->'gpus' ELSE '[]'::jsonb END\
+         ) g \
+         WHERE ({needs}->>'gpu_memory' IS NULL OR (g->>'memory')::numeric >= ({needs}->>'gpu_memory')::numeric) \
+           AND ({needs}->>'gpu_vendor' IS NULL OR g->>'vendor' = {needs}->>'gpu_vendor')))"
+    )
+}
+
+fn gpu_for_sql(facts: &str, needs: &str, free: &str) -> String {
+    format!(
+        "(SELECT (g->>'index')::bigint FROM jsonb_array_elements(\
+             CASE WHEN jsonb_typeof({facts}->'gpus') = 'array' THEN {facts}->'gpus' ELSE '[]'::jsonb END\
+         ) g \
+         WHERE ({needs}->>'gpu_memory' IS NOT NULL OR {needs}->>'gpu_vendor' IS NOT NULL) \
+           AND (g->>'index')::bigint = ANY ({free}) \
+           AND ({needs}->>'gpu_memory' IS NULL OR (g->>'memory')::numeric >= ({needs}->>'gpu_memory')::numeric) \
+           AND ({needs}->>'gpu_vendor' IS NULL OR g->>'vendor' = {needs}->>'gpu_vendor') \
+         ORDER BY (g->>'memory')::numeric, (g->>'index')::bigint \
+         LIMIT 1)"
+    )
+}
+
+fn gpu_ready_sql(facts: &str, needs: &str, free: &str) -> String {
+    let pick = gpu_for_sql(facts, needs, free);
+    format!(
+        "(({needs}->>'gpu_memory' IS NULL AND {needs}->>'gpu_vendor' IS NULL) OR {pick} IS NOT NULL)"
+    )
+}
+
+fn node_os_only_sql(facts: &str, os_only: &str, needs: &str) -> String {
+    format!(
+        "(NOT ({os_only} OR coalesce(({facts}->>'os_only')::boolean, false)) \
+         OR ({needs}->>'os' IS NOT NULL AND {needs}->>'os' = {facts}->>'os'))"
+    )
+}
+
+/// SQL predicate: whether a node with `tools`, `facts`, and `os_only` meets `run_tool` and `needs`.
+pub(crate) fn machine_can_take(
+    tools: &str,
+    facts: &str,
+    os_only: &str,
+    run_tool: &str,
+    needs: &str,
+) -> String {
     let rows = tool_rows();
     let names = rows
         .iter()
@@ -183,15 +233,19 @@ pub(crate) fn machine_can_take(tools: &str, facts: &str, run_tool: &str, needs: 
     } else {
         rows.iter()
             .map(|(n, j)| {
+                let tool_needs = format!("'{j}'::jsonb");
+                let gpu_fit = node_has_gpu_sql(facts, &tool_needs);
                 format!(
-                    "({run_tool} IS DISTINCT FROM '{n}' OR goals.node_has({facts}, '{j}'::jsonb))"
+                    "({run_tool} IS DISTINCT FROM '{n}' OR (goals.node_has({facts}, {tool_needs}) AND {gpu_fit}))"
                 )
             })
             .collect::<Vec<_>>()
             .join(" AND ")
     };
+    let gpu_fit = node_has_gpu_sql(facts, needs);
+    let os_fit = node_os_only_sql(facts, os_only, needs);
     format!(
-        "(CASE WHEN {run_tool} IS NULL THEN {plain} ELSE {offered} END AND goals.node_has({facts}, {needs}) AND ({row}))"
+        "(CASE WHEN {run_tool} IS NULL THEN {plain} ELSE {offered} END AND goals.node_has({facts}, {needs}) AND {gpu_fit} AND {os_fit} AND ({row}))"
     )
 }
 

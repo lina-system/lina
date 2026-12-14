@@ -76,6 +76,8 @@ mod point;
 mod question_default;
 #[path = "talk/read_file.rs"]
 mod read_file;
+#[path = "talk/reads.rs"]
+mod reads;
 #[path = "talk/references.rs"]
 mod references;
 #[path = "talk/refine.rs"]

@@ -51,8 +51,8 @@ use point::{Pointer, PointerKind};
 const AGENT: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
      FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const CREATE_CONVERSATION: &str =
-    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-     VALUES ($1, $2, 'app', $3) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
+    "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules)
+     VALUES ($1, $2, 'app', $3, $4) ON CONFLICT (agent_id) WHERE kind = 'app' DO NOTHING";
 const CONVERSATION: &str =
     "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'";
 /// Serializes turn `seq` order with commit order within a conversation.
@@ -65,11 +65,13 @@ const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
      VALUES ($1, 'agent', $2, $3, $3, $4, 'user', $5, 'agent', $6, encode(sha256(convert_to($6, 'UTF8')), 'hex'), now(), $7)";
-const PAUSED: &str = "SELECT system_prompt FROM talk.conversations AS c
+const PAUSED: &str = "SELECT system_prompt, prompt_rules FROM talk.conversations AS c
      WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM talk.turns AS t
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
-const RENDERED: &str =
-    "UPDATE talk.conversations SET system_prompt = $2 WHERE conversation_id = $1";
+const WARM_EMPTY_RULES: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1 AND prompt_rules = '[]'::jsonb";
+const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
+const SET_PROMPT_RULES: &str =
+    "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
 const UNKNOWN: &str =
     "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
 const START_TURN: &str =
@@ -233,10 +235,11 @@ pub(crate) async fn app_conversation(
     if let Some(found) = tx.query_opt(CONVERSATION, &[&agent.as_str()]).await? {
         return Ok(found.get(0));
     }
-    let system = system(tx, agent, row).await?;
+    let (system, rules) = system(tx, agent, row).await?;
+    let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     tx.execute(
         CREATE_CONVERSATION,
-        &[&Uuid::new_v4(), &agent.as_str(), &system],
+        &[&Uuid::new_v4(), &agent.as_str(), &system, &rules_json],
     )
     .await?;
     Ok(tx.query_one(CONVERSATION, &[&agent.as_str()]).await?.get(0))
@@ -246,14 +249,16 @@ pub(crate) async fn system(
     tx: &Transaction<'_>,
     agent: &AgentId,
     row: &Row,
-) -> Result<String, StoreError> {
-    Ok(prompt::system(
+) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
+    let rendered = briefing::render(tx, agent).await?;
+    let text = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
-        &briefing::render(tx, agent).await?,
-    ))
+        &rendered,
+    );
+    Ok((text, rendered.rule_receipts().to_vec()))
 }
 
 /// Who a user-role row is from. The owner's row is written only from an [`Input`], so every owner row keeps its client
@@ -576,18 +581,41 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Store
     Ok(())
 }
 
+pub(crate) async fn set_prompt_rules(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    receipts: &[briefing::RuleReceipt],
+) -> Result<(), StoreError> {
+    let rules_json = serde_json::to_value(receipts).expect("rule receipts serialize");
+    tx.execute(SET_PROMPT_RULES, &[&conversation, &rules_json])
+        .await?;
+    Ok(())
+}
+
 /// Refreshes the stored system prompt if the conversation has been idle longer than the prompt cache life.
 pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
+        if let Some(row) = tx
+            .query_opt(WARM_EMPTY_RULES, &[&turn.conversation])
+            .await?
+        {
+            let prompt: &str = row.get(0);
+            let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, prompt).await?;
+            if !receipts.is_empty() {
+                set_prompt_rules(tx, turn.conversation, &receipts).await?;
+            }
+        }
         return Ok(());
     };
     let Some(row) = agent(tx, &turn.agent).await? else {
         return Ok(());
     };
-    let system = system(tx, &turn.agent, &row).await?;
-    if system != stored.get::<_, &str>(0) {
-        tx.execute(RENDERED, &[&turn.conversation, &system]).await?;
+    let (system, rules) = system(tx, &turn.agent, &row).await?;
+    let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
+    if system != stored.get::<_, &str>(0) || rules_json != stored.get::<_, Value>(1) {
+        tx.execute(RENDERED, &[&turn.conversation, &system, &rules_json])
+            .await?;
     }
     Ok(())
 }

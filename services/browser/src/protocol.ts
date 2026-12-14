@@ -17,7 +17,12 @@ export interface Start {
   control: string;
   /** Downloads land in `<runDir>/staging/downloads`, uploads come from `<runDir>/staging/uploads`. */
   runDir: string;
+  /** Desktop apps the run's local desktop starts, by the name of the executable. Without it a run's desktop is the
+   * suite's, reached through `control`. */
+  desktop?: { apps: string[] };
 }
+
+export const APP_NAME = /^[a-z0-9][a-z0-9-]*$/;
 
 /** An element by the ref a snapshot printed (`ref`), or by role and exact accessible name (`role` and `name`). */
 export type Target = { ref: string } | { role: string; name: string };
@@ -31,8 +36,11 @@ export type Call =
   | { action: "close"; tab: string }
   | { action: "keep"; tab: string }
   // Profiles and sign-in
-  | { action: "profile"; name: string }
+  | { action: "profile"; name: string; persistent?: boolean }
+  | { action: "close_profile"; name: string }
   | { action: "sign_in"; item: string }
+  // Asks the person through the run's LINA services. A denial means the agent does not do `act`.
+  | { action: "approve"; act: string; detail: string }
   // Reading
   | { action: "snapshot"; tab?: string; scope?: string; interactive?: boolean; diff?: boolean }
   | { action: "read_text"; ref: string }
@@ -48,7 +56,22 @@ export type Call =
   | { action: "click_at"; x: number; y: number }
   // Files and HTTP
   | { action: "downloads" }
-  | { action: "request"; url: string; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown };
+  | { action: "request"; url: string; method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE"; body?: unknown }
+  // The desktop. Node and window ids are the ones `desktop_tree` printed.
+  | { action: "desktop_tree" }
+  | { action: "desktop_do"; node: string; do: string }
+  | { action: "desktop_set_text"; node: string; text: string }
+  | { action: "desktop_focus"; window: string }
+  | { action: "desktop_key"; key: string }
+  | { action: "desktop_type"; text: string }
+  | { action: "desktop_click"; x: number; y: number }
+  // Hands the desktop and the active tab to the person and waits until they give them back.
+  | { action: "hand_off"; reason: string };
+
+/** The calls that send input to the desktop: the ones a person's hand-over must keep out. */
+export const DESKTOP_INPUTS = ["desktop_do", "desktop_set_text", "desktop_focus", "desktop_key", "desktop_type", "desktop_click"] as const;
+export type DesktopInput = Extract<Call, { action: (typeof DESKTOP_INPUTS)[number] }>;
+export const isDesktopInput = (call: Call): call is DesktopInput => (DESKTOP_INPUTS as readonly string[]).includes(call.action);
 
 export type Action = Call["action"];
 
@@ -84,8 +107,9 @@ export interface TaskRun {
 export class ToolError extends Error {}
 
 export const ACTIONS = [
-  "open", "goto", "tabs", "use", "close", "keep", "profile", "sign_in", "snapshot", "read_text", "wait_for_text", "click", "fill",
+  "open", "goto", "tabs", "use", "close", "keep", "profile", "close_profile", "sign_in", "approve", "snapshot", "read_text", "wait_for_text", "click", "fill",
   "select", "press", "upload", "screenshot", "click_at", "downloads", "request",
+  "desktop_tree", "desktop_do", "desktop_set_text", "desktop_focus", "desktop_key", "desktop_type", "desktop_click", "hand_off",
 ] as const satisfies readonly Action[];
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
@@ -138,8 +162,10 @@ export function parseCall(raw: unknown): Call {
     case "use":
     case "close":
     case "keep": return { action: o.action, tab: str(o, "tab") };
-    case "profile": return { action: "profile", name: str(o, "name") };
+    case "profile": return { action: "profile", name: str(o, "name"), persistent: optBool(o, "persistent") };
+    case "close_profile": return { action: "close_profile", name: str(o, "name") };
     case "sign_in": return { action: "sign_in", item: str(o, "item") };
+    case "approve": return { action: "approve", act: str(o, "act"), detail: str(o, "detail") };
     case "snapshot":
       return { action: "snapshot", tab: optStr(o, "tab"), scope: optStr(o, "scope"), interactive: optBool(o, "interactive"), diff: optBool(o, "diff") };
     case "read_text": return { action: "read_text", ref: str(o, "ref") };
@@ -162,6 +188,14 @@ export function parseCall(raw: unknown): Call {
       if (!(METHODS as readonly string[]).includes(method)) throw new ToolError(`"method" must be one of ${METHODS.join(", ")}`);
       return { action: "request", url: str(o, "url"), method: method as (typeof METHODS)[number], body: o.body };
     }
+    case "desktop_tree": return { action: "desktop_tree" };
+    case "desktop_do": return { action: "desktop_do", node: str(o, "node"), do: str(o, "do") };
+    case "desktop_set_text": return { action: "desktop_set_text", node: str(o, "node"), text: str(o, "text") };
+    case "desktop_focus": return { action: "desktop_focus", window: str(o, "window") };
+    case "desktop_key": return { action: "desktop_key", key: str(o, "key") };
+    case "desktop_type": return { action: "desktop_type", text: str(o, "text") };
+    case "desktop_click": return { action: "desktop_click", x: num(o, "x"), y: num(o, "y") };
+    case "hand_off": return { action: "hand_off", reason: str(o, "reason") };
     default:
       throw new ToolError(`unknown action ${JSON.stringify(o.action)}; one of ${ACTIONS.join(", ")}`);
   }
@@ -174,6 +208,10 @@ export function parseStart(raw: unknown): { id: string; start: Start } {
   const ok = typeof o?.id === "string" && o.id !== "" && typeof s?.url === "string" && typeof s.control === "string" && typeof s.runDir === "string" &&
     typeof s.origins?.a === "string" && typeof s.origins.b === "string";
   if (!ok) throw new Error('a run needs {"id", "start": {"url", "origins": {"a", "b"}, "control", "runDir"}}');
+  const apps = (s as { desktop?: { apps?: unknown } }).desktop?.apps;
+  if (s!.desktop !== undefined && (!Array.isArray(apps) || !apps.every((a) => typeof a === "string" && APP_NAME.test(a)))) {
+    throw new Error('"desktop.apps" must be a list of app names of lowercase letters, digits and hyphens');
+  }
   return { id: o.id as string, start: s as unknown as Start };
 }
 

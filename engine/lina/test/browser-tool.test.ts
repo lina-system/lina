@@ -1,5 +1,6 @@
 /** The `browser` tool: offered only when `open` names a browser host, and each call goes to that host (docs/core/engine.md). */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test, vi } from "bun:test";
+import { createBrowserTool } from "../../packages/coding-agent/src/tools/browser";
 import { type OpenFrame, parseCoreFrame } from "../frames";
 import { call, makeLayout, modelSpec, openFrame, say, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
@@ -21,6 +22,7 @@ const host = Bun.serve({
 	},
 });
 afterEach(() => {
+	vi.restoreAllMocks();
 	calls = [];
 	answer = () => Response.json({ kind: "result", text: "ok" });
 });
@@ -107,6 +109,56 @@ test("a screenshot is read-only unless it saves a file", async () => {
 	const saving = await drive({ action: "screenshot", save: "page.png" });
 	expect(saving.asked[0]).toMatchObject({ tool: "browser", tier: "write" });
 }, 120_000);
+
+test("reading the desktop tree is read-only, and sending desktop input or handing off is not", async () => {
+	const looking = await drive({ action: "desktop_tree" });
+	expect(looking.asked[0]).toMatchObject({ tool: "browser", tier: "read" });
+	const acting = await drive({ action: "desktop_key", key: "ctrl+s" });
+	expect(acting.asked[0]).toMatchObject({ tool: "browser", tier: "write" });
+	const handing = await drive({ action: "hand_off", reason: "type the passphrase" });
+	expect(handing.asked[0]).toMatchObject({ tool: "browser", tier: "write" });
+}, 180_000);
+
+test("an approval is read-only and reaches the host as written", async () => {
+	const args = { action: "approve", act: "delete invoice", detail: "INV-7 is a duplicate" };
+	const { asked } = await drive(args);
+	expect(asked[0]).toMatchObject({ tool: "browser", arguments: args, tier: "read" });
+	expect(calls.map(c => c.body)).toEqual([args]);
+}, 90_000);
+
+test("opening and closing a persistent profile changes state, and reaches the host as written", async () => {
+	for (const args of [
+		{ action: "profile", name: "work", persistent: true },
+		{ action: "close_profile", name: "work" },
+	]) {
+		calls = [];
+		const { asked } = await drive(args);
+		expect(asked[0]).toMatchObject({ tool: "browser", arguments: args, tier: "write" });
+		expect(calls.map(c => c.body)).toEqual([args]);
+	}
+}, 120_000);
+
+test("an approval waits for a person as long as a hand-off does", async () => {
+	const timeouts = spyOn(AbortSignal, "timeout");
+	const tool = createBrowserTool(browser);
+	for (const action of ["snapshot", "hand_off", "approve"]) {
+		await tool.execute("call", { action } as never, undefined, undefined as never, undefined);
+	}
+	const [looking, handing, approving] = timeouts.mock.calls.map(([ms]) => ms);
+	expect(approving).toBe(handing!);
+	expect(approving).toBeGreaterThan(looking!);
+});
+
+test("an action the host may hold for an approval waits for a person as long as an approval does", async () => {
+	const timeouts = spyOn(AbortSignal, "timeout");
+	const tool = createBrowserTool(browser);
+	const gated = ["open", "goto", "click", "click_at", "fill", "select", "press"];
+	for (const action of ["approve", ...gated]) {
+		await tool.execute("call", { action } as never, undefined, undefined as never, undefined);
+	}
+	const [approving, ...waits] = timeouts.mock.calls.slice(-1 - gated.length).map(([ms]) => ms);
+	expect(waits).toEqual(gated.map(() => approving!));
+});
 
 const frame = (browser: unknown) =>
 	JSON.stringify({

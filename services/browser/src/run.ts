@@ -1,13 +1,19 @@
 // A run is one task's browser state: its own browser context, tabs, snapshot cache, ref registry, observations and
 // staging folder. `Runs` holds them by id. Calls of one run are served one at a time, in arrival order.
 import * as fs from "node:fs/promises";
-import type { Browser, BrowserContext, Locator, Page } from "playwright-core";
-import { type Download, downloadsDir, listDownloads, resolveUploads, safeName, uploadsDir } from "./files.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Browser, BrowserContext, Download as PageDownload, Frame, Locator, Page, Request, Route } from "playwright-core";
+import { scan } from "./contain.ts";
+import { Desktop, type LaunchDesktop } from "./desktop.ts";
+import { type Download, downloadsDir, listDownloads, profileDir, resolveUploads, safeName, uploadsDir } from "./files.ts";
+import { type Ask, clickFollows, DOWNLOAD_WINDOW_MS, focusIn, hitAt, oauthAuthorize, typingInto } from "./guard.ts";
 import { request } from "./http.ts";
-import { type Call, firstLineOf, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
+import { type Call, firstLineOf, isDesktopInput, type Observation, parseCall, type Result, type Start, type Target, ToolError } from "./protocol.ts";
 import { Refs } from "./refs.ts";
+import { Secrets } from "./secrets.ts";
 import { settle } from "./settle.ts";
 import { cutLongText, diffLines, interactiveOnly, isRef } from "./text.ts";
+import { msLeft, totp } from "./totp.ts";
 import { checkPoint, describe, screenshot } from "./visual.ts";
 import * as path from "node:path";
 
@@ -19,7 +25,25 @@ export interface Tab {
   keep: boolean;
   /** The profile (browser context) the tab lives in. */
   profile: string;
+  /** Where the tab stands toward vault values. `none`: no sign-in ever reached it. `protected`: a sign-in is running
+   * on it, or the last scan found a vault value; no snapshot, screenshot, text or address of it reaches the model.
+   * `watched`: the last scan found none, and the next capture scans again, because the page may still hold one. */
+  vault: "none" | "watched" | "protected";
+  /** When the agent last called on the tab, for telling its downloads from the page's own. */
+  actedAt: number;
 }
+
+/** A browser context of the run. A persistent one is a Chromium of its own on its folder in `<runDir>/profiles`, so its
+ * cookies and storage outlive `close_profile`. */
+interface Profile {
+  context: BrowserContext;
+  persistent: boolean;
+}
+
+/** Calls that read or act on a tab: the named one, or else the active one. */
+const ON_TAB = new Set<Call["action"]>([
+  "goto", "use", "close", "keep", "sign_in", "snapshot", "read_text", "wait_for_text", "click", "fill", "select", "press", "upload", "screenshot", "click_at",
+]);
 
 interface Resolved {
   locator: Locator;
@@ -30,7 +54,8 @@ interface Resolved {
 const LOCATE_TIMEOUT_MS = 10_000;
 const SIGN_IN_MS = 8_000;
 const DEFAULT_PROFILE = "default";
-const MASK = "[secret]";
+/** A one-time code this close to its expiry waits for the next one. */
+const CODE_MARGIN_MS = 3_000;
 
 /** A vault item as the run's LINA services serve it. */
 interface VaultItem {
@@ -46,40 +71,56 @@ export class Run {
   readonly observations: Observation[] = [];
   readonly #browser: Browser;
   /** The run's profiles by name. Each is its own browser context, so no cookie crosses between them. */
-  readonly #profiles = new Map<string, BrowserContext>();
+  readonly #profiles = new Map<string, Profile>();
   #profile = DEFAULT_PROFILE;
   /** Values the model must never read. Every result text, value and error has them replaced with `[secret]`. */
-  readonly #secrets = new Set<string>();
+  readonly #secrets = new Secrets();
+  /** Contexts whose navigations are checked for secrets in their URLs. */
+  readonly #guarded = new WeakSet<BrowserContext>();
+  /** Navigations to the safe part of a blocked URL, still in flight. */
+  readonly #follows = new Set<Promise<void>>();
+  #followCount = 0;
   readonly #tabs = new Map<string, Tab>();
   readonly #refs = new Refs();
   readonly #snapshots = new Map<string, string[]>();
   readonly #saving: Promise<Error | null>[] = [];
-  /** Dialogs the pages showed since the last call ended. Each was dismissed. */
-  readonly #dialogs: string[] = [];
+  /** What happened outside a call since the last call ended: dismissed dialogs, blocked navigations, refused
+   * downloads. The next result names them. */
+  readonly #notes: string[] = [];
   #nextTab = 1;
   #active: string | null = null;
+  /** Tabs handed to the person. No call reaches one until a hand_off of it returns. */
+  readonly #held = new Set<string>();
+  readonly #desktop: Desktop;
   #tail: Promise<unknown> = Promise.resolve();
   #ending = false;
   #released: Promise<void> | null = null;
 
-  private constructor(id: string, start: Start, browser: Browser, context: BrowserContext) {
+  private constructor(id: string, start: Start, browser: Browser, context: BrowserContext, launch?: LaunchDesktop) {
     this.id = id;
+    this.#desktop = new Desktop(start, launch);
     this.start = start;
     this.#browser = browser;
-    this.#profiles.set(DEFAULT_PROFILE, context);
+    this.#profiles.set(DEFAULT_PROFILE, { context, persistent: false });
   }
 
-  static #newContext(browser: Browser): Promise<BrowserContext> {
-    return browser.newContext({ acceptDownloads: true }).then((context) => {
-      context.setDefaultTimeout(LOCATE_TIMEOUT_MS);
-      return context;
-    });
-  }
-
-  static async create(id: string, start: Start, browser: Browser): Promise<Run> {
+  static async create(id: string, start: Start, browser: Browser, launch?: LaunchDesktop): Promise<Run> {
     await fs.mkdir(downloadsDir(start.runDir), { recursive: true });
     await fs.mkdir(uploadsDir(start.runDir), { recursive: true });
-    return new Run(id, start, browser, await Run.#newContext(browser));
+    const context = await browser.newContext({ acceptDownloads: true });
+    context.setDefaultTimeout(LOCATE_TIMEOUT_MS);
+    return new Run(id, start, browser, context, launch);
+  }
+
+  async #newProfile(name: string, persistent: boolean): Promise<Profile> {
+    const context = persistent
+      ? await this.#browser.browserType().launchPersistentContext(await profileDir(this.start.runDir, name), { chromiumSandbox: true, acceptDownloads: true })
+      : await this.#browser.newContext({ acceptDownloads: true });
+    context.setDefaultTimeout(LOCATE_TIMEOUT_MS);
+    // A persistent Chromium starts with a blank page that is no tab of the run.
+    for (const page of context.pages()) await page.close();
+    if (this.#secrets.size > 0) await this.#guardNavigations(context);
+    return { context, persistent };
   }
 
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -92,41 +133,79 @@ export class Run {
    * ending, a call is refused and counts for nothing. */
   call(raw: unknown): Promise<Result> {
     if (this.#ending) return Promise.reject(new ToolError("the run has ended; no call is accepted"));
-    return this.#enqueue(() => this.#step(raw));
+    let parsed: Call | ToolError;
+    try {
+      parsed = parseCall(raw);
+    } catch (error) {
+      parsed = error as ToolError;
+    }
+    if (!(parsed instanceof ToolError)) {
+      // Refused at arrival, so it never waits in the queue for a person who may hold the desktop or tab a long time.
+      if (parsed.action === "hand_off") this.#desktop.handOffAccepted();
+      else if (isDesktopInput(parsed) && this.#desktop.holder === "person") {
+        this.steps++;
+        return Promise.reject(this.#record(new ToolError("the person holds the desktop: nothing was sent; wait for hand_off to return")));
+      } else if (this.#heldBy(parsed) !== null) {
+        this.steps++;
+        return Promise.reject(this.#record(this.#heldError(this.#heldBy(parsed)!)));
+      }
+    }
+    const epoch = this.#desktop.epoch;
+    return this.#enqueue(() => this.#step(parsed, epoch));
   }
 
-  async #step(raw: unknown): Promise<Result> {
+  async #step(parsed: Call | ToolError, epoch: number): Promise<Result> {
     this.steps++;
     try {
-      const result = await this.#dispatch(parseCall(raw));
-      const dialogs = this.#dialogs.splice(0);
-      if (dialogs.length) result.text += `\n${dialogs.join("\n")}`;
+      if (parsed instanceof ToolError) throw parsed;
+      this.#acted();
+      const result = await this.#dispatch(parsed, epoch);
+      if (parsed.action !== "hand_off") this.#acted();
+      const notes = this.#notes.splice(0);
+      if (notes.length) result.text += `\n${notes.join("\n")}`;
       const masked = this.#mask(result);
       this.observations.push({ kind: masked.kind, text: masked.text });
       return masked;
     } catch (error) {
-      const dialogs = this.#dialogs.splice(0);
-      const text = this.#maskText([firstLineOf(error instanceof Error ? error.message : String(error)), ...dialogs].join("\n"));
-      this.observations.push({ kind: "result", text: `error: ${text}` });
-      throw new ToolError(text);
+      throw this.#record(error);
     }
   }
 
-  #maskText(text: string): string {
-    for (const secret of this.#secrets) text = text.split(secret).join(MASK);
-    return text;
-  }
-
-  #maskDeep(value: unknown): unknown {
-    if (typeof value === "string") return this.#maskText(value);
-    if (Array.isArray(value)) return value.map((v) => this.#maskDeep(v));
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this.#maskDeep(v)]));
-    return value;
+  /** Adds the error to the observations, with the notes since the last call, and returns what the model reads. */
+  #record(error: unknown): ToolError {
+    const notes = this.#notes.splice(0);
+    const text = this.#secrets.mask([firstLineOf(error instanceof Error ? error.message : String(error)), ...notes].join("\n"));
+    this.observations.push({ kind: "result", text: `error: ${text}` });
+    return new ToolError(text);
   }
 
   #mask(result: Result): Result {
     if (this.#secrets.size === 0) return result;
-    return { ...result, text: this.#maskText(result.text), ...("value" in result ? { value: this.#maskDeep(result.value) } : {}) };
+    return { ...result, text: this.#secrets.mask(result.text), ...("value" in result ? { value: this.#secrets.maskDeep(result.value) } : {}) };
+  }
+
+  /** Marks the active tab as acted on by the agent now. */
+  #acted(): void {
+    const tab = this.#active ? this.#tabs.get(this.#active) : undefined;
+    if (tab) tab.actedAt = Date.now();
+  }
+
+  /** The tab a call reads or acts on, as it stands when the call arrives. */
+  #tabOf(call: Call): string | null {
+    if (!ON_TAB.has(call.action)) return null;
+    return ("tab" in call && call.tab !== undefined ? call.tab : null) ?? this.#active;
+  }
+
+  /** The held tab a call would reach, as it stands when the call arrives: the tab it reads or acts on, or a tab of
+   * the profile it closes. */
+  #heldBy(call: Call): string | null {
+    if (call.action === "close_profile") return [...this.#held].find((id) => this.#tabs.get(id)?.profile === call.name) ?? null;
+    const tab = this.#tabOf(call);
+    return tab !== null && this.#held.has(tab) ? tab : null;
+  }
+
+  #heldError(tab: string): ToolError {
+    return new ToolError(`the person holds tab ${tab}: nothing was done; wait for hand_off to return it, or use another tab`);
   }
 
   /** The run ended: serves the calls already accepted, then closes every tab that is neither kept nor borrowed. */
@@ -143,33 +222,57 @@ export class Run {
   release(): Promise<void> {
     this.#ending = true;
     this.#released ??= this.#enqueue(async () => {
-      await Promise.all([...this.#profiles.values()].map((context) => context.close()));
+      await this.#desktop.close();
+      await Promise.all([...this.#profiles.values()].map((profile) => profile.context.close()));
     });
     return this.#released;
   }
 
+  /** The tab a call names, or the active one. The tab the person holds is refused. */
   #tab(id?: string): Tab {
     const key = id ?? this.#active;
     const tab = key ? this.#tabs.get(key) : undefined;
     if (!tab) throw new ToolError(key ? `no tab ${key}` : "no tab is open");
+    if (this.#held.has(tab.id)) throw this.#heldError(tab.id);
     return tab;
   }
 
-  #adopt(page: Page, origin: Tab["origin"], profile: string): Tab {
-    const tab: Tab = { id: `t${this.#nextTab++}`, page, origin, keep: false, profile };
+  /** Scans a tab a sign-in reached and records what it found. */
+  async #rescan(tab: Tab): Promise<void> {
+    if (tab.vault !== "none") tab.vault = (await scan(tab.page, this.#secrets, false)) === "clean" ? "watched" : "protected";
+  }
+
+  /** The tab, when what it shows may reach the model. A tab a sign-in reached is scanned again first, and is refused
+   * while it shows a vault value. */
+  async #readable(tab: Tab): Promise<Tab> {
+    await this.#rescan(tab);
+    if (tab.vault === "protected") {
+      throw new ToolError(`tab ${tab.id} shows a vault value since sign_in, so the host does not show it: go to another page, or hand_off to the person`);
+    }
+    return tab;
+  }
+
+  /** The address of a tab as the model may read it. */
+  #urlOf(tab: Tab): string {
+    return tab.vault === "protected" ? "[protected]" : tab.page.url();
+  }
+
+  /** A new tab. One the agent opens counts as acted on from the start, and a popup takes over its opener's state. */
+  #adopt(page: Page, origin: Tab["origin"], profile: string, opener?: Tab): Tab {
+    const tab: Tab = {
+      id: `t${this.#nextTab++}`, page, origin, keep: false, profile, vault: opener?.vault ?? "none", actedAt: opener?.actedAt ?? Date.now(),
+    };
     this.#tabs.set(tab.id, tab);
-    page.on("download", (download) => {
-      const file = path.join(downloadsDir(this.start.runDir), safeName(download.suggestedFilename()));
-      this.#saving.push(download.saveAs(file).then(() => null, (error: Error) => error));
-    });
+    page.on("download", (download) => this.#saving.push(this.#download(tab, download)));
     page.on("dialog", (dialog) => {
-      this.#dialogs.push(`dialog: ${dialog.type()} "${dialog.message()}" was dismissed`);
+      // A page a sign-in reached can print a secret in a dialog: only its kind is named then.
+      this.#notes.push(tab.vault !== "none" ? `dialog: ${dialog.type()} was dismissed` : `dialog: ${dialog.type()} "${dialog.message()}" was dismissed`);
       // The page can close while the dialog is open, which makes dismiss fail; nothing is left to dismiss then.
       dialog.dismiss().catch(() => {});
     });
     page.on("framenavigated", () => this.#newDocument(tab.id));
     page.on("framedetached", () => this.#newDocument(tab.id));
-    page.on("popup", (popup) => this.#adopt(popup, "popup", profile));
+    page.on("popup", (popup) => this.#adopt(popup, "popup", profile, tab));
     page.on("close", () => {
       this.#tabs.delete(tab.id);
       this.#refs.forget(tab.id);
@@ -212,17 +315,62 @@ export class Run {
     throw new ToolError(`ref ${target.ref} no longer resolves; take a new snapshot`);
   }
 
-  async #act(target: Target, verb: string, action: (locator: Locator) => Promise<void>): Promise<Result> {
+  /** Saves a download to the staging folder. One that starts soon after the agent acted on the tab is the agent's
+   * doing and needs the person's approval; a refused one is dropped. */
+  async #download(tab: Tab, download: PageDownload): Promise<Error | null> {
+    const name = safeName(download.suggestedFilename());
+    if (Date.now() - tab.actedAt <= DOWNLOAD_WINDOW_MS) {
+      const granted = await this.#ask(tab, { act: "download a file", detail: `${name} from ${new URL(download.url()).origin}` }).catch(() => false);
+      if (!granted) {
+        await download.cancel();
+        this.#notes.push(`the download of ${name} was not approved and was dropped`);
+        return null;
+      }
+    }
+    return download.saveAs(path.join(downloadsDir(this.start.runDir), name)).then(() => null, (error: Error) => error);
+  }
+
+  /** Asks the person through the run's LINA services. The request names the tab, its origin and profile, so an
+   * approval covers this one action only. */
+  async #ask(tab: Tab | undefined, ask: Ask): Promise<boolean> {
+    const response = await fetch(`${this.start.control}/approval`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        action: ask.act,
+        detail: ask.detail,
+        profile: tab?.profile ?? this.#profile,
+        ...(tab ? { tab: tab.id, origin: new URL(tab.page.url()).origin } : {}),
+      }),
+    });
+    const body = (await response.json()) as { granted?: boolean; error?: string };
+    if (!response.ok || typeof body.granted !== "boolean") throw new ToolError(body.error ?? `the approval answered ${response.status}`);
+    return body.granted;
+  }
+
+  /** Goes on only when the person approves; a denial ends the call with nothing done. */
+  async #confirm(tab: Tab | undefined, ask: Ask | null): Promise<void> {
+    if (ask && !(await this.#ask(tab, ask))) throw new ToolError(`the person did not approve: ${ask.act} (${ask.detail}); nothing was done`);
+  }
+
+  async #typingGate(tab: Tab, field: Promise<string | null>, label: string): Promise<void> {
+    const why = await field;
+    if (why) await this.#confirm(tab, { act: `type into ${why}`, detail: `${label} on ${new URL(tab.page.url()).origin}` });
+  }
+
+  async #act(target: Target, verb: string, action: (locator: Locator) => Promise<void>, gate?: (tab: Tab, found: Resolved) => Promise<void>): Promise<Result> {
     const tab = this.#tab();
     const found = await this.#locate(tab, target, verb, true);
+    await gate?.(tab, found);
     await action(found.locator);
     await settle(tab.page);
+    await this.#followed();
     return { kind: "result", text: `${found.verb} ${found.label}` };
   }
 
   async #open(url: string): Promise<Tab> {
-    const tab = this.#adopt(await this.#profiles.get(this.#profile)!.newPage(), "run", this.#profile);
-    await tab.page.goto(url);
+    const tab = this.#adopt(await this.#profiles.get(this.#profile)!.context.newPage(), "run", this.#profile);
+    await this.#navigate(tab.page, url);
     await settle(tab.page);
     return tab;
   }
@@ -233,25 +381,35 @@ export class Run {
     this.#active = (await this.#open(this.start.url)).id;
   }
 
-  async #dispatch(call: Call): Promise<Result> {
+  async #dispatch(call: Call, epoch: number): Promise<Result> {
+    if (isDesktopInput(call)) return this.#desktop.input(call, epoch);
     switch (call.action) {
+      case "desktop_tree":
+        return this.#desktop.tree(epoch);
+      case "hand_off":
+        return this.#handOff(call.reason);
       case "open": {
+        await this.#confirm(undefined, oauthAuthorize(call.url));
         const tab = await this.#open(call.url);
         if (!call.background || this.#active === null) this.#active = tab.id;
         return { kind: "result", text: tab.id, value: tab.id };
       }
       case "goto": {
         const tab = this.#tab();
-        await tab.page.goto(call.url);
+        await this.#confirm(tab, oauthAuthorize(call.url));
+        await this.#navigate(tab.page, call.url);
         await settle(tab.page);
-        return { kind: "result", text: `${tab.id} at ${tab.page.url()}` };
+        await this.#rescan(tab);
+        return { kind: "result", text: `${tab.id} at ${this.#urlOf(tab)}` };
       }
       case "tabs": {
         const info = await Promise.all(
           [...this.#tabs.values()].map(async (t) => ({
             id: t.id,
-            url: t.page.url(),
-            title: await t.page.title(),
+            ...(await this.#readable(t).then(
+              async () => ({ url: t.page.url(), title: await t.page.title() }),
+              () => ({ url: "[protected]", title: "[protected]" }),
+            )),
             profile: t.profile,
             active: t.id === this.#active,
             keep: t.keep,
@@ -276,32 +434,60 @@ export class Run {
         this.#tab(call.tab).keep = true;
         return { kind: "result", text: `${call.tab} stays open after the run` };
       case "profile": {
-        if (!this.#profiles.has(call.name)) this.#profiles.set(call.name, await Run.#newContext(this.#browser));
+        const persistent = call.persistent === true;
+        const open = this.#profiles.get(call.name);
+        if (open && open.persistent !== persistent) {
+          throw new ToolError(`profile ${call.name} is open ${open.persistent ? "as" : "but not as"} a persistent profile; close_profile it first`);
+        }
+        if (!open) this.#profiles.set(call.name, await this.#newProfile(call.name, persistent));
         this.#profile = call.name;
-        return { kind: "result", text: `profile ${call.name}` };
+        return { kind: "result", text: `profile ${call.name}${persistent ? " (persistent)" : ""}` };
+      }
+      case "close_profile": {
+        const profile = this.#profiles.get(call.name);
+        if (call.name === DEFAULT_PROFILE) throw new ToolError("the default profile stays open");
+        if (!profile) throw new ToolError(`no profile ${call.name} is open`);
+        const held = this.#heldBy(call);
+        if (held !== null) throw this.#heldError(held);
+        await profile.context.close();
+        this.#profiles.delete(call.name);
+        if (this.#profile === call.name) this.#profile = DEFAULT_PROFILE;
+        return { kind: "result", text: `closed profile ${call.name}${profile.persistent ? "; its saved state stays for the next profile call" : ""}` };
       }
       case "sign_in":
         return this.#signIn(call.item);
+      case "approve": {
+        const granted = await this.#ask(this.#active ? this.#tabs.get(this.#active) : undefined, { act: call.act, detail: call.detail });
+        return { kind: "result", text: granted ? `approved: ${call.act}` : `denied: ${call.act}. Do not do it.`, value: { granted } };
+      }
       case "snapshot":
         return this.#snapshot(call);
       case "read_text": {
-        const { locator } = await this.#locate(this.#tab(), { ref: call.ref }, "", false);
+        const { locator } = await this.#locate(await this.#readable(this.#tab()), { ref: call.ref }, "", false);
         return { kind: "result", text: (await locator.textContent()) ?? "" };
       }
       case "wait_for_text":
-        await this.#tab().page.getByText(call.text).first().waitFor({ timeout: call.timeout_ms ?? 10_000 });
+        await (await this.#readable(this.#tab())).page.getByText(call.text).first().waitFor({ timeout: call.timeout_ms ?? 10_000 });
         return { kind: "result", text: `"${call.text}" is shown` };
       case "click":
-        return this.#act(call, "clicked", (l) => l.click());
+        return this.#act(call, "clicked", (l) => l.click(), async (tab, found) => {
+          const handle = await found.locator.elementHandle();
+          if (handle) await this.#confirm(tab, await clickFollows(handle));
+        });
       case "fill":
-        return this.#act(call, "filled", (l) => l.fill(call.value));
+        return this.#act(call, "filled", (l) => l.fill(call.value), (tab, found) => this.#typingGate(tab, typingInto(found.locator), found.label));
       case "select":
-        return this.#act(call, `selected "${call.value}" in`, (l) => l.selectOption(call.value).then(() => {}));
+        return this.#act(call, `selected "${call.value}" in`, (l) => l.selectOption(call.value).then(() => {}), (tab, found) => this.#typingGate(tab, typingInto(found.locator), found.label));
       case "press": {
-        if ("ref" in call || "role" in call) return this.#act(call as Target, `pressed ${call.key} on`, (l) => l.press(call.key));
-        const page = this.#tab().page;
+        if ("ref" in call || "role" in call) {
+          return this.#act(call as Target, `pressed ${call.key} on`, (l) => l.press(call.key), (tab, found) => this.#typingGate(tab, typingInto(found.locator), found.label));
+        }
+        const tab = this.#tab();
+        const page = tab.page;
+        await this.#typingGate(tab, focusIn(page.mainFrame()), "the focused element");
         await page.keyboard.press(call.key);
         await settle(page);
+        await this.#followed();
         return { kind: "result", text: `pressed ${call.key}` };
       }
       case "upload": {
@@ -311,10 +497,14 @@ export class Run {
       case "screenshot":
         return this.#screenshot(call);
       case "click_at": {
-        const page = this.#tab().page;
+        const tab = this.#tab();
+        const page = tab.page;
         checkPoint(page, call.x, call.y);
+        const hit = await hitAt(page, call.x, call.y);
+        if (hit) await this.#confirm(tab, await clickFollows(hit));
         await page.mouse.click(call.x, call.y);
         await settle(page);
+        await this.#followed();
         return { kind: "result", text: `clicked at ${call.x},${call.y}` };
       }
       case "downloads": {
@@ -324,40 +514,172 @@ export class Run {
         return { kind: "result", text: JSON.stringify(files), value: files };
       }
       case "request": {
-        const context = this.#profiles.get(this.#profile)!;
+        const context = this.#profiles.get(this.#profile)!.context;
         const response = await request(context.request, () => context.cookies(), call);
         return { kind: "result", text: JSON.stringify(response), value: response };
       }
     }
   }
 
-  /** Fills the sign-in form of the active tab from a vault item of the run's LINA services. The password is
-   * registered as a secret before it is typed, so no later text shows it. */
+  /** Hands the desktop and the active tab to the person through the control server and waits for them to give both
+   * back. The result carries the desktop's tree as it is now, so the agent can act without another read. */
+  async #handOff(reason: string): Promise<Result> {
+    const tab = this.#active ? this.#tabs.get(this.#active) : undefined;
+    // The person holds the tab from now on; only a returned hand-over gives it back.
+    if (tab) this.#held.add(tab.id);
+    const url = tab?.page.url() ?? "";
+    let tree;
+    let returned = false;
+    try {
+      const desktop = this.#desktop.view;
+      const response = await fetch(`${this.start.control}/handoff`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reason, url, ...(desktop ? { desktop } : {}) }),
+      });
+      const body = (await response.json()) as { returned?: boolean; error?: string };
+      if (!response.ok || typeof body.returned !== "boolean") throw new ToolError(body.error ?? `the hand-off answered ${response.status}`);
+      returned = body.returned;
+    } finally {
+      tree = await this.#desktop.handOffEnded(returned);
+    }
+    if (returned && tab) this.#held.delete(tab.id);
+    if (tab && !tab.page.isClosed()) {
+      await settle(tab.page);
+      // The person may have left the page that showed a secret.
+      await this.#rescan(tab);
+    }
+    const after = tab && !tab.page.isClosed() ? this.#urlOf(tab) : "";
+    const text = [
+      returned
+        ? "The person gave the desktop back."
+        : `The person did not give the desktop back: it stays theirs, and desktop input is refused until a hand_off returns.${tab ? ` Tab ${tab.id} stays theirs too, and calls on it are refused.` : ""}`,
+      ...(after ? [`Active tab ${tab!.id} is at ${after}.`] : []),
+      ...(tree ? ["Desktop tree now:", tree.text] : []),
+    ].join("\n");
+    return { kind: "result", text, value: { returned, url: after, ...(tree ? { desktop: tree.value } : {}) } };
+  }
+
+  /** Fills the sign-in form of the active tab from a vault item of the run's LINA services, and the one-time code
+   * when the item has a TOTP secret and the site asks for one. The tab is protected before the vault is read, and
+   * every value is registered as a secret before it is typed, so no later text shows it. Navigations whose URL
+   * carries a secret are blocked from then on. After the form is gone, fields that still hold a secret are emptied
+   * and the page is scanned: the tab is released only when no vault value is left on it. */
   async #signIn(name: string): Promise<Result> {
+    const tab = this.#tab();
+    tab.vault = "protected";
     const response = await fetch(`${this.start.control}/vault/${encodeURIComponent(name)}`);
     const item = (await response.json()) as VaultItem & { error?: string };
     if (!response.ok) throw new ToolError(item.error ?? `vault item ${name} answered ${response.status}`);
-    if (item.totp) throw new ToolError(`vault item ${name} needs a one-time code: one-time codes are not served yet (#169)`);
-    if (item.password !== "") {
-      this.#secrets.add(item.password);
-      // A result rendered as JSON shows the escaped form of a password with quotes or backslashes.
-      this.#secrets.add(JSON.stringify(item.password).slice(1, -1));
-    }
-    const page = this.#tab().page;
+    this.#secrets.add(item.password);
+    if (item.totp) this.#secrets.add(item.totp);
+    await Promise.all([...this.#profiles.values()].map((p) => this.#guardNavigations(p.context)));
+    const page = tab.page;
     await page.getByLabel(/user|e-?mail/i).fill(item.username);
     const password = page.getByLabel("Password");
     await password.fill(item.password);
     await password.press("Enter");
+    if (item.totp) await this.#oneTimeCode(page, item.totp);
     // The form going away is the sign-in finishing; a wrong password leaves it and fails here, not later.
     await password.waitFor({ state: "hidden", timeout: SIGN_IN_MS }).catch(() => {
       throw new ToolError("the sign-in form is still shown: the credentials were not accepted");
     });
     await settle(page);
-    return { kind: "result", text: `signed in as ${item.username}, now at ${page.url()}` };
+    await this.#followed();
+    await settle(page);
+    tab.vault = (await scan(page, this.#secrets, true)) === "clean" ? "watched" : "protected";
+    const signed = `signed in as ${item.username}`;
+    if (tab.vault === "watched") return { kind: "result", text: `${signed}, now at ${page.url()}` };
+    return {
+      kind: "result",
+      text: `${signed}, but the page shows a vault value: tab ${tab.id} stays protected, and its snapshots, screenshots and text are refused until it shows none. Go to another page, or hand_off to the person.`,
+    };
+  }
+
+  /** Types the current code of the TOTP secret when the site asks for one, on the same page or the next. A code
+   * close to expiry waits for the next. */
+  async #oneTimeCode(page: Page, secret: string): Promise<void> {
+    const field = page.locator('input[autocomplete="one-time-code"]').or(page.getByLabel(/one-time|code/i)).first();
+    if (!(await field.waitFor({ state: "visible", timeout: SIGN_IN_MS }).then(() => true, () => false))) return;
+    if (msLeft() < CODE_MARGIN_MS) await sleep(msLeft());
+    const code = totp(secret);
+    this.#secrets.add(code, "code");
+    await field.fill(code);
+    await field.press("Enter");
+    // On a page of its own, the code field is all that is left of the form: its going away is the sign-in finishing.
+    await field.waitFor({ state: "hidden", timeout: SIGN_IN_MS }).catch(() => {
+      throw new ToolError("the one-time code field is still shown: the code was not accepted");
+    });
+  }
+
+  /** From the first sign-in on, every navigation of the context, and the redirects it follows, is checked: one whose
+   * URL carries a secret is blocked before it is sent, so no history, log or server sees it. */
+  async #guardNavigations(context: BrowserContext): Promise<void> {
+    if (this.#guarded.has(context)) return;
+    this.#guarded.add(context);
+    // A page or context that closes while its request is routed makes the route calls fail; nothing is left to route.
+    await context.route("**/*", (route, request) => this.#navigation(route, request).catch(() => {}));
+  }
+
+  /** Each navigation request of a guarded context. Playwright does not route the hops of a redirect, so the host
+   * stops a redirect here and goes on to its target as a navigation of its own, which comes through here again. A
+   * 307 or 308 of a request with a body is left to the browser, which keeps the body only then. */
+  async #navigation(route: Route, request: Request): Promise<void> {
+    if (!request.isNavigationRequest()) return route.fallback();
+    if (this.#secrets.inUrl(request.url())) return this.#block(route, request, request.url());
+    const response = await route.fetch({ maxRedirects: 0 }).catch(() => null);
+    // The request may have reached the server: sending it again could repeat what it did.
+    if (!response) return route.abort();
+    try {
+      const status = response.status();
+      const location = status >= 300 && status < 400 ? response.headers()["location"] : undefined;
+      const next = location === undefined ? null : (URL.parse(location, request.url())?.href ?? null);
+      if (next === null) return await route.fulfill({ response });
+      if (this.#secrets.inUrl(next)) return await this.#block(route, request, next);
+      const frame = frameOf(request);
+      const keepsBody = (status === 307 || status === 308) && !["GET", "HEAD"].includes(request.method());
+      if (frame === null || keepsBody) return await route.fulfill({ response });
+      this.#follow(frame, next);
+      await route.abort("aborted");
+    } finally {
+      await response.dispose();
+    }
+  }
+
+  /** Blocks the navigation before it is sent. The frame goes on to the same address without the parts that carry a
+   * secret, when anything is left. A popup's first navigation has no frame yet, so the popup stays blank. */
+  async #block(route: Route, request: Request, url: string): Promise<void> {
+    this.#notes.push("the host blocked a navigation whose address carried a vault value");
+    const frame = frameOf(request);
+    const clean = this.#secrets.sanitize(url);
+    if (frame !== null && clean !== null) this.#follow(frame, clean);
+    await route.abort("blockedbyclient");
+  }
+
+  /** Navigates the frame on the host's behalf. Calls that navigate wait for these through `#navigate`. */
+  #follow(frame: Frame, url: string): void {
+    this.#followCount++;
+    const follow = frame.goto(url).then(() => {}, () => {});
+    this.#follows.add(follow);
+    void follow.then(() => this.#follows.delete(follow));
+  }
+
+  /** Navigates the page and waits for the navigations the host went on with in its place. Its own navigation fails
+   * when the host stopped it at a redirect or a blocked address; then the host's navigation is the answer. */
+  async #navigate(page: Page, url: string): Promise<void> {
+    const followed = this.#followCount;
+    const own = await page.goto(url).then(() => null, (error: Error) => error);
+    if (own && this.#followCount === followed) throw own;
+    await this.#followed();
+  }
+
+  /** Waits until no navigation the host went on with is in flight; one can start another at its own redirect. */
+  async #followed(): Promise<void> {
+    while (this.#follows.size > 0) await Promise.all([...this.#follows]);
   }
 
   async #snapshot(call: Extract<Call, { action: "snapshot" }>): Promise<Result> {
-    const tab = this.#tab(call.tab);
+    const tab = await this.#readable(this.#tab(call.tab));
     let scoped: Locator | Page = tab.page;
     if (call.scope) scoped = isRef(call.scope) ? (await this.#locate(tab, { ref: call.scope }, "", false)).locator : tab.page.locator(call.scope);
     const raw = (await scoped.ariaSnapshot({ mode: "ai" })).split("\n");
@@ -372,7 +694,7 @@ export class Run {
   }
 
   async #screenshot(call: Extract<Call, { action: "screenshot" }>): Promise<Result> {
-    const tab = this.#tab();
+    const tab = await this.#readable(this.#tab());
     const element = call.ref ? (await this.#locate(tab, { ref: call.ref }, "", false)).locator : undefined;
     const shot = await screenshot(tab.page, {
       element,
@@ -393,6 +715,15 @@ export class Run {
   }
 }
 
+/** The frame of a navigation request. A popup's first navigation is sent before its frame exists. */
+function frameOf(request: Request): Frame | null {
+  try {
+    return request.frame();
+  } catch {
+    return null;
+  }
+}
+
 export class RunExists extends Error {
   constructor(id: string) {
     super(`run ${id} exists`);
@@ -401,12 +732,15 @@ export class RunExists extends Error {
 
 export class Runs {
   readonly #runs = new Map<string, Run>();
-  /** Ids whose run is being created: taken before the first await, so two creates of one id cannot both start. */
-  readonly #creating = new Set<string>();
+  /** Creations in flight by id: taken before the first await, so two creates of one id cannot both start, and a
+   * release that arrives meanwhile waits for the run to exist and then closes it. */
+  readonly #creating = new Map<string, Promise<Run>>();
   readonly #browser: Browser;
+  readonly #launch: LaunchDesktop | undefined;
 
-  constructor(browser: Browser) {
+  constructor(browser: Browser, launch?: LaunchDesktop) {
     this.#browser = browser;
+    this.#launch = launch;
   }
 
   get(id: string): Run | undefined {
@@ -415,18 +749,20 @@ export class Runs {
 
   async create(id: string, start: Start): Promise<Run> {
     if (this.#runs.has(id) || this.#creating.has(id)) throw new RunExists(id);
-    this.#creating.add(id);
-    try {
-      const run = await Run.create(id, start, this.#browser);
-      this.#runs.set(id, run);
-      return run;
-    } finally {
-      this.#creating.delete(id);
-    }
+    const creating = Run.create(id, start, this.#browser, this.#launch)
+      .then((run) => {
+        this.#runs.set(id, run);
+        return run;
+      })
+      .finally(() => this.#creating.delete(id));
+    this.#creating.set(id, creating);
+    return creating;
   }
 
-  /** Idempotent: an unknown id is already released. The run stays registered until its contexts are closed. */
+  /** Idempotent: an unknown id is already released, and so is one whose creation failed. The run stays registered
+   * until its contexts are closed. */
   async release(id: string): Promise<void> {
+    await this.#creating.get(id)?.catch(() => null);
     const run = this.#runs.get(id);
     if (!run) return;
     try {
@@ -437,6 +773,6 @@ export class Runs {
   }
 
   async releaseAll(): Promise<void> {
-    await Promise.all([...this.#runs.keys()].map((id) => this.release(id)));
+    await Promise.all([...new Set([...this.#runs.keys(), ...this.#creating.keys()])].map((id) => this.release(id)));
   }
 }

@@ -16,6 +16,44 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 - `lina-core keep channels <export file>`: atomically imports JSON-line messages (`channel`, `account`, `room`, `room_name?`, `id`, `sender`, `sender_name?`, `sender_phone?`, `sender_mail?`, `ts`, `text`, `attachments?`), masks strings via `permissions::redact::file_content`, sets `read_since` on owner accounts (`live = ts > read_since`), skips `left_out` rooms, and writes identity-linking candidates to `memory.link_proposals`.
 - `lina-core keep channels leave-out <channel> <account> <room>`: excludes a room permanently and cascades to delete its stored messages and derived Brain lines.
 - `lina-core keep channels pass|failed <channel> <node> <at> <messages|code>` and `held|lift <channel> <node>`: records poll health. Refusal codes (`sign_in_refused`, `grant_refused`, `challenge`, `signed_out`, `rate_limited`) set `held_at` and emit `channel_failing` or `channel_silent` notices when `channels.<name>` is enabled.
+- `POST /api/lina/channels/intake` (owner device, `X-Lina-Token`): HTTP intake used by LINA Helper on the owner's Mac. Stores new messages idempotently through the same owner-store batch path as `lina-core keep channels` (deduplicating identical messages handed in from multiple Macs by `(room_id, key)`), updates identity-linking proposals, and records every pass in `memory.channel_passes` -- including empty (`0`-message) passes and failed passes (`key_mismatch`, `grant_refused`, `store_missing`, `store_unreadable`).
+
+## LINA Helper readers on macOS
+
+LINA Helper (`helper/macos`) reads KakaoTalk and then the Mac's Messages (`chat.db`) directly on the owner's Mac on a 10-minute cadence when policy grants `channels.read`:
+
+- **Read-only copy:** Each pass copies the store and its `-wal` and `-shm` siblings into a private `0700` temporary directory, opens only the copy read-only, writes nothing to an app's files, and deletes the temporary copy when the pass ends. No store file leaves the Mac, and Helper never signs in to any account.
+- **KakaoTalk:** The encrypted SQLCipher store is decrypted in memory only. The 32-byte key is derived on that Mac from the Mac's hardware UUID (`IOPlatformUUID`) and the account's user ID (PBKDF2-HMAC-SHA256, 100,000 rounds), wiped from memory after decryption, and never stored, logged, or sent to the core.
+- **Messages:** Reads iMessage, RCS, and SMS. An SMS room is handed in only when the person has written in it (`is_from_me = 1`). Attachments carry only `{name, kind}` metadata.
+- **Failure and empty pass reporting:** Every 10-minute pass is reported to `POST /api/lina/channels/intake`, including passes with no new messages. Unopenable stores (key mismatch after a new Mac or reinstall, revoked Full Disk Access, missing or unreadable store) are reported as failed passes with channel and machine, never passed over.
+- **Data boundary:** Text read from channels is external source material. The core passes channel text to models only inside `<external-data>` blocks marked line by line (`> `), never as the owner's words.
+
+## Channel readers (Discord, mail, Slack)
+
+### Where the readers run and why
+
+The Discord, mail, and Slack readers (`crates/lina-core/src/memory/readers/`) run as a 10-minute background routine inside `lina-core serve` rather than as a separate daemon beside the core:
+
+- **Single credential boundary:** only the core holds the install vault (`--secrets` and `LINA_SECRETS_TOKEN`). Running the readers in the core keeps sign-in tokens inside one process and avoids handing vault access or raw secrets to another program.
+- **Single database writer:** only the core holds `LINA_STORE_OWNER_DSN` to write `memory.channel_*` and `memory.channel_passes`. A separate daemon would require either its own owner DSN or new HTTP ingest and pass-reporting endpoints.
+- **No local device dependency:** unlike `lina-helper` on macOS (which must run on the owner's Mac to read local KakaoTalk and Messages stores), Discord, mail, and Slack are HTTPS APIs directly reachable from the core host.
+
+### Settings and vault sign-in
+
+Each reader runs only when both switched on in `settings.channels.<name>` (`true`) and configured in `settings.channel_readers.<name>`:
+
+- `item` (required): vault item title in the install vault; never a secret value in settings or files.
+- `field` (optional, default `credential`): vault field label holding the read-only token.
+- `account` (`discord` only, required): the person's own Discord user ID, so server rooms associate with the person (and memory extraction can detect their participation) rather than the read-only bot.
+- `shared_mailboxes` (`mail` only, optional): mailbox addresses or labels marked as shared by a group; matching mailboxes and messages are left out.
+
+### Read-only call sets and pass reporting
+
+Each reader is built in its own module with a closed `Call` enum and HTTP `GET` only, capped at 50 calls per pass, resuming from the last message stored per room and skipping `left_out` rooms. Non-secret pagination and room-traversal continuation state is carried across passes (`channel-readers-state.json` under the core home) so hitting the per-pass call cap never skips older mail or Slack pages or starves later rooms. Passes are recorded in `memory.channel_passes` under node `core`. A revoked grant (`401`, `403`, `429`, or Slack auth/scope errors) records a refusal code (`sign_in_refused`, `grant_refused`, `rate_limited`), sets `held_at`, and stops further passes until lifted.
+
+- **Discord (`readers/discord.rs`):** bot token (`Authorization: Bot`), server text and announcement channels only (no direct messages), rooms owned by `channel_readers.discord.account`. Allowed calls: `GET /users/@me/guilds`, `GET /guilds/{guild_id}/channels`, `GET /channels/{channel_id}/messages`.
+- **Mail (`readers/mail.rs`):** account read-only OAuth token (`Authorization: Bearer`), inbox and sent with `nextPageToken` pagination, skipping `shared_mailboxes`, keeping attachments as `{name, kind}` only. Allowed calls: `GET /gmail/v1/users/me/profile`, `GET /gmail/v1/users/me/messages`, `GET /gmail/v1/users/me/messages/{id}`.
+- **Slack (`readers/slack.rs`):** user token with read grants (`Authorization: Bearer`), channels the user is in and direct messages, draining `conversations.history` pagination before advancing the room watermark. Allowed calls: `GET /auth.test`, `GET /users.conversations`, `GET /conversations.history`.
 
 ## Identity linking (`roster`)
 

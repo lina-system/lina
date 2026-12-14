@@ -15,14 +15,17 @@ use reqwest::StatusCode;
 use rustix::process::Pid;
 use serde_json::Value;
 use tokio::time;
+use uuid::Uuid;
 
 use super::{Gate, LIMIT_WAIT_SECS, RunDirs, allowed_target, failed};
 use crate::PAUSE;
 use crate::activity::{Ended, Outbox, Reducer, Stamp};
 use crate::folder::Prepared;
+use crate::mac_slot::{AccountSpec, MacAccountSlot, append_git_safe_directories};
 use crate::preview;
 use crate::protocol::{CallError, Cause, Core, Given, Held, Leak, Posted, Report};
 use crate::slot::{self, SlotContainer, SlotMount, SlotSpec};
+use crate::upkeep::AssignedGpu;
 use crate::{secrets, skills};
 
 fn verdict(server: Option<&str>) -> Verdict {
@@ -44,6 +47,7 @@ fn now() -> Stamp {
 pub(super) struct Session {
     worker: Worker,
     slot: Option<SlotContainer>,
+    mac_slot: Option<MacAccountSlot>,
     pub updates: Updates,
 }
 
@@ -81,6 +85,7 @@ impl Session {
         core: &Core,
         dirs: RunDirs<'_>,
         given: &mut Given,
+        gpu: Option<AssignedGpu>,
         program: &Path,
         prepared: &Prepared,
         port: Option<&preview::Port>,
@@ -142,7 +147,7 @@ impl Session {
             write: given.write.clone(),
             ended_lines: 0,
         };
-        let (worker, slot) = if let Some(container_cfg) = dirs.container {
+        let (worker, slot, mac_slot) = if let Some(container_cfg) = dirs.container {
             let task_root = slot::absolute_mount_path(&folder.root);
             let task_work = slot::absolute_mount_path(&folder.work);
             let run_tmp = slot::absolute_mount_path(&dirs.temp.tmp);
@@ -174,13 +179,15 @@ impl Session {
                 },
             ];
             let [_, files] = folder.shared();
-            if files.exists() {
-                let files = slot::absolute_mount_path(&files);
-                mounts.push(SlotMount {
-                    source: files.clone(),
-                    target: files,
-                    readonly: true,
-                });
+            fs::create_dir_all(&files)?;
+            let files = slot::absolute_mount_path(&files);
+            mounts.push(SlotMount {
+                source: files.clone(),
+                target: files,
+                readonly: true,
+            });
+            if let Some(fetch_server) = dirs.fetch {
+                mounts.push(fetch_server.container_mount());
             }
             if let Some(allowed) = allowed {
                 let allowed = slot::absolute_mount_path(&allowed);
@@ -216,7 +223,15 @@ impl Session {
             for (k, v) in preview::variables(port, given.run) {
                 container_env.push((k.to_owned(), v));
             }
-            container_env.extend(slot::container_gpu_env(given.gpu));
+            if let Some(fetch_server) = dirs.fetch {
+                container_env.push(fetch_server.container_socket_env());
+            }
+            let container_gpu = gpu.and_then(AssignedGpu::container_slot_gpu);
+            container_env.extend(slot::container_gpu_env(container_gpu.as_ref()));
+            let mut secret_env = Vec::new();
+            if let Some(fetch_server) = dirs.fetch {
+                secret_env.push(fetch_server.container_token_env());
+            }
             let spec = SlotSpec {
                 name: slot::container_name(given.run),
                 image: container_cfg.image.clone(),
@@ -225,8 +240,8 @@ impl Session {
                 workdir: task_work,
                 mounts,
                 env: container_env,
-                secret_env: Vec::new(),
-                gpu: given.gpu,
+                secret_env,
+                gpu: container_gpu,
                 user: Some(slot::current_uid_gid()),
                 command: vec![cmd_bin, "lina".to_owned()],
             };
@@ -246,7 +261,59 @@ impl Session {
                 open,
                 start,
             )?;
-            (worker, Some(slot))
+            (worker, Some(slot), None)
+        } else if let Some(mac_cfg) = dirs.mac_account {
+            let node_root = dirs.node_root.to_path_buf();
+            let cfg = mac_cfg.clone();
+            let owner = dirs.owner.clone();
+            let task_work = slot::absolute_mount_path(&folder.work);
+            let run_tmp = slot::absolute_mount_path(&dirs.temp.tmp);
+            let allowed = given
+                .write
+                .as_deref()
+                .map(Path::new)
+                .map(allowed_target)
+                .transpose()?
+                .map(|p| slot::absolute_mount_path(&p));
+            let work_for_grant = task_work.clone();
+            let tmp_for_grant = run_tmp.clone();
+            let allowed_for_grant = allowed.clone();
+            let mac_slot =
+                tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
+                    let slot = MacAccountSlot::create(&node_root, &cfg, &owner)
+                        .map_err(io::Error::other)?;
+                    let mut grant_paths: Vec<&Path> =
+                        vec![work_for_grant.as_path(), tmp_for_grant.as_path()];
+                    if let Some(ref extra) = allowed_for_grant {
+                        grant_paths.push(extra.as_path());
+                    }
+                    slot.grant_dirs(&grant_paths).map_err(io::Error::other)?;
+                    Ok(slot)
+                })
+                .await
+                .map_err(io::Error::other)??;
+            let run_home = mac_slot.home().to_path_buf();
+            let mut safe_dirs: Vec<&Path> = vec![folder.work.as_path(), task_work.as_path()];
+            if let Some(ref extra) = allowed {
+                safe_dirs.push(extra.as_path());
+            }
+            let account_env =
+                mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+            let spec = AccountSpec {
+                workdir: task_work,
+                env: account_env,
+                secret_env: Vec::new(),
+                command: vec![
+                    slot::absolute_mount_path(program)
+                        .to_string_lossy()
+                        .into_owned(),
+                    "lina".to_owned(),
+                ],
+            };
+            let (launch_bin, launch_args) = mac_slot.engine_launch(&spec);
+            let worker =
+                Worker::start_contained(&launch_bin, launch_args, &folder.root, open, start)?;
+            (worker, None, Some(mac_slot))
         } else {
             let mut variables = preview::variables(port, given.run);
             if dirs
@@ -265,9 +332,8 @@ impl Session {
                 variables.push(("TEMP", tmp.to_owned()));
                 variables.push(("TMP", tmp.to_owned()));
             }
-            if let Some(gpu) = given.gpu {
-                variables.push(("CUDA_DEVICE_ORDER", "PCI_BUS_ID".into()));
-                variables.push(("CUDA_VISIBLE_DEVICES", gpu.to_string()));
+            if let Some(gpu) = gpu {
+                variables.extend(gpu.env_vars());
             }
             let worker = Worker::start_with_env(
                 program,
@@ -277,11 +343,12 @@ impl Session {
                 variables,
                 Some(&dirs.temp.tmp),
             )?;
-            (worker, None)
+            (worker, None, None)
         };
         Ok(Self {
             worker,
             slot,
+            mac_slot,
             updates: Updates {
                 reducer,
                 outbox: Outbox::default(),
@@ -306,6 +373,9 @@ impl Session {
     pub async fn remove_slot(&self) {
         if let Some(slot) = &self.slot {
             slot.remove_async().await;
+        }
+        if let Some(mac_slot) = &self.mac_slot {
+            mac_slot.remove_async().await;
         }
     }
 
@@ -476,5 +546,98 @@ impl Updates {
                 return Ok(());
             }
         }
+    }
+}
+
+fn mac_account_env(
+    run_home: &Path,
+    run_tmp: &Path,
+    gpu: Option<u32>,
+    port: Option<&preview::Port>,
+    run: Uuid,
+    safe_dirs: &[&Path],
+) -> Vec<(String, String)> {
+    let mut account_env = vec![
+        ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
+        (
+            "LINA_ENGINE_HOME".to_owned(),
+            run_home.to_string_lossy().into_owned(),
+        ),
+        (
+            "LINA_ENGINE_NATIVES_DIR".to_owned(),
+            run_home.join("natives").to_string_lossy().into_owned(),
+        ),
+        ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
+        ("PATH".to_owned(), WORKER_PATH.to_owned()),
+    ];
+    for (k, v) in preview::variables(port, run) {
+        account_env.push((k.to_owned(), v));
+    }
+    if let Some(gpu) = gpu {
+        account_env.push(("CUDA_DEVICE_ORDER".to_owned(), "PCI_BUS_ID".to_owned()));
+        account_env.push(("CUDA_VISIBLE_DEVICES".to_owned(), gpu.to_string()));
+    }
+    append_git_safe_directories(&mut account_env, safe_dirs);
+    account_env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+
+    #[test]
+    fn mac_account_env_configures_scoped_git_safe_directories() {
+        let temp = TempDir::new("engine_mac_git_safe");
+        let run_home = temp.path().join("home");
+        let run_tmp = temp.path().join("tmp");
+        let work = temp.path().join("work");
+        let allowed = temp.path().join("allowed");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&allowed).unwrap();
+        let abs_work = slot::absolute_mount_path(&work);
+        let abs_allowed = slot::absolute_mount_path(&allowed);
+        let abs_tmp = slot::absolute_mount_path(&run_tmp);
+
+        let env = mac_account_env(
+            &run_home,
+            &abs_tmp,
+            None,
+            None,
+            Uuid::new_v4(),
+            &[work.as_path(), abs_work.as_path(), abs_allowed.as_path()],
+        );
+        assert!(
+            env.iter()
+                .any(|(k, v)| k == "LINA_ENGINE_HOME" && v == run_home.to_string_lossy().as_ref())
+        );
+        let count: usize = env
+            .iter()
+            .find(|(k, _)| k == "GIT_CONFIG_COUNT")
+            .expect("GIT_CONFIG_COUNT present")
+            .1
+            .parse()
+            .unwrap();
+        let mut safe_values = Vec::new();
+        for idx in 0..count {
+            let key = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_KEY_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            let val = env
+                .iter()
+                .find(|(k, _)| k == &format!("GIT_CONFIG_VALUE_{idx}"))
+                .map(|(_, v)| v.as_str())
+                .unwrap();
+            assert_eq!(key, "safe.directory");
+            assert_ne!(val, "*", "wildcard safe.directory is forbidden");
+            safe_values.push(val.to_owned());
+        }
+        assert!(safe_values.contains(&abs_work.to_string_lossy().into_owned()));
+        assert!(safe_values.contains(&abs_allowed.to_string_lossy().into_owned()));
+        assert!(!safe_values.contains(&abs_tmp.to_string_lossy().into_owned()));
     }
 }

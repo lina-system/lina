@@ -7,7 +7,7 @@ use uuid::Uuid;
 use super::{GoalId, Kind, RunId, TaskId, TodoId, emit, exec_hit, goal_stop, lock, run};
 use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
-use crate::nodes::{Grant, Os};
+use crate::nodes::{GpuVendor, Grant, Os};
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -52,6 +52,8 @@ pub struct Needs {
     pub memory: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu_memory: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_vendor: Option<GpuVendor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<Grant>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -63,11 +65,35 @@ pub struct Needs {
     pub preview: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NeedsConflict {
+    Os(Os, Os),
+    GpuVendor(GpuVendor, GpuVendor),
+}
+
+impl NeedsConflict {
+    pub fn describe(self, source: &str) -> String {
+        match self {
+            Self::Os(held, other) => format!(
+                "{source} needs os {}, and the task already needs os {}",
+                other.as_str(),
+                held.as_str()
+            ),
+            Self::GpuVendor(held, other) => format!(
+                "{source} needs gpu_vendor {}, and the task already needs gpu_vendor {}",
+                other.as_str(),
+                held.as_str()
+            ),
+        }
+    }
+}
+
 impl Needs {
     pub const NONE: Needs = Needs {
         os: None,
         memory: None,
         gpu_memory: None,
+        gpu_vendor: None,
         permissions: Vec::new(),
         steady: false,
         fast_link: false,
@@ -78,9 +104,17 @@ impl Needs {
         *self == Needs::default()
     }
 
-    pub fn with(&self, other: &Needs) -> Result<Needs, (Os, Os)> {
+    pub fn with(&self, other: &Needs) -> Result<Needs, NeedsConflict> {
         let os = match (self.os, other.os) {
-            (Some(mine), Some(theirs)) if mine != theirs => return Err((mine, theirs)),
+            (Some(mine), Some(theirs)) if mine != theirs => {
+                return Err(NeedsConflict::Os(mine, theirs));
+            }
+            (mine, theirs) => mine.or(theirs),
+        };
+        let gpu_vendor = match (self.gpu_vendor, other.gpu_vendor) {
+            (Some(mine), Some(theirs)) if mine != theirs => {
+                return Err(NeedsConflict::GpuVendor(mine, theirs));
+            }
             (mine, theirs) => mine.or(theirs),
         };
         let mut permissions = self.permissions.clone();
@@ -93,6 +127,7 @@ impl Needs {
             os,
             memory: self.memory.max(other.memory),
             gpu_memory: self.gpu_memory.max(other.gpu_memory),
+            gpu_vendor,
             permissions,
             steady: self.steady || other.steady,
             fast_link: self.fast_link || other.fast_link,
@@ -105,13 +140,8 @@ impl Needs {
         let Some(tool) = tool else {
             return Ok(self.clone());
         };
-        self.with(&node_tools::needs(tool)).map_err(|(held, os)| {
-            format!(
-                "the tool {tool} needs os {}, and the task already needs os {}",
-                os.as_str(),
-                held.as_str()
-            )
-        })
+        self.with(&node_tools::needs(tool))
+            .map_err(|conflict| conflict.describe(&format!("the tool {tool}")))
     }
 }
 
@@ -235,4 +265,45 @@ pub async fn plan_change_in(
         }
     }
     Ok(added)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn needs_gpu_vendor_merges_rejects_conflicts_and_round_trips() {
+        let amd = Needs {
+            gpu_memory: Some(8_000),
+            gpu_vendor: Some(GpuVendor::Amd),
+            ..Needs::NONE
+        };
+        let bigger = Needs {
+            gpu_memory: Some(16_000),
+            ..Needs::NONE
+        };
+        let merged = amd.with(&bigger).unwrap();
+        assert_eq!(merged.gpu_memory, Some(16_000));
+        assert_eq!(merged.gpu_vendor, Some(GpuVendor::Amd));
+        assert_eq!(bigger.with(&amd).unwrap(), merged);
+        assert_eq!(amd.with(&amd).unwrap(), amd);
+
+        let nvidia = Needs {
+            gpu_vendor: Some(GpuVendor::Nvidia),
+            ..Needs::NONE
+        };
+        assert_eq!(
+            amd.with(&nvidia),
+            Err(NeedsConflict::GpuVendor(GpuVendor::Amd, GpuVendor::Nvidia))
+        );
+
+        let raw = serde_json::to_value(&amd).unwrap();
+        assert_eq!(raw, json!({"gpu_memory": 8000, "gpu_vendor": "amd"}));
+        assert_eq!(serde_json::from_value::<Needs>(raw).unwrap(), amd);
+
+        let legacy: Needs = serde_json::from_value(json!({"gpu_memory": 8000})).unwrap();
+        assert_eq!(legacy.gpu_vendor, None);
+    }
 }

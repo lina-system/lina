@@ -1,0 +1,2 @@
+#!/bin/sh
+MINUTES_KIND=final exec "$(dirname "$(readlink -f "$0")")/minutes" "$@"

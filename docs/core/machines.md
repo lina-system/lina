@@ -1,17 +1,18 @@
-# The person's machines: roles, presets, baseline and upkeep
+# The person's machines: roles, live capacity, baseline and upkeep
 
 > Architecture: [Device and execution boundaries](../../ARCHITECTURE.md#device-and-execution-boundaries)
 
-A person who runs LINA may own one laptop or a rack of machines. LINA gives every machine one or more of five **roles**. A role says what the machine is for. A **preset** says how much work the machine takes, and LINA computes it from the hardware it measures. A **baseline** says what must be installed, what must not be there, and how to check both. LINA keeps each machine at its baseline. The person does not check machines by hand, and no agent has to remember why a program is there.
+A person who runs LINA may own one laptop or a rack of machines. LINA gives every machine one or more of five **roles**. A role says what the machine is for. **Live capacity** says how much more work the machine can take right now, and its node measures it on every poll. A **baseline** says what must be installed, what must not be there, and how to check both. LINA keeps each machine at its baseline. The person does not check machines by hand, and no agent has to remember why a program is there.
 
-Role is the kind of work. Preset is the size. The split follows how cluster schedulers separate them: Kubernetes node pools with taints and `system-reserved`, Nomad node classes, CI runner labels, and cloud instance families (general, compute, GPU, control plane).
+Role is the kind of work. Live capacity is how much of it fits now. The split follows how cluster schedulers separate them: Kubernetes node pools with taints and `system-reserved`, Nomad node classes, CI runner labels, and cloud instance families (general, compute, GPU, control plane). How much fits follows the Kubernetes and Borg pattern: each node reports what it can allocate, each run carries a reservation measured from earlier runs, and the core matches the two.
 
 This note describes the target. The [build order](#build-order) names the issue for each part.
 
 ## Invariant
 
 - **Five roles, stacked by precedence.** Every machine holds one or more of the roles below. When one machine holds several, the higher role reserves its share first and the lower roles use what is left.
-- **Presets are computed.** Slot counts and sizes come from measured hardware (CPUs, memory, GPU memory, disk) and measured work (peak memory and parallelism per kind of run). Nobody types a slot count.
+- **Capacity is live and measured.** On every poll each node reports the memory, CPUs and GPUs it can give to new work and its pressure level. Each run's reservation comes from measured finished runs of its class. No machine is cut into fixed slots, and nobody types a slot count.
+- **Eviction is not failure.** A run pushed off a machine by pressure or by a drain goes back to the queue and starts again elsewhere. It does not count as a failed run.
 - **One baseline per role, three outputs.** Each role's baseline is a declarative list of items. The install path and the conformance check list are rendered from it. The manual is generated from the same list.
 - **Same lifecycle for every role.** Prepare, conform, join, drain and retire are one command each.
 - **One roster.** One roster per installation records every machine: its roles, add-ons, identity, exceptions and data areas. No other place lists machines by hand. Every other place that needs a machine fact is rendered from the roster or checked against it.
@@ -41,22 +42,23 @@ One installation cleaned up its machines by hand over one day ([#1018](https://g
 | Role | What it is for | What LINA runs there | Node mode | Must not be there |
 | --- | --- | --- | --- | --- |
 | **User computer** | The computer the person works on | The owner client, the helper, local model access. No worker runs: a daily device never runs `lina-node` ([ARCHITECTURE.md](../../ARCHITECTURE.md#device-and-execution-boundaries)). | Not a node | Services other machines depend on, `lina-node` |
-| **Linux build server** | Development, builds and tests | LINA Worker runs: agents, builds, tests, each in a slot | Container slots | State outside slots: databases, services or files left by finished runs |
+| **Linux build server** | Development, builds and tests | LINA Worker runs: agents, builds, tests, each in its own container slot | Container slots | State outside slots: databases, services or files left by finished runs |
 | **Mac build machine** | Work that needs Apple platforms: building, signing, simulators | LINA Worker runs on the host | Whole device | The same, and the person's personal accounts |
-| **GPU server** | Accelerator work, and build work if it has room | GPU runs in GPU slots, plus Linux build runs | Container slots | The same as a Linux build server |
+| **GPU server** | Accelerator work, and build work if it has room | GPU runs, each holding one whole physical GPU, plus Linux build runs | Container slots | The same as a Linux build server |
 | **Main core** | The one machine that runs the LINA server, its database and the model gateway | The core and its services, then build runs from what the services leave | Container slots, services first | Development tools on the host outside slots |
 
 Exactly one machine holds the main core role.
 
 ### Stacking roles on one machine
 
-Precedence, highest first: **main core**, **user computer**, **GPU server**, **Linux build server** or **Mac build machine**. A machine computes its budget in that order.
+Precedence, highest first: **main core**, **user computer**, **GPU server**, **Linux build server** or **Mac build machine**. A machine computes its build capacity in that order, on every poll.
 
 1. Reserve the operating system and the node daemon.
 2. Main core: reserve what the services use (see [The main core](#the-main-core)).
-3. User computer: the person's use comes first. It combines only with the main core. There, the node colocated with the server takes build runs from the core's share, and they wait while the person is active.
-4. GPU server: reserve each GPU slot's host share (see [GPU and build on one machine](#gpu-and-build-on-one-machine)).
-5. Build roles: slots from what is left.
+3. User computer: the person's use comes first. It combines only with the main core. There, the node colocated with the server takes build runs from the core's share, and only while the person is away.
+4. GPU server: reserve each GPU's host share (see [GPUs](#gpus)).
+5. Extra reserve: subtract the memory the person set aside for their own local work (`extra_reserve_mib`, default 0).
+6. Build roles: live capacity from what is left.
 
 Where two roles' items conflict, the higher role wins. The user computer role does not combine with a build role or the GPU server role, because a daily device never runs `lina-node`.
 
@@ -68,48 +70,79 @@ An add-on adds items to one machine without being a role.
 
 | Add-on | What it adds |
 | --- | --- |
-| Owner window | The person sometimes uses a build machine directly, for example for games. Starting the person's session drains GPU slots or the whole node, as the add-on says. |
+| Owner window | The person sometimes uses a build machine directly, for example for games. Starting the person's session drains the GPUs or the whole node, as the add-on says. |
 | Attachable accelerator | A GPU or other device that moves between machines. It must pass a ready check on attach before its host offers it, and then the GPU proof in [nodes.md](nodes.md#gpu-tools-and-services). |
-| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a `why`, a resource reservation taken before slots, and a scoped key. |
+| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a `why`, a resource reservation taken before build capacity, and a scoped key. |
 | Unsteady, slow link | The existing node marks (`facts.steady`, `facts.fast_link` in [nodes.md](nodes.md#what-a-node-offers)). |
 
 A storage appliance or a cloud bucket that LINA does not run on is a backup target, not a machine. A credential lent to someone else's device is a lent access record, not a machine.
 
-## Presets
+## Live capacity and placement
 
-A preset is computed at join and again when the measured facts change. The owner confirms it, as [nodes.md](nodes.md#join-proposal-and-fixed-limits) describes.
+No machine is cut into fixed slots. Each run gets a container slot sized for that run, and a node takes as many runs as its live capacity allows. Nobody picks a slot count at join or later.
 
-### Inputs
+### What a node reports
 
-- **Machine facts** measured by `lina-node`: logical CPUs `C`, memory `M`, each GPU's memory, free disk on the work volume `D`, link speed.
-- **Run classes** measured by the core from finished runs: for each kind of run, the p95 of its peak anonymous memory (page cache excluded) and the median of its CPU seconds divided by its wall seconds (its parallelism `P`). Until a class has 20 runs, its work kit's declared `needs` stand in.
+A node polls the core every few seconds (5 by default). Each poll carries two separate objects.
 
-### Formula
+| Object | What it holds | How often it changes | What the core does with it |
+| --- | --- | --- | --- |
+| `facts` | Static hardware and setup: OS, architecture, logical CPUs, total memory, each GPU's memory and vendor, granted permissions, node marks | On a hardware, OS or permission change | Stores it and emits a machine event only when it changes |
+| `live` | What the node can give to new work right now, and its pressure | On almost every poll | Keeps it in memory for placement and the **Nodes** screen. Nothing is written to the database per poll. |
+
+`facts.memory` is always the machine's physical memory. Reserves never lower it. They come off `live` only, so the **Nodes** screen shows both the hardware and what is free.
+
+`live` has these fields.
+
+| Field | Meaning |
+| --- | --- |
+| `avail_memory_mib` | The smaller of two bounds, never below 0. The budget bound is physical memory minus the host reserve, the reserves of higher roles, the extra reserve and the `W` of every build run on the node. The live bound is the memory the OS reports as available, minus the host reserve and `unrealized_memory_mib`. |
+| `avail_cpus` | CPUs left for build runs, minus the parallelism `P` of every run already on the node. Never below 0. |
+| `free_gpus` | Indexes of physical GPUs that no run holds. |
+| `pressure` | `ok`, `backpressure` or `drain`. See [Pressure, eviction and requeue](#pressure-eviction-and-requeue). |
+| `build_runs` | Number of build runs on the node now. |
+| `unrealized_memory_mib` | Reservations of runs that started recently and have not yet grown to their measured size. Counting them stops two placements in a row from using the same free memory. |
+
+A node with `pressure` other than `ok`, or with the person active on a machine that is also their user computer, reports `avail_memory_mib = 0` and `avail_cpus = 0`. The core then places nothing new there.
+
+A node from an earlier release sends only its integer `room`. The core places on it as before, one run per unit of `room`, until the node is upgraded.
+
+### How big a run is
+
+The core records what every finished run used: its class, peak anonymous memory (page cache excluded), CPU seconds and wall seconds. A class is the tool and the kind of command it ran. A wrapper (a shell, an encoded script) never names the class: the node records the command inside it.
 
 ```
-R_cpu, R_mem   = host reserve (nodes.md: 2 CPUs, 4 GiB)
-W_class        = ceil_to_0.5GiB(1.25 × p95 anon peak)
-by_memory      = floor((M − R_mem − reserves of higher roles) / W_class)
-C_left         = C − R_cpu − CPU reserves of higher roles
-by_cpu         = C_left > 0 ? max(1, ceil(C_left / P_class)) : 0
-by_disk        = floor(D / disk per run)
-slots_class    = min(by_memory, by_cpu, by_disk)
+W = ceil_to_0.5GiB(1.25 × p95 of peak anonymous memory)
+P = median of (CPU seconds / wall seconds)
 ```
 
-`by_memory` is a hard limit: past it, runs are killed for memory. `by_cpu` is where throughput stops rising: past it, runs share CPUs and each one slows down. Slots of different classes share the same budget. The core places runs by the smallest fitting free share, as [nodes.md](nodes.md#how-the-core-places-a-run) describes.
+Until a class has 20 finished runs, its work kit's declared `needs` stand in. The run's container gets a hard memory limit of the larger of `2 × W` and 4 GiB, and a CPU weight from `P`. A run that outgrows its limit is the only one killed.
 
-### Measured example
+The class key matters more than the formula. In one installation, 18 of 27 recorded runs were filed under the name of the shell wrapper that started them. Every one of them reserved 9 GiB, including runs that peaked near 2 GiB. Recording the command inside the wrapper fixed it.
 
-One installation's runs, measured on build machines in the week before this note:
+Measured classes in that installation, from build machines in the week before this note:
 
-| Run class | Runs | Peak anon p50 / p95 / max | Parallelism p25 / p50 / p75 | `W_class` |
+| Run class | Runs | Peak anon p50 / p95 / max | Parallelism p25 / p50 / p75 | `W` |
 | --- | ---: | --- | --- | --- |
 | Heavy (workspace build and tests) | 39 | 6.0 / 6.8 / 7.1 GiB | 3.7 / 5.6 / 7.6 | 8.5 GiB |
 | Light (one crate, app checks) | 23 | 1.8 / 2.0 / 2.5 GiB | | 2.5 GiB |
 
-For a 16-CPU, 30 GiB Linux build server, the heavy class gives `by_memory = floor(26.2 / 8.5) = 3` and `by_cpu = ceil(14 / 5.6) = 3`.
+### When a run fits
 
-The formula was checked on such a machine (16 CPUs, 30.2 GiB, 2026-12-14) with one run class: change one file in the core crate, then rebuild and run all workspace tests (857). N runs started together, each in its own container with a 16 GiB limit and its own warm build folder. Measured alone, the class peaked at 3.0 GiB anonymous memory with a parallelism of 10.9, so the formula gives `W = 4 GiB`, `by_memory = floor(26.2 / 4) = 6`, `by_cpu = ceil(14 / 10.9) = 2`, and 2 slots.
+A node can take a build run when all of these hold:
+
+- the run's `needs` match the node's `facts` (OS, tools, permissions, marks);
+- `avail_memory_mib ≥ W`;
+- `avail_cpus > 0`;
+- `pressure` is `ok`;
+- free disk on the work volume is above the floor;
+- the node is under the cap on concurrent runs that the owner approved, if the owner set one.
+
+A GPU run instead needs a whole free GPU in `free_gpus` that meets its GPU memory. It draws on that GPU's host share, which is reserved for it and never counted in `avail_memory_mib` or `avail_cpus`, so an idle GPU always admits a GPU run. Only the part of `W` above the host share comes from build capacity.
+
+Memory is a hard limit: past it, runs are killed. CPU is where throughput stops rising: past it, runs share CPUs and each one slows down. A node admits a run while any build CPU is still unreserved, so the last run may overshoot by part of its `P`.
+
+The CPU rule was checked on a 16-CPU, 30 GiB Linux build machine (2026-12-14) with one class: change one file in the core crate, then rebuild and run all workspace tests (857). N runs started together, each in its own container with a 16 GiB limit and its own warm build folder. Alone, the class peaked at 3.0 GiB with a parallelism of 10.9. With 14 build CPUs, the rule admits a second run (10.9 of 14 CPUs reserved) and stops at the third.
 
 | Runs together | Wall time of the round | Runs per hour | Lowest free memory | CPU pressure (PSI some, peak) | Test result |
 | ---: | ---: | ---: | ---: | ---: | --- |
@@ -118,15 +151,41 @@ The formula was checked on such a machine (16 CPUs, 30.2 GiB, 2026-12-14) with o
 | 3 | 315 s | 34.3 | 22.1 GiB | 80% | all passed |
 | 4 | 433 s | 33.3 | 19.8 GiB | 88% | 2 of 857 tests failed on timing |
 
-Throughput stopped rising at 2, where the formula put it. Memory never bound: CPU did. Past the CPU limit each run only waited longer, and at 4 tests began to fail on timing. The heavy class was not part of this run.
+Throughput stopped rising at 2, where the rule stops. Memory never bound: CPU did. A heavier class (anonymous p95 7 GiB, `P` 7.6, `W` 9 GiB) on the same machine also peaked at 2 runs together (227 runs per hour against 207 for one, 224 for three, 219 for four), with no failures and no out-of-memory kills.
+
+On four build machines a transition placer used the same checks with a CPU pressure limit of 5 (PSI `some avg10`). With a limit of 50, one machine reached pressure 8.5 and answered five times slower. With a limit of 5, a burst of 12 heavy and 12 light runs finished with no failures, no out-of-memory kills and no swap.
+
+### Where a run goes
+
+Among the nodes where the run fits, the core picks in this order.
+
+1. **Warm work tree first.** A node that already holds this run's work tree, or the build cache for it, goes first. Reusing a warm build folder saves more time than any balance of CPU and memory.
+2. **Bounded stickiness.** If the warm node is full for the moment, the run waits for it up to 20 seconds before it goes to a cold node.
+3. **Spread with balance.** Among the rest, the core picks the node whose free memory and free CPUs stay most even after the run lands, and spreads runs across nodes instead of packing one. A node with a GPU is used for a non-GPU run only when no other node fits.
+
+The queue has two tiers. **Ops** runs are work a person is waiting on: a conversation's tool run, an owner check. **Batch** runs are everything else. Ops runs are placed first. Inside a tier, the oldest run goes first. A large run that has waited long enough holds the next free share it fits, so a stream of small runs cannot pass it forever.
+
+The core places one run per poll and records its reservation at once. The claim locks the queued row (`FOR UPDATE SKIP LOCKED`), so two nodes that poll together never take the same run. The node subtracts the new run as `unrealized_memory_mib` until the run reaches its measured size, so one node never takes the same free memory twice.
+
+Evidence, from one installation (2026-12-14):
+
+- A replay simulator fed the installation's real run records (27 runs on 5 build machines) and seven scenarios, 20 seeds each, comparing placement rules. Warm work tree first, then spread with balance, two tiers and early eviction, ranked first: total time 4.2% shorter, wait p95 14.2% shorter, ops wait p95 41% to 55% shorter than the earlier rule, with no failures. Packing instead of spreading ranked lower (total time 2.9% shorter, wait p95 7.2%). Twenty seconds of stickiness raised cache hits on reruns of the same work tree from 32% to 43.6% (the ceiling was 50%). Backfill and longest-first ordering both made wait p95 worse and were dropped.
+- On four build machines, 12 real jobs ran twice on the same work tree (24 runs), wrapped in a shell as they are in practice, twice per rule. Wait p95 was 18.9 s and 18.6 s with one reservation for every wrapped job, 2.0 s and 3.0 s with measured classes, warm work tree first and balance, and 0.7 s and 0.9 s with stickiness, tiers and early eviction added. Rerun cache hits rose from 4 and 5 of 12 to 6 of 12. Failures, out-of-memory kills, swap and dropped connections were 0 in every round. Total time did not separate the rules in two rounds. It depended on whether the longest job landed on a machine that still held its build output.
+
+### GPUs
+
+- **One physical GPU per run.** A run that needs a GPU holds one whole card until its processes exit. Consumer cards offer no hardware partitioning. Sharing by time or by a multi-process service gives weak memory and fault isolation, and consumer AMD cards have no enforced memory partition on a standard kernel. A machine with cards from two vendors reports each card, and each card takes one run.
+- **Host share first.** Each GPU reserves its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) whether or not a GPU run is going. Build capacity is what remains, so a GPU run never waits for CPU work.
+- **Separate order.** GPU runs and build runs each keep their own order, so a stream of GPU runs cannot hold back the oldest build run, and the reverse.
+- **Any vendor.** The node reads NVIDIA, AMD and Apple GPUs. On Apple Silicon, GPU and host memory are one pool, and a GPU run is charged against the same `avail_memory_mib`.
 
 ### The main core
 
-The core's services come first. The build budget is not a switch. It moves with the services' load.
+The core's services come first. The build capacity is not a switch. It moves with the services' load.
 
-- **Service reserve.** `R_svc` is 1.25 times the p99 of the services' memory over the last 7 days, read from their own control groups. The build budget is `M − R_mem − R_svc`.
-- **Admission follows pressure.** The core admits a build run only while memory pressure (PSI `full avg10`) and CPU pressure (PSI `some avg10`) on the services stay under their thresholds and the core's own request latency stays under its target. When a signal crosses its threshold, the core admits nothing new. When it stays over a higher threshold, the core drains the newest build run back to the queue.
-- **Whole cores for the services.** The services get whole physical cores of their own (both hardware threads of each), sized from their CPU use. Build runs are pinned to the other cores and sit in one parent control group with a memory limit equal to the build budget, so a build that grows is killed before a service is.
+- **Service reserve.** `R_svc` is 1.25 times the p99 of the services' memory over the last 7 days, read from their own control groups. It comes off the budget bound of `avail_memory_mib`, not the live bound. The OS's available memory already excludes what the services use now, so subtracting `R_svc` there would count that memory twice.
+- **Admission follows pressure.** The node reports `backpressure` while the core's request latency is over its target, available memory is under its floor, or pressure on the services is over its threshold. It reports `drain` when a signal stays over its higher threshold, and the newest batch run goes back to the queue.
+- **Whole cores for the services.** The services get whole physical cores of their own (both hardware threads of each), sized from their CPU use. Build runs are pinned to the other cores and sit in one parent control group. Its memory limit is the build budget, which is physical memory minus the host reserve and the reserves of higher roles, before running builds are subtracted. A build that grows is killed before a service is. `avail_memory_mib` decides admission, and the parent limit only bounds all builds together.
 
 This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). A stand-in service timed one fixed task (hashing 256 MiB in memory) every second while holding 6 GiB, and two build runs rebuilt and tested the core crate beside it.
 
@@ -140,11 +199,46 @@ This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). 
 
 CPU weight alone did not protect the service. Whole cores halved the slowdown. The service was never killed for memory in any setup. The remaining 11% is likely what cores still share (cache and memory bandwidth), which only admission by pressure and latency can bound (inferred, not measured).
 
-### GPU and build on one machine
+Admission by pressure was emulated on the same kind of machine, with the same stand-in service on 2 whole cores and three build runs of 2 GiB each on the rest. A transition controller read the service latency (median of the last 5 tasks), the services' pressure and available memory every second. Two runs gave the same result:
 
-- Each GPU slot reserves its host share (4 CPUs and 8 GiB, or the GPU's memory if larger) whether or not a GPU run is going. A GPU run never waits for CPU work.
-- Build slots come from what remains after every GPU slot's share.
-- Each pool keeps its own queue in arrival order, so a stream of GPU runs cannot hold back the oldest build run, and the reverse.
+- Alone, the task took 113 ms. With three builds it took 118 ms, and every build was admitted.
+- CPU contention on the service's cores raised the task to 226 to 230 ms. Admission closed 3.2 to 3.4 seconds later, and the builds were gone 1 second after that.
+- Under memory pressure, admission closed 18 to 19 seconds after the pressure began, when available memory fell to 2.6 to 4.0 GiB. The builds were gone within 1 second.
+- Admission opened again after 30 seconds within the recovery limits. It closed once per pressure episode, and nothing swapped.
+- While the task time doubled, the services' CPU pressure peaked at 6.2 and their memory pressure stayed at 0, under both thresholds. Latency and available memory caught the contention, and pressure alone would have missed it.
+- An earlier version averaged the last 3 tasks. One slow task while three builds started closed admission, and every reopening closed it again. The median of the last 5 fixed it.
+
+### Pressure, eviction and requeue
+
+Pressure has three levels. The protocol carries only the level, never an OS-specific value.
+
+| Level | Meaning | What happens |
+| --- | --- | --- |
+| `ok` | Every signal is inside its limits. | The node reports its live capacity. |
+| `backpressure` | A signal crossed its admit limit. | The node reports no capacity. Running work continues. |
+| `drain` | A signal stayed over its drain limit for its hold time. | The newest run of the lowest tier goes back to the queue. If the signal stays over, the next newest follows. |
+
+Each OS computes the level from its own signals, and enforces it with its own means.
+
+| | Signals | Enforcement |
+| --- | --- | --- |
+| Linux | Latency of the core's services (on the main core), available memory, CPU and memory pressure stall information (PSI) | All build runs under one cgroup v2 slice with a joint memory limit. Services on their own cpuset. Stopping the slice stops every running build. |
+| macOS | The system's memory pressure level, and whether the person is active (input idle time) on a machine that is also their user computer | No new admission, then eviction of the newest run. |
+
+The node recovers to `ok` only after every signal stays inside its recovery limit for 30 seconds. If a signal crosses again within the hold, the hold doubles, up to 240 seconds. On a single machine, a run that the node just evicted cannot land on the same node again until that node reports `ok`.
+
+An evicted run is requeued, not failed. The core moves it from `running` back to `queued` with `requeue_reason` set to `pressure` or `drain`, and the goal shows the reason. A requeued run waits 5 seconds and skips the node it left. It moves at most twice automatically. After a second eviction it stays queued until a node has reported `ok` for its whole hold, and it never ends as failed because it was evicted. [Lifecycle](#lifecycle) drain uses the same path, with `requeue_reason = drain`.
+
+This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). Three build runs held the machine when a memory-pressure generator started.
+
+| Step | Result |
+| --- | --- |
+| Drain decided | 17.5 s after the pressure began, at 3878 MiB available against a floor of 4096 MiB |
+| Builds stopped | 0.1 s after the decision |
+| Requeued | All three ended as moved, and 5 s later all three passed on another machine |
+| Service task time | Median 113 ms (alone 113 ms), p95 142 ms, maximum 146 ms against a limit of 169 ms |
+| Admission | Closed once for one pressure episode, then open for the 88 s that remained |
+| Swap | 5 pages out, 10 s after the last build had stopped, while the generator pushed available memory to 3056 MiB. The builds did not cause it, but the run missed the zero-swap bar. |
 
 ## Baseline per role
 
@@ -167,7 +261,7 @@ Each role's baseline is a declarative list. Each item has an `id`, a `why`, a st
 
 ## Fixed host, disposable work
 
-This is the central rule of the build roles, and of the main core's build share. The host is fixed: only its baseline runs there. Work can grow to as many runs as the preset allows, but every run lives in a container, and when it ends nothing is left on the host except declared caches. On a Mac, where Apple platform tools need the host, the same level of isolation is a virtual machine or a user account per run whose processes all end with the run, with the confinement [nodes.md](nodes.md#current-worker-tools-confinement-leases-and-files) describes.
+This is the central rule of the build roles, and of the main core's build share. The host is fixed: only its baseline runs there. Work can grow to as many runs as live capacity allows, but every run lives in a container, and when it ends nothing is left on the host except declared caches. On a Mac, where Apple platform tools need the host, the same level of isolation is a virtual machine or a user account per run whose processes all end with the run, with the confinement [nodes.md](nodes.md#current-worker-tools-confinement-leases-and-files) describes.
 
 "No services" means exactly this: nothing a run starts may outlive it as a long-running process, an open port, a database or a schedule that something else comes to depend on. A test database that starts inside a run's container and ends with it is allowed.
 
@@ -201,15 +295,15 @@ LINA Worker runs have a larger gap. `lina-node` starts the coding tool on the ho
 | --- | --- | --- |
 | Prepare | `lina-core machine prepare <name> --role <role>...` | The install file or package list exists, and the roster has the machine as `preparing`. |
 | Conform | `lina-node conform --before-join` on the machine | Every check that needs no joined node passes. The full `lina-node conform` runs after Join. |
-| Join | `lina-node join <url> <code>` | The node polls, the preset is computed, and the owner confirmed it. |
-| Drain | `lina-core node drain <name>` | No run is placed there, and running work finished or moved. |
+| Join | `lina-node join <url> <code>` | The node polls with its `facts` and `live` capacity, and the owner confirmed its mode and fixed limits (host reserve, extra reserve, an optional cap on concurrent runs, marks). No slot count or slot size is part of the confirmation. |
+| Drain | `lina-core node drain <name>` | No run is placed there, and running work finished or went back to the queue through the same requeue as a pressure eviction. |
 | Retire | `lina-core node remove <name>` | The node and its token are gone ([#1019](https://github.com/lina-system/lina/issues/1019)), the machine is out of every rendered place, and its data is kept as the backup rule says. |
 
 Each command reads the state that exists and does only what is missing, so running it again changes nothing.
 
 ## The roster
 
-The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. The computed preset is shown beside it and is not edited.
+The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
 
 ### Rendered places
 
@@ -265,9 +359,11 @@ Only `proven` shows as working. A change to anything the capability depends on d
 
 | Setup | Machines |
 | --- | --- |
-| One laptop | Laptop: main core + user computer. The core's services reserve first, the person comes next, and the node colocated with the server takes build runs from what is left while the person is away. Originals need a copy elsewhere, for example an external disk recorded as a backup target. |
-| A Mac and a Linux box | Mac: user computer. Linux box: main core + Linux build server. Build runs on the box take what the core leaves. Apple platform runs need a Mac build machine, which the daily Mac cannot be, so they wait for one to join. |
-| A core-and-build server and a GPU server | Server: main core + Linux build server. GPU server: GPU server + Linux build server, with each GPU slot's host share reserved first. |
+| One laptop | Laptop: main core + user computer, on macOS or Linux. The core's services reserve first, the person comes next, and the node colocated with the server takes build runs from what is left while the person is away. When the person returns or the OS reports memory pressure, the node stops admitting and then requeues the newest build run. With no other node, the run waits until the laptop reports `ok` again. Originals need a copy elsewhere, for example an external disk recorded as a backup target. |
+| A Mac and a Linux box | Mac: user computer. Linux box: main core + Linux build server. The services hold whole cores of their own, and build runs share the rest under one memory limit. Build capacity grows and shrinks with the services' load, so a quiet core runs more builds and a busy one runs fewer. Apple platform runs need a Mac build machine, which the daily Mac cannot be, so they wait for one to join. |
+| A core-and-build server and a GPU server | Server: main core + Linux build server. GPU server: GPU server + Linux build server, with each GPU's host share reserved first. Build runs use both machines. A run evicted by pressure on the core lands on the GPU server on its next placement. |
+
+None of the three needs a slot count, a size per machine or a manual confirmation of capacity. Each node measures itself, and the core matches runs to what the nodes report.
 
 ## Proof
 
@@ -293,7 +389,7 @@ The measurements in this note came from the transition tools on real build machi
 | Caches | Declared caches with caps, oldest first. [#1037](https://github.com/lina-system/lina/issues/1037) | Baseline |
 | Allowlist drift | Unlisted services stop, unlisted files are reported. [#1038](https://github.com/lina-system/lina/issues/1038) | Owner labels, Baseline |
 | Contained runs | Worker runs and their preview servers live in container slots. [#1039](https://github.com/lina-system/lina/issues/1039) | Owner labels |
-| Presets | Slots computed from measured hardware and runs. [#1040](https://github.com/lina-system/lina/issues/1040) | none |
-| Stacking | Roles reserve in order; the core's build share follows pressure. [#1041](https://github.com/lina-system/lina/issues/1041) | Presets |
+| Live capacity | Nodes report `facts` and `live` capacity. Runs are sized from measured runs and placed warm work tree first, then by balance. [#1040](https://github.com/lina-system/lina/issues/1040) | none |
+| Stacking | Higher roles and the extra reserve come off first. Pressure stops admission and requeues the newest batch run. [#1041](https://github.com/lina-system/lina/issues/1041) | Live capacity |
 | Install path | Install file and role manual rendered from the baseline. [#1042](https://github.com/lina-system/lina/issues/1042) | Baseline, Conformance |
 | Lifecycle | Prepare, conform, join, drain and retire, one command each. [#1043](https://github.com/lina-system/lina/issues/1043) | Remove, Roster |

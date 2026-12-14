@@ -66,6 +66,8 @@ mod judge_calls;
 mod node_failing;
 #[path = "goals_suite/node_invite.rs"]
 mod node_invite;
+#[path = "goals_suite/outgoing.rs"]
+mod outgoing;
 #[path = "goals_suite/pairing.rs"]
 mod pairing;
 #[path = "goals_suite/progress.rs"]
@@ -205,6 +207,7 @@ mod helpers {
             steady: true,
             fast_link: true,
             hostname: String::new(),
+            os_only: false,
         }
     }
     pub async fn open_goal(s: &Store, agent: &str, title: &str, area: Option<&str>) -> GoalId {

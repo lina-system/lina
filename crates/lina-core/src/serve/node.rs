@@ -35,7 +35,7 @@ use crate::nodes::{self, MachineId};
 use crate::permissions::secrets::{self, Secrets, SecretsError, Used, Vault};
 use crate::permissions::{self, SecretAction, SecretBy, SecretUse};
 use crate::skills;
-use crate::store::{self, Store, StoreError, Transaction};
+use crate::store::{self, AgentId, Store, StoreError, Transaction};
 
 const SECRETS_WAIT: Duration = Duration::from_secs(5 * 60);
 /// Under the node's 30s request timeout so the node gets the poll's answer before giving up.
@@ -247,8 +247,25 @@ async fn give(
     let after_rows = goals::artifacts_after(tx, claimed.task).await?;
     let handoff = Handoff::of(tx, claimed.task).await?.brief();
     let preview = super::preview::asked(tx, claimed.task.0).await?;
-    let brief =
-        handoff + "\n\n" + &claimed.brief + &guidance::rules(task) + &after_note(&after_rows);
+    let agent: String = tx.query_one(AGENT, &[&claimed.run.0]).await?.get(0);
+    let agent_id = AgentId::new(agent.clone());
+    tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+        .await?;
+    let (rules_section, rule_receipts) =
+        crate::memory::briefing::rules_with_receipts(tx, &agent_id).await?;
+    tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+        .await?;
+    let rules_block = if rules_section.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n{rules_section}")
+    };
+    let brief = handoff
+        + "\n\n"
+        + &claimed.brief
+        + &rules_block
+        + &guidance::rules(task)
+        + &after_note(&after_rows);
     let (skills, worker) = if !engine && claimed.skills.is_empty() {
         (None, None)
     } else {
@@ -279,6 +296,30 @@ async fn give(
             }
         }
     };
+    let run_skills = skills.as_ref().or_else(|| worker.as_ref().map(|w| &w.kit));
+    if !rule_receipts.is_empty() || run_skills.is_some_and(|s| !s.skills.is_empty()) {
+        tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
+            .await?;
+        crate::memory::reads::record_rules(
+            tx,
+            crate::memory::reads::Target::Run(claimed.run.0),
+            &rule_receipts,
+        )
+        .await?;
+        if let Some(kit) = run_skills {
+            for skill in &kit.skills {
+                crate::memory::reads::record_skill(
+                    tx,
+                    crate::memory::reads::Target::Run(claimed.run.0),
+                    &skill.name,
+                    &kit.version,
+                )
+                .await?;
+            }
+        }
+        tx.query_one("SELECT set_config('lina.agent_id', '', true)", &[])
+            .await?;
+    }
     let activity_after = activity::cursor(tx, claimed.run).await?;
     let given = Given {
         run: claimed.run.0,

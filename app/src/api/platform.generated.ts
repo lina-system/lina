@@ -84,6 +84,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/channels/intake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes. */
+        post: operations["ingestChannelPass"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/models/state": {
         parameters: {
             query?: never;
@@ -216,6 +233,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/outgoing/badge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Count open now-class outgoing notifications excluding reach_out. */
+        get: operations["getOutgoingBadge"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outgoing/released": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List outgoing notifications released by the single dispatcher for channel bridges. */
+        get: operations["listReleasedOutgoing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/outgoing/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Drop unsent pending or held outgoing rows for an item the person opened. */
+        post: operations["markOutgoingSeen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/push/key": {
         parameters: {
             query?: never;
@@ -294,6 +362,24 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["patchWorkSettings"];
+        trace?: never;
+    };
+    "/settings/dnd": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the single do-not-disturb state shared by every notification channel. */
+        get: operations["getDnd"];
+        /** @description Update the single do-not-disturb state and append one settings event on change. */
+        put: operations["putDnd"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/settings/history": {
@@ -509,13 +595,68 @@ export interface components {
              * @description Change stream event source.
              * @enum {string}
              */
-            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents";
+            source: "goals" | "worker" | "kanban" | "settings" | "talk" | "notices" | "reports" | "agents" | "outgoing";
         };
         ChangeMessage: components["schemas"]["ChangeBatch"] | components["schemas"]["ChangeResync"];
         ChangeResync: {
             cursor: string;
             /** @enum {boolean} */
             resync: true;
+        };
+        ChannelAttachment: {
+            kind: string;
+            name: string;
+        };
+        ChannelIntakeFailed: {
+            at: string;
+            channel: string;
+            code: string;
+            machine: string;
+            /** @enum {string} */
+            status: "failed";
+        };
+        ChannelIntakeFailedResult: {
+            channel: string;
+            code: string;
+            machine: string;
+            /** @enum {string} */
+            status: "failed";
+        };
+        ChannelIntakeOk: {
+            at: string;
+            channel: string;
+            machine: string;
+            messages?: components["schemas"]["ChannelMessageInput"][];
+            /** @enum {string} */
+            status: "ok";
+        };
+        ChannelIntakeOkResult: {
+            channel: string;
+            machine: string;
+            read: number;
+            /** @enum {string} */
+            status: "ok";
+            wrote: number;
+        };
+        ChannelIntakeRequest: components["schemas"]["ChannelIntakeOk"] | components["schemas"]["ChannelIntakeFailed"];
+        ChannelIntakeResult: components["schemas"]["ChannelIntakeOkResult"] | components["schemas"]["ChannelIntakeFailedResult"];
+        ChannelMessageInput: {
+            account: string;
+            attachments?: components["schemas"]["ChannelAttachment"][] | null;
+            channel: string;
+            id: string;
+            room: string;
+            room_name?: string | null;
+            sender: string;
+            sender_mail?: string | null;
+            sender_name?: string | null;
+            sender_phone?: string | null;
+            text: string;
+            ts: string;
+        };
+        ChannelReader: {
+            field?: string;
+            item: string;
         };
         CloseMessage: {
             tag: string;
@@ -595,6 +736,34 @@ export interface components {
             /** @enum {string} */
             state: "started";
         };
+        DiscordReader: {
+            account: string;
+            field?: string;
+            item: string;
+        };
+        DndState: {
+            daily_end?: string | null;
+            daily_start?: string | null;
+            enabled?: boolean;
+            /** Format: date-time */
+            override_until_next_window?: string | null;
+            /** Format: date-time */
+            until?: string | null;
+            zone?: string | null;
+        };
+        DndStatus: {
+            active: boolean;
+            daily_end?: string;
+            daily_start?: string;
+            enabled: boolean;
+            /** Format: date-time */
+            ends_at?: string;
+            /** Format: date-time */
+            override_until_next_window?: string;
+            /** Format: date-time */
+            until?: string;
+            zone?: string;
+        };
         Error: {
             error: {
                 code: string;
@@ -606,6 +775,11 @@ export interface components {
             at: number;
             revisions: components["schemas"]["AuditLine"][];
             version: number;
+        };
+        MailReader: {
+            field?: string;
+            item: string;
+            shared_mailboxes?: string[];
         };
         Model: {
             accounts: number;
@@ -679,6 +853,7 @@ export interface components {
         NodeDetails: {
             keeper: string;
             name: string;
+            os_only: boolean;
         };
         NodeInvite: {
             code: string;
@@ -709,8 +884,48 @@ export interface components {
         NodeUpdate: {
             keeper?: string;
             name: string;
+            os_only?: boolean;
         } | {
             keeper: string;
+            os_only?: boolean;
+        } | {
+            os_only: boolean;
+        };
+        OutgoingAttention: {
+            options: string[];
+            question: string;
+            recommended: string;
+        };
+        OutgoingBadge: {
+            count: number;
+        };
+        OutgoingRow: {
+            agent: string;
+            attention?: components["schemas"]["OutgoingAttention"];
+            body: string;
+            /** @enum {string} */
+            class: "now" | "later" | "listed";
+            /** Format: date-time */
+            deliver_after_rfc3339?: string;
+            /** @enum {string} */
+            delivery_kind?: "single" | "dnd_summary" | "later_digest";
+            delivery_tag?: string | null;
+            /** Format: date-time */
+            due_at_rfc3339?: string;
+            /** Format: uuid */
+            id: string;
+            item_id?: string | null;
+            item_kind?: string | null;
+            /** @enum {string} */
+            kind: "question" | "approval" | "hand_over" | "goal_end" | "monitor" | "follow_up" | "report" | "notice" | "reach_out" | "risk";
+            once_key?: string | null;
+            /** @enum {string} */
+            purpose: "acknowledgement" | "answer" | "result" | "attention";
+            /** Format: date-time */
+            sent_at_rfc3339?: string;
+            /** @enum {string} */
+            state: "pending" | "sent" | "held" | "dropped";
+            title: string;
         };
         PathError: {
             message: string;
@@ -770,6 +985,8 @@ export interface components {
                 busy: boolean;
                 index: number;
                 memory: number;
+                /** @enum {string} */
+                vendor?: "nvidia" | "amd" | "apple";
             }[];
             joined: boolean;
             keeper: string;
@@ -777,6 +994,8 @@ export interface components {
             name: string;
             /** @enum {string|null} */
             os: "linux" | "macos" | null;
+            /** @description When true, the node accepts only tasks whose joined needs explicitly require its OS. */
+            osOnly: boolean;
             /** @description Unix seconds of the last passing probe. A failed or timed-out probe sets it to null. */
             provenAt: number | null;
             running: number;
@@ -798,6 +1017,9 @@ export interface components {
             }[];
             unconfined: string[];
             userSetup: string[];
+        };
+        ReleasedOutgoingView: {
+            released: components["schemas"]["OutgoingRow"][];
         };
         RemoveRequest: {
             endpoint: string;
@@ -851,7 +1073,21 @@ export interface components {
             on?: boolean;
             type?: string;
         };
+        SeenRequest: {
+            item_id: string;
+            item_kind: string;
+        };
+        SeenResult: {
+            dropped: number;
+            /** @enum {boolean} */
+            ok: true;
+        };
         Settings: {
+            channel_readers?: {
+                discord?: components["schemas"]["DiscordReader"];
+                mail?: components["schemas"]["MailReader"];
+                slack?: components["schemas"]["ChannelReader"];
+            };
             channels?: {
                 [key: string]: boolean;
             };
@@ -860,6 +1096,7 @@ export interface components {
                     [key: string]: components["schemas"]["Device"];
                 };
             };
+            dnd?: components["schemas"]["DndState"];
             /** @description Saved overrides. Use PATCH /settings/models/uses to change these entries. */
             model_uses?: {
                 goal?: components["schemas"]["ModelChoice"];
@@ -921,7 +1158,10 @@ export interface components {
         };
         ShowMessage: {
             at: number;
+            badge?: number;
             body: string;
+            /** @enum {string} */
+            interruptionLevel?: "time-sensitive" | "active" | "passive" | "none";
             /** @enum {string} */
             kind: "ask" | "reply" | "blocked" | "question";
             recommend?: string;
@@ -1227,6 +1467,34 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
         };
     };
+    ingestChannelPass: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChannelIntakeRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelIntakeResult"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     getModelsState: {
         parameters: {
             query?: never;
@@ -1473,6 +1741,80 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    getOutgoingBadge: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutgoingBadge"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    listReleasedOutgoing: {
+        parameters: {
+            query?: {
+                after?: string;
+                after_id?: string;
+                agent?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasedOutgoingView"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    markOutgoingSeen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SeenRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeenResult"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     getPushKey: {
         parameters: {
             query?: never;
@@ -1692,6 +2034,54 @@ export interface operations {
             412: components["responses"]["Stale"];
             422: components["responses"]["InvalidSettings"];
             428: components["responses"]["PreconditionRequired"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getDnd: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DndStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    putDnd: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DndState"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DndStatus"];
+                };
+            };
+            400: components["responses"]["CoreRefused"];
+            401: components["responses"]["Unauthorized"];
+            422: components["responses"]["InvalidSettings"];
             500: components["responses"]["StoreError"];
         };
     };

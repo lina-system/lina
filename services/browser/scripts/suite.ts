@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, "..");
-const GROUPS = ["structure", "act", "tabs", "visual", "files", "http", "recovery"];
+const GROUPS = ["structure", "act", "tabs", "visual", "signin", "handoff", "files", "http", "recovery", "desktop"];
 const extra = process.argv.slice(2);
 
 const daemon = spawn("node", ["src/main.ts", "--port", "0"], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
