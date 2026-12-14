@@ -581,38 +581,6 @@ impl Reducer {
             },
         );
         match name.as_str() {
-            "task" => {
-                if let Some(parts) = message["details"]["results"].as_array() {
-                    for part in parts {
-                        let (Some(id), Some(agent), Some(model)) = (
-                            part["id"].as_str(),
-                            part["agent"].as_str(),
-                            part["resolvedModel"].as_str(),
-                        ) else {
-                            continue;
-                        };
-                        if part["resolvedModelIsFallback"] == true
-                            && let Some(from) = part["modelOverride"].as_str()
-                            && from != model
-                        {
-                            self.retry(id, from, model, "unavailable", now);
-                        }
-                        let state = if part["exitCode"] == 0 {
-                            "end"
-                        } else {
-                            "failed"
-                        };
-                        self.subagent(
-                            id,
-                            agent,
-                            state,
-                            model,
-                            part["tokens"].as_u64().unwrap_or_default(),
-                            now,
-                        );
-                    }
-                }
-            }
             "bash" => self.command(pending, message, now),
             "edit" | "write" if !failed => {
                 let details = &message["details"];

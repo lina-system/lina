@@ -995,7 +995,7 @@ async fn a_low_confidence_result_is_given_again_once_on_the_leads_model_as_the_c
             "research end scripted"
         ]
     );
-    let lead = requests.iter().filter(|r| !subagent(r)).last().unwrap();
+    let lead = requests.iter().rev().find(|r| !subagent(r)).unwrap();
     assert!(tool_results(lead).last().unwrap().contains("12 passed"));
 }
 
