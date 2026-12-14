@@ -100,9 +100,18 @@ const STATES: &str = "know see remember recall think believe trust rely expect a
 /// the result written another way (`Could you be more concise?`).
 const DOUBTS: &str =
     "wrong mistaken sure certain confident aware right correct accurate outdated stale off";
-/// Past participles that do not end in `-ed`, which after `could you have` guess at what was done.
-const PARTICIPLES: &str = "been seen made done had taken given got gotten left sent found read written put set chosen \
-    forgotten thought brought bought meant kept lost run understood";
+/// Past forms that do not end in `-ed`: after `could you have` they guess at what was done, and after `and` they go on
+/// telling what was done rather than start an instruction.
+const PAST_FORMS: &str = "was were had did been done chose chosen took taken made got gotten gave given saw seen went \
+    gone came found left sent wrote written kept built ran told said thought knew known meant held brought bought caught \
+    taught heard felt paid sold spoke spoken broke broken drove driven fell fallen flew flown grew grown threw thrown drew \
+    drawn wore worn won lost spent lent bent met sat stood understood forgot forgotten began begun drank drunk swam swum";
+/// Past participles spelled as their plain form: past only after `have` (`could you have read`), plain after `and`
+/// (`and set the title to April`).
+const SAME_FORMS: &str = "read put set run cut hit let quit spread";
+/// Verbs whose plain form ends in `-ed`, `-ing` or `-s` as an inflected form would.
+const PLAIN_FORMS: &str = "embed need feed seed speed shred proceed succeed exceed bleed breed heed shed wed bring ring sing \
+    ping string swing fling cling";
 /// Verbs that ask to be told something rather than for the result to change.
 const TELLS: &str = "tell explain describe clarify remind say";
 /// Verbs that make an output: they ask to be told something only about what the result is or rests on
@@ -116,7 +125,8 @@ const GROUNDS: &str =
 /// Words that open no instruction: they start a noun phrase, a question or a clause of telling
 /// (`Tell me the sources and the dates`, `Explain why you chose March and how you calculated it`).
 const OPENS_NO_INSTRUCTION: &str = "the a an this that these those my your our its their his her it them all both each \
-    every in on of for to with from by about as at not no more less other another some any i you we they he she me us";
+    every in on of for to with from by about as at not no more less other another some any i you we they he she me us is are \
+    am was were has had does did can could would will should shall may might must";
 /// Words that, second after a verb, show it acts on something (`and update the chart`, `and switch to April`).
 const ACTS_ON: &str = "the a an it them this that these those my your our its their all to";
 /// First words of a question. `do`, `have`, `don't` and `haven't` open one only before who does it, since they also open
@@ -292,7 +302,8 @@ fn instructs(clause: &[&str]) -> bool {
                 || verb_in(TELLS, first)
                 || verb_in(SHOWS, first)
                 || listed(GROUNDS, first)
-                || listed(OPENS_NO_INSTRUCTION, first) =>
+                || listed(OPENS_NO_INSTRUCTION, first)
+                || inflected(first) =>
         {
             false
         }
@@ -344,10 +355,26 @@ fn guesses(complement: &[&str]) -> bool {
 }
 
 /// `have used`, `have to`: a guess at what was done, not a result to have (`have the chart regenerated`).
+/// A past form: `used`, `chose`, but not `embed`.
+fn past(word: &str) -> bool {
+    listed(PAST_FORMS, word) || (word.ends_with("ed") && !listed(PLAIN_FORMS, word))
+}
+
+/// A verb form no instruction starts with, so a clause it opens goes on telling what was or is done
+/// (`... and used the old source`, `... and includes it`, `... and keeping it`).
+fn inflected(word: &str) -> bool {
+    let plain = listed(PLAIN_FORMS, word);
+    let third_person = word.ends_with('s')
+        && !["ss", "us", "as", "is"]
+            .iter()
+            .any(|end| word.ends_with(end));
+    past(word) || (!plain && (word.ends_with("ing") || third_person))
+}
+
 fn perfect(rest: &[&str]) -> bool {
     match rest {
         [] | ["to", ..] => true,
-        [first, ..] => first.ends_with("ed") || listed(PARTICIPLES, first),
+        [first, ..] => past(first) || listed(SAME_FORMS, first),
     }
 }
 
