@@ -155,7 +155,8 @@ public enum KakaoTalkReader {
 
         var records: [ChannelMessageRecord] = []
         var maxRowID = afterRowID
-        while sqlite3_step(stmt) == SQLITE_ROW {
+        var stepResult = sqlite3_step(stmt)
+        while stepResult == SQLITE_ROW {
             let logID = sqlite3_column_int64(stmt, 0)
             let chatID = sqliteText(stmt, 1) ?? String(sqlite3_column_int64(stmt, 1))
             let roomName = nonEmpty(sqliteText(stmt, 2))
@@ -185,6 +186,10 @@ public enum KakaoTalkReader {
             if logID > maxRowID {
                 maxRowID = logID
             }
+            stepResult = sqlite3_step(stmt)
+        }
+        guard stepResult == SQLITE_DONE else {
+            throw ChannelReadError.storeUnreadable
         }
         return (records, maxRowID)
     }
