@@ -403,14 +403,34 @@ const PASSES: &str =
 
 #[tokio::test]
 async fn the_check_runs_from_the_result_folder_with_no_argument_and_only_path() {
-    let skills = Skills::with_check(
-        "import { readFileSync } from 'node:fs';\n\
-         const seen = { args: process.argv.slice(2), env: Object.keys(process.env).sort(),\n\
-           change: readFileSync('change.md', 'utf8').length > 0 };\n\
-         const ok = seen.args.length === 0 && seen.env.join() === 'PATH' && seen.change;\n\
-         process.stdout.write(JSON.stringify(ok ? { result: 'passed' } : { result: 'invalid', problems: [JSON.stringify(seen)] }));\n\
-         process.exitCode = ok ? 0 : 2;\n",
+    // macOS CoreFoundation adds __CF_USER_TEXT_ENCODING to every process it starts, even from an empty environment.
+    let allowed: &[&str] = if cfg!(target_os = "macos") {
+        &["PATH", "__CF_USER_TEXT_ENCODING"]
+    } else {
+        &["PATH"]
+    };
+    let parent: Vec<String> = std::env::vars_os()
+        .map(|(key, _)| key.to_string_lossy().into_owned())
+        .filter(|key| !allowed.contains(&key.as_str()))
+        .collect();
+    assert!(
+        parent.iter().any(|key| key == "CARGO_MANIFEST_DIR"),
+        "cargo gives the test process variables the check must not see"
     );
+    let skills = Skills::with_check(&format!(
+        "import {{ readFileSync }} from 'node:fs';\n\
+         const allowed = {allowed};\n\
+         const parent = {parent};\n\
+         const env = Object.keys(process.env).sort();\n\
+         const seen = {{ args: process.argv.slice(2), env, inherited: parent.filter((key) => key in process.env),\n\
+           change: readFileSync('change.md', 'utf8').length > 0 }};\n\
+         const ok = seen.args.length === 0 && env.includes('PATH') && env.every((key) => allowed.includes(key))\n\
+           && seen.inherited.length === 0 && seen.change;\n\
+         process.stdout.write(JSON.stringify(ok ? {{ result: 'passed' }} : {{ result: 'invalid', problems: [JSON.stringify(seen)] }}));\n\
+         process.exitCode = ok ? 0 : 2;\n",
+        allowed = serde_json::to_string(allowed).unwrap(),
+        parent = serde_json::to_string(&parent).unwrap(),
+    ));
     let folder = Folder::read(&skills.0).unwrap();
     assert_eq!(
         operations::rerun(&folder, bundle(), RERUN_LIMIT).await,
