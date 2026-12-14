@@ -103,6 +103,32 @@ test.each([404, 410, 403, 503, 0])("the file view distinguishes missing content 
   await view.findByText(status === 404 || status === 410 ? "찾을 수 없음" : "읽기 실패");
 });
 
+test("an external Desk download saves the fetched bytes under the original name", async () => {
+  const source = new SyntheticSource();
+  const url = "https://storage.example.com/objects/abc123?signature=test";
+  source.deskFile = async () => ({ ok: true, kind: "large", size: 4, url });
+  const fetchFile = vi.fn(async () => new Response("data"));
+  vi.stubGlobal("fetch", fetchFile);
+  const created = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:desk-download");
+  const saved: string[][] = [];
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+    saved.push([this.href, this.download]);
+  });
+  try {
+    const app = await openApp("#/desk/inbox/exports/summary.bin", { source });
+    const action = await app.findByText("파일 받기");
+    expect(fetchFile).not.toHaveBeenCalled();
+    fireEvent.click(action);
+    await waitFor(() => expect(saved).toEqual([["blob:desk-download", "summary.bin"]]));
+    expect(fetchFile).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ credentials: "omit" }));
+    const [blob] = created.mock.calls[0];
+    expect("text" in blob && await blob.text()).toBe("data");
+  } finally {
+    click.mockRestore();
+    created.mockRestore();
+  }
+});
+
 test("an expired download gets a new address only when the reader retries", async () => {
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
   const read = vi.spyOn(source, "deskFile").mockResolvedValueOnce({ ok: true, kind: "large", size: 42, url: "/first" })

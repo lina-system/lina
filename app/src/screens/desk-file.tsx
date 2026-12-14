@@ -5,7 +5,7 @@ import { kindLabel, previewOf, sizeLabel, type Preview } from "../model/desk";
 import { blockFence } from "../report/blocks";
 import { useApp } from "../ui/parts";
 import { FILE_WORDS, SEP, W } from "../words";
-import { AudioPreview, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
+import { AudioPreview, download, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
 import { DeskVersions } from "./desk-versions";
@@ -43,7 +43,7 @@ function FileView({ repo, run, path, read, reload, notice }: FileProps & { reloa
   return (
     <article class="detail desk-file" data-testid="screen-file">
       <Header title={name} line={file?.ok ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null}>
-        {repo && content && <FileDownload content={content} name={name} />}
+        {repo && content && <RetryPreview.Provider value={() => reload()}><FileDownload content={content} name={name} /></RetryPreview.Provider>}
       </Header>
       {notice && <p role="alert">{notice}</p>}
       {repo && file?.ok && <DeskVersions repo={repo} path={path} file={file} lookup={data} onChanged={reload} />}
@@ -57,8 +57,37 @@ function FileView({ repo, run, path, read, reload, notice }: FileProps & { reloa
 
 function FileDownload({ content, name }: { content: Content; name: string }) {
   const url = useAddress(content);
-  if (!url || (typeof content === "string" && !/^https?:$/.test(URL.parse(url, location.href)?.protocol ?? ""))) return null;
+  if (!url) return null;
+  if (typeof content === "string") {
+    const address = URL.parse(url, location.href);
+    if (!address || !/^https?:$/.test(address.protocol)) return null;
+    if (address.origin !== location.origin) return <ExternalDownload url={url} name={name} />;
+  }
   return <a class="desk-download" href={url} download={name} target="_blank" rel="noreferrer">{FILE_WORDS.download}</a>;
+}
+
+function ExternalDownload({ url, name }: { url: string; name: string }) {
+  const [state, setState] = useState<"idle" | "loading" | ReturnType<typeof readFailure>>("idle");
+  useEffect(() => {
+    if (state !== "loading") return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void download(url, { signal }).then((response) => response.blob()).then((blob) => {
+      if (signal.aborted) return;
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 0);
+      setState("idle");
+    }).catch((error: unknown) => {
+      if (!signal.aborted) setState(readFailure(error));
+    });
+    return () => controller.abort();
+  }, [state, url, name]);
+  return state === "idle"
+    ? <button type="button" class="desk-download" onClick={() => setState("loading")}>{FILE_WORDS.download}</button>
+    : <PreviewStatus state={state} />;
 }
 
 function FilePreview({ file, name }: { file: DeskFile | null; name: string }) {
