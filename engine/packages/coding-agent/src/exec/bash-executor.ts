@@ -76,9 +76,11 @@ export interface CommandRunLease {
 }
 
 /** Optional host hook run around each embedded shell command execution. */
-let commandRunGuard: (() => Promise<CommandRunLease>) | undefined;
+export type CommandRunGuard = (signal?: AbortSignal) => Promise<CommandRunLease>;
 
-export function setCommandRunGuard(guard: (() => Promise<CommandRunLease>) | undefined): void {
+let commandRunGuard: CommandRunGuard | undefined;
+
+export function setCommandRunGuard(guard: CommandRunGuard | undefined): void {
 	commandRunGuard = guard;
 }
 
@@ -936,7 +938,38 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 			};
 		}
 		const runEnv = commandEnv;
-		const commandGuardLease = await commandRunGuard?.();
+		let commandGuardLease: CommandRunLease | undefined;
+		if (commandRunGuard) {
+			const guardAbort = new AbortController();
+			let guardDone = false;
+			const onRunAbort = () => {
+				if (!guardDone && !guardAbort.signal.aborted) guardAbort.abort("abort");
+			};
+			runAbortController.signal.addEventListener("abort", onRunAbort, { once: true });
+			void timeoutDeferred.promise.then(() => {
+				if (!guardDone && !guardAbort.signal.aborted) guardAbort.abort("timeout");
+			});
+			try {
+				commandGuardLease = await commandRunGuard(guardAbort.signal);
+			} catch (error) {
+				if (guardAbort.signal.aborted || userSignal?.aborted || runAbortController.signal.aborted) {
+					const notice =
+						guardAbort.signal.reason === "timeout" && deadlineTimeoutMs !== undefined
+							? formatTimeoutNotice(deadlineTimeoutMs)
+							: "cancelled";
+					return {
+						exitCode: undefined,
+						cancelled: true,
+						...settleTrace(),
+						...(await dump(notice)),
+					};
+				}
+				throw error;
+			} finally {
+				guardDone = true;
+				runAbortController.signal.removeEventListener("abort", onRunAbort);
+			}
+		}
 		const guardedCommands: ShellCommands | undefined =
 			options?.commands && commandGuardLease
 				? {

@@ -22,6 +22,13 @@ function isDirNotEmpty(error: unknown): boolean {
 	return isEexist(error) || (isFsError(error) && error.code === "ENOTEMPTY");
 }
 
+function abortError(signal: AbortSignal): Error {
+	if (signal.reason instanceof Error) return signal.reason;
+	const error = new Error(typeof signal.reason === "string" ? signal.reason : "Aborted");
+	error.name = "AbortError";
+	return error;
+}
+
 /** Whether the OS kernel already confines shell commands to a scratch root (Linux Landlock). */
 export function isOsScratchConfined(
 	platform: NodeJS.Platform = process.platform,
@@ -156,9 +163,39 @@ export class SessionFolderGuard {
 		return this.#enabled;
 	}
 
-	#wait(): Promise<void> {
-		const { promise, resolve } = Promise.withResolvers<void>();
-		this.#waiters.push(resolve);
+	#wait(signal?: AbortSignal): Promise<void> {
+		if (signal?.aborted) return Promise.reject(abortError(signal));
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		const onWake = () => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		};
+		const onAbort = () => {
+			const index = this.#waiters.indexOf(onWake);
+			if (index !== -1) this.#waiters.splice(index, 1);
+			reject(abortError(signal!));
+		};
+		this.#waiters.push(onWake);
+		signal?.addEventListener("abort", onAbort, { once: true });
+		return promise;
+	}
+
+	#waitForTransition(transition: Promise<void>, signal?: AbortSignal): Promise<void> {
+		if (!signal) return transition;
+		if (signal.aborted) return Promise.reject(abortError(signal));
+		const { promise, resolve, reject } = Promise.withResolvers<void>();
+		const onAbort = () => reject(abortError(signal));
+		signal.addEventListener("abort", onAbort, { once: true });
+		transition.then(
+			() => {
+				signal.removeEventListener("abort", onAbort);
+				resolve();
+			},
+			error => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			},
+		);
 		return promise;
 	}
 
@@ -205,7 +242,8 @@ export class SessionFolderGuard {
 	 * callback wrapper for mounted host tool commands. The folder stays locked after the command
 	 * ends so lingering background children cannot write unmasked bytes either.
 	 */
-	async enterCommand(): Promise<CommandRunLease> {
+	async enterCommand(signal?: AbortSignal): Promise<CommandRunLease> {
+		if (signal?.aborted) throw abortError(signal);
 		if (!this.#enabled) {
 			return {
 				release: () => {},
@@ -213,12 +251,19 @@ export class SessionFolderGuard {
 			};
 		}
 		while (this.#activeWrites.size > 0 || this.#transition) {
-			await (this.#transition ?? this.#wait());
+			if (signal?.aborted) throw abortError(signal);
+			if (this.#transition) {
+				await this.#waitForTransition(this.#transition, signal);
+			} else {
+				await this.#wait(signal);
+			}
 		}
+		if (signal?.aborted) throw abortError(signal);
 		const id = ++this.#commandSeq;
 		this.#activeCommands.add(id);
 		try {
 			await this.#ensureLocked();
+			if (signal?.aborted) throw abortError(signal);
 		} catch (error) {
 			this.#activeCommands.delete(id);
 			this.#wake();

@@ -270,7 +270,7 @@ export class Engine {
 			}
 		} else await sessionManager.ensureOnDisk();
 		setHostCommandEnv(open.env, SECRET_MASK);
-		setCommandRunGuard(() => guard.enterCommand());
+		setCommandRunGuard(signal => guard.enterCommand(signal));
 		const mcp = open.mcp_servers.length > 0 ? await connectMcp(open.mcp_servers, cwd) : undefined;
 		let session: AgentSession;
 		const subagentEvents = new EventBus(),

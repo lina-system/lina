@@ -400,6 +400,50 @@ describe("external command writes without OS sandboxing", () => {
 		expect(unlockedNoteMode).toBe(0o600);
 	});
 
+	test("aborts enterCommand promptly while a masked write is active without leaking a lease", async () => {
+		const sessionFolder = path.join(engineHome, "sessions", "conversation-abort-wait");
+		const localDir = path.join(sessionFolder, "local");
+		const guard = new SessionFolderGuard(sessionFolder, { osConfined: false });
+
+		const writeStarted = Promise.withResolvers<void>();
+		const releaseWrite = Promise.withResolvers<void>();
+
+		const activeWrite = guard.withWrite(async () => {
+			await fs.mkdir(localDir, { recursive: true });
+			writeStarted.resolve();
+			await releaseWrite.promise;
+			await Bun.write(path.join(localDir, "note.txt"), MASKED);
+		});
+		await writeStarted.promise;
+
+		const controller = new AbortController();
+		const pendingCommand = guard.enterCommand(controller.signal);
+		controller.abort("cancelled");
+		await expect(pendingCommand).rejects.toThrow("cancelled");
+
+		// Pre-aborted signal rejects immediately without acquiring a lease.
+		await expect(guard.enterCommand(controller.signal)).rejects.toThrow("cancelled");
+
+		// Release the write and verify another masked write and a later command both proceed without deadlock.
+		releaseWrite.resolve();
+		await activeWrite;
+
+		await guard.withWrite(async () => {
+			await Bun.write(path.join(localDir, "second.txt"), `${MASKED} 2`);
+		});
+
+		const lease = await guard.enterCommand();
+		try {
+			const directAttempt = await runShell(`printf '${RAW}\\n' > '${localDir}/leak.txt'`);
+			expect(directAttempt.exitCode).not.toBe(0);
+		} finally {
+			lease.release();
+		}
+
+		expect(await listFiles(sessionFolder)).toEqual(["local/note.txt", "local/second.txt"]);
+		await guard.close();
+	});
+
 	test("is a no-op when OS scratch confinement is already active", async () => {
 		const sessionFolder = path.join(engineHome, "sessions", "conversation-landlock");
 		const guard = new SessionFolderGuard(sessionFolder, { osConfined: true });
