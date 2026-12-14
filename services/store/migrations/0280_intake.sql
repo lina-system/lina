@@ -7,7 +7,7 @@
 CREATE TABLE public.intake_decisions (
     decision_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     request_key text NOT NULL UNIQUE CHECK (btrim(request_key) <> ''),
-    agent_id text NOT NULL CHECK (btrim(agent_id) <> ''),
+    agent text NOT NULL CHECK (btrim(agent) <> ''),
     source text NOT NULL CHECK (source IN ('owner', 'agent', 'outside')),
     speaker_kind text NOT NULL CHECK (speaker_kind IN ('owner', 'agent', 'outside')),
     sender text NOT NULL DEFAULT '',
@@ -37,7 +37,7 @@ CREATE TABLE public.intake_decisions (
 );
 
 CREATE INDEX intake_decisions_agent_created_idx
-    ON public.intake_decisions (agent_id, created_at DESC);
+    ON public.intake_decisions (agent, created_at DESC);
 
 CREATE INDEX intake_decisions_thread_idx
     ON public.intake_decisions (thread_key)
@@ -71,7 +71,7 @@ GRANT SELECT, INSERT, UPDATE ON public.intake_goal_grounds TO lina_app;
 CREATE TABLE public.intake_thread_links (
     thread_key text PRIMARY KEY CHECK (btrim(thread_key) <> ''),
     goal_id uuid NOT NULL REFERENCES goals.goals (goal_id) ON DELETE CASCADE,
-    agent_id text NOT NULL CHECK (btrim(agent_id) <> ''),
+    agent text NOT NULL CHECK (btrim(agent) <> ''),
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -80,7 +80,7 @@ GRANT SELECT, INSERT, UPDATE ON public.intake_thread_links TO lina_app;
 -- Stores captured ideas and routine proposals routed by intake.
 CREATE TABLE public.intake_ideas (
     idea_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    agent_id text NOT NULL CHECK (btrim(agent_id) <> ''),
+    agent text NOT NULL CHECK (btrim(agent) <> ''),
     kind text NOT NULL CHECK (kind IN ('idea', 'routine_proposal')),
     title text NOT NULL CHECK (btrim(title) <> ''),
     body text NOT NULL DEFAULT '',
@@ -91,7 +91,7 @@ CREATE TABLE public.intake_ideas (
 );
 
 CREATE INDEX intake_ideas_agent_idx
-    ON public.intake_ideas (agent_id, created_at DESC);
+    ON public.intake_ideas (agent, created_at DESC);
 
 GRANT SELECT, INSERT, UPDATE ON public.intake_ideas TO lina_app;
 

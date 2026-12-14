@@ -11,7 +11,7 @@ use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const DECISION_COLS: &str =
-    "decision_id, request_key, agent_id, source, speaker_kind, sender, source_id,
+    "decision_id, request_key, agent, source, speaker_kind, sender, source_id,
     thread_key, route, decided_by, target_kind, target_id, linked_goal_id, assigned_agent,
     work_kind, work_size, work_kit, placement, accept_mode, would_route, reason, timeline_line,
     floor(extract(epoch FROM created_at))::bigint";
@@ -98,7 +98,7 @@ pub(crate) async fn insert_decision(
 ) -> Result<(IntakeDecision, bool), StoreError> {
     let sql = format!(
         "INSERT INTO public.intake_decisions (
-            request_key, agent_id, source, speaker_kind, sender, source_id, thread_key,
+            request_key, agent, source, speaker_kind, sender, source_id, thread_key,
             route, decided_by, target_kind, target_id, linked_goal_id, assigned_agent,
             work_kind, work_size, work_kit, placement, accept_mode, would_route, reason, timeline_line
          ) VALUES (
@@ -192,10 +192,10 @@ pub(crate) async fn link_thread_goal(
 ) -> Result<(), StoreError> {
     let agent_str = agent.as_str();
     tx.execute(
-        "INSERT INTO public.intake_thread_links (thread_key, goal_id, agent_id)
+        "INSERT INTO public.intake_thread_links (thread_key, goal_id, agent)
          VALUES ($1, $2, $3)
          ON CONFLICT (thread_key) DO UPDATE
-           SET goal_id = EXCLUDED.goal_id, agent_id = EXCLUDED.agent_id",
+           SET goal_id = EXCLUDED.goal_id, agent = EXCLUDED.agent",
         &[&thread_key, &goal_id, &agent_str],
     )
     .await?;
@@ -264,7 +264,7 @@ pub(crate) async fn insert_idea(
     let source_str = source.as_str();
     if let Some(row) = tx
         .query_opt(
-            "INSERT INTO public.intake_ideas (agent_id, kind, title, body, source, request_key)
+            "INSERT INTO public.intake_ideas (agent, kind, title, body, source, request_key)
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (request_key) DO NOTHING
              RETURNING idea_id",
@@ -352,7 +352,7 @@ pub(crate) async fn sender_on_roster(
                 .query_one(
                     "SELECT EXISTS (
                         SELECT 1 FROM memory.channel_accounts
-                        WHERE account_id = $1 OR display_name = $1
+                        WHERE key = $1 OR name = $1
                     )",
                     &[&sender],
                 )
@@ -420,7 +420,7 @@ pub(crate) async fn list_decisions(
             let agent_str = agent.as_str();
             let sql = format!(
                 "SELECT {DECISION_COLS} FROM public.intake_decisions
-                 WHERE agent_id = $1 ORDER BY created_at DESC, decision_id DESC LIMIT $2"
+                 WHERE agent = $1 ORDER BY created_at DESC, decision_id DESC LIMIT $2"
             );
             tx.query(&sql, &[&agent_str, &limit]).await?
         }

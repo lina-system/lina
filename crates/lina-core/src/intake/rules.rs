@@ -821,8 +821,8 @@ pub fn evaluate_rules(
                 target_id: None,
                 reason: "owner action item routed to owner_todo".to_owned(),
                 matched_outside_rule: None,
-                kind: Some("ops".to_owned()),
-                size: Some(WorkSize::S),
+                kind: None,
+                size: None,
             };
         }
     }
