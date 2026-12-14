@@ -742,8 +742,15 @@ fn crash_seam(stage: &str) {
     if std::env::var("LINA_NODE_KILL_AFTER").as_deref() == Ok(stage) {
         if let Ok(raw) = i32::try_from(std::process::id())
             && let Some(pid) = rustix::process::Pid::from_raw(raw)
+            && rustix::process::kill_process(pid, rustix::process::Signal::KILL).is_ok()
         {
-            let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            // On multithreaded runtimes (notably macOS/XNU), kill(getpid(), SIGKILL) can
+            // return to the calling thread while another thread handles process teardown.
+            // Sleep until the kernel terminates the process so this thread cannot race
+            // into abort() (SIGABRT) or continue past the crash seam.
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+            }
         }
         std::process::abort();
     }
