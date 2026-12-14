@@ -49,7 +49,7 @@ async fn receive_and_schedule(
         }
         .map_err(refusal)?;
         match prepared {
-            intake::PreparedIntake::Done(decision) => Ok(decision),
+            intake::PreparedIntake::Done(decision) => Ok(*decision),
             intake::PreparedIntake::PendingCommit(pending) => {
                 let mut waiting = app.waiting.lock().await;
                 let received = intake::commit_prepared(&app.services.store, *pending)

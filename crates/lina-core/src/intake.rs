@@ -177,7 +177,7 @@ pub(crate) async fn has_completed_non_pass_decision(
 /// before acquiring the server's turn-scheduling lock for DB admission.
 pub(crate) enum PreparedIntake {
     /// Already decided with no pending cross-agent work and no turn to schedule.
-    Done(IntakeDecision),
+    Done(Box<IntakeDecision>),
     /// Ready to commit (or complete pending cross-agent delivery) under the caller's scheduling lock.
     PendingCommit(Box<PendingCommit>),
 }
@@ -188,7 +188,7 @@ pub(crate) struct PendingCommit(PendingCommitKind);
 enum PendingCommitKind {
     RetryCrossAgent {
         agent: AgentId,
-        stored: store::StoredDecision,
+        stored: Box<store::StoredDecision>,
         speaker_kind: SpeakerKind,
         outside_source_label: String,
         outside_date: String,
@@ -234,7 +234,7 @@ pub async fn receive_with_model(
     model: Option<&Magpie>,
 ) -> Result<IntakeDecision, IntakeError> {
     match prepare_inner(store, request, config, model, PassDelivery::Deliver).await? {
-        PreparedIntake::Done(decision) => Ok(decision),
+        PreparedIntake::Done(decision) => Ok(*decision),
         PreparedIntake::PendingCommit(pending) => commit_prepared(store, *pending)
             .await
             .map(|received| received.decision),
@@ -347,13 +347,13 @@ async fn prepare_inner(
                 &effective_sender(request),
                 &text,
             );
-            return Ok(PreparedIntake::Done(*existing));
+            return Ok(PreparedIntake::Done(existing));
         }
         PreCheck::Pending(stored) => {
             return Ok(PreparedIntake::PendingCommit(Box::new(PendingCommit(
                 PendingCommitKind::RetryCrossAgent {
                     agent,
-                    stored: *stored,
+                    stored,
                     speaker_kind,
                     outside_source_label,
                     outside_date: outside_date.to_owned(),
