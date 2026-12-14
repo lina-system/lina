@@ -46,6 +46,7 @@ handled. Answer the newest message after it. `open` on a reference gives the ori
 
 pub(super) struct Placed {
     pub prompt: String,
+    pub rules: Vec<RuleReceipt>,
     pub base: usize,
 }
 
@@ -114,7 +115,7 @@ pub(super) async fn place_running(
         };
         let own = &stored[base + said..];
         let mut first = entries.into_iter().nth(said).expect("position is within");
-        let Some((prompt, _, image)) = place(tx, turn).await? else {
+        let Some((prompt, rules, image)) = place(tx, turn).await? else {
             return Ok(None);
         };
         let mut placed = image.lines;
@@ -126,7 +127,11 @@ pub(super) async fn place_running(
         placed.push(first.to_string());
         placed.extend_from_slice(&own[1..]);
         lines::replace(tx, &session, &placed).await?;
-        Ok(Some(Placed { prompt, base }))
+        Ok(Some(Placed {
+            prompt,
+            rules,
+            base,
+        }))
     })
     .await
 }
