@@ -11,13 +11,20 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 | Schema | Holds |
 | --- | --- |
 | `talk` | conversations, turns, `session_lines`, messages, message parts, tool calls, summaries, notices |
-| `goals` | goals, tasks, runs, artifacts, the failed commits of a run's files (`commit_failures`), todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports and their versions |
+| `goals` | goals, tasks (with `held_by`, the to-dos a task waits on before its first run), runs, the person's answers each run reached and read (`run_answers`), artifacts, the failed commits of a run's files (`commit_failures`), the outward acts of a task (`acts`), todos, decisions (the goal plan's own; approval decisions are in `permissions`), retros, reports, their versions and each version's images |
 | `memory` | raw sources and spans, `standing_rules`, Brain pages, aliases, lines, and line sources ([pages.md](core/pages.md)), embeddings (`qwen3-embedding-8b`, 1,024 dims) and chunks, external channel intake (`channel_*`), people and their links, and the search function |
+| `learning` | learning review evidence, pending review queue, and append-only `learning.reviews` outcomes ([learn.md](core/learn.md)) |
 | `world` | agents, the owner, tastes |
-| `permissions` | call grants, decisions, pairings, secret store connections and uses |
-| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`) and the node registry (`nodes`, `node_asks`); migration `0220` moved the last four out of `goals` |
+| `permissions` | call grants, decisions, writes a run may make outside its task folder (`write_grants`), pairings, secret store connections and uses |
+| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`) and the node registry (`nodes`, `node_asks`, `node_probes`); migration `0220` moved `routines`, `fires`, `nodes` and `node_asks` out of `goals` |
+
+The `report` tool saves inline Markdown images such as `![Sales](charts/sales.png)` with the version in `goals.report_images`. The file must pass the same working folder check as `@file:`. A report can have up to 16 PNG, JPEG, GIF or WebP pictures totaling 20 MiB. Each file must match its extension and decode within 8192 pixels per side and a 64 MiB allocation limit. The stored body uses `images/0`, `images/1` and so on. `GET /api/lina/reports/{id}/images/{position}?version=1` reads through `goals.report_items` with the same access as the report. Omit `version` for the latest version.
 
 - [`services/store/renames.tsv`](../services/store/renames.tsv) maps every object name before migration `0206` to its current name (tables, views, sequences, functions, domain types, indexes). `data report --before` reads it to match old reports against renamed tables.
+
+## Goal digest sizes
+
+Each main `goal_turn` request stores a JSON object in `public.model_calls.digest`. Its `bytes` counts the rendered digest and `window_cut` counts extra bytes removed after the three [section limits](core/goals.md). Each of `decisions`, `tasks` and `results` records bytes sent (`bytes`), item counts (`whole`, `lined`, `left_out`) and bytes removed from the items (`cut`). Earlier rows, subagent requests and other purposes have SQL NULL. Gateway token counts stay in `usage`.
 
 ## Roles and row-level security
 
@@ -42,11 +49,11 @@ One schema per domain of [ARCHITECTURE.md](../ARCHITECTURE.md), plus `public` fo
 ## Backups and integrity checks
 
 ```sh
-lina-core storage backup <folder> --forge <git url with {repo}>
+lina-core storage backup <folder> --forge <git url with {repo}> [--store-container <name>]
 lina-core storage check --forge <git url with {repo}>
 lina-core data report <file> [--before <report>]
 ```
 
-- `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished.
-- `storage backup` writes `db.dump` (`pg_dump`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file S3 objects after restore.
+- `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished. Two kinds of rows a migration writes again in place count as `rewritten by a migration`: a table `services/store/renames.tsv` marks `rows`, when the report was taken before it moved; and a column a migration of `IN_PLACE` in `crates/lina-core/src/data_report.rs` sets from one value to another (`0212`, `public.events.source`), only when that migration ran after the report and only for the rows its transaction wrote (their `xmin` is its ledger row's), which must hold the new value and, with the old one put back, give the report's count and digest.
+- `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file objects after restore.
 - Restoring a dump taken before migration `0204` or `0205` into a fresh cluster requires `CREATE ROLE honcho NOLOGIN` (pre-`0204`) or `CREATE ROLE lina_refiner NOLOGIN` (pre-`0205`) first; `lina-core migrate` drops them afterward.

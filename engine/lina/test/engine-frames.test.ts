@@ -118,7 +118,7 @@ describe("the engine builds the model request from frames alone", () => {
 });
 
 describe("a turn crosses the wire", () => {
-	test("the model request offers every host tool of the open", async () => {
+	test("the model request offers every essential host tool of the open", async () => {
 		const names = ["artifact", "clarify", "open", "plan", "remember", "search", "todo_open"];
 		const engine = await h.open(await makeLayout(), { tools: names.map(name => ({ ...HOST_SEARCH, name })) });
 		engine.send(say("what is up"));
@@ -143,6 +143,7 @@ describe("a turn crosses the wire", () => {
 		expect(usages).toHaveLength(2);
 		expect(usages.at(-1)).toEqual({
 			type: "usage", model: "recorded-model", input: 11, output: 3, cache_read: 0, cache_write: 0,
+			provided: ["input", "output"], measured: true, prompt_tokens: 11,
 			started_at: expect.any(Number), duration_ms: expect.any(Number), first_token_ms: expect.any(Number), failed: false,
 		});
 		expect(engine.framesOf("line").map(f => JSON.parse(String(f.line))).some(l => l.type === "message" && l.message?.role === "user")).toBe(true);
@@ -153,7 +154,7 @@ describe("a turn crosses the wire", () => {
 
 	test("an argument a host tool's schema does not allow is refused by name, and the call never runs without it", async () => {
 		const parameters = { type: "object", additionalProperties: false, required: ["query"], properties: { query: { type: "string" }, needs: { type: "object", additionalProperties: false, properties: { os: { type: "string" } } } } };
-		const engine = await h.open(await makeLayout(), { tools: [{ name: "search", description: "Searches the notes.", parameters }] });
+		const engine = await h.open(await makeLayout(), { tools: [{ ...HOST_SEARCH, parameters }] });
 		h.recorder.script(call("search", { query: "build status", needs: { cpus: 8 } }), call("search", { query: "build status", depth: 2 }), { text: "Both were refused." });
 		engine.send(say("Is the build green?"));
 		const { calls } = await engine.driveTurn({ onCall: f => toolResult(f.id, "The last build passed.") });
@@ -611,7 +612,7 @@ describe("retry", () => {
 	}, 90_000);
 
 	test("does not run again a tool call that already ran, even one that failed", async () => {
-		const engine = await h.open(await makeLayout(), { tools: [{ name: "search", description: "Searches.", parameters: { type: "object", properties: {} } }] });
+		const engine = await h.open(await makeLayout(), { tools: [{ ...HOST_SEARCH, description: "Searches.", parameters: { type: "object", properties: {} } }] });
 		h.recorder.script(call("search"), { status: 503, body: '{"error":{"message":"busy"}}' }, { text: "Done." });
 		engine.send(say("look it up"));
 		const tc = await engine.nextOfType("tool_call");

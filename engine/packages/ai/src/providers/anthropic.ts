@@ -3,16 +3,16 @@ import {
 	isAnthropicSigningProxyUrl,
 	isOfficialAnthropicApiUrl,
 	resolveAnthropicApiVersion,
-} from "@oh-my-pi/pi-catalog/compat/anthropic";
-import { isKimiCodeEndpoint } from "@oh-my-pi/pi-catalog/compat/kimi-code";
-import { hostMatchesUrl, isVertexRawPredictUrl, modelMatchesHost } from "@oh-my-pi/pi-catalog/hosts";
-import type { Effort } from "@oh-my-pi/pi-catalog/effort";
-import { mapEffortToAnthropicAdaptiveEffort } from "@oh-my-pi/pi-catalog/model-thinking";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import type { ModelSpec } from "@oh-my-pi/pi-catalog/types";
-import { calculateCost, getBundledModel } from "@oh-my-pi/pi-catalog/models";
-import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@oh-my-pi/pi-catalog/wire/github-copilot";
-import { resolveCatalogPolicy } from "@oh-my-pi/pi-catalog/compat/catalog-policy";
+} from "@lina-engine/catalog/compat/anthropic";
+import { isKimiCodeEndpoint } from "@lina-engine/catalog/compat/kimi-code";
+import { hostMatchesUrl, isVertexRawPredictUrl, modelMatchesHost } from "@lina-engine/catalog/hosts";
+import type { Effort } from "@lina-engine/catalog/effort";
+import { mapEffortToAnthropicAdaptiveEffort } from "@lina-engine/catalog/model-thinking";
+import { buildModel } from "@lina-engine/catalog/build";
+import type { ModelSpec } from "@lina-engine/catalog/types";
+import { calculateCost, getBundledModel } from "@lina-engine/catalog/models";
+import { parseGitHubCopilotApiKey, resolveCopilotTokenBilling } from "@lina-engine/catalog/wire/github-copilot";
+import { resolveCatalogPolicy } from "@lina-engine/catalog/compat/catalog-policy";
 import {
 	$env,
 	$flag,
@@ -20,7 +20,7 @@ import {
 	parseJsonWithRepair,
 	parseStreamingJsonThrottled,
 	readSseEvents,
-} from "@oh-my-pi/pi-utils";
+} from "@lina-engine/utils";
 import { NO_AUTH_SENTINEL } from "../auth-retry";
 import { renderDemotedThinking } from "../dialect/demotion";
 import * as AIError from "../error";
@@ -164,6 +164,7 @@ import { applyInferenceHeaders } from "./inference-headers";
 import { hasAnthropicMessageControls, redactSensitiveCredentials, transformMessages } from "./transform-messages";
 import { NON_VISION_IMAGE_PLACEHOLDER } from "./vision-guard";
 import { applyFinalizeResult } from "./assistant-stream";
+import { reportedCounts, tokenCount } from "./token-counts";
 import {
 	injectedClientBaseUrl,
 	resolvesToOfficialAnthropicEndpoint,
@@ -854,10 +855,25 @@ function anthropicPrewarmRejection(params: MessageCreateParamsStreaming, viaTran
 
 /** Overwrite `usage`'s token counts from a wire usage snapshot (missing counts read as 0). */
 function setAnthropicUsageCounts(usage: Usage, source: AnthropicWireUsage): void {
-	usage.input = source.input_tokens || 0;
-	usage.output = source.output_tokens || 0;
-	usage.cacheRead = source.cache_read_input_tokens || 0;
-	usage.cacheWrite = source.cache_creation_input_tokens || 0;
+	usage.input = usage.output = usage.cacheRead = usage.cacheWrite = 0;
+	usage.provided = [];
+	updateUsageCounts(usage, source);
+}
+
+function updateUsageCounts(usage: Usage, source: AnthropicWireUsage, add = false): void {
+	const {
+		input_tokens: input,
+		output_tokens: output,
+		cache_read_input_tokens: read,
+		cache_creation_input_tokens: write,
+	} = source;
+	if (tokenCount(input)) usage.input = add ? usage.input + input : input;
+	if (tokenCount(output)) usage.output = add ? usage.output + output : output;
+	if (tokenCount(read)) usage.cacheRead = add ? usage.cacheRead + read : read;
+	if (tokenCount(write)) usage.cacheWrite = add ? usage.cacheWrite + write : write;
+	Object.assign(usage, reportedCounts({ input, output, cache_read: read, cache_write: write }, usage.provided));
+	if (usage.provided?.includes("input")) usage.promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
+	else delete usage.promptTokens;
 }
 
 function sumUsageTokens(usage: Usage): void {
@@ -1153,13 +1169,9 @@ function carriesSignedCompaction(params: MessageCreateParams): boolean {
 function applyCompactionIterationUsage(usage: Usage, source: AnthropicWireUsage): boolean {
 	const iterations = source.iterations;
 	if (!iterations?.some(iteration => iteration?.type === "compaction")) return false;
-	Object.assign(usage, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+	setAnthropicUsageCounts(usage, {});
 	for (const iteration of iterations) {
-		if (!iteration) continue;
-		usage.input += iteration.input_tokens ?? 0;
-		usage.output += iteration.output_tokens ?? 0;
-		usage.cacheRead += iteration.cache_read_input_tokens ?? 0;
-		usage.cacheWrite += iteration.cache_creation_input_tokens ?? 0;
+		if (iteration) updateUsageCounts(usage, iteration, true);
 	}
 	return true;
 }
@@ -2596,14 +2608,7 @@ const streamAnthropicOnce = (
 							}
 							const deltaUsage = event.usage;
 							if (deltaUsage) {
-								if (deltaUsage.input_tokens != null) output.usage.input = deltaUsage.input_tokens;
-								if (deltaUsage.output_tokens != null) output.usage.output = deltaUsage.output_tokens;
-								if (deltaUsage.cache_read_input_tokens != null) {
-									output.usage.cacheRead = deltaUsage.cache_read_input_tokens;
-								}
-								if (deltaUsage.cache_creation_input_tokens != null) {
-									output.usage.cacheWrite = deltaUsage.cache_creation_input_tokens;
-								}
+								updateUsageCounts(output.usage, deltaUsage);
 								applyWireUsage(deltaUsage);
 							}
 						}

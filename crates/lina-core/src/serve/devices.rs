@@ -1,5 +1,7 @@
 //! Nodes, pairings, vault connections, server status checks, and avatars.
 
+mod avatar;
+
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::Path as FsPath;
@@ -11,7 +13,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -22,7 +24,8 @@ use super::{
     App, AppState, JsonRes, Refusal, Res, etag_hash, json_body, json_field, json_trimmed, mint,
     now, tagged_bytes, tagged_stamped,
 };
-use crate::goals::{self, Ask, Asked};
+use crate::goals;
+use crate::nodes::{self, Ask, Asked};
 use crate::permissions::{self, PairingId};
 use crate::store::AgentId;
 
@@ -36,14 +39,23 @@ const CONNECTIONS_LIST: &str =
     "SELECT jsonb_build_object('name', title, 'vault', vault, 'ok', error IS NULL,
         'at', extract(epoch FROM read_at)::bigint, 'error', error)
     FROM permissions.connections WHERE vault = $1 ORDER BY title";
-const MAX_AVATAR_BYTES: u64 = 1 << 20;
+const MAX_AGENT_AVATAR_BYTES: u64 = 1_000_000;
+const MAX_PERSON_AVATAR_BYTES: u64 = 1 << 20;
 const MAX_STATUS_BYTES: u64 = 64 * 1024;
 const AVATAR_CACHE: &str = "private, max-age=3600";
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/nodes", get(machines))
-        .route("/nodes/invites", post(node_invite))
+        .route(
+            "/nodes/invites",
+            post(node_invite).patch(|state, device, body| {
+                node_update(state, device, Path("invites".to_owned()), body)
+            }),
+        )
+        .route("/nodes/{name}", patch(node_update))
+        .route("/nodes/{name}/remove", post(node_remove))
+        .route("/nodes/{name}/probe", post(node_probe))
         .route("/nodes/{name}/restart", post(restart))
         .route("/nodes/{name}/sign-in", post(sign_in))
         .route("/pairings", get(pairings).post(pair_start))
@@ -55,7 +67,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
 }
 
 async fn machines(State(app): AppState, headers: HeaderMap) -> Res {
-    let machines = app.shared(async |tx| goals::machines(tx).await).await?;
+    let machines = app.shared(async |tx| nodes::machines(tx).await).await?;
     Ok(tagged_stamped(&headers, json!({"nodes": machines})))
 }
 
@@ -69,7 +81,7 @@ async fn node_invite(
     let name = json_trimmed(body, "name")
         .filter(|s| s.chars().count() <= NAME_LENGTH)
         .ok_or_else(|| Refusal::bad_request("invalid_name", "name must be 1 to 64 characters"))?;
-    let code = goals::invite_code();
+    let code = nodes::invite_code();
     app.shared(async |tx| {
         let Some(keeper) = goals::person(tx).await?.lina_agent else {
             return Ok(Err(Refusal::conflict(
@@ -78,16 +90,111 @@ async fn node_invite(
             )));
         };
         let invited =
-            goals::machine_invite(tx, &name, &AgentId::new(keeper), &code, goals::INVITE_LIFE)
+            nodes::machine_invite(tx, &name, &AgentId::new(keeper), &code, nodes::INVITE_LIFE)
                 .await?;
         Ok(invited.map(drop).ok_or_else(|| {
             Refusal::conflict("node_exists", "a node with this name has already joined")
         }))
     })
     .await??;
-    Ok(Json(
-        json!({"name": name, "code": code, "expires_in": goals::INVITE_LIFE.as_secs()}),
-    ))
+    Ok(Json(json!(nodes::NodeInvite {
+        name: &name,
+        code,
+        expires_in: nodes::INVITE_LIFE.as_secs(),
+    })))
+}
+
+async fn node_update(
+    State(app): AppState,
+    _d: Device,
+    Path(name): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> JsonRes {
+    use nodes::UpdateError;
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_request",
+            "send name or keeper as strings, os_only as a boolean, or a combination",
+        )
+    };
+    let mut fields: Map<String, Value> = json_body(body).ok_or_else(invalid)?;
+    let new_name = match fields.remove("name") {
+        None => None,
+        Some(Value::String(s)) => Some(s),
+        Some(_) => return Err(invalid()),
+    };
+    let keeper = match fields.remove("keeper") {
+        None => None,
+        Some(Value::String(s)) => Some(AgentId::new(s)),
+        Some(_) => return Err(invalid()),
+    };
+    let os_only = match fields.remove("os_only") {
+        None => None,
+        Some(Value::Bool(b)) => Some(b),
+        Some(_) => return Err(invalid()),
+    };
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    let updated = app
+        .shared(async |tx| {
+            nodes::machine_update(tx, &name, new_name.as_deref(), keeper.as_ref(), os_only).await
+        })
+        .await?
+        .map_err(|error| {
+            let message = error.to_string();
+            match error {
+                UpdateError::Empty => invalid(),
+                UpdateError::InvalidName => Refusal::bad_request("invalid_name", message),
+                UpdateError::InvalidKeeper => Refusal::bad_request("invalid_keeper", message),
+                UpdateError::NotFound => Refusal::not_found("node_not_found", message),
+                UpdateError::NameExists => Refusal::conflict("node_exists", message),
+            }
+        })?;
+    Ok(Json(json!(updated)))
+}
+
+async fn node_remove(
+    State(app): AppState,
+    _d: Device,
+    Path(name): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> JsonRes {
+    let invalid = || {
+        Refusal::bad_request(
+            "invalid_request",
+            "send an object with an optional boolean renew field",
+        )
+    };
+    let mut fields: Map<String, Value> = json_body(body).ok_or_else(invalid)?;
+    let renew = match fields.remove("renew") {
+        None => false,
+        Some(Value::Bool(renew)) => renew,
+        _ => return Err(invalid()),
+    };
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    let change = app
+        .shared(async |tx| nodes::machine_remove(tx, &name, renew).await)
+        .await?
+        .ok_or_else(|| Refusal::not_found("node_not_found", "no node has this name"))?;
+    Ok(Json(json!(change)))
+}
+
+/// Waits one lease for the node's report: a polling node asks at least twice in that time.
+async fn node_probe(State(app): AppState, _d: Device, Path(name): Path<String>) -> JsonRes {
+    let outcome = nodes::probe(&app.services.store, &name, app.lease)
+        .await
+        .map_err(Refusal::store)?
+        .map_err(|error| {
+            let message = error.to_string();
+            match error {
+                nodes::ProbeError::NotFound => Refusal::not_found("node_not_found", message),
+                nodes::ProbeError::NotJoined => Refusal::conflict("node_not_joined", message),
+            }
+        })?;
+    Ok(Json(json!(outcome)))
 }
 
 async fn restart(
@@ -127,7 +234,7 @@ async fn sign_in(
 
 async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
     let asked = app
-        .shared(async |tx| goals::machine_ask(tx, &name, ask).await)
+        .shared(async |tx| nodes::machine_ask(tx, &name, ask).await)
         .await?;
     let (status, action) = match ask {
         Ask::Restart { .. } => (StatusCode::OK, "restart"),
@@ -238,6 +345,7 @@ async fn pair_remove(State(app): AppState, _d: Device, Path(id): Path<String>) -
                 .await?;
             if removed {
                 app.tickets.revoke(id).await;
+                app.previews.revoke(id);
             }
             removed
         }
@@ -440,17 +548,27 @@ fn serve_avatar(
 }
 
 fn stored_avatar(home: &FsPath, agent: &str) -> Option<(&'static str, Vec<u8>)> {
+    let home = home.canonicalize().ok()?;
     let profile = match agent {
-        "default" => home.to_path_buf(),
+        "default" => home,
         agent => home.join("agents").join(agent),
+    };
+    let assets = profile.join("assets");
+    if assets.canonicalize().ok()? != assets {
+        return None;
     }
-    .canonicalize()
-    .ok()?;
-    let assets = profile.join("assets").canonicalize().ok()?;
-    assets.starts_with(&profile).then(|| stored_in(&assets))?
+    let file = avatar_file(&assets)?;
+    if file.metadata().ok()?.len() > MAX_AGENT_AVATAR_BYTES {
+        return avatar::fit(file);
+    }
+    read_avatar(file, MAX_AGENT_AVATAR_BYTES)
 }
 
 fn stored_in(folder: &FsPath) -> Option<(&'static str, Vec<u8>)> {
+    read_avatar(avatar_file(folder)?, MAX_PERSON_AVATAR_BYTES)
+}
+
+fn avatar_file(folder: &FsPath) -> Option<File> {
     let folder = folder.canonicalize().ok()?;
     // is_file follows a link, so a FIFO or a directory is passed over and never opened.
     let file = ["avatar.png", "avatar.jpg"]
@@ -462,13 +580,13 @@ fn stored_in(folder: &FsPath) -> Option<(&'static str, Vec<u8>)> {
     if !file.starts_with(&folder) {
         return None;
     }
+    File::open(file).ok()
+}
+
+fn read_avatar(file: File, limit: u64) -> Option<(&'static str, Vec<u8>)> {
     let mut bytes = Vec::new();
-    File::open(file)
-        .ok()?
-        .take(MAX_AVATAR_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_AVATAR_BYTES {
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() || bytes.len() as u64 > limit {
         return None;
     }
     let media = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {

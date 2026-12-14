@@ -1,14 +1,14 @@
 import { expect, test, vi } from "bun:test";
 import { fixtureModel } from "./helpers/ucatalog1";
-import { getProviderDefinition } from "@oh-my-pi/pi-ai/registry";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { resolveModelCacheProviderId } from "@oh-my-pi/pi-catalog/provider-models";
-import { singularityApiDevModelManagerOptions } from "@oh-my-pi/pi-catalog/provider-models/openai-compat";
-import type { FetchImpl } from "@oh-my-pi/pi-catalog/types";
+import { getProviderDefinition } from "@lina-engine/ai/registry";
+import { buildModel } from "@lina-engine/catalog/build";
+import { resolveModelCacheProviderId } from "@lina-engine/catalog/provider-models";
+import { singularityApiDevModelManagerOptions } from "@lina-engine/catalog/provider-models/openai-compat";
+import type { FetchImpl } from "@lina-engine/catalog/types";
 import {
 	SINGULARITYAPI_DEV_API_BASE_URL,
 	normalizeSingularityApiBaseUrl,
-} from "@oh-my-pi/pi-catalog/wire/singularityapi";
+} from "@lina-engine/catalog/wire/singularityapi";
 
 const provider = "singularityapi-dev";
 const baseUrl = SINGULARITYAPI_DEV_API_BASE_URL;

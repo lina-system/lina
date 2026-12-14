@@ -2,6 +2,7 @@ use super::{
     Duration, NewTask, claim_run, eq, facts_with, goal, goals, item, join_machine, plan, queue_run,
     seq, setup_core, task,
 };
+use lina_core::nodes;
 
 const GPU_TOOL: &str = "gpu-stand-in";
 const LEASE: Duration = Duration::from_secs(600);
@@ -35,10 +36,10 @@ async fn setup_task(
 async fn join_os(
     s: &super::Store,
     name: &str,
-    os: goals::Os,
+    os: nodes::Os,
     tools: &[&str],
     gpus: &[(u32, u64)],
-) -> goals::MachineId {
+) -> nodes::MachineId {
     let (code, tok, f) = (
         format!("code-{name}"),
         format!("token-{name}"),
@@ -51,7 +52,7 @@ async fn join_os(
 async fn a_queued_run_reads_no_machine_until_a_machine_that_can_take_it_joins() {
     let (_db, s, _m, c, first) =
         setup_task("contract_no_machine", task("Write it", None), None).await;
-    seq! { assert_eq!(item(&c, first.0).await["task"]["runs"].as_array().map(Vec::len), Some(1)); assert_no_node(&c, first, true).await; join_os(&s, "box", goals::Os::Linux, &["codex"], &[]).await; assert_no_node(&c, first, false).await; }
+    seq! { assert_eq!(item(&c, first.0).await["task"]["runs"].as_array().map(Vec::len), Some(1)); assert_no_node(&c, first, true).await; join_os(&s, "box", nodes::Os::Linux, &["codex"], &[]).await; assert_no_node(&c, first, false).await; }
 }
 
 #[tokio::test]
@@ -59,14 +60,14 @@ async fn a_run_waits_for_a_machine_that_has_what_its_task_needs() {
     let mac_task = own_needs(
         "Build the app",
         goals::Needs {
-            os: Some(goals::Os::Macos),
+            os: Some(nodes::Os::Macos),
             ..Default::default()
         },
     );
     let (_db, s, _m, c, first) = setup_task("contract_task_needs", mac_task, None).await;
-    let linux = join_os(&s, "box", goals::Os::Linux, &["codex"], &[]).await;
+    let linux = join_os(&s, "box", nodes::Os::Linux, &["codex"], &[]).await;
     seq! { assert_no_node(&c, first, true).await; assert_eq!(claim_run(&s, linux, &["codex"], &[], LEASE).await, None); }
-    let mac = join_os(&s, "mac", goals::Os::Macos, &["codex"], &[]).await;
+    let mac = join_os(&s, "mac", nodes::Os::Macos, &["codex"], &[]).await;
     seq! { assert_no_node(&c, first, false).await; assert_eq!(claim_run(&s, mac, &["codex"], &[], LEASE).await.map(|x| x.task), Some(first)); }
 }
 
@@ -86,7 +87,7 @@ async fn a_batch_run_waits_in_its_place_for_a_free_gpu_that_fits_and_takes_the_s
     let ts = [gpu(16_000), task("Write it", None), gpu(64_000)];
     let [batch, plain, huge] = plan(&s, g, &ts).await.try_into().unwrap();
     let facts = facts_with(
-        goals::Os::Linux,
+        nodes::Os::Linux,
         &[(0, 48_000), (1, 24_000), (2, 8_000)],
         4,
         2,
@@ -112,14 +113,61 @@ async fn a_batch_run_waits_in_its_place_for_a_free_gpu_that_fits_and_takes_the_s
 async fn a_run_that_names_no_tool_reads_no_machine_while_only_a_gpu_tool_is_joined() {
     let (_db, s, _m, c, first) =
         setup_task("contract_plain_vs_gpu", task("Write it", None), None).await;
-    let r = join_os(&s, "render", goals::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await;
-    seq! { assert_no_node(&c, first, true).await; assert_eq!(claim_run(&s, r, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "coder", goals::Os::Linux, &["codex"], &[]).await; assert_no_node(&c, first, false).await; }
+    let r = join_os(&s, "render", nodes::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await;
+    seq! { assert_no_node(&c, first, true).await; assert_eq!(claim_run(&s, r, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "coder", nodes::Os::Linux, &["codex"], &[]).await; assert_no_node(&c, first, false).await; }
 }
 
 #[tokio::test]
 async fn a_run_that_names_a_gpu_tool_reads_no_machine_while_no_joined_gpu_fits_its_row() {
     let t = task("Transcribe", None);
     let (_db, s, _m, c, first) = setup_task("contract_named_gpu_small", t, Some(GPU_TOOL)).await;
-    let small = join_os(&s, "small", goals::Os::Linux, &[GPU_TOOL], &[(0, 4_000)]).await;
-    seq! { assert_no_node(&c, first, true).await; assert_eq!(claim_run(&s, small, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "fit", goals::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await; assert_no_node(&c, first, false).await; }
+    let small = join_os(&s, "small", nodes::Os::Linux, &[GPU_TOOL], &[(0, 4_000)]).await;
+    seq! { assert_no_node(&c, first, true).await; assert_eq!(claim_run(&s, small, &[GPU_TOOL], &[0], LEASE).await.map(|x| x.task), None); join_os(&s, "fit", nodes::Os::Linux, &[GPU_TOOL], &[(0, 16_000)]).await; assert_no_node(&c, first, false).await; }
+}
+
+#[tokio::test]
+async fn a_generic_run_does_not_fall_back_to_an_os_only_node_and_reads_no_node() {
+    let (_db, s, _m, c) = setup_core("contract_os_only_no_fallback", vec![]).await;
+    let (g, _) = goal(&s, "alpha", "Ship it").await;
+    let mac_task_def = own_needs(
+        "Build macOS app",
+        goals::Needs {
+            os: Some(nodes::Os::Macos),
+            ..Default::default()
+        },
+    );
+    let [generic, mac_task] = plan(&s, g, &[task("Generic work", None), mac_task_def])
+        .await
+        .try_into()
+        .unwrap();
+    queue_run(&s, generic, None).await;
+    let mac = join_os(&s, "mac", nodes::Os::Macos, &["codex"], &[]).await;
+    s.shared(async |tx| nodes::machine_update(tx, "mac", None, None, Some(true)).await)
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Only an os_only node is alive: generic task must not fall back to it.
+    assert_no_node(&c, generic, true).await;
+    assert_eq!(claim_run(&s, mac, &["codex"], &[], LEASE).await, None);
+
+    // A task explicitly requiring macOS matches the os_only macOS node.
+    queue_run(&s, mac_task, None).await;
+    assert_no_node(&c, mac_task, false).await;
+    assert_eq!(
+        claim_run(&s, mac, &["codex"], &[], LEASE)
+            .await
+            .map(|x| x.task),
+        Some(mac_task)
+    );
+
+    // Once an unrestricted node joins, generic work clears no_node and claims there.
+    let box_node = join_os(&s, "box", nodes::Os::Linux, &["codex"], &[]).await;
+    assert_no_node(&c, generic, false).await;
+    assert_eq!(
+        claim_run(&s, box_node, &["codex"], &[], LEASE)
+            .await
+            .map(|x| x.task),
+        Some(generic)
+    );
 }

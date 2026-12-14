@@ -1,3 +1,6 @@
+#[path = "nightly/channel_confirmation.rs"]
+mod channel_confirmation;
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 

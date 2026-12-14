@@ -14,9 +14,10 @@ pub use crate::server::{Core, GOAL_DRIVER_ON, OWNER_ADDRESS, TOKEN, owner_args};
 use crate::support;
 pub use crate::support::Database;
 pub use lina_core::goals::{
-    self, Claim, Claimed, End, Facts, GoalId, MachineId, NewRun, NewTask, NewTodo, OpenedBy,
-    Reading, RunId, Stand, StartedBy, TaskId, TaskKind, TodoId,
+    self, Claim, Claimed, End, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RunId, Stand,
+    StartedBy, TaskId, TaskKind, TodoId,
 };
+pub use lina_core::nodes::{self, Facts, MachineId};
 use lina_core::settings;
 pub use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use reqwest::StatusCode;
@@ -281,8 +282,8 @@ pub async fn invite_join(s: &Store, name: &str) -> (MachineId, String) {
     let tok = format!("synthetic-token-{name}");
     let id = shared(s, async |tx| {
         let ttl = Duration::from_secs(600);
-        goals::machine_invite(tx, name, &alpha(), name, ttl).await?;
-        goals::machine_join(tx, name, &tok).await
+        nodes::machine_invite(tx, name, &alpha(), name, ttl).await?;
+        nodes::machine_join(tx, name, &tok).await
     })
     .await
     .unwrap();
@@ -299,7 +300,7 @@ pub async fn join_machine(
     let f = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128_000, "slots": 1, "steady": true, "fast_link": true, "unconfined": unconfined});
     let facts: Facts = serde_json::from_value(f).unwrap();
     shared(s, async |tx| {
-        goals::machine_seen(tx, id, &owned, &facts).await
+        nodes::machine_seen(tx, id, &owned, &facts).await
     })
     .await;
     (id, tok)
@@ -316,6 +317,8 @@ pub fn new_task(title: &str, kind: TaskKind) -> NewTask {
         after: Vec::new(),
         needs: Default::default(),
         secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
     }
 }
 pub fn new_todo<'a>(goal: Option<GoalId>, what: &'a str) -> NewTodo<'a> {
@@ -365,8 +368,54 @@ pub async fn open_goal(
     })
     .await
 }
+pub async fn reviewed_goal(s: &Store, title: &str) -> (GoalId, Uuid) {
+    let (machine, _) = invite_join(s, "box").await;
+    let task = new_task(title, other());
+    let (goal, conv, tasks) = open_goal(s, "alpha", title, "do it well", &[task]).await;
+    let cl = shared(s, async |tx| {
+        let new = NewRun {
+            brief: title,
+            started_by: StartedBy::Plan,
+            tool: None,
+        };
+        goals::run_queue(tx, tasks[0], new).await?;
+        Ok(goals::run_claim(
+            tx,
+            machine,
+            &["claude".into()],
+            &[],
+            Duration::from_secs(600),
+        )
+        .await?
+        .unwrap())
+    })
+    .await;
+    let report = "result: done\nstands: Work complete.\nnext: Review the work.";
+    assert!(end_run(s, cl.run, cl.claim, Some(report)).await);
+    goals::verify::one(s, cl.run, None).await.unwrap();
+    assert!(
+        shared(s, async |tx| {
+            goals::run_verdict(
+                tx,
+                cl.run,
+                &alpha(),
+                goals::Verdict::Accepted,
+                "Checked the work",
+            )
+            .await
+        })
+        .await
+    );
+    (goal, conv)
+}
+
+pub const NOTES_CONDITION: &str = r#"{"nonempty_files":["notes.md"]}"#;
+
 pub async fn one_task(s: &Store) -> (GoalId, Uuid, TaskId) {
-    let tasks = [new_task("Collect vendors", other())];
+    let tasks = [NewTask {
+        done_when: NOTES_CONDITION.into(),
+        ..new_task("Collect vendors", other())
+    }];
     let (g, c, t) = open_goal(s, "alpha", "Find chair vendors", "do it well", &tasks).await;
     (g, c, t[0])
 }
@@ -511,7 +560,13 @@ pub async fn talk_agent(core: &Core, agent: &str, msg: &str) -> Vec<(String, Val
     talk_parts(core, agent, json!([{"type": "text", "text": msg}])).await
 }
 pub async fn talk_parts(core: &Core, agent: &str, parts: Value) -> Vec<(String, Value)> {
-    let url = format!("{}/{agent}/talk", core.agents);
+    talk_to(format!("{}/{agent}/talk", core.agents), parts).await
+}
+pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)> {
+    let url = format!("{}/goals/items/{id}/talk", api(core));
+    talk_to(url, json!([{"type": "text", "text": msg}])).await
+}
+async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
     let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
@@ -638,10 +693,14 @@ pub fn stand_in_engine(home: &Path) -> PathBuf {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     script
 }
+fn node_facts() -> Value {
+    json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true})
+}
 pub struct Runner {
     client: reqwest::Client,
     base: String,
     token: String,
+    tools: &'static [&'static str],
 }
 pub struct Given {
     pub run: RunId,
@@ -651,11 +710,20 @@ pub struct Given {
     pub repo: Option<String>,
 }
 impl Runner {
+    /// A node that offers an outside coding app only: it takes work queued on that app and work that names no tool.
     pub fn new(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["claude"])
+    }
+    /// A node that offers the worker engine only: it takes the work a plan saves, which names the engine.
+    pub fn engine(core: &Core, token: &str) -> Self {
+        Self::offering(core, token, &["lina-engine"])
+    }
+    fn offering(core: &Core, token: &str, tools: &'static [&'static str]) -> Self {
         Self {
             client: http(),
             base: format!("{}/node", api(core)),
             token: token.to_owned(),
+            tools,
         }
     }
     fn req(&self, m: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
@@ -664,8 +732,7 @@ impl Runner {
             .bearer_auth(&self.token)
     }
     pub async fn poll(&self) -> Option<Given> {
-        let facts = json!({"os": "linux", "arch": "x86_64", "cpus": 32, "memory": 128000, "gpus": [], "permissions": [], "slots": 1, "gpu_slots": 1, "steady": true, "fast_link": true});
-        let body = json!({"room": 1, "tools": ["claude"], "claims": [], "facts": facts});
+        let body = json!({"room": 1, "tools": self.tools, "claims": [], "facts": node_facts()});
         let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
         assert_eq!(r.status(), StatusCode::OK);
         let run = &r.json::<Value>().await.unwrap()["run"];
@@ -677,6 +744,18 @@ impl Runner {
             brief: run["brief"].as_str().unwrap().into(),
             repo: run["repo"].as_str().map(str::to_owned),
         })
+    }
+    /// One poll that holds `given`'s claim and takes no new run, as a node polls while the run runs: the notes it
+    /// hands that run.
+    pub async fn notes(&self, given: &Given) -> Vec<Value> {
+        let held = json!([{"run": given.run.0, "claim": given.claim}]);
+        let body = json!({"room": 0, "tools": self.tools, "claims": held, "facts": node_facts()});
+        let r = send(self.req(reqwest::Method::POST, "/poll").json(&body)).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let answer = r.json::<Value>().await.unwrap();
+        let run = json!(given.run.0);
+        let notes = answer["notes"].as_array().unwrap().iter();
+        notes.filter(|n| n["run"] == run).cloned().collect()
     }
     pub async fn take(&self) -> Given {
         let mut given = None;

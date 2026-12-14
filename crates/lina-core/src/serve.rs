@@ -1,18 +1,26 @@
 //! What `lina-core serve` serves under `/api/lina`: token check, shared state, views, events socket, and `Error`
 //! refusals. Each domain lives in a file under `serve/`.
 
+mod access;
 mod app;
+mod channels;
 mod decisions;
 mod desk;
 mod devices;
+mod forge;
 mod gate;
+mod goal_sources;
 mod items;
 mod large_files;
 mod magpie;
 mod node;
+mod outgoing;
+mod preview;
 mod push;
+mod receipt;
 mod settings;
 mod talk;
+mod views;
 
 use std::{
     collections::HashMap,
@@ -48,6 +56,7 @@ use uuid::Uuid;
 use crate::{
     events,
     forge::Git,
+    forge::sync::OutsideSync,
     large_files::LargeFiles,
     memory::refine,
     model::Magpie,
@@ -61,6 +70,7 @@ use crate::{
 /// Kills every engine that runs with its process group; `main` calls it as the core shuts down.
 pub use crate::wire::pump::end_engines;
 pub use gate::{HalfOwner, Origin, Owner};
+pub use receipt::goal_receipt;
 
 const VERSION: u32 = 1;
 type AppState = State<Arc<App>>;
@@ -73,16 +83,20 @@ pub struct Core {
     pub app: Option<PathBuf>,
     pub cors: Option<Origin>,
     pub forge: Option<Git>,
+    /// The outside host the Forge's branches are copied to. Unset copies them nowhere.
+    pub forge_sync: Option<OutsideSync>,
     pub engine: PathBuf,
     /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     pub hold: Duration,
     pub home: PathBuf,
-    pub large_files: Option<LargeFiles>,
+    pub large_files: LargeFiles,
     pub lease: Duration,
     pub model: Magpie,
     pub owner: Owner,
     pub owner_store: OwnerStore,
+    /// How long an address of a run's preview answers (docs/core/preview.md).
+    pub preview_life: Duration,
     pub secrets: Option<Arc<Vault>>,
     pub spool: Option<PathBuf>,
     pub store: Store,
@@ -94,11 +108,13 @@ pub struct Core {
 struct App {
     engine: Engine,
     hold: Duration,
-    large_files: Option<LargeFiles>,
+    large_files: LargeFiles,
     lease: Duration,
+    activity: Arc<Notify>,
     night: Notify,
     owner: Owner,
     owner_store: OwnerStore,
+    previews: preview::Previews,
     push_key: Option<String>,
     services: Services,
     spool: Option<PathBuf>,
@@ -202,7 +218,7 @@ impl IntoResponse for Refusal {
     }
 }
 
-pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
             "lina-core: moved {0}/profiles/{1} to {0}/agents/{1}",
@@ -217,9 +233,13 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     {
         eprintln!("lina-core: emptying {}: {error}", forge.scratch.display());
     }
-    let (cors, goal_driver) = (core.cors, core.goal_driver);
+    if let Err(error) = core.large_files.clear_unfinished().await {
+        eprintln!("lina-core: emptying the unfinished uploads: {error}");
+    }
+    let (cors, goal_driver, forge_sync) = (core.cors, core.goal_driver, core.forge_sync);
     let app_folder = core.app;
     let vapid = push::Vapid::from_env();
+    let model = core.model.recording(core.store.clone());
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
@@ -231,16 +251,18 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         hold: core.hold,
         large_files: core.large_files,
         lease: core.lease,
+        activity: Arc::default(),
         night: Notify::new(),
         owner: core.owner,
         owner_store: core.owner_store,
+        previews: preview::Previews::new(core.preview_life),
         push_key: vapid.as_ref().map(|v| v.public.clone()),
         services: Services {
             app_tools: AppTools::All,
-            embed: core.model.embedding(),
+            embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
-            model: core.model.recording(core.store.clone()),
+            model,
             refine: Notify::new(),
             running: Running::default(),
             secrets: core.secrets,
@@ -258,13 +280,19 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     });
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
+        .merge(channels::routes())
         .merge(decisions::routes())
-        .merge(desk::routes(large_files::file_limit(&app)))
+        .merge(desk::routes())
+        .merge(views::routes())
+        .merge(access::routes())
         .merge(devices::routes())
+        .merge(forge::routes())
         .route("/events/ticket", post(issue_ticket))
         .route("/events", get(changes))
         .merge(items::routes())
         .merge(magpie::routes())
+        .merge(outgoing::routes())
+        .merge(preview::routes())
         .merge(push::routes())
         .merge(settings::routes())
         .merge(talk::routes())
@@ -282,9 +310,13 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
         // Beside `/api/lina`: nodes use a node token, and `/pair` trades a pairing code before having one.
         .nest(
             "/api/lina/node",
-            node::routes(large_files::file_limit(&app)).merge(large_files::routes()),
+            node::routes()
+                .merge(large_files::routes())
+                .merge(preview::node_routes()),
         )
         .route("/api/lina/pair", post(devices::pair))
+        .merge(large_files::signed_routes())
+        .merge(preview::page_routes())
         .with_state(Arc::clone(&app));
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));
@@ -292,28 +324,58 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
+    tokio::spawn(push::dispatcher(Arc::clone(&app)));
     if goal_driver {
         tokio::spawn(talk::goals(Arc::clone(&app)));
     } else {
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
     if app.services.forge.is_some() {
-        tokio::spawn(desk::committing(Arc::clone(&app)));
+        tokio::spawn(desk::committing(Arc::clone(&app), forge_sync));
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
+    tokio::spawn(preview::sweeping(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
+    let reading = Arc::clone(&app);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let endpoints = crate::memory::readers::Endpoints::default();
+        let state_path = reading.services.home.join("channel-readers-state.json");
+        let mut state = crate::memory::readers::ReaderState::load(&state_path);
+        loop {
+            interval.tick().await;
+            let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+            let before = state.clone();
+            let reports = crate::memory::readers::run_once(
+                &reading.services.store,
+                &reading.owner_store,
+                reading.services.secrets.as_deref(),
+                &endpoints,
+                &mut state,
+                now,
+            )
+            .await;
+            if state != before
+                && let Err(error) = state.save(&state_path)
+            {
+                eprintln!("lina-core: saving channel reader state failed: {error}");
+            }
+            if reports.iter().any(|r| r.written > 0) {
+                reading.services.refine.notify_one();
+            }
+        }
+    });
     let removing = Arc::clone(&app);
     tokio::spawn(async move {
         let s = &removing.services;
-        removal::daily(
-            &s.store,
-            &s.home,
-            s.forge.as_deref(),
-            removing.large_files.as_ref(),
-        )
-        .await;
+        removal::daily(&s.store, &s.home, s.forge.as_deref(), &removing.large_files).await;
     });
+    tokio::spawn(crate::goals::activity::notifications(
+        app.services.store.clone(),
+        app.activity.clone(),
+    ));
     tokio::spawn(talk::routines(app));
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(

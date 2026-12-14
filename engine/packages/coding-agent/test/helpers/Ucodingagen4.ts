@@ -1,5 +1,5 @@
-import type { AuthStorage, FetchImpl } from "@oh-my-pi/pi-ai";
-import { ModelRegistry } from "@oh-my-pi/pi-coding-agent/config/model-registry";
+import type { AuthStorage, FetchImpl } from "@lina-engine/ai";
+import { ModelRegistry } from "@lina-engine/coding-agent/config/model-registry";
 
 export interface RecordedRequest {
 	url: URL;

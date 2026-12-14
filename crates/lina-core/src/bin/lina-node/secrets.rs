@@ -1,12 +1,11 @@
-//! Per-run vault secrets: env/file handoff, log masking (including JSON-escaped values), and
-//! chunked leak scanning.
+//! Per-run vault secrets: handoff in variables, removal of the files older nodes left, log masking (including
+//! JSON-escaped values), and chunked leak scanning.
 
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::{self, Path};
+use std::path::Path;
 
 use lina_core::permissions::redact::Exact;
 use tokio::fs::File;
@@ -45,24 +44,12 @@ pub fn remove(dir: &Path) -> io::Result<()> {
     }
 }
 
-pub fn hand(dir: &Path, secrets: &[Handed], command: &mut Command) -> io::Result<()> {
+/// Hands each value in its variable. No value is written to a file: [`crate::drive`] ends a run that asks for one
+/// before its tool starts.
+pub fn hand(secrets: &[Handed], command: &mut Command) {
     for handed in secrets {
-        if !handed.file {
-            command.env(&handed.env, OsStr::from_bytes(&handed.value));
-            continue;
-        }
-        DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-        let path = path::absolute(dir.join(&handed.env))?;
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)?
-            .write_all(&handed.value)?;
-        command.env(&handed.env, path);
+        command.env(&handed.env, OsStr::from_bytes(&handed.value));
     }
-    Ok(())
 }
 
 pub fn brief_note(secrets: &[Handed]) -> String {
@@ -70,52 +57,47 @@ pub fn brief_note(secrets: &[Handed]) -> String {
         return String::new();
     }
     let mut note = String::from("\n\n");
-    for Handed {
-        env, item, file, ..
-    } in secrets
-    {
-        let line = if *file {
-            format!(
-                "{env} holds the path of a file that holds the item \"{item}\". Use it. Never print the file and never copy it.\n"
-            )
-        } else {
-            format!(
-                "{env} holds the item \"{item}\". Use it. Never print it and never write it to a file.\n"
-            )
-        };
-        note.push_str(&line);
+    for Handed { env, item, .. } in secrets {
+        note.push_str(&format!(
+            "{env} holds the item \"{item}\". Use it. Never print it and never write it to a file.\n"
+        ));
     }
     note
 }
 
-pub fn mask(secrets: &[Handed]) -> Exact {
+fn json_escaped(text: &[u8]) -> Option<Vec<u8>> {
+    let value = serde_json::to_string(std::str::from_utf8(text).ok()?).ok()?;
+    let inner = &value.as_bytes()[1..value.len() - 1];
+    (inner != text).then(|| inner.to_vec())
+}
+
+pub fn spellings(value: &[u8]) -> Vec<Vec<u8>> {
     let mut values = Vec::new();
-    for handed in secrets {
-        let label = format!("[secret {}]", handed.env).into_bytes();
-        let mut printed = vec![handed.value.as_slice()];
-        let lines: Vec<&[u8]> = handed.value.split(|&b| b == b'\n').collect();
-        if lines.len() > 1 {
-            printed.extend(
-                lines
-                    .into_iter()
-                    .filter(|l| String::from_utf8_lossy(l).chars().count() >= LINE_MIN),
-            );
-        }
-        for text in printed {
-            if let Some(esc) = std::str::from_utf8(text)
-                .ok()
-                .and_then(|s| serde_json::to_string(s).ok())
-                .and_then(|q| {
-                    let inner = &q.as_bytes()[1..q.len() - 1];
-                    (inner != text).then(|| inner.to_vec())
-                })
-            {
-                values.push((esc, label.clone()));
-            }
-            values.push((text.to_vec(), label.clone()));
-        }
+    let mut printed = vec![value];
+    let lines: Vec<&[u8]> = value.split(|&b| b == b'\n').collect();
+    if lines.len() > 1 {
+        printed.extend(
+            lines
+                .into_iter()
+                .filter(|l| String::from_utf8_lossy(l).chars().count() >= LINE_MIN),
+        );
     }
-    Exact::labelled(values)
+    for text in printed {
+        if let Some(esc) = json_escaped(text) {
+            values.push(esc);
+        }
+        values.push(text.to_vec());
+    }
+    values
+}
+
+pub fn mask(secrets: &[Handed]) -> Exact {
+    Exact::labelled(secrets.iter().flat_map(|handed| {
+        let label = format!("[secret {}]", handed.env).into_bytes();
+        spellings(&handed.value)
+            .into_iter()
+            .map(move |value| (value, label.clone()))
+    }))
 }
 
 pub fn masked(secrets: &[Handed], line: &str) -> String {

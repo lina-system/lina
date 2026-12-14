@@ -1,5 +1,5 @@
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
-import { stringifyYamlConfig } from "@oh-my-pi/pi-utils/yaml-config";
+import { isRecord, logger } from "@lina-engine/utils";
+import { stringifyYamlConfig } from "@lina-engine/utils/yaml-config";
 import { YAML } from "bun";
 import { type Document, isMap, isScalar, isSeq, parseDocument, visit } from "yaml";
 

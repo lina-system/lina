@@ -4,15 +4,16 @@ mod stream;
 
 use std::time::Duration;
 
-pub(crate) use magpie::{Course, TOO_LONG, record};
-pub use magpie::{Embedding, Magpie};
+pub use magpie::usage_object;
+pub(crate) use magpie::{Course, Recorded, TOO_LONG, record};
+pub use magpie::{Embedding, Magpie, run_models};
 pub use parts::{Image, Part, summary, text, with_images};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::store::AgentId;
+use crate::store::{AgentId, StoreError, Transaction};
 use crate::talk::failure::{Cause, Failure};
 
 /// One tool call of an assistant message, as the model sent it.
@@ -105,9 +106,11 @@ pub enum Purpose<'a> {
     GoalTurn {
         agent: &'a AgentId,
         turn: Uuid,
+        digest: Option<&'a Value>,
     },
     Summary {
         agent: &'a AgentId,
+        goal_turn: Option<Uuid>,
     },
     Extraction {
         agent: &'a AgentId,
@@ -124,11 +127,79 @@ pub enum Purpose<'a> {
     Sentence {
         agent: &'a AgentId,
     },
-    /// The voice check's comparing model, which belongs to no agent.
+    /// One-shot learning review gated by independent sessions (lina#154).
+    LearningReview {
+        agent: &'a AgentId,
+    },
+    /// The comparing model of an offline check (the voice check, the goals' grade), which belongs to no agent.
     Comparison,
+    /// The judge's reading of one decision point (lina#176), for whichever agent and turn asked, if any did.
+    Judge {
+        agent: Option<&'a AgentId>,
+        turn: Option<Uuid>,
+    },
+    /// An embedding request for a batch of an agent's memory rows, made for no turn.
+    Index {
+        agent: &'a AgentId,
+    },
+    Search {
+        agent: &'a AgentId,
+        source: SearchSource,
+    },
+    /// The embedding request that checks the model at startup, which belongs to no agent.
+    Probe,
+    /// One request of a worker run on a node, which the node sends under its own fixed id: sent again, it is the
+    /// same request, and its row is written once.
+    Worker {
+        agent: &'a AgentId,
+        run: Uuid,
+        request: Uuid,
+        call: WorkerCall,
+    },
 }
 
-impl Purpose<'_> {
+#[derive(Clone, Copy)]
+pub enum SearchSource {
+    Turn(Uuid),
+    Run(Uuid),
+}
+
+#[derive(Clone, Copy)]
+struct RunKey {
+    run: Uuid,
+    request: Option<Uuid>,
+}
+
+/// Who in a worker run made a request: the run itself, one of its subagents, or its compaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkerCall {
+    Own,
+    Subagent,
+    Summary,
+}
+
+impl<'a> Purpose<'a> {
+    pub(crate) async fn summary_goal_turn(
+        tx: &Transaction<'_>,
+        conversation: Uuid,
+        to_turn: i64,
+    ) -> Result<Option<Uuid>, StoreError> {
+        let rows = tx
+            .query(
+                "SELECT t.turn_id FROM talk.turns t
+             JOIN talk.conversations c USING (conversation_id, agent_id)
+             JOIN goals.goals g ON g.conversation_id = t.conversation_id AND g.agent = t.agent_id
+             WHERE c.kind = 'goal' AND t.agent_id = public.lina_current_agent()
+               AND t.conversation_id = $1 AND t.seq = $2 LIMIT 2",
+                &[&conversation, &to_turn],
+            )
+            .await?;
+        Ok(match rows.as_slice() {
+            [turn] => Some(turn.get(0)),
+            _ => None,
+        })
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Turn { .. } => "turn",
@@ -139,32 +210,70 @@ impl Purpose<'_> {
             Self::Consolidation { .. } => "consolidation",
             Self::Person { .. } => "person",
             Self::Sentence { .. } => "sentence",
+            Self::LearningReview { .. } => "learning_review",
             Self::Comparison => "comparison",
+            Self::Judge { .. } => "judge",
+            Self::Index { .. } => "index",
+            Self::Search { .. } => "search",
+            Self::Probe => "probe",
+            Self::Worker { call, .. } => match call {
+                WorkerCall::Own => "worker",
+                WorkerCall::Subagent => "subagent",
+                WorkerCall::Summary => "summary",
+            },
         }
     }
 
-    pub fn agent(&self) -> Option<&AgentId> {
-        match self {
+    pub fn agent(&self) -> Option<&'a AgentId> {
+        match *self {
             Self::Turn { agent, .. }
             | Self::GoalTurn { agent, .. }
-            | Self::Summary { agent }
+            | Self::Summary { agent, .. }
             | Self::Extraction { agent }
             | Self::Promotion { agent }
             | Self::Consolidation { agent }
             | Self::Person { agent }
-            | Self::Sentence { agent } => Some(agent),
-            Self::Comparison => None,
+            | Self::Sentence { agent }
+            | Self::LearningReview { agent }
+            | Self::Index { agent }
+            | Self::Search { agent, .. }
+            | Self::Worker { agent, .. } => Some(agent),
+            Self::Judge { agent, .. } => agent,
+            Self::Comparison | Self::Probe => None,
         }
     }
 
     pub fn turn(&self) -> Option<Uuid> {
         match self {
-            Self::Turn { turn, .. } | Self::GoalTurn { turn, .. } => Some(*turn),
+            Self::Turn { turn, .. }
+            | Self::GoalTurn { turn, .. }
+            | Self::Search {
+                source: SearchSource::Turn(turn),
+                ..
+            } => Some(*turn),
+            Self::Summary { goal_turn, .. } => *goal_turn,
+            Self::Judge { turn, .. } => *turn,
+            _ => None,
+        }
+    }
+
+    fn key(&self) -> Option<RunKey> {
+        match *self {
+            Self::Worker { run, request, .. } => Some(RunKey {
+                run,
+                request: Some(request),
+            }),
+            Self::Search {
+                source: SearchSource::Run(run),
+                ..
+            } => Some(RunKey { run, request: None }),
             _ => None,
         }
     }
 }
 
+/// One request of the core's own: a system text and one user text, with no tools and no earlier answer, so the
+/// gateway answers it in one reply. Work that needs tools or several turns runs on the engine (docs/core/engine.md).
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub purpose: Purpose<'a>,
@@ -174,7 +283,7 @@ pub struct Request<'a> {
     /// Sent as the `session-id` header.
     pub conversation: &'a str,
     pub system: &'a str,
-    pub messages: &'a [Message],
+    pub input: &'a str,
 }
 
 pub struct Completion {
@@ -219,11 +328,38 @@ impl ModelError {
 pub const WIDTH: usize = 1024;
 pub const MAX_TEXT: usize = 24_000;
 
+/// What an embedding request of an agent is for: the purposes of `Purpose` an `Embed` call may record. It owns its
+/// ids, as the request outlives a caller that stops waiting for it.
+#[derive(Clone)]
+pub enum EmbedFor {
+    Index {
+        agent: AgentId,
+    },
+    Search {
+        agent: AgentId,
+        source: SearchSource,
+    },
+}
+
+impl EmbedFor {
+    pub fn purpose(&self) -> Purpose<'_> {
+        match self {
+            Self::Index { agent } => Purpose::Index { agent },
+            Self::Search { agent, source } => Purpose::Search {
+                agent,
+                source: *source,
+            },
+        }
+    }
+}
+
 pub trait Embed: Send + Sync {
-    /// One vector per text, each cut to WIDTH and L2-normalised again.
+    /// One vector per text, each cut to WIDTH and L2-normalised again. The request leaves its row in the ledger, also
+    /// when the caller stops waiting for it.
     fn embed(
         &self,
         texts: &[String],
+        purpose: EmbedFor,
     ) -> impl Future<Output = Result<Vec<Vec<f32>>, ModelError>> + Send;
     fn model(&self) -> &str;
 }

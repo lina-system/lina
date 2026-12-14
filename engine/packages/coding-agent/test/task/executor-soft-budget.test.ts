@@ -1,32 +1,32 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import * as path from "node:path";
-import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, AsyncJobManager } from "@oh-my-pi/pi-coding-agent/async";
-import { Settings } from "@oh-my-pi/pi-coding-agent/config/settings";
-import { IrcBus } from "@oh-my-pi/pi-coding-agent/irc/bus";
-import type { IrcMessage } from "@oh-my-pi/pi-coding-agent/irc/irc-types";
+import { ASYNC_JOB_MANAGER_SHUTDOWN_REASON, AsyncJobManager } from "@lina-engine/coding-agent/async";
+import { Settings } from "@lina-engine/coding-agent/config/settings";
+import { IrcBus } from "@lina-engine/coding-agent/irc/bus";
+import type { IrcMessage } from "@lina-engine/coding-agent/irc/irc-types";
 import type {
 	AgentDefinition,
 	SubagentLifecyclePayload,
 	SubagentProgressPayload,
-} from "@oh-my-pi/pi-coding-agent/task/types";
-import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
-import { AgentLifecycleManager } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
-import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
-import { registerPersistedSubagents } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
-import type { CreateAgentSessionOptions } from "@oh-my-pi/pi-coding-agent/sdk";
-import { INTERRUPTED_TURN_ERROR } from "@oh-my-pi/pi-coding-agent/session/exit-diagnostics";
-import type { CustomMessage } from "@oh-my-pi/pi-coding-agent/session/messages";
-import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
+} from "@lina-engine/coding-agent/task/types";
+import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@lina-engine/coding-agent/task/types";
+import { AgentLifecycleManager } from "@lina-engine/coding-agent/registry/agent-lifecycle";
+import { AgentRegistry } from "@lina-engine/coding-agent/registry/agent-registry";
+import { registerPersistedSubagents } from "@lina-engine/coding-agent/registry/persisted-agents";
+import type { CreateAgentSessionOptions } from "@lina-engine/coding-agent/sdk";
+import { INTERRUPTED_TURN_ERROR } from "@lina-engine/coding-agent/session/exit-diagnostics";
+import type { CustomMessage } from "@lina-engine/coding-agent/session/messages";
+import { SessionManager } from "@lina-engine/coding-agent/session/session-manager";
 import {
 	attachIrcWakeTurnMonitor,
 	buildBudgetNotice,
 	type ExecutorOptions,
 	resolveSoftRequestBudget,
 	runSubprocess,
-} from "@oh-my-pi/pi-coding-agent/task/executor";
-import { cfgTaskAgentSoftRequestBudget } from "@oh-my-pi/pi-coding-agent/task/settings";
-import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
-import { TempDir } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/coding-agent/task/executor";
+import { cfgTaskAgentSoftRequestBudget } from "@lina-engine/coding-agent/task/settings";
+import { EventBus } from "@lina-engine/coding-agent/utils/event-bus";
+import { TempDir } from "@lina-engine/utils";
 import {
 	assistantText,
 	executorOptions,

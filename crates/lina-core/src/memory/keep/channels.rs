@@ -6,7 +6,7 @@ use std::hash::Hash;
 use std::io::{BufRead, BufReader};
 
 use chrono::DateTime;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_postgres::{Client, Statement, Transaction};
 
@@ -40,26 +40,51 @@ const LEAVE_OUT: &str =
      RETURNING r.room_id";
 const FORGET: &str = "DELETE FROM memory.channel_messages WHERE room_id = $1";
 
-#[derive(Deserialize)]
-struct Line {
-    channel: String,
-    account: String,
-    room: String,
-    room_name: Option<String>,
-    id: String,
-    sender: String,
-    sender_name: Option<String>,
-    sender_phone: Option<String>,
-    sender_mail: Option<String>,
-    ts: String,
-    text: String,
-    attachments: Option<Vec<Attachment>>,
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelAttachment {
+    pub name: String,
+    pub kind: String,
 }
 
-#[derive(Deserialize)]
-struct Attachment {
-    name: String,
-    kind: String,
+pub type ExportAttachment = ChannelAttachment;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMessage {
+    pub channel: String,
+    pub account: String,
+    pub room: String,
+    pub room_name: Option<String>,
+    pub id: String,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub sender_phone: Option<String>,
+    pub sender_mail: Option<String>,
+    pub ts: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<ChannelAttachment>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ExportLine {
+    pub channel: String,
+    pub account: String,
+    pub room: String,
+    pub room_name: Option<String>,
+    pub id: String,
+    pub sender: String,
+    pub sender_name: Option<String>,
+    pub sender_phone: Option<String>,
+    pub sender_mail: Option<String>,
+    pub ts: String,
+    pub text: String,
+    pub attachments: Option<Vec<ExportAttachment>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KeepResult {
+    pub read: usize,
+    pub wrote: u64,
 }
 
 type Details<const N: usize> = [Option<String>; N];
@@ -89,30 +114,66 @@ struct Intake<'a> {
 
 pub async fn keep(client: &mut Client, path: &str) -> Result<(), KeepError> {
     let reader = BufReader::new(File::open(path)?);
-    let tx = client.transaction().await?;
-    tx.execute(LOCK, &[]).await?;
-    let mut intake = Intake {
-        own: tx.prepare(OWN).await?,
-        account: tx.prepare(ACCOUNT).await?,
-        room: tx.prepare(ROOM).await?,
-        message: tx.prepare(MESSAGE).await?,
-        tx,
-        owns: HashMap::new(),
-        accounts: HashMap::new(),
-        rooms: HashMap::new(),
-    };
-    let (mut read, mut wrote) = (0, 0);
-    for (index, line) in reader.lines().enumerate() {
-        let message = checked(&line?).map_err(|rule| KeepError::Export {
+    let mut lines = Vec::new();
+    for (index, raw) in reader.lines().enumerate() {
+        let parsed: ExportLine = serde_json::from_str(&raw?).map_err(|_| KeepError::Export {
+            line: index + 1,
+            rule: LINE_SHAPE,
+        })?;
+        lines.push(parsed);
+    }
+    let result = keep_batch(client, &lines).await?;
+    println!(
+        "lina-core: read {} messages, wrote {} rows",
+        result.read, result.wrote
+    );
+    Ok(())
+}
+
+/// Validates, masks, and atomically stores a batch of channel export lines under `LOCK`.
+pub async fn keep_batch(
+    client: &mut Client,
+    lines: &[ExportLine],
+) -> Result<KeepResult, KeepError> {
+    if lines.is_empty() {
+        return Ok(KeepResult { read: 0, wrote: 0 });
+    }
+    let mut messages = Vec::with_capacity(lines.len());
+    for (index, line) in lines.iter().enumerate() {
+        let message = validate_raw(line.as_raw()).map_err(|rule| KeepError::Export {
+            line: index + 1,
+            rule,
+        })?;
+        messages.push(message);
+    }
+    let mut intake = Intake::open(client).await?;
+    let mut wrote = 0;
+    for message in messages {
+        wrote += intake.put(message).await?;
+    }
+    intake.tx.commit().await?;
+    Ok(KeepResult {
+        read: lines.len(),
+        wrote,
+    })
+}
+
+/// Atomically validates, masks, and upserts a batch of channel messages into `memory.channel_*`.
+pub async fn ingest(client: &mut Client, messages: &[ChannelMessage]) -> Result<u64, KeepError> {
+    if messages.is_empty() {
+        return Ok(0);
+    }
+    let mut intake = Intake::open(client).await?;
+    let mut wrote = 0;
+    for (index, msg) in messages.iter().enumerate() {
+        let message = validate_raw(msg.as_raw()).map_err(|rule| KeepError::Export {
             line: index + 1,
             rule,
         })?;
         wrote += intake.put(message).await?;
-        read += 1;
     }
     intake.tx.commit().await?;
-    println!("lina-core: read {read} messages, wrote {wrote} rows");
-    Ok(())
+    Ok(wrote)
 }
 
 pub async fn leave_out(
@@ -139,40 +200,90 @@ pub async fn leave_out(
     Ok(())
 }
 
-/// Validates and masks one export line; errors carry only the rule, never unmasked text.
-fn checked(line: &str) -> Result<Message, &'static str> {
-    let line: Line = serde_json::from_str(line).map_err(|_| {
-        "a line is a JSON object with the string fields channel, account, room, id, sender, ts and text; \
-         room_name, sender_name, sender_phone and sender_mail are strings when given, and attachments an array of \
-         objects with the string fields name and kind"
-    })?;
-    let ts = DateTime::parse_from_rfc3339(&line.ts)
+const LINE_SHAPE: &str = "a line is a JSON object with the string fields channel, account, room, id, sender, ts and text; \
+     room_name, sender_name, sender_phone and sender_mail are strings when given, and attachments an array of \
+     objects with the string fields name and kind";
+
+struct RawMessage<'a> {
+    channel: &'a str,
+    account: &'a str,
+    room: &'a str,
+    room_name: Option<&'a str>,
+    id: &'a str,
+    sender: &'a str,
+    sender_name: Option<&'a str>,
+    sender_phone: Option<&'a str>,
+    sender_mail: Option<&'a str>,
+    ts: &'a str,
+    text: &'a str,
+    attachments: &'a [ChannelAttachment],
+}
+
+impl ChannelMessage {
+    fn as_raw(&self) -> RawMessage<'_> {
+        RawMessage {
+            channel: &self.channel,
+            account: &self.account,
+            room: &self.room,
+            room_name: self.room_name.as_deref(),
+            id: &self.id,
+            sender: &self.sender,
+            sender_name: self.sender_name.as_deref(),
+            sender_phone: self.sender_phone.as_deref(),
+            sender_mail: self.sender_mail.as_deref(),
+            ts: &self.ts,
+            text: &self.text,
+            attachments: &self.attachments,
+        }
+    }
+}
+
+impl ExportLine {
+    fn as_raw(&self) -> RawMessage<'_> {
+        RawMessage {
+            channel: &self.channel,
+            account: &self.account,
+            room: &self.room,
+            room_name: self.room_name.as_deref(),
+            id: &self.id,
+            sender: &self.sender,
+            sender_name: self.sender_name.as_deref(),
+            sender_phone: self.sender_phone.as_deref(),
+            sender_mail: self.sender_mail.as_deref(),
+            ts: &self.ts,
+            text: &self.text,
+            attachments: self.attachments.as_deref().unwrap_or_default(),
+        }
+    }
+}
+
+/// Validates and masks one channel message; errors carry only the rule, never unmasked text.
+fn validate_raw(line: RawMessage<'_>) -> Result<Message, &'static str> {
+    let ts = DateTime::parse_from_rfc3339(line.ts)
         .map_err(|_| "ts must be an RFC 3339 time with a time zone")?;
-    let channel = filled(&line.channel, "channel must not be empty")?;
+    let channel = filled(line.channel, "channel must not be empty")?;
     let own = (
         channel.clone(),
-        filled(&line.account, "account must not be empty")?,
+        filled(line.account, "account must not be empty")?,
     );
     let sender = (
         channel,
-        filled(&line.sender, "sender must not be empty")?,
-        [line.sender_name, line.sender_phone, line.sender_mail]
-            .map(|v| v.as_deref().map(redact::stored)),
+        filled(line.sender, "sender must not be empty")?,
+        [line.sender_name, line.sender_phone, line.sender_mail].map(|v| v.map(redact::stored)),
     );
     let attachments = line
         .attachments
-        .unwrap_or_default()
         .iter()
         .map(|a| json!({"name": redact::stored(&a.name), "kind": redact::stored(&a.kind)}))
         .collect();
     Ok(Message {
         own,
         sender,
-        room: filled(&line.room, "room must not be empty")?,
-        room_name: [line.room_name.as_deref().map(redact::stored)],
-        key: filled(&line.id, "id must not be empty")?,
+        room: filled(line.room, "room must not be empty")?,
+        room_name: [line.room_name.map(redact::stored)],
+        key: filled(line.id, "id must not be empty")?,
         ts: ts.to_rfc3339(),
-        text: redact::stored(&line.text),
+        text: redact::stored(line.text),
         attachments: Value::Array(attachments),
     })
 }
@@ -183,7 +294,22 @@ fn filled(value: &str, rule: &'static str) -> Result<String, &'static str> {
         .ok_or(rule)
 }
 
-impl Intake<'_> {
+impl<'a> Intake<'a> {
+    async fn open(client: &'a mut Client) -> Result<Self, KeepError> {
+        let tx = client.transaction().await?;
+        tx.execute(LOCK, &[]).await?;
+        Ok(Self {
+            own: tx.prepare(OWN).await?,
+            account: tx.prepare(ACCOUNT).await?,
+            room: tx.prepare(ROOM).await?,
+            message: tx.prepare(MESSAGE).await?,
+            tx,
+            owns: HashMap::new(),
+            accounts: HashMap::new(),
+            rooms: HashMap::new(),
+        })
+    }
+
     async fn put(&mut self, m: Message) -> Result<u64, KeepError> {
         let own = self.own(m.own).await?;
         // Room before sender so a left-out room writes no sender account.

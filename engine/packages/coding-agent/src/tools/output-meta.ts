@@ -10,9 +10,9 @@ import type {
 	AgentToolExecFn,
 	AgentToolResult,
 	AgentToolUpdateCallback,
-} from "@oh-my-pi/pi-agent-core";
-import type { ImageContent, TextContent } from "@oh-my-pi/pi-ai";
-import { isRecord, logger } from "@oh-my-pi/pi-utils";
+} from "@lina-engine/agent-core";
+import type { ImageContent, TextContent } from "@lina-engine/ai";
+import { isRecord, logger } from "@lina-engine/utils";
 import type { Setting } from "../config/registry";
 import type { Settings } from "../config/settings";
 

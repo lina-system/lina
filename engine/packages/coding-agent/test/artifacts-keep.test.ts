@@ -1,10 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { ArtifactManager } from "@oh-my-pi/pi-coding-agent/session/artifacts";
-import { formatOutputNotice } from "@oh-my-pi/pi-coding-agent/tools/output-meta-format";
-import { OutputSink } from "@oh-my-pi/pi-coding-agent/tools/streaming-output";
-import { TempDir } from "@oh-my-pi/pi-utils";
+import { ArtifactManager } from "@lina-engine/coding-agent/session/artifacts";
+import { formatOutputNotice } from "@lina-engine/coding-agent/tools/output-meta-format";
+import { OutputSink } from "@lina-engine/coding-agent/tools/streaming-output";
+import { TempDir } from "@lina-engine/utils";
 
 const RAW = "RAW-VALUE",
 	MASKED = "MASKED-VALUE";

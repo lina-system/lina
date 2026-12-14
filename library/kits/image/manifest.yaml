@@ -1,0 +1,20 @@
+kind: image
+skills:
+  entry: [image-rent-gpu, image-judge]
+  listed: []
+  on_request: []
+  never: []
+tools: [read, write, bash]
+machine: {}
+outbound: [rental.example]
+secrets: [RENTAL_KEY]
+spend_limit: budget
+paid_tools:
+  - {tool: gpu.rent, service: rental, kind: metered, price: {per_gpu_minute: 20000}}
+  - {tool: image.judge, service: judges, kind: metered, price: {per_call: 10000}}
+ask_first: [rent_gpu]
+checks:
+  proof: [artifacts, {rerun: image-judge/scripts/check.mjs}]
+  judged: [vote]
+result: {artifacts: [images]}
+origin: {source: lina, commit: lina, approval: merge, sandbox: true}

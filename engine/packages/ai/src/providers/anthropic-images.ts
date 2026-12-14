@@ -3,7 +3,7 @@
  * leaves the client. Resolved policy may declare the host's limits
  * (`max-image-dimension` / `max-image-payload-bytes`).
  */
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger } from "@lina-engine/utils";
 import {
 	type Context,
 	type ImageContent,

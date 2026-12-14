@@ -37,6 +37,7 @@ use lina_core::goals::{
     self, Check, End, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, StartedBy, TaskId,
     TaskKind, TodoId,
 };
+use lina_core::nodes;
 use lina_core::store::{AgentId, Store};
 use magpie::{Magpie, Reply};
 use reqwest::{Method, RequestBuilder, header::HeaderMap};
@@ -337,7 +338,7 @@ async fn setup_goal(db_name: &str, title: &str) -> (Database, Store, Magpie, Cor
     (db, s, m, c, g, conv)
 }
 fn task(title: &str, doer: Option<&str>) -> NewTask {
-    seq! { NewTask { title: title.into(), purpose: title.into(), done_when: format!("{title} is done"), kind: TaskKind::Other { doer: doer.map(AgentId::new) }, brief: format!("do {title}"), skills: vec![], tool: None, after: vec![], needs: Default::default(), secrets: vec![] } }
+    seq! { NewTask { title: title.into(), purpose: title.into(), done_when: format!("{title} is done"), kind: TaskKind::Other { doer: doer.map(AgentId::new) }, brief: format!("do {title}"), skills: vec![], tool: None, after: vec![], needs: Default::default(), secrets: vec![], proof: vec![], outward: vec![] } }
 }
 async fn plan(s: &Store, g: GoalId, tasks: &[NewTask]) -> Vec<TaskId> {
     sh! { s, |tx| goals::plan_change(tx, g, tasks, &[]).await }
@@ -364,15 +365,19 @@ async fn ask(
 }
 #[allow(dead_code)]
 fn facts_with(
-    os: goals::Os,
+    os: nodes::Os,
     gpus: &[(u32, u64)],
     slots: u32,
     gpu_slots: u32,
     steady: bool,
     fast_link: bool,
-) -> goals::Facts {
-    let gpus = mapv(gpus, |&(index, memory)| goals::Gpu { index, memory });
-    seq! { goals::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new() } }
+) -> nodes::Facts {
+    let gpus = mapv(gpus, |&(index, memory)| nodes::Gpu {
+        index,
+        memory,
+        vendor: None,
+    });
+    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new(), os_only: false } }
 }
 #[allow(dead_code)]
 async fn join_machine(
@@ -381,10 +386,10 @@ async fn join_machine(
     code: &str,
     token: &str,
     tools: &[&str],
-    facts: goals::Facts,
-) -> goals::MachineId {
+    facts: nodes::Facts,
+) -> nodes::MachineId {
     let tools = mapv(tools, |t| (*t).to_owned());
-    sh! { s, |tx| let m = goals::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?.unwrap(); goals::machine_join(tx, code, token).await?.unwrap(); goals::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
+    sh! { s, |tx| let m = nodes::machine_invite(tx, name, &AgentId::new("alpha"), code, Duration::from_secs(600)).await?.unwrap(); nodes::machine_join(tx, code, token).await?.unwrap(); nodes::machine_seen(tx, m, &tools, &facts).await?; Ok(m) }
 }
 #[allow(dead_code)]
 async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::RunId {
@@ -393,7 +398,7 @@ async fn queue_run(s: &Store, task_id: TaskId, tool: Option<&str>) -> goals::Run
 #[allow(dead_code)]
 async fn claim_run(
     s: &Store,
-    m: goals::MachineId,
+    m: nodes::MachineId,
     tools: &[&str],
     gpus: &[u32],
     lease: Duration,
@@ -551,7 +556,7 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
     goal_missing_the_counts_fails(&read(None, None).await);
     let ts = ["Book the train", "Book the hotel", "Pack the bag"];
     let tasks = plan_t(&store, goal, &ts).await;
-    let m = sh! { &store, |tx| Ok(goals::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
+    let m = sh! { &store, |tx| Ok(nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
     let q = queue_run(&store, tasks[0], None).await;
     let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
     seq! {
@@ -562,6 +567,72 @@ async fn a_goal_item_counts_tasks_proven_out_of_those_not_dropped() {
         sh! { &store, |tx| goals::plan_change(tx, goal, &[], &[(tasks[1], "not needed")]).await };
         read(Some(1), Some(2)).await;
     }
+}
+
+#[tokio::test]
+async fn a_done_goal_item_carries_its_finish_in_the_declared_shape() {
+    let (_db, store, _m, core, goal, _conv) = trip("contract_goal_finish").await;
+    let lease = Duration::from_secs(600);
+    let tasks = plan_t(&store, goal, &["Book the train", "Book the hotel"]).await;
+    let m = sh! { &store, |tx| Ok(nodes::machine_invite(tx, "box", &AgentId::new("alpha"), "box", lease).await?.unwrap()) };
+    queue_run(&store, tasks[0], None).await;
+    let c = claim_run(&store, m, &["codex"], &[], lease).await.unwrap();
+    let data = json!({"action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"], "item": "internal-id"});
+    let kept = goals::Decision {
+        content: goals::Content::Data(&data),
+        origin: goals::Origin::Agent,
+        tier: Some(3),
+        todo: None,
+        message: None,
+        why: None,
+        turn: None,
+    };
+    sh! { &store, |tx| let end = End { cause: "exit", exit_code: Some(0), result: Some("done"), head: None }; assert!(goals::run_end(tx, c.run, c.claim, end).await? && goals::run_check(tx, c.run, Check::Proven).await?); Ok(()) };
+    sh! { &store, |tx| goals::plan_change(tx, goal, &[], &[(tasks[1], "not needed")]).await };
+    sh! { &store, |tx| goals::decision_add(tx, goal, kept).await };
+    seq! { eq! { item(&core, goal.0).await["goal"]["finish"] => Value::Null; } }
+    sh! { &store, |tx| { assert!(goals::goal_done(tx, goal, Some("Both are booked"), &[], &[]).await?); Ok(()) } };
+    let finish = item(&core, goal.0).await["goal"]["finish"].clone();
+    seq! { eq! {
+        finish["proven"] => json!([{"task": tasks[0].0, "n": 1, "title": "Book the train", "done_when": "Book the train is done"}]);
+        finish["not_proven"] => json!([]);
+        finish["result"] => "Both are booked";
+        finish["decisions"][0]["data"] => json!({"kind": "vault_write", "action": "add", "title": "Rail pass", "vault": "Travel", "fields": ["number"]});
+    } }
+}
+
+#[tokio::test]
+async fn a_goal_item_carries_each_kind_of_decision_data_in_the_declared_shape() {
+    let (_db, store, _m, core, goal, _conv) = trip("contract_goal_decision_data").await;
+    let task = Uuid::new_v4();
+    // The rows the core writes, in the shapes tools/secrets.rs, goals/grounds.rs and goals/run.rs give them.
+    let rows = [
+        json!({"action": "archive", "title": "Old pass", "vault": "Travel", "restorable": true}),
+        json!({"secret_grounds": {"task": 1, "item": "portal", "verdict": "held", "why": "no words"}}),
+        json!({"choice": "requeue", "kind": "node_quiet", "quiet_seconds": 90, "node_id": Uuid::new_v4(), "task_id": task, "run_id": Uuid::new_v4(), "next_run_id": Uuid::new_v4()}),
+        json!({"choice": "requeue", "kind": "node_revoked", "node_id": Uuid::new_v4(), "task_id": task, "run_id": Uuid::new_v4(), "next_run_id": Uuid::new_v4()}),
+    ];
+    for data in &rows {
+        let row = goals::Decision {
+            content: goals::Content::Data(data),
+            origin: goals::Origin::Default,
+            tier: None,
+            todo: None,
+            message: None,
+            why: None,
+            turn: None,
+        };
+        sh! { &store, |tx| goals::decision_add(tx, goal, row).await };
+    }
+    let data = mapv(arr(&item(&core, goal.0).await["goal"]["decisions"]), |d| {
+        d["data"].clone()
+    });
+    eq! { data => vec![
+        json!({"kind": "vault_write", "action": "archive", "title": "Old pass", "vault": "Travel", "restorable": true}),
+        json!({"kind": "secret_grounds", "n": 1, "item": "portal", "verdict": "held"}),
+        json!({"kind": "node_quiet", "task": task, "quiet_seconds": 90}),
+        json!({"kind": "node_revoked", "task": task}),
+    ]; }
 }
 
 #[tokio::test]
@@ -886,7 +957,7 @@ async fn a_write_in_a_goal_session_is_a_tier_2_decision_of_the_agent_that_holds_
     let data = json!({"action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"});
     let notices = get_ok(&core, "GET /notices", "/notices").await;
     seq! {
-        eq! { added => data; read["goal"]["decisions"] => json!([{"sentence": null, "data": data, "origin": "agent", "tier": 2}]); read["goal"]["decided"] => json!([]); }
+        eq! { added => data; read["goal"]["decisions"] => json!([{"sentence": null, "data": {"kind": "vault_write", "action": "add", "title": "newsletter", "fields": ["password"], "vault": "test-vault"}, "origin": "agent", "tier": 2}]); read["goal"]["decided"] => json!([]); }
         check!(notices["notices"][0]; "kind" => "secret_write", "agent" => "alpha", "data" => data, "item_id" => json!(goal.0));
     }
 }

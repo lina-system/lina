@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { isEnoent } from "@oh-my-pi/pi-utils";
+import { isEnoent } from "@lina-engine/utils";
 import { HOST_SEARCH, makeLayout, say, useHarness } from "./engine-process";
 
-const CANARY = "CANARY-245-USER-TEXT", SYSTEM = "SYSTEM-TEXT-245", TOOL = "TOOL-TEXT-245";
+const CANARY = "CANARY-245-USER-TEXT",
+	SYSTEM = "SYSTEM-TEXT-245",
+	TOOL = "TOOL-TEXT-245";
 const h = useHarness();
 
 async function filesUnder(root: string, dir: string, skipTopLevel: readonly string[] = []): Promise<string[]> {
@@ -27,7 +29,10 @@ describe("a gateway 400 under the lina entry", () => {
 		const layout = await makeLayout();
 		const scratch = [path.basename(layout.engineHome), path.basename(layout.tmp)];
 		const outsideBefore = await filesUnder(layout.root, layout.root, scratch);
-		h.recorder.script({ status: 400, body: JSON.stringify({ error: { message: "bad request", type: "invalid_request_error" } }) });
+		h.recorder.script({
+			status: 400,
+			body: JSON.stringify({ error: { message: "bad request", type: "invalid_request_error" } }),
+		});
 		const engine = await h.open(layout, { system_prompt: SYSTEM, tools: [{ ...HOST_SEARCH, description: TOOL }] });
 		engine.send(say(CANARY));
 		expect((await engine.untilSettled()).outcome).toBe("failed");
@@ -48,8 +53,13 @@ describe("a gateway 400 under the lina entry", () => {
 		expect(records).toHaveLength(1);
 		const record = JSON.parse(records[0]!);
 		expect(record).toMatchObject({
-			status: 400, model: request.model, api: "openai-completions", provider: "lina-0",
-			bodyBytes: Buffer.byteLength(body), messageCount: request.messages.length, toolCount: request.tools!.length,
+			status: 400,
+			model: request.model,
+			api: "openai-completions",
+			provider: "lina-0",
+			bodyBytes: Buffer.byteLength(body),
+			messageCount: request.messages.length,
+			toolCount: request.tools!.length,
 		});
 		for (const field of ["body", "headers", "url"]) expect(record).not.toHaveProperty(field);
 	}, 90_000);

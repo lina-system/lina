@@ -63,6 +63,8 @@ jobs:
       engine: ${{ steps.classify.outputs.engine }}
       # Library script tests: library/ and the check of its tests.
       library: ${{ steps.classify.outputs.library }}
+      # The browser task suite: tests/browser/.
+      browser: ${{ steps.classify.outputs.browser }}
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
@@ -104,6 +106,9 @@ jobs:
       - name: Store migrations remove no data
         run: python3 scripts/ci/check_migration_data.py --base HEAD^1
 
+      - name: Core domains cross only along the architecture's arrows
+        run: python3 scripts/ci/check_domain_boundaries.py
+
       - name: Released store migrations are immutable
         run: |
           git fetch --no-tags --depth=2 origin 'refs/tags/v*:refs/tags/v*'
@@ -132,6 +137,12 @@ jobs:
 
       - name: The core's own turn loop stays deleted
         run: bash scripts/ci/check_core_loop_stays_deleted.sh
+
+      - name: Only a release changes CHANGELOG.md
+        run: python3 scripts/ci/check_changelog.py
+
+      - name: The core's own model calls are one-shot and tool-free
+        run: python3 scripts/ci/check_core_calls.py
 
       - name: Blob size check
         # Rejects a change that adds or modifies a binary or new file over 500 KiB.
@@ -475,6 +486,42 @@ jobs:
 
       - name: Check the checkout is clean
         uses: ./.github/actions/check-clean-worktree
+
+  browser:
+    # The browser task suite in tests/browser (docs/core/browser.md): its type check, then its self-tests, which
+    # run every task against the fixture-reference target in suite order, shuffled and under another seed, a
+    # broken task and an idle target. Runs on the `browser` lane and when detect failed (fail open); skipped
+    # (which passes) otherwise.
+    name: Browser task suite
+    needs: detect
+    if: ${{ !cancelled() && github.event_name != 'push' && !contains(fromJSON(needs.detect.outputs.tested || '[]'), 'Browser task suite') && (needs.detect.result != 'success' || needs.detect.outputs.browser == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: tests/browser
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/browser/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright-core install --with-deps chromium
+
+      - name: Type check
+        run: npm run check
+
+      - name: Self-tests
+        run: npm test
 
   rust-macos:
     # Required check: the core's Rust tests on macOS. Runs on every push to dev and manual run,

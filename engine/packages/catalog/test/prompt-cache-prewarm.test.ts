@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { buildModel } from "@oh-my-pi/pi-catalog/build";
-import { isPromptCachePrewarmSupported } from "@oh-my-pi/pi-catalog/compat/prompt-cache-prewarm";
+import { buildModel } from "@lina-engine/catalog/build";
+import { isPromptCachePrewarmSupported } from "@lina-engine/catalog/compat/prompt-cache-prewarm";
 import { spec } from "./helpers/ucatalog2";
 
 test("only the first-party Anthropic endpoint accepts a max_tokens 0 pre-warm", () => {

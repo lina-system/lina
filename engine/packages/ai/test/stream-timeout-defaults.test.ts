@@ -6,7 +6,7 @@ import {
 	getStreamIdleTimeoutMs,
 	iterateWithIdleTimeout,
 	iterateWithTerminalGrace,
-} from "@oh-my-pi/pi-ai/utils/idle-iterator";
+} from "@lina-engine/ai/utils/idle-iterator";
 
 const ENV_KEYS = [
 	"PI_STREAM_IDLE_TIMEOUT_MS",

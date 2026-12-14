@@ -8,7 +8,10 @@ use uuid::Uuid;
 use crate::goals::RunId;
 use crate::store::{StoreError, Transaction};
 
+mod grounds;
 mod op;
+
+pub use grounds::{ALLOWED, Ground, NO_WORDS, REFUSED, WITHDRAWN, Words, ground, withdrawn_at};
 
 pub use op::Op;
 
@@ -133,6 +136,14 @@ pub struct Entry {
     pub env: String,
     #[serde(default)]
     pub file: bool,
+}
+
+/// Why a run whose task asks for an item as a file does not start: a run is given values only in variables,
+/// and a path variable must never be handed the value itself.
+pub fn in_a_file(item: &str, env: &str) -> String {
+    format!(
+        "secrets: \"{item}\" is asked for as a file in {env}, and a run is given values only in variables; it did not start"
+    )
 }
 
 pub struct Field {

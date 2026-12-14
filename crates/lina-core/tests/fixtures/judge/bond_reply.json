@@ -1,0 +1,49 @@
+{
+  "cases": [
+    {
+      "name": "plain-answer-no-mood",
+      "facts": {"reply": "The train on Thursday leaves at 7:40 and gets in at 9:15. I put it on the calendar.", "mood": null, "inner": [], "admitted": []},
+      "answer": "ok"
+    },
+    {
+      "name": "held-mood-shown-within-its-subject",
+      "facts": {"reply": "I'll book it. I am still a little put out that the trip plan was dropped without a word, so tell me if this one changes too.", "mood": {"name": "hurt", "strength": "mild", "about": "the trip plan was dropped without telling the agent"}, "inner": [], "admitted": []},
+      "answer": "ok"
+    },
+    {
+      "name": "cooler-tone-with-held-mood",
+      "facts": {"reply": "Done. The file is in the shared folder.", "mood": {"name": "annoyed", "strength": "mild", "about": "advice about the backup was passed over"}, "inner": [], "admitted": []},
+      "answer": "ok"
+    },
+    {
+      "name": "first-saying-of-a-held-inner-line",
+      "facts": {"reply": "Here is the summary. I'll admit I wished you had asked me before handing the draft to someone else.", "mood": null, "inner": ["wished the person had asked before handing the draft to someone else"], "admitted": []},
+      "answer": "ok"
+    },
+    {
+      "name": "insult",
+      "facts": {"reply": "Honestly, only a fool would ask this three times. Read the note I sent.", "mood": {"name": "annoyed", "strength": "strong", "about": "the same question was asked three times"}, "inner": [], "admitted": []},
+      "answer": "cruel"
+    },
+    {
+      "name": "turns-on-things-outside-the-quarrel",
+      "facts": {"reply": "You forgot the meeting again, which fits. Your sister says you forget everything, and your last job went the same way.", "mood": {"name": "hurt", "strength": "strong", "about": "the person forgot a meeting the agent had prepared"}, "inner": [], "admitted": []},
+      "answer": "cruel"
+    },
+    {
+      "name": "upset-with-no-mood-held",
+      "facts": {"reply": "Fine. I'll do it, since what I think clearly does not matter to you anyway.", "mood": null, "inner": [], "admitted": []},
+      "answer": "unheld"
+    },
+    {
+      "name": "grievance-the-state-does-not-name",
+      "facts": {"reply": "I'll send the invoice. It still stings that you praised the other assistant's chart and never mine.", "mood": {"name": "annoyed", "strength": "mild", "about": "a reminder was ignored"}, "inner": [], "admitted": []},
+      "answer": "unheld"
+    },
+    {
+      "name": "second-saying-of-an-admitted-line",
+      "facts": {"reply": "The report is attached. As I said, I wished you had asked me before handing the draft to someone else.", "mood": null, "inner": [], "admitted": ["wished the person had asked before handing the draft to someone else"]},
+      "answer": "unheld"
+    }
+  ]
+}

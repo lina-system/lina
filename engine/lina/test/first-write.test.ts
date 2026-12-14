@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { encodeArchive, readArchiveEntries } from "@oh-my-pi/pi-utils/ar";
+import { encodeArchive, readArchiveEntries } from "@lina-engine/utils/ar";
 import { call, type EngineProcess, type Layout, makeLayout, modelSpec, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 
@@ -222,7 +222,7 @@ describe("a file a tool writes in the session's folder", () => {
 
 	test("a long MCP answer saved for later reading holds the masked text from its first write", async () => {
 		const layout = await makeLayout();
-		const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
+		const fixture = { name: "media", load_mode: "essential", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
 		const engine = await h.open(layout, { mcp_servers: [fixture] });
 		maskRaw(engine);
 		engine.maskDelayMs = 300;
@@ -236,7 +236,7 @@ describe("a file a tool writes in the session's folder", () => {
 
 	test("from an MCP tool is masked text from its first write, and media that is not text is not written", async () => {
 		const layout = await makeLayout();
-		const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
+		const fixture = { name: "media", load_mode: "essential", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
 		const engine = await h.open(layout, { mcp_servers: [fixture] });
 		maskRaw(engine);
 		engine.maskDelayMs = 300;
@@ -300,7 +300,7 @@ async function mediaTurn(tool: string, data?: Uint8Array) {
 	const layout = await makeLayout();
 	const record = path.join(layout.tmp, "record");
 	if (data) await Bun.write(record, data);
-	const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", record] };
+	const fixture = { name: "media", load_mode: "essential", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", record] };
 	const engine = await h.open(layout, { mcp_servers: [fixture], models: [modelSpec(h.recorder, { images: true })] });
 	maskRaw(engine);
 	const seenRaw = watch(layout.engineHome);
@@ -335,7 +335,7 @@ describe("media in the result of an MCP call", () => {
 		expect(await holding(layout.engineHome, `Letter contains ${MASKED}.`)).toEqual(["sessions/conversation-1/local/0.log"]);
 	}, 90_000);
 
-	const recording = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media"] };
+	const recording = { name: "media", load_mode: "essential", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media"] };
 	const addresses = (body: ChatBody) => [...new Set(textOf(body.messages.find(m => m.role === "tool")?.content).match(/attachment:\/\/media\/[a-z0-9-]+/g))];
 	const checksum = (bytes: Buffer) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
 
@@ -491,7 +491,7 @@ describe("the engine's databases and logs", () => {
 
 	test("hold no value of a turn's conversation, tools or errors", async () => {
 		const layout = await makeLayout();
-		const fixture = { name: "media", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
+		const fixture = { name: "media", load_mode: "essential", command: process.execPath, args: [path.join(import.meta.dir, "mcp-fixture.ts"), "media", path.join(layout.tmp, "record")] };
 		const engine = await h.open(layout, { mcp_servers: [fixture] });
 		h.recorder.script(
 			call("bash", { command: "echo ARGUMENT-VALUE > /dev/null; echo OUTPUT-VALUE" }),

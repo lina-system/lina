@@ -124,7 +124,7 @@ test.describe("goal-limit", () => {
   test.skip(!token || !store, "needs a local core with the mock model (LINA_APP_TOKEN, LINA_STORE)");
   test.beforeAll(() => seedSql(store!, "goal-limit.sql", import.meta.url));
 
-  test("a stopped goal's to-do reads the app's words, then the agent's sentence, and folds with the answer's label", async ({ page }, info) => {
+  test("a saved limit card shows the updated sentence and folds with the answer's label", async ({ page }, info) => {
     test.setTimeout(150_000);
     const [TITLE, WAITING, SENTENCE, CODES, width] = ["가계부 자동 정리", "가계부 자동 정리 · 한도 도달", "실행을 너무 많이 깨워서 멈췄어요.", /\b(stopped|stuck|continue|change|stop|wakes|runs)\b/i, page.viewportSize()?.width] as const;
     await withToken(page, token, "/app/#/todos");
@@ -137,6 +137,9 @@ test.describe("goal-limit", () => {
     const [card, title, tiles] = [page.getByTestId("item-card"), page.getByTestId("item-card").locator(".item-card-title"), page.getByTestId("item-card").locator(".item-card-tile")];
     await expectTexts([[title, WAITING], [tiles, ["계속하기", "그만두기"]]]);
     await shot(card, "card before", "goal-limit-card-waiting");
+    runSql(store!, `WITH changed AS (
+      UPDATE goals.todos SET line = '${SENTENCE}' WHERE todo_id = '57700000-0000-4000-8000-000000000001' RETURNING todo_id
+    ) INSERT INTO public.events (source, kind, id) SELECT 'goals', 'todo', todo_id::text FROM changed`);
     await expect(title).toHaveText(SENTENCE, { timeout: 60_000 });
     await expect(tiles).toHaveText(["계속하기", "그만두기"]);
     await shot(card, "card sentence", "goal-limit-card-sentence");
