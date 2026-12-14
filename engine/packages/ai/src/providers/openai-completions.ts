@@ -1546,8 +1546,8 @@ const streamOpenAICompletionsOnce = (
 					output.timestamp,
 					parseFireworksCachedPromptTokens(responseHeaders),
 				);
-				// A later usage chunk need not repeat the evidence an earlier one carried.
-				if (reported) output.usage.cache ??= reported;
+				// A later usage chunk may report only part of the evidence: each field keeps its last reported value.
+				if (reported) output.usage.cache = { ...reported, ...output.usage.cache };
 				sawUsagePayload = true;
 				awaitTrailingUsageDetails = !hasPositiveCacheReadTokenField(rawUsage);
 			};

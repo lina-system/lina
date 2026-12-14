@@ -321,7 +321,9 @@ pub fn day_bounds(zone: Tz, day: NaiveDate) -> (i64, i64) {
 }
 
 /// The breaks and undecided requests of `days`, from `calls` that may reach back before them: the first request of a
-/// day is assessed against the last one of its stream before it, whenever that was.
+/// day is assessed against the last one of its stream before it, whenever that was. A break is kept when it began on
+/// one of `days` or has a rewrite on one: a turn held for days keeps its first day, and its later rewrites still count
+/// in the cost of their own days.
 pub fn ledger(calls: &[Call], events: &[Event], zone: Tz, days: &[NaiveDate]) -> Ledger {
     let mut seen = HashSet::new();
     let mut streams: BTreeMap<(&str, &str, &str), Vec<&Call>> = BTreeMap::new();
@@ -383,7 +385,12 @@ pub fn ledger(calls: &[Call], events: &[Event], zone: Tz, days: &[NaiveDate]) ->
     }
     out.breaks = turns
         .into_values()
-        .filter(|b| days.contains(&b.day))
+        .filter(|b| {
+            days.contains(&b.day)
+                || b.charges
+                    .iter()
+                    .any(|c| days.contains(&local_day(zone, c.at)))
+        })
         .collect();
     out.breaks
         .sort_by(|a, b| (a.at, &a.agent, &a.conversation).cmp(&(b.at, &b.agent, &b.conversation)));

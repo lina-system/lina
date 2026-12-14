@@ -9,7 +9,7 @@ use chrono_tz::Tz;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::{Call, Event, EventKind, Ledger, Report, day_bounds, ledger, local_day};
+use super::{Call, Event, EventKind, Ledger, Report, day_bounds, ledger};
 use crate::store::{StoreError, Transaction};
 use crate::wire::frame::CacheReport;
 
@@ -125,8 +125,7 @@ fn event(agent: &str, conversation: &str, row: &Value) -> Option<Event> {
 
 /// The breaks among the requests this transaction can see (one agent's, in its scope) of the turns with a request on
 /// `day` in `zone`. A break belongs to the day of its first rewrite, so the ledger also holds the breaks of turns that
-/// began breaking the day before: they are not that day's, but their rewrites after midnight count in its cost. The
-/// undecided requests are only `day`'s.
+/// began breaking on an earlier day: they are not that day's, but their rewrites on it count in its cost.
 pub async fn day_of(tx: &Transaction<'_>, zone: Tz, day: NaiveDate) -> Result<Ledger, StoreError> {
     let (start, end) = day_bounds(zone, day);
     let at = |ms: i64| {
@@ -171,12 +170,5 @@ pub async fn day_of(tx: &Transaction<'_>, zone: Tz, day: NaiveDate) -> Result<Le
             conversation,
         });
     }
-    let before = day.pred_opt().expect("a day before exists");
-    let mut found = ledger(&calls, &events, zone, &[before, day]);
-    found.insufficient.retain(|id| {
-        calls
-            .iter()
-            .any(|c| &c.id == id && local_day(zone, c.started_at) == day)
-    });
-    Ok(found)
+    Ok(ledger(&calls, &events, zone, &[day]))
 }
