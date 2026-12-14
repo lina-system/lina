@@ -2,7 +2,11 @@
 # the core's tests start their stores inside the slot and leave with it (crates/lina-core/tests/support). Build it
 # from the repository root, so the toolchain files come from the commit being built:
 #
-#   docker build -f services/slot/Dockerfile -t lina-slot-build .
+#   docker build -f services/slot/Dockerfile --build-arg LINA_SOURCE="services/slot/Dockerfile@$(git rev-parse HEAD)" \
+#       -t lina-slot-build .
+#
+# It is the base layer of the image contract (docs/core/nodes.md#container-images-for-runs): every node runs it by
+# digest, and a task that needs more packages builds a thin layer FROM it.
 #
 # Run it as an ordinary user (initdb refuses root), with the checkout mounted:
 #
@@ -83,3 +87,8 @@ RUN chmod a+w /etc/passwd
 COPY services/slot/entry.sh /usr/local/bin/slot-entry
 ENTRYPOINT ["/usr/local/bin/slot-entry"]
 CMD ["bash"]
+
+# Last, so a new commit reuses every layer above.
+ARG LINA_OWNER=lina
+ARG LINA_SOURCE=services/slot/Dockerfile
+LABEL lina.image.role=base lina.owner="${LINA_OWNER}" lina.source="${LINA_SOURCE}"
