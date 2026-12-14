@@ -179,6 +179,7 @@ components:
         steady: {type: boolean}
         fast_link: {type: boolean}
         hostname: {type: string, description: "The name the machine gives itself; an ssh target naming it or the node's name is one of the person's own machines."}
+        os_only: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
     Held: {type: object, required: [run, claim], properties: {run: {type: string, format: uuid}, claim: {type: string, format: uuid}}}
     PollAnswer:
       type: object

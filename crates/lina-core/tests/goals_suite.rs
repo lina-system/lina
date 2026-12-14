@@ -205,6 +205,7 @@ mod helpers {
             steady: true,
             fast_link: true,
             hostname: String::new(),
+            os_only: false,
         }
     }
     pub async fn open_goal(s: &Store, agent: &str, title: &str, area: Option<&str>) -> GoalId {
