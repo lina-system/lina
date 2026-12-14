@@ -39,7 +39,7 @@ use crate::talk::frames::{Delivery, Envelope, Frame};
 use crate::talk::history::History;
 use crate::talk::input::{self, Client, Input, Refused, Sent};
 use crate::talk::references::{self, Scope};
-use crate::talk::steer::Steer;
+use crate::talk::steer::{Candidate, Outcome, Pending, Steer};
 use crate::talk::{self, Admission, Opener, Said, Seen, Target, Turn};
 
 /// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
@@ -331,13 +331,19 @@ async fn said(
         workdir,
         window,
     };
+    enum FastPath {
+        Duplicate(Uuid),
+        Pending(Uuid, Pending),
+        Fresh,
+    }
     // A message the core already took is answered before its parts are read: a file it names may have grown and a
     // page may be slow since, and neither changes what was taken. A new message is checked again under the lock.
     let taken = match request.id {
         Some(id) => match repeat(app, &agent, id).await? {
-            Seen::Owner => Some(id),
-            Seen::Other => return Err(id_in_use()),
-            Seen::Fresh
+            Repeat::Owner => FastPath::Duplicate(id),
+            Repeat::Pending(pending) => FastPath::Pending(id, pending),
+            Repeat::Other => return Err(id_in_use()),
+            Repeat::Fresh
                 if target.item.is_none()
                     && intake::has_completed_non_pass_decision(
                         &app.services.store,
@@ -347,21 +353,30 @@ async fn said(
                     .await
                     .map_err(Refusal::store)? =>
             {
-                Some(id)
+                FastPath::Duplicate(id)
             }
-            Seen::Fresh => None,
+            Repeat::Fresh => FastPath::Fresh,
         },
-        None => None,
+        None => FastPath::Fresh,
     };
     let (receiver, envelope) = match taken {
-        Some(id) => {
+        FastPath::Duplicate(id) => {
             let conversation = conversation(app, &agent, &target).await?;
             if request.goal_source.is_some() {
                 super::goal_sources::check_retry(app, &agent, conversation, id).await?;
             }
             duplicate(&agent, conversation, id)
         }
-        None => {
+        FastPath::Pending(id, pending) if request.goal_source.is_some() => {
+            let conversation = pending.conversation;
+            let outcome = settle_pending(pending).await;
+            if matches!(outcome, Outcome::Committed) {
+                super::goal_sources::check_retry(app, &agent, conversation, id).await?;
+            }
+            pending_frames(&agent, conversation, id, outcome)
+        }
+        FastPath::Pending(id, pending) => wait_pending(&agent, pending, id),
+        FastPath::Fresh => {
             if request.source_quote.is_some()
                 && (target.item.is_some()
                     || !request
@@ -499,14 +514,27 @@ async fn enqueue(
         if posting.id.is_some() {
             // Under the lock that orders every take, so two retries that arrive together post once.
             match repeat(&app, &agent, id).await? {
-                Seen::Fresh => {}
-                Seen::Owner => {
+                Repeat::Fresh => {}
+                Repeat::Owner => {
                     if input.source.is_some() {
                         super::goal_sources::check_retry(&app, &agent, conversation, id).await?;
                     }
                     return Ok(duplicate(&agent, conversation, id));
                 }
-                Seen::Other => return Err(id_in_use()),
+                Repeat::Pending(pending) => {
+                    drop(waiting);
+                    if input.source.is_some() {
+                        let conversation = pending.conversation;
+                        let outcome = settle_pending(pending).await;
+                        if matches!(outcome, Outcome::Committed) {
+                            super::goal_sources::check_retry(&app, &agent, conversation, id)
+                                .await?;
+                        }
+                        return Ok(pending_frames(&agent, conversation, id, outcome));
+                    }
+                    return Ok(wait_pending(&agent, pending, id));
+                }
+                Repeat::Other => return Err(id_in_use()),
             }
         }
         if let Some(reference) = &posting.source_quote {
@@ -531,18 +559,7 @@ async fn enqueue(
             && !input.holds_stored_file()
             && posting.retry_of.is_none()
         {
-            let steer = Steer {
-                agent: agent.clone(),
-                target,
-                id,
-                input,
-                frames,
-                stops,
-            };
-            talk::send(
-                &steer.frames,
-                started(Some(talk::opening(&agent, id)), Some(Delivery::Steered)),
-            );
+            let steer = Steer::new(agent, target, id, input, frames, stops);
             let envelope = Envelope::new(session_id, id.to_string());
             app.services.steers.push(conversation, steer);
             return Ok((receiver, envelope));
@@ -642,14 +659,99 @@ fn duplicate(
     (receiver, Envelope::new(session_id, id.to_string()))
 }
 
-/// Where a client-made id stands for this agent: in memory as a steer that waits, then in the store.
-async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Seen, Refusal> {
-    match app.services.steers.holder(id) {
-        Some(holder) if holder == *agent => Ok(Seen::Owner),
-        Some(_) => Ok(Seen::Other),
-        None => talk::seen(&app.services.store, agent, id)
-            .await
-            .map_err(Refusal::store),
+enum Repeat {
+    Fresh,
+    Owner,
+    Other,
+    Pending(Pending),
+}
+
+async fn settle_pending(mut pending: Pending) -> Outcome {
+    match pending
+        .outcome
+        .wait_for(|outcome| !matches!(outcome, Outcome::Pending))
+        .await
+    {
+        Ok(outcome) => outcome.clone(),
+        Err(_) => Outcome::Cancelled,
+    }
+}
+
+fn pending_frames(
+    agent: &AgentId,
+    conversation: Uuid,
+    id: Uuid,
+    outcome: Outcome,
+) -> (UnboundedReceiver<Frame>, Envelope) {
+    let (frames, receiver) = mpsc::unbounded_channel();
+    let session_id = conversation.to_string();
+    send_pending_outcome(&frames, agent, &session_id, id, outcome);
+    (receiver, Envelope::new(session_id, id.to_string()))
+}
+
+fn send_pending_outcome(
+    frames: &UnboundedSender<Frame>,
+    agent: &AgentId,
+    session_id: &str,
+    id: Uuid,
+    outcome: Outcome,
+) {
+    match outcome {
+        Outcome::Committed => {
+            let started = Frame::TalkStarted {
+                agent: agent.as_str().to_owned(),
+                session_id: session_id.to_owned(),
+                message_id: Some(talk::opening(agent, id)),
+                delivery: Some(Delivery::Duplicate),
+            };
+            talk::end_frames(frames, started);
+        }
+        Outcome::Cancelled => {
+            talk::end_frames(
+                frames,
+                Frame::RunCancelled {
+                    message_id: talk::opening(agent, id),
+                },
+            );
+        }
+        Outcome::Failed(failure) => talk::end_frames(frames, Frame::Error(failure)),
+        Outcome::Pending => unreachable!("pending outcome only sends once settled"),
+    }
+}
+
+/// Waits outside the admission lock for a pending steer to commit or end, then emits the matching frames.
+fn wait_pending(
+    agent: &AgentId,
+    pending: Pending,
+    id: Uuid,
+) -> (UnboundedReceiver<Frame>, Envelope) {
+    let (frames, receiver) = mpsc::unbounded_channel();
+    let session_id = pending.conversation.to_string();
+    let envelope = Envelope::new(session_id.clone(), id.to_string());
+    let agent = agent.clone();
+    tokio::spawn(async move {
+        let outcome = settle_pending(pending).await;
+        send_pending_outcome(&frames, &agent, &session_id, id, outcome);
+    });
+    (receiver, envelope)
+}
+
+/// Where a client-made id stands for this agent: in memory as a pending steer, then in the store.
+async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Repeat, Refusal> {
+    if let Some(pending) = app.services.steers.pending(id) {
+        return Ok(if pending.agent == *agent {
+            Repeat::Pending(pending)
+        } else {
+            Repeat::Other
+        });
+    }
+    match talk::seen(&app.services.store, agent, id)
+        .await
+        .map_err(Refusal::store)?
+    {
+        Seen::Fresh => Ok(Repeat::Fresh),
+        Seen::Owner => Ok(Repeat::Owner),
+        Seen::Other => Ok(Repeat::Other),
     }
 }
 
@@ -793,8 +895,8 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         let mut waiting = app.waiting.lock().await;
         let next = match waiting.get_mut(&conversation).and_then(VecDeque::pop_front) {
             Some(next) => next,
-            None => match app.services.steers.pop(conversation) {
-                Some(steer) => match open(&app, steer).await {
+            None => match app.services.steers.peek_open(conversation) {
+                Some(candidate) => match open(&app, conversation, candidate).await {
                     Some(next) => next,
                     None => continue,
                 },
@@ -870,18 +972,26 @@ async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) ->
     Some((turn, frames, app.stops.subscribe()))
 }
 
-async fn open(app: &App, steer: Steer) -> Option<Waiting> {
+async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Waiting> {
     let admitted = talk::admit(
         &app.services.store,
-        &steer.agent,
-        steer.target,
-        steer.id,
-        &steer.input,
+        &candidate.agent,
+        candidate.target,
+        candidate.id,
+        &candidate.input,
         None,
     )
     .await;
+    let steer = app
+        .services
+        .steers
+        .pop(conversation)
+        .expect("only the conversation's task pops its steers");
     let failure = match admitted {
-        Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
+        Ok(Admission::Admitted(turn)) => {
+            let (frames, stops) = steer.opened(conversation, turn.message.clone());
+            return Some((turn, frames, stops));
+        }
         Ok(
             Admission::Duplicate
             | Admission::IdInUse
@@ -899,7 +1009,7 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         }
         Err(error) => Failure::store(error),
     };
-    talk::end_frames(&steer.frames, Frame::Error(failure));
+    steer.fail(failure);
     None
 }
 

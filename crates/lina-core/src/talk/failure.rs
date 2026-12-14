@@ -34,7 +34,7 @@ impl Cause {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Failure {
     pub cause: Cause,
     pub text: String,
