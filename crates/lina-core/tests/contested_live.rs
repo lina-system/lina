@@ -143,7 +143,7 @@ async fn real_model_names_both_versions_and_trusted_reason_without_opening_todo(
         .unwrap();
 
     // Render the real briefing under alpha's agent scope.
-    let store = Store::connect(&db.app_dsn()).await.unwrap();
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let agent = AgentId::new("alpha");
     let rendered = store
         .scoped(&agent, async |tx| briefing::render(tx, &agent).await)
