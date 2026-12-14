@@ -1704,10 +1704,15 @@ async fn goal_resume_refuses_outside_goal_when_stored_rule_is_disabled_or_remove
                 })
                 .await
                 .unwrap();
-            assert!(
-                matches!(written, lina_core::settings::SettingsWrite::Written { .. }),
-                "settings_write failed: {written:?}"
-            );
+            match written {
+                lina_core::settings::SettingsWrite::Written { .. } => {}
+                lina_core::settings::SettingsWrite::Stale { etag, .. } => {
+                    panic!("settings_write stale: {etag}")
+                }
+                lina_core::settings::SettingsWrite::Invalid(faults) => {
+                    panic!("settings_write invalid: {faults:?}")
+                }
+            }
         }
     };
 
