@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub(crate) mod folders;
+pub(crate) mod others;
 
 macro_rules! current_agent_watches {
     () => {
