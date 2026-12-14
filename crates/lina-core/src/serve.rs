@@ -3,6 +3,7 @@
 
 mod access;
 mod app;
+mod channels;
 mod decisions;
 mod desk;
 mod devices;
@@ -279,6 +280,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     });
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
+        .merge(channels::routes())
         .merge(decisions::routes())
         .merge(desk::routes())
         .merge(views::routes())

@@ -27,6 +27,22 @@ paths:
       operationId: runAutomation
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /channels/intake:
+    post:
+      operationId: ingestChannelPass
+      description: Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChannelIntakeRequest'}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/ChannelIntakeResult'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /nodes:
     get:
       operationId: getDevices
@@ -583,6 +599,69 @@ components:
       # `worded`: the title is the core's words for an approval (lina#323), shown as written. `recommend`: a question's
       # recommended option, shown under the title.
     CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
+    ChannelAttachment:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties: {name: {type: string}, kind: {type: string}}
+    ChannelMessageInput:
+      type: object
+      additionalProperties: false
+      required: [channel, account, room, id, sender, ts, text]
+      properties:
+        channel: {type: string}
+        account: {type: string}
+        room: {type: string}
+        room_name: {type: string, nullable: true}
+        id: {type: string}
+        sender: {type: string}
+        sender_name: {type: string, nullable: true}
+        sender_phone: {type: string, nullable: true}
+        sender_mail: {type: string, nullable: true}
+        ts: {type: string}
+        text: {type: string}
+        attachments: {type: array, nullable: true, items: {$ref: '#/components/schemas/ChannelAttachment'}}
+    ChannelIntakeOk:
+      type: object
+      additionalProperties: false
+      required: [status, channel, machine, at]
+      properties:
+        status: {type: string, enum: [ok]}
+        channel: {type: string}
+        machine: {type: string}
+        at: {type: string}
+        messages: {type: array, items: {$ref: '#/components/schemas/ChannelMessageInput'}}
+    ChannelIntakeFailed:
+      type: object
+      additionalProperties: false
+      required: [status, channel, machine, at, code]
+      properties:
+        status: {type: string, enum: [failed]}
+        channel: {type: string}
+        machine: {type: string}
+        at: {type: string}
+        code: {type: string}
+    ChannelIntakeRequest: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOk'}, {$ref: '#/components/schemas/ChannelIntakeFailed'}]}
+    ChannelIntakeOkResult:
+      type: object
+      additionalProperties: false
+      required: [channel, machine, status, read, wrote]
+      properties:
+        channel: {type: string}
+        machine: {type: string}
+        status: {type: string, enum: [ok]}
+        read: {type: integer}
+        wrote: {type: integer}
+    ChannelIntakeFailedResult:
+      type: object
+      additionalProperties: false
+      required: [channel, machine, status, code]
+      properties:
+        channel: {type: string}
+        machine: {type: string}
+        status: {type: string, enum: [failed]}
+        code: {type: string}
+    ChannelIntakeResult: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOkResult'}, {$ref: '#/components/schemas/ChannelIntakeFailedResult'}]}
     DndState:
       type: object
       additionalProperties: false
