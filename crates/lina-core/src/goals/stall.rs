@@ -35,7 +35,7 @@ const LINE_CHARS: usize = 300;
 /// to-do on its task, and its clock starts again when that to-do moves. A tool that writes no activity is not read.
 const QUIET: &str = "SELECT r.run_id, r.claim, t.goal_id, r.task_id,
         floor(extract(epoch FROM $1::timestamptz - q.since))::bigint AS quiet,
-        floor(extract(epoch FROM q.since))::bigint AS since
+        (extract(epoch FROM q.since) * 1000000)::bigint AS since
     FROM goals.runs r JOIN goals.tasks t USING (task_id),
     LATERAL (SELECT greatest(r.activity_at, r.state_at,
         (SELECT max(w.state_at) FROM goals.todos w WHERE w.task_id = r.task_id),
@@ -50,7 +50,7 @@ const QUIET: &str = "SELECT r.run_id, r.claim, t.goal_id, r.task_id,
       AND q.since <= $1::timestamptz - make_interval(secs => $2)
     ORDER BY r.run_id FOR UPDATE OF r";
 const TOLD: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1
-    AND data @> jsonb_build_object('kind', 'progress_stalled', 'run_id', $2::uuid, 'since', $3::bigint))";
+    AND data @> jsonb_build_object('kind', 'progress_stalled', 'run_id', $2::uuid, 'since_us', $3::bigint))";
 
 /// Marks each run quiet past `stall.wake` as `progress_stalled` once per quiet spell, and stops each run quiet past
 /// `stall.stop`. `now` is the clock the thresholds are read on.
@@ -99,7 +99,7 @@ async fn mark(
     }
     let data = json!({
         "kind": "progress_stalled", "run_id": run.0, "task_id": row.get::<_, uuid::Uuid>("task_id"),
-        "since": since, "quiet_seconds": quiet, "stop_seconds": stop.as_secs(),
+        "since_us": since, "quiet_seconds": quiet, "stop_seconds": stop.as_secs(),
     });
     let decision = Decision {
         content: Content::Data(&data),
