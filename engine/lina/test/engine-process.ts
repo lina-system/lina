@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { readLines } from "@lina-engine/utils/stream";
+import { unlockSessionTree } from "../session-guard";
 import { type ChatBody, outboundAtRecorder, type Recorder, startRecorder } from "./recorder";
 
 const CLI = path.join(import.meta.dir, "..", "bin.ts");
@@ -46,7 +47,10 @@ export const answersOf = (frames: readonly Frame[]) =>
 
 export async function makeLayout(): Promise<Layout> {
 	const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "lina-frames-")));
-	onTestFinished(() => fs.rm(root, { recursive: true, force: true, maxRetries: 3 }));
+	onTestFinished(async () => {
+		await unlockSessionTree(path.join(root, "engine-home")).catch(() => {});
+		await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
+	});
 	const layout = {
 		root, home: path.join(root, "home"), engineHome: path.join(root, "engine-home"),
 		project: path.join(root, "project"), tmp: path.join(root, "tmp"),

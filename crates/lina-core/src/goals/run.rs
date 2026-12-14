@@ -22,6 +22,8 @@ use crate::world::agent::requested_model;
 pub(super) const CORE: &str = "core";
 
 const LIMIT: &str = "usage limit";
+/// The cause of a run the core stopped for writing no activity (crate::goals::stall).
+pub(super) const STALLED: &str = "stalled";
 const PIN_HOLD: &str = "interval '5 minutes'";
 const LIMIT_WAIT_FLOOR: Duration = Duration::from_secs(60);
 // Allow four five-hour reset windows, but stop before a multi-day wait.
@@ -89,7 +91,8 @@ fn claim_sql() -> &'static str {
     RETURNING r.run_id, r.claim, r.task_id, r.brief, r.tool, task.goal_id, task.repo, task.base,
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
-        r.pin IS NULL OR r.limit_waited <= interval '0' OR r.tool IS DISTINCT FROM 'lina-engine'"
+        r.pin IS NULL OR r.limit_waited <= interval '0' OR r.tool IS DISTINCT FROM 'lina-engine',
+        task.brief"
         )
     });
     SQL.as_str()
@@ -151,7 +154,8 @@ fn open_sql() -> &'static str {
         format!(
             "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2) AS node_quiet,
-        floor(extract(epoch FROM now() - n.seen_at))::bigint AS quiet_seconds
+        floor(extract(epoch FROM now() - n.seen_at))::bigint AS quiet_seconds,
+        t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         JOIN unnest($5::uuid[], $6::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id,
         public.nodes m
@@ -291,17 +295,19 @@ const RECOVERED: &str = "SELECT successor.run_id
           AND d.data @> jsonb_build_object('choice', 'requeue',
               'node_id', prior.node_id, 'task_id', prior.task_id, 'run_id', prior.run_id, 'next_run_id', successor.run_id))";
 const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
-        floor(extract(epoch FROM $1::timestamptz - n.seen_at))::bigint AS quiet_seconds
+        floor(extract(epoch FROM $1::timestamptz - n.seen_at))::bigint AS quiet_seconds,
+        t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
         JOIN unnest($3::uuid[], $4::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id
     WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND r.lease_until < $1 - make_interval(secs => $2)
       AND n.seen_at < $1 - make_interval(secs => $2) FOR UPDATE OF r";
-const REVOKED: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id
+const REVOKED: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
+        t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.state = 'running' AND r.node_id = $1 FOR UPDATE OF r";
 const SILENT: &str =
-    "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim FROM goals.runs r JOIN goals.tasks t USING (task_id)
+    "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.brief AS task_brief FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'running' AND r.node_id IS NOT NULL
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
 const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL,
@@ -359,6 +365,8 @@ pub struct Claimed {
     pub task: TaskId,
     pub goal: GoalId,
     pub brief: String,
+    /// The task's original brief, kept beside `brief` so `shell` dispatch strips only suffixes appended after it.
+    pub task_brief: String,
     /// The person's answers on the task, apart from the brief (lina#573).
     pub answers: Vec<RunAnswer>,
     pub tool: Option<String>,
@@ -399,6 +407,7 @@ pub struct Lapsed {
     pub claim: Claim,
     pub task: TaskId,
     pub brief: String,
+    pub task_brief: String,
     pub tool: Option<String>,
 }
 
@@ -517,6 +526,7 @@ async fn move_run(
     let leaves: Vec<&str> = m.leaves.iter().map(|s| s.as_str()).collect();
     let failure = match m.enters {
         State::Rejected if m.lapsed => Some(Cause::Lost),
+        State::Rejected if m.cause.is_some_and(|c| c.starts_with(STALLED)) => Some(Cause::Stalled),
         State::Rejected => Some(Cause::Other),
         State::Unverified => match m.cause {
             Some("authentication") => Some(Cause::Authentication),
@@ -863,6 +873,7 @@ async fn granted(
         task,
         goal,
         brief: row.get(3),
+        task_brief: row.get(14),
         answers,
         tool: row.get(4),
         repo: row.get(6),
@@ -901,6 +912,7 @@ fn lapsed(row: &Row) -> Lapsed {
         run: RunId(row.get(0)),
         task: TaskId(row.get(1)),
         brief: row.get(2),
+        task_brief: row.get("task_brief"),
         tool: row.get(3),
         claim: Claim(row.get(4)),
     }
@@ -909,11 +921,16 @@ fn lapsed(row: &Row) -> Lapsed {
 /// The run that replaces a lost one starts from its brief, and its claim gives it every answer of the task: the lost
 /// run may have read some, but the new run never saw them (lina#1058).
 async fn queue_again(tx: &Transaction<'_>, lost: &Lapsed) -> Result<Option<RunId>, StoreError> {
+    let brief = if lost.tool.as_deref() == Some(node_tools::SHELL) {
+        super::drive::shell_script(&lost.task_brief, &lost.brief)
+    } else {
+        &lost.brief
+    };
     run_queue(
         tx,
         lost.task,
         NewRun {
-            brief: &lost.brief,
+            brief,
             started_by: StartedBy::Rule,
             tool: lost.tool.as_deref(),
         },
@@ -950,6 +967,22 @@ pub(crate) async fn run_round_limit(
         WHERE t.task_id = $1 AND g.goal_id = t.goal_id AND g.state = 'open' AND g.limit_reason IS NULL";
     tx.execute(sql, &[&task.0]).await?;
     Ok(true)
+}
+
+/// Stops a run that wrote no activity past the stall threshold (crate::goals::stall), under the claim that still holds
+/// it: rejected by the core, so the goal driver's follow-up takes it up, and its node finds the claim gone at its next
+/// renewal and stops the tool.
+pub(super) async fn run_stalled(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    cause: &str,
+) -> Result<bool, StoreError> {
+    let stopped = Move::to(&[State::Running], State::Rejected)
+        .cause(Some(cause))
+        .verified_by(Some(CORE))
+        .claim(claim);
+    move_locked(tx, run, stopped).await
 }
 
 /// Ends the run of a hand-back whose node did not find the person's branch on origin at the commit they handed it back

@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::goals::activity::{RetryReason, SubagentState};
 use crate::memory::sources;
 use crate::permissions::redact;
 
@@ -195,6 +196,9 @@ pub struct Open {
     /// the core's, so its `open` leaves the key out.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub compaction: bool,
+    /// The engine sends `subagent` and `retry` frames only to a core that keeps them (a node's run activity).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub worker_activity: bool,
 }
 
 /// The engine holds each as a hard stop.
@@ -440,6 +444,30 @@ pub struct Read {
 #[rustfmt::skip]
 pub enum Body { Text { text: String }, Digest { sha256: String, bytes: u64 } }
 
+/// A part at its start and at its end (lina#166), sent only when `open` asked for parts' activity.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Subagent {
+    /// The engine's id of the part, one of a kind in its session; a part that starts over keeps it.
+    pub id: String,
+    /// One of `Open::agents`, or one of the engine's own.
+    pub agent: String,
+    pub state: SubagentState,
+    /// The model the engine asks, never one a reply named.
+    pub model: String,
+    /// Input and output tokens so far: recorded, and nothing decides by them.
+    pub tokens: u64,
+}
+
+/// Sent before the part `id` asks the model `to` for the first time. A part given again is a new `id`, and `from`
+/// is the model of its first run.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Retry {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub reason: RetryReason,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Failed {
     pub message: String,
@@ -562,6 +590,8 @@ pub enum FromEngine {
     Read(Read),
     Settled(Settled),
     Held,
+    Subagent(Subagent),
+    Retry(Retry),
     Error { name: String, message: String },
 }
 
@@ -578,9 +608,9 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 14] = [
+    const KNOWN: [&str; 16] = [
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "report_card", "usage", "read", "settled", "held", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "retry", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);
@@ -613,6 +643,16 @@ mod tests {
         let Ok(FromEngine::Unasked(u)) = decode(br#"{"type":"unasked","call":"c1","tool":"nope","arguments":{},"subagent":true,"id":"u1"}"#) else { panic!("unasked"); };
         assert_eq!(u.id.as_deref(), Some("u1"));
         assert_eq!(serde_json::to_value(ToEngine::Counted { id: "u1".into() }).unwrap(), serde_json::json!({"type": "counted", "id": "u1"}));
+    }
+
+    #[test]
+    fn a_parts_activity_decodes_and_an_unknown_state_or_reason_is_malformed() {
+        let Ok(FromEngine::Subagent(s)) = decode(br#"{"type":"subagent","id":"0-A","agent":"code","state":"failed","model":"m","tokens":47}"#) else { panic!("subagent"); };
+        assert_eq!((s.id.as_str(), s.agent.as_str(), s.state, s.model.as_str(), s.tokens), ("0-A", "code", SubagentState::Failed, "m", 47));
+        let Ok(FromEngine::Retry(r)) = decode(br#"{"type":"retry","id":"1-A","from":"m","to":"lead","reason":"low_confidence"}"#) else { panic!("retry"); };
+        assert_eq!((r.id.as_str(), r.from.as_str(), r.to.as_str(), r.reason), ("1-A", "m", "lead", RetryReason::LowConfidence));
+        assert!(matches!(decode(br#"{"type":"subagent","id":"0-A","agent":"code","state":"paused","model":"m","tokens":0}"#), Err(Broken::Malformed(_))));
+        assert!(matches!(decode(br#"{"type":"retry","id":"0-A","from":"m","to":"n","reason":"cheaper"}"#), Err(Broken::Malformed(_))));
     }
 
     #[test]

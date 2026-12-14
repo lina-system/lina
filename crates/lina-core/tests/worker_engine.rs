@@ -54,6 +54,7 @@ fn open() -> Open {
         subagents: lina_core::talk::subagent::LIMITS,
         agents: Vec::new(),
         compaction: false,
+        worker_activity: false,
     }
 }
 

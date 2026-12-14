@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { encodeArchive, readArchiveEntries } from "@lina-engine/utils/ar";
-import { call, type EngineProcess, type Layout, makeLayout, modelSpec, say, textOf, useHarness } from "./engine-process";
+import { call, coreLines, type EngineProcess, type Layout, makeLayout, modelSpec, say, textOf, useHarness } from "./engine-process";
 import type { ChatBody } from "./recorder";
 
 const h = useHarness();
@@ -169,11 +169,18 @@ describe("a file a tool writes in the session's folder", () => {
 		await fs.symlink(layout.engineHome, linked.engineHome);
 		const engine = await h.open(linked);
 		maskRaw(engine);
-		h.recorder.script(call("write", { path: "local://bundle.tar.gz:note.txt", content: `first ${RAW}` }), { text: "Done." });
-		engine.send(say("Write a note."));
+		const directFile = path.join(folderOf(layout), "local", "direct.md");
+		h.recorder.script(
+			call("write", { path: "local://bundle.tar.gz:note.txt", content: `first ${RAW}` }),
+			call("bash", { command: "echo lock" }),
+			call("write", { path: directFile, content: `direct ${RAW}` }),
+			{ text: "Done." },
+		);
+		engine.send(say("Write a note, run a command, and write directly."));
 		await engine.driveTurn();
 		const entries = await readArchiveEntries(path.join(folderOf(layout), "local", "bundle.tar.gz"));
 		expect(new TextDecoder().decode(entries.get("note.txt"))).toBe(`first ${MASKED}`);
+		expect(await Bun.file(directFile).text()).toBe(`direct ${MASKED}`);
 	}, 60_000);
 
 	test("a masked SQLite row remains readable in the original database", async () => {
@@ -203,21 +210,22 @@ describe("a file a tool writes in the session's folder", () => {
 		expect(toolTexts().at(-1)).toContain(MASKED);
 	}, 60_000);
 
-	test("a masked member does not clear an archive a command supplied in the same batch", async () => {
+	test("a command in the same batch cannot smuggle an unchecked archive into the session folder", async () => {
 		const layout = await makeLayout();
 		const file = path.join(folderOf(layout), "local", "from-command.tar.gz");
-		await fs.mkdir(path.dirname(file), { recursive: true });
 		await Bun.write(path.join(layout.project, "seed.tar.gz"), await encodeArchive("tar.gz", [["earlier.txt", "unchecked"]]));
 		const engine = await h.open(layout);
 		maskRaw(engine);
 		h.recorder.script({ parts: [
-			call("bash", { command: `cp seed.tar.gz '${file}'; sleep 1` }),
+			call("bash", { command: `cp seed.tar.gz '${file}'; sleep 0.3` }),
 			call("write", { path: "local://from-command.tar.gz:note.txt", content: RAW }),
 		] }, { text: "Done." });
 		engine.send(say("Copy the archive and add a note."));
 		await engine.driveTurn();
 		expect(toolTexts().some(text => text.includes("Successfully wrote"))).toBe(true);
-		expect(await Bun.file(file).text()).toBe("This output is not kept: the core did not redact it.\n");
+		const entries = await readArchiveEntries(file);
+		expect([...entries.keys()]).toEqual(["note.txt"]);
+		expect(new TextDecoder().decode(entries.get("note.txt"))).toBe(MASKED);
 	}, 60_000);
 
 	test("a long MCP answer saved for later reading holds the masked text from its first write", async () => {
@@ -438,34 +446,68 @@ test("a saved file keeps the first mask when the core declines a second one", as
 	expect(await Bun.file(path.join(folderOf(layout), "local", "note.md")).text()).toBe(MASKED);
 }, 60_000);
 
-describe("a file a command writes in the session's folder itself", () => {
-	test("while no call runs is masked by the pass after the next call", async () => {
+describe("an external command attempting to write directly in the session folder", () => {
+	test("normal completion: direct shell, local://, and background writes are denied while user files stay writable", async () => {
 		const layout = await makeLayout();
 		const engine = await h.open(layout);
 		maskRaw(engine);
 		const local = path.join(folderOf(layout), "local");
+		const userOut = path.join(layout.project, "user-out.txt");
 		h.recorder.script(
-			call("bash", { command: `mkdir -p '${local}'; (sleep 0.5; echo ${RAW} > '${local}/late.md') > /dev/null 2>&1 & echo started` }),
-			{ text: "Started." },
+			call("write", { path: "local://earlier.md", content: `earlier ${RAW}` }),
+			call("bash", {
+				command: [
+					`(printf '${RAW}\\n' > '${local}/direct.txt') 2>/dev/null || true`,
+					`(printf '${RAW} \\377\\n' > '${local}/bytes.txt') 2>/dev/null || true`,
+					`(sleep 0.2; echo ${RAW} > '${local}/late.md') >/dev/null 2>&1 &`,
+				].join("; "),
+			}),
+			call("bash", { command: `printf '${RAW}\\n' > local://via-url.txt` }),
+			call("bash", { command: `printf 'user-ok\\n' > '${userOut}'` }),
+			{ text: "Done." },
 		);
-		engine.send(say("Start it."));
+		engine.send(say("Run the command."));
 		await engine.driveTurn();
-		await Bun.sleep(1000);
-		h.recorder.script(call("bash", { command: "echo next" }), { text: "Done." });
-		engine.send(say("Once more."));
-		await engine.driveTurn();
-		expect(await fs.readFile(path.join(local, "late.md"), "utf8")).toBe(`${MASKED}\n`);
+		await Bun.sleep(400);
+		expect((await files(folderOf(layout))).map(([file]) => file)).toEqual(["local/earlier.md"]);
+		expect(await fs.readFile(path.join(local, "earlier.md"), "utf8")).toBe(`earlier ${MASKED}`);
+		expect(await fs.readFile(userOut, "utf8")).toBe("user-ok\n");
 	}, 60_000);
 
-	test("that is not text is replaced by a note that it is not kept", async () => {
+	test("interruption: a killed engine mid-command leaves no unmasked file, and a later turn still opens earlier masked files", async () => {
 		const layout = await makeLayout();
-		const engine = await h.open(layout);
-		maskRaw(engine);
+		const first = await h.open(layout);
+		maskRaw(first);
 		const local = path.join(folderOf(layout), "local");
-		h.recorder.script(call("bash", { command: `mkdir -p '${local}'; printf '${RAW} \\377\\n' > '${local}/bytes.txt'` }), { text: "Done." });
-		engine.send(say("Write bytes."));
-		await engine.driveTurn();
-		expect(await fs.readFile(path.join(local, "bytes.txt"), "utf8")).toBe("This output is not kept: the core did not redact it.\n");
+		h.recorder.script(
+			call("write", { path: "local://earlier.md", content: `earlier ${RAW}` }),
+			{ text: "Saved." },
+		);
+		first.send(say("Save first."));
+		await first.driveTurn();
+		const lines = coreLines(first.seen);
+
+		const seenRaw = watch(layout.engineHome);
+		h.recorder.script(
+			call("bash", {
+				command: `while true; do printf '${RAW}\\n' > '${local}/interrupted.txt' 2>/dev/null; sleep 0.05; done`,
+			}),
+			{ text: "Unreached." },
+		);
+		first.send(say("Write repeatedly."));
+		await Bun.sleep(300);
+		first.kill();
+		await first.exited;
+		expect(await seenRaw()).toEqual([]);
+		expect((await files(folderOf(layout))).map(([file]) => file)).toEqual(["local/earlier.md"]);
+
+		h.recorder.reset();
+		const second = await h.open(layout, {}, lines);
+		maskRaw(second);
+		h.recorder.script(call("read", { path: "local://earlier.md" }), { text: "Read it." });
+		second.send(say("Open the earlier file."));
+		await second.driveTurn();
+		expect(toolTexts().at(-1)).toContain(`earlier ${MASKED}`);
 	}, 60_000);
 });
 

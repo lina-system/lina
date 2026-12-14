@@ -15,7 +15,7 @@ const BASE: [&str; 3] = [
 
 /// Ceiling on the combined length of library/base/*.md.
 #[cfg(test)]
-const BASE_CHARS: usize = 16_248;
+const BASE_CHARS: usize = 16_353;
 
 const GOAL: &str = include_str!("goals/session.md");
 

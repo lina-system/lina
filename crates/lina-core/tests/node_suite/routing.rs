@@ -274,3 +274,120 @@ async fn work_queued_on_an_outside_tool_stays_on_it_and_a_node_without_the_engin
     );
     assert_eq!(h.run_state(unnamed).await, "running");
 }
+
+#[tokio::test]
+async fn shell_dispatch_preserves_heredoc_headings_and_strips_only_appended_suffix() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    const SCRIPT: &str = concat!(
+        "cat <<'EOF' > RESULT.md\n",
+        "Report\n\n",
+        "Skills: research\n\n",
+        "The person's answers:\n",
+        "- Mode? -> fast\n\n",
+        "The last run was rejected: none\n",
+        "EOF\n",
+        "printf 'tail-command-ran\\n' >> RESULT.md\n"
+    );
+
+    let run_sh = |script: &str, dir: &std::path::Path| -> String {
+        fs::create_dir_all(dir).unwrap();
+        let mut child = Command::new("/bin/sh")
+            .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(script.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "sh failed ({}): {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        fs::read_to_string(dir.join("RESULT.md")).unwrap()
+    };
+
+    let h = Harness::with_args("routing_shell_heredoc", &["--lease", LEASE]).await;
+    let (_, token) = h.join("shell-box").await;
+    let node = h.scripted(&token);
+
+    let (_, _, clean_run) = h
+        .queue_one(
+            "Clean heredoc shell",
+            TaskOpts {
+                brief: SCRIPT,
+                tool: Some(node_tools::SHELL),
+                ..Default::default()
+            },
+        )
+        .await;
+    let clean_poll = node
+        .client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&node.token)
+        .json(&json!({"room": 1, "tools": [node_tools::SHELL], "claims": [], "facts": facts()}))
+        .send()
+        .await
+        .unwrap();
+    assert!(clean_poll.status().is_success());
+    let clean_body: Value = clean_poll.json().await.unwrap();
+    assert_eq!(clean_body["run"]["run"], clean_run.0.to_string());
+    let clean_brief = clean_body["run"]["brief"].as_str().unwrap();
+    assert_eq!(clean_brief, SCRIPT);
+    let clean_out = run_sh(clean_brief, &h.dir("sh-clean"));
+    assert!(clean_out.contains("Skills: research"), "{clean_out}");
+    assert!(clean_out.contains("The person's answers:"), "{clean_out}");
+    assert!(
+        clean_out.contains("The last run was rejected: none"),
+        "{clean_out}"
+    );
+    assert!(clean_out.contains("tail-command-ran"), "{clean_out}");
+
+    let (_, _, legacy_run) = h
+        .queue_one(
+            "Legacy suffixed heredoc shell",
+            TaskOpts {
+                brief: SCRIPT,
+                tool: Some(node_tools::SHELL),
+                ..Default::default()
+            },
+        )
+        .await;
+    let legacy_brief = format!(
+        "{SCRIPT}\n\nThe person's answers:\n- Mode? -> fast\n\nThe last run was rejected: exit: failed"
+    );
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET brief = $2 WHERE run_id = $1",
+            &[&legacy_run.0, &legacy_brief],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let legacy_poll = node
+        .client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&node.token)
+        .json(&json!({"room": 1, "tools": [node_tools::SHELL], "claims": [], "facts": facts()}))
+        .send()
+        .await
+        .unwrap();
+    assert!(legacy_poll.status().is_success());
+    let legacy_body: Value = legacy_poll.json().await.unwrap();
+    assert_eq!(legacy_body["run"]["run"], legacy_run.0.to_string());
+    let dispatched = legacy_body["run"]["brief"].as_str().unwrap();
+    assert_eq!(dispatched, SCRIPT);
+    let legacy_out = run_sh(dispatched, &h.dir("sh-legacy"));
+    assert!(legacy_out.contains("Skills: research"), "{legacy_out}");
+    assert!(legacy_out.contains("tail-command-ran"), "{legacy_out}");
+}
