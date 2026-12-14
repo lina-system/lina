@@ -57,6 +57,8 @@ mod ground_wait;
 mod handoff;
 #[path = "goal_suite/handoff_contract.rs"]
 mod handoff_contract;
+#[path = "goal_suite/outcome.rs"]
+mod outcome;
 #[path = "goal_suite/outward.rs"]
 mod outward;
 #[path = "goal_suite/run_answers.rs"]

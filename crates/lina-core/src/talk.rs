@@ -37,6 +37,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::events;
+use crate::goals::follow_up;
 use crate::goals::session as goal;
 use crate::memory::briefing;
 use crate::model::{self, with_images};
@@ -405,7 +406,8 @@ async fn add_user_msg(
 
 /// The one writer of a user-role row. Its native column is the image parts, then `native`, then an owner's input. An
 /// owner's forwarded text is a second row of the turn right after it, spoken by `outside`: the turn's opening joins both
-/// for the model.
+/// for the model. An owner's correction on a done goal's item opens the goal that follows it with the row, which names
+/// that goal in `opened` (crate::goals::follow_up).
 pub(crate) async fn insert_message(
     tx: &Transaction<'_>,
     turn: &Turn,
@@ -422,12 +424,24 @@ pub(crate) async fn insert_message(
         format!("{first}\n\n{}", said.words()),
         said.images().to_vec(),
     );
-    let owner = match said {
-        Said::Owner(input) => Some(input.native()),
-        Said::Core(..) => None,
+    let (owner, next) = match said {
+        Said::Owner(input) => {
+            // The item the message was written on, as `pointing` names it.
+            let item = native.as_ref().and_then(|n| n.pointer("/ref/id")?.as_str());
+            let typed = input.typed();
+            let said = follow_up::Said {
+                item,
+                typed: &typed,
+                words: input.words(),
+            };
+            let next = follow_up::on_correction(tx, &turn.agent, turn.conversation, said).await?;
+            (Some(input.native()), next)
+        }
+        Said::Core(..) => (None, None),
     };
+    let opened = next.map(|id| json!({"opened": [id.0.to_string()]}));
     let mut members = Map::new();
-    for set in [parts, native, owner] {
+    for set in [parts, native, owner, opened] {
         if let Some(Value::Object(set)) = set {
             members.extend(set);
         }
@@ -447,6 +461,14 @@ pub(crate) async fn insert_message(
             &native,
         )
         .await?;
+    }
+    if let Some(id) = next {
+        let note = format!(
+            "The person's message corrects this goal's result, so the core opened goal {} with it, which follows this \
+             goal. This goal stays done.",
+            id.0
+        );
+        insert_note(tx, turn, &note, json!({"note": {"follow_up": id.0}})).await?;
     }
     Ok(content)
 }
