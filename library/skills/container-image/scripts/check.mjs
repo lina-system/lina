@@ -101,9 +101,11 @@ function check(text, opts) {
         const ref = sub(w.filter(x => !x.startsWith('--'))[0] ?? '');
         const as = w.findIndex(x => x.toUpperCase() === 'AS');
         const pinned = ref.match(/@(sha256:[0-9a-f]{64})$/);
-        from = { line: ins.line, ref, stage: stages.has(ref), digest: stages.has(ref) ? stages.get(ref) : pinned?.[1] ?? null };
-        if (as > 0) stages.set(w[as + 1], from.digest);
-        labels = {};
+        const parent = stages.get(ref);
+        from = { line: ins.line, ref, stage: Boolean(parent), digest: parent ? parent.digest : pinned?.[1] ?? null };
+        // A stage built FROM an earlier stage keeps that stage's labels, as docker build does.
+        labels = parent ? { ...parent.labels } : {};
+        if (as > 0) stages.set(w[as + 1], { digest: from.digest, labels });
         if (/:latest(@|$)/.test(ref)) at(ins.line, `FROM ${ref} uses :latest; pin the base by digest`);
         if (!opts.base && !from.stage && !pinned) at(ins.line, `FROM ${ref} is not pinned; write FROM <base>@sha256:<digest>, the base image the run's node holds (docker images --digests --filter label=lina.image.role=base)`);
         if (opts.base && !from.stage && !pinned && !/:[^/]+$/.test(ref)) at(ins.line, `FROM ${ref} names no version; give a tag or a digest`);

@@ -84,6 +84,24 @@ test('a later stage may build FROM an earlier pinned stage, and an unpinned stag
   assert.match(loose.lines.join('\n'), /FROM node:24 is not pinned/);
 });
 
+test('a final stage built FROM an earlier stage keeps the labels that stage set', t => {
+  const staged = thin().replace('USER root', 'USER root\nFROM build\nRUN true').replace(`FROM lina-slot-build@${BASE}`, `FROM lina-slot-build@${BASE} AS build`);
+  const ok = run(t, staged, '--tag', 'thumbs-42:vips');
+  assert.equal(ok.status, 0, ok.lines.join('\n'));
+  const missing = run(t, staged.replace(' \\\n      lina.owner=thumbs', ''), '--tag', 'thumbs-42:vips');
+  assert.equal(missing.status, 1);
+  assert.deepEqual(missing.lines.map(l => l.replace(/^.*?:\d+: /, '')), ['label lina.owner is missing']);
+});
+
+test('a layer that takes the base digest as a build argument passes once the builder gives it', t => {
+  const recipe = thin().replaceAll(BASE, '${BASE_DIGEST}').replace('FROM ', 'ARG BASE_DIGEST\nFROM ');
+  const given = run(t, recipe, '--tag', 'thumbs-42:vips', '--build-arg', `BASE_DIGEST=${BASE}`);
+  assert.equal(given.status, 0, given.lines.join('\n'));
+  const unset = run(t, recipe, '--tag', 'thumbs-42:vips');
+  assert.equal(unset.status, 1);
+  assert.match(unset.lines.join('\n'), /is not pinned/);
+});
+
 test('the base slot image recipe holds the base contract', t => {
   const file = join(here, '../../../../services/slot/Dockerfile');
   const out = spawnSync(process.execPath, [join(here, 'check.mjs'), file, '--base'], { encoding: 'utf8' });

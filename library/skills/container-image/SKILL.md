@@ -25,6 +25,8 @@ The lead plans the task again with those needs, and the core places it on a mach
 
 The slot has no root, so a missing system package goes into a task layer built on the base.
 
+A run inside a container slot has no container runtime: `command -v docker podman` prints nothing. Then install none and reach for no other machine. Write the layer's Dockerfile as in step 2 with the base digest as a build argument (`ARG BASE_DIGEST`, `FROM <base>@${BASE_DIGEST}`, `lina.base.digest=${BASE_DIGEST}`), commit it, and end the run `blocked` with the packages and the Dockerfile's path in `needs`, so the layer is built ahead where a runtime exists and checked there with `--build-arg BASE_DIGEST=<digest>`.
+
 1. Find the base and its digest: `docker images --digests --filter label=lina.image.role=base`.
 2. Write the layer's Dockerfile:
 
