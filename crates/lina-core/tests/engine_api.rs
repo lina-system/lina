@@ -1123,6 +1123,7 @@ async fn an_approvals_card_stays_open_while_ten_minutes_of_timers_fire() {
         owner_store,
         secrets: None,
         spool: None,
+        stall: lina_core::goals::STALL,
         store,
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
