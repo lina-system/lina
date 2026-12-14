@@ -1,0 +1,6 @@
+[
+  {"call": [{"name": "clarify", "arguments": {"question": "Which day?", "choices": ["Monday", "Friday"], "recommend": "Friday"}}]},
+  {"call": [{"name": "clarify", "arguments": {"question": "Which room?", "choices": ["Oak", "Elm"], "recommend": "Oak"}}]},
+  {"say": ["I asked."]},
+  {"say": ["Monday it is."]}
+]

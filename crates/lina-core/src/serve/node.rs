@@ -239,7 +239,9 @@ async fn rejoin(tx: &Transaction<'_>, home: &FsPath) -> Result<Read, StoreError>
             continue;
         }
         let role = agent_role(tx, run.run.0).await?;
-        let joined = folder.requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref());
+        let joined = folder
+            .requirements(&run.skills, &role, &run.needs.own, run.tool.as_deref())
+            .map(|needs| needs.with_metadata_from(&run.needs));
         match joined {
             Ok(needs) => goals::task_needs_set(tx, run.task, &needs).await?,
             Err(refusal) => {

@@ -249,6 +249,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         cron: c,
         zone: Some("UTC"),
         prompt: p,
+        condition: Some("Stock below 10"),
         on: None,
     };
     let (alpha, now) = (AgentId::new("alpha"), SystemTime::now().into());
@@ -420,6 +421,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
         "platform" "GET /usage/agents" => to("/usage/agents");
+        "platform" "GET /usage/cache-breaks" => to("/usage/cache-breaks?date=2032-01-02"), to("/usage/cache-breaks?date=tomorrow");
         "platform" "GET /nodes" => to("/nodes");
         "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");

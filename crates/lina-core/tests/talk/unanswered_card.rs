@@ -532,12 +532,14 @@ async fn an_approval_card_ends_only_on_its_own_approve_or_reject() {
         call1("call_run", "bash", cmd.clone()), says("I asked."),
         says("Noted."),
         says("Noted again."),
+        says("Still waiting."),
         call1("call_again", "bash", cmd), says("Sent."),
     };
     let (db, m, core) = start_alpha("approval_explicit_only", r);
     say(&core, "Send the report.").await;
     let card = opened(&core).await;
     let id = vs(&card, "id").to_owned();
+    assert!(card["todo"].get("clarification").is_none());
     // A chat message, even one that reads as a yes, and a message sent as a reply to the card leave it open.
     ev_end(&say(&core, "approve").await, "run.completed done");
     settled(&db, &m, 3).await;
@@ -546,6 +548,8 @@ async fn an_approval_card_ends_only_on_its_own_approve_or_reject() {
         "run.completed done",
     );
     settled(&db, &m, 4).await;
+    ev_end(&reply_to(&core, &id, "1").await, "run.completed done");
+    settled(&db, &m, 5).await;
     // Words typed on the card are not an approve or a reject.
     let (st, res) = answer_card(&core, &id, json!({"text": "fine by me"})).await;
     assert_eq!(
@@ -563,7 +567,7 @@ async fn an_approval_card_ends_only_on_its_own_approve_or_reject() {
     );
     // The card's own approve ends it and lets the act run.
     ans_ok(&core, &id, json!({"option": "approve"})).await;
-    settled(&db, &m, 6).await;
+    settled(&db, &m, 7).await;
     assert!(ran(&core) == 1 && on_person(&core).await.is_empty());
 }
 

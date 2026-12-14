@@ -1392,6 +1392,8 @@ export interface components {
                     words: components["schemas"]["ApprovalWords"];
                 };
                 assignedAgent: string | null;
+                /** @description A clarification that accepts a chat reply on its item while shown and open. */
+                clarification?: boolean;
                 /** Format: int64 */
                 decision?: number;
                 endable: boolean;

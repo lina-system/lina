@@ -1,5 +1,7 @@
 # Design notes
 
+UI changes start by updating the canonical prototype in docs/design/prototype/ and passing its checker before porting to app/src/.
+
 Design notes under `docs/design/` and `docs/core/` record why a rule exists and how the repository proves it. Write a note when a bug, regression, or product decision locks in a lasting invariant.
 
 ## Required sections
@@ -19,6 +21,8 @@ Keep the root `AGENTS.md` short and limited to judgment rules that no script can
 - Delete prose from `AGENTS.md` once a check under `scripts/ci/` enforces the same rule.
 
 ## Current notes
+
+- [How agents work together](agent-roles.md) ([한국어](agent-roles.ko.md)) proposes how agents share evidence and keep track of responsibility. [Assignment examples](agent-roles-guide.md) ([한국어](agent-roles-guide.ko.md)) show what to ask a colleague and what to verify in the final answer.
 
 - [Web app design and M4 review](web-app.md) defines the shared [design tokens](tokens.json), the role of each screen, and the evidence needed before M4 closes.
 

@@ -73,7 +73,7 @@ fn claim_sql() -> &'static str {
             "q.tool",
             "t.needs->'joined'",
         );
-        let pin = pin_allows_claim("q", "$1");
+        let pin = pin_allows_claim("q", "t", "$1");
         let where_queued = queued_match(&fit, &pin);
         let gpu_for = gpu_for_sql("m.facts", "task.needs->'joined'", "$6");
         format!(
@@ -123,10 +123,21 @@ fn queued_match(fit: &str, pin: &str) -> String {
     )
 }
 
-pub(crate) fn pin_allows_claim(run: &str, node: &str) -> String {
+/// Eligibility comes before node preference (lina#1245): a run's `pin` holds it for `PIN_HOLD`
+/// only while the pinned node is active and eligible to take this run.
+pub(crate) fn pin_allows_claim(run: &str, task: &str, node: &str) -> String {
+    let pinned_fit = machine_can_take(
+        "pinned.tools",
+        "pinned.facts",
+        "pinned.os_only",
+        &format!("{run}.tool"),
+        &format!("{task}.needs->'joined'"),
+    );
+    let pinned_eligible = nodes::active_node_exists_sql(&format!("{run}.pin"), &pinned_fit);
     format!(
         "({run}.pin IS NULL OR {run}.pin = {node}
-            OR greatest({run}.state_at, {run}.limit_until) <= now() - {PIN_HOLD})"
+            OR greatest({run}.state_at, {run}.limit_until) <= now() - {PIN_HOLD}
+            OR NOT {pinned_eligible})"
     )
 }
 
@@ -422,6 +433,8 @@ pub struct End<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Check<'a> {
     Proven,
+    /// Proven, with what proved it kept as the run's cause: the check and the evidence it read.
+    ProvenOn(&'a str),
     Rejected(&'a str),
     Unverified(&'a str),
 }
@@ -1248,6 +1261,7 @@ pub async fn run_check(
 ) -> Result<bool, StoreError> {
     let (enters, cause, by) = match check {
         Check::Proven => (State::Proven, None, Some(CORE)),
+        Check::ProvenOn(c) => (State::Proven, Some(c), Some(CORE)),
         Check::Rejected(c) => (State::Rejected, Some(c), Some(CORE)),
         Check::Unverified(c) => (State::Unverified, Some(c), None),
     };

@@ -1,0 +1,102 @@
+# How LINA gets work done
+
+**A workflow library for goals and tasks**
+
+[한국어](WORKFLOWS.ko.md) · [Sessions and execution flow](ARCHITECTURE.md#sessions-and-execution-flow) · [Built-in library](ARCHITECTURE.md#built-in-library)
+
+*Design proposal. The examples below describe intended product behavior. LINA checks support for each service before any action runs.*
+
+"Is there a train I can take on Friday evening?"
+
+LINA checks the timetable and replies with the trains that run on Friday. At that point, LINA knows only the scheduled departure times. LINA does not yet know whether two seats are open on any of those trains right now.
+
+"Then book one with two seats side by side."
+
+Even for the same train, work remains after that answer. Two people need to travel together. LINA has to check whether a booking connection exists, whether adjacent seats are open, and how much is due and by when. If the service supports only opening the booking screen, the user takes over there. The booking is not confirmed yet.
+
+**A goal records the outcome the user wants and how to tell when it is reached.** The agent assigned to the goal uses that standard to split tasks, track progress, and adjust the plan when needed. The library collects reusable ways to judge and carry out work across those runs.
+
+## When conversation becomes committed work
+
+A conversation is enough on its own. A new goal should not appear every time the user asks for an explanation, checks on ongoing work, or talks through an idea. Otherwise, every chat leaves behind work for the user to clean up.
+
+LINA first checks what it still needs to own after this reply.
+
+- Work that continues after the user steps away, waits for a later check, or combines results from multiple LINA Workers becomes a goal. Work that requires a node or a work kit also goes into a goal, even when it has only one task.
+- When LINA can compare materials and reach a judgment inside the conversation, LINA attaches only the playbook needed for that turn. Many requests end once LINA gives the answer and its evidence.
+- When a short answer or a lookup is enough, LINA replies directly.
+
+LINA answers "How far along are the preparations?" with the verified status. "Change the period to last month" updates the period on the existing goal and rechecks the results that used that period. When the user says "Do not create anything new", LINA checks what that instruction covers, including whether to stop the review of work already created. Any message that changes ongoing work must reach the place where that work runs.
+
+"What format do we usually send? Give me the original this time." LINA explains the usual practice for the first sentence and delivers the original for the second. Even when the user adds a new condition, the earlier question still requires an answer.
+
+## What work belongs together
+
+LINA groups a goal around one requested outcome. Inside that goal, LINA divides the work into tasks whose outputs someone else can inspect and continue from.
+
+Suppose someone asks, "Get the guide for this weekend's exhibition ready for the printer." One task is to check the titles and artists' names against the exhibition list. Another is to prepare the photographs for print. Once the two come together, one agent opens the final print file. Does it include every work? Does each caption match its photograph? Will any text be cut off? The user asked for a file ready to send. Sending it to the printer is a separate action.
+
+Suppose the title of one work changes at the last minute. How much needs another check? LINA checks the contents page, the caption, and the final print file. A longer title might wrap onto a second line and push a photograph onto the next page. If the photographs themselves are unchanged, LINA can reuse the color corrections.
+
+When the goal is an improvement, LINA first defines what must change and by how much. LINA compares before and after under the same conditions and tests cases where the output could be wrong. Repeated mistakes become checks that catch the same failure in future tasks.
+
+Only one person or agent writes to a given output at a time. Independent attempts run in parallel. When results must merge, one agent verifies the final output. Even when every task under the goal finishes, the goal stays open if the guide leaves out one work.
+
+## What belongs in the library
+
+Every run has today's specific items and constraints. The library keeps the part that still holds when those details change. See the [library authoring guide](library/LIBRARY-GUIDE.md) when you add or combine entries.
+
+| Reusable part | Question it answers | Train ticket example |
+|---|---|---|
+| Base rules | What stays true across every job? | LINA follows the user's chosen constraints and allowed scope, and reports only verified state. |
+| Playbook | What criteria guide judgment, and when does work move into a goal? | The playbook separates the completion criteria for checking a timetable from those for securing seats. |
+| Work kit | What can a LINA Worker use, and what outcomes can it prove? | The work kit declares the access it needs and provides a way to check seat availability and verify the result. |
+| Official scenario | What familiar job does the user want to start in one step? | In "Book a train ticket", the user sees the itinerary, the required connections, and where the user takes over. |
+
+A user can start in conversation without a card, and a chosen card can still end as a simple lookup. Today's date, travel companions, approvals, and confirmation numbers stay in the run record. Personal accounts remain in the owner's settings.
+
+## Playbooks combine a target and a method
+
+"Compare these two versions of the contract." "Review whether the changed clauses are unfavorable." "Revise that clause."
+
+All three requests distinguish the two source versions and the version that applies. The **target** sets the requirements for that document. The **method** determines whether to return a list of differences, review notes, or a revised version. A review of two versions of code can use the same procedure to locate issues, explain their impact, and state the evidence behind each judgment.
+
+A new combination does not require another document. Change only the criteria or method that differs. Even when no target is set yet, LINA can start with a clear method. When the user corrects either side, LINA rechecks the criteria and results affected by that change.
+
+If the user asks for a review, LINA explains the issues it found and preserves the original. For "Review and fix it", LINA fixes those issues and rechecks the revised version. Verification belongs at the end of every task. When the user requests verification on its own, the result tells them whether a stated claim holds.
+
+## LINA Workers take verifiable tasks
+
+The agent assigned to the goal tells the LINA Worker the desired outcome, the completion criteria, and the evidence to submit. The core checks the user's allowed scope and current permissions to set which actions can run. Within those limits, the LINA Worker selects an execution path inside the work kit.
+
+A tool performs a single action. A skill explains when and how to apply tools and knowledge. **A work kit defines both the means and the limits a LINA Worker needs to take on one class of work and prove the result.** That definition covers which connections and devices are required, what can be sent outside, what costs can arise, and what core can recheck.
+
+If tools that read files, organize tables, and compute totals each become a separate work kit, work changes hands several times before a single reconciliation finishes. A work kit that bundles payment permissions with source collection makes it hard to delegate lookup alone. The first question is whether there is a reason to delegate the work separately and a way to verify its output on its own. When permissions cannot be narrowed safely, the execution scope is split.
+
+## Scenarios start familiar work in one step
+
+A user who picks "Compare prices" needs only to name the items to compare today. Two separate cards named for cameras and computers are unnecessary. The promise stays the same because every option is compared on the same basis, including shipping costs and warranty terms. If the user decides to order after the comparison, that step creates a new outcome and new approval conditions.
+
+Opening a card starts no work. It shows what the scenario can do, which connections it requires, and where the user takes over. The user picks an agent to start the conversation. Even if the user replaces the recommended agent, the expected outcome and approval criteria stay the same. When an earlier conversation already contains an answer, the user does not enter the same details again.
+
+In Scenario Studio, users describe a recurring job in their own words, preview the expected outcome, and save it as a personal scenario. A personal scenario can combine only reviewed capabilities. Text written on a card does not grant new execution permissions.
+
+## Work state survives interruptions
+
+When a connection drops right after a booking request, LINA first checks the outcome of the last request sent. If that request was already accepted, LINA continues with that record. When LINA confirms that the request was not accepted, LINA rechecks the current conditions and permissions. If neither outcome can be confirmed, LINA does not buy the same ticket again.
+
+Work waiting for a limit to clear, work stopped by the user, and work that only lost a response all have different restart conditions. Every handoff records the last verified result and its evidence, what remains unknown, and who resumes when a given update arrives. When ownership changes, the new owner checks the actual outputs and any scheduled work. Even after the previous owner finishes its part, LINA keeps track of the outcome promised to the user.
+
+If access permissions are revoked during a run, that action stops. A version pinned when execution started cannot restore past permissions. The core evaluates costs, external delivery, and irreversible actions under [the approval rules in ARCHITECTURE.md](ARCHITECTURE.md#safety-and-boundaries). If the train or fare changes, LINA shows the new terms and asks for approval again.
+
+## What proves work is done
+
+A report from a LINA Worker must point to something that can be checked. The core reopens files that can be inspected and reruns checks that can be repeated. The resolution of each photograph in the guide can be measured. Judging whether the layout helps a reader understand the work takes a reader's eye. LINA records the evidence for each judgment separately.
+
+Even when the output is right, LINA records any step that exceeded the assigned scope. If a draft is well written but was sent without permission, LINA cannot report the draft as a simple success. In the reverse case, if the user refused delivery and the run stopped, the stop was right and nothing was sent.
+
+LINA fixes the current output first when the user says, "That is the wrong version. Use this one." If the same mistake could happen again, LINA traces where the wrong choice occurred. When LINA selects the wrong source, the selection criteria change. If LINA trusts a wrong result, the verification check changes. Personal choices stay with that user, while practices that work for many users enter the library only after review and testing.
+
+If the user asked about a Friday evening train, LINA reports the verified departure time. When the request is for two tickets side by side, LINA checks the booking record for the date, the train, and the positions of both seats.
+
+**Even with two tickets booked, the job is not done if the seats are apart.**

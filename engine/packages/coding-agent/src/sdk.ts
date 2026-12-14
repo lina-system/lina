@@ -2526,7 +2526,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 							// final snapshot so that turn's prompt carries their instructions too.
 							await deferredMCPManager.waitForStartup(MCP_DISCOVERY_TURN_WAIT_MS);
 							if (liveSession.isDisposed) return;
-							await liveSession.refreshMCPTools(deferredMCPManager.getTools());
+							await liveSession.refreshMCPTools(
+								deferredMCPManager.getTools(),
+								deferredMCPManager.getWithdrawnToolNames(),
+							);
 						} catch (error) {
 							logger.error("MCP tool load failed", {
 								path: ".mcp.json",
@@ -5182,7 +5185,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			const ownedManager = ownedMcpManager;
 			ownedMcpManager.setOnToolsChanged(async tools => {
 				try {
-					await session.refreshMCPTools(tools);
+					await session.refreshMCPTools(tools, ownedManager.getWithdrawnToolNames());
 				} catch (error) {
 					logger.warn("MCP tool refresh failed", {
 						error: error instanceof Error ? error.message : String(error),
@@ -5260,7 +5263,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 				if (owningSession.isDisposed) return;
 				await ownedMCPManager.reconcileProjectConfig(enabled);
 				if (owningSession.isDisposed) return;
-				await owningSession.refreshMCPTools(ownedMCPManager.getTools());
+				await owningSession.refreshMCPTools(ownedMCPManager.getTools(), ownedMCPManager.getWithdrawnToolNames());
 			});
 		}
 

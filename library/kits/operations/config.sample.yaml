@@ -1,0 +1,10 @@
+# A sample owner config for the operations kit. The owner's own config is owner data in core storage.
+# It only chooses within what the manifest declares: it adds no host, paid tool, secret name or permission.
+# Machines a run may change, by the name the owner's install gives them. Naming one grants no access.
+machines: []
+# Services a run may change, stop or restart, each on one of the machines above, with the health check that
+# shows it is up. For example: {name: web, machine: home-server, check: http}.
+services: []
+thresholds:
+  # How long a run watches a changed service come back before it rolls the change back.
+  recover_within_seconds: 300

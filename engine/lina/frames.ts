@@ -205,6 +205,14 @@ export type EngineFrame =
 			output: number;
 			cache_read: number;
 			cache_write: number;
+			/** Only what the gateway reported; see `CacheEvidence`. */
+			cache?: {
+				provider?: string;
+				eligible_prefix_tokens?: number;
+				new_suffix_write_tokens?: number;
+				write_micro_usd_per_mtok?: number;
+				expires_at?: number;
+			};
 			cost?: number;
 			started_at: number;
 			duration_ms: number;

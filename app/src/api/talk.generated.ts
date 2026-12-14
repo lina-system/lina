@@ -151,6 +151,7 @@ export interface paths {
         };
         get: operations["itemTalkHistory"];
         put?: never;
+        /** @description A reply to a clarification is queued only while that question is shown and open. A fresh reply to a closed question returns 409 not_open without posting. Read the original item for its outcome. Repeating an accepted id returns duplicate. */
         post: operations["talkWithItemAgent"];
         delete?: never;
         options?: never;

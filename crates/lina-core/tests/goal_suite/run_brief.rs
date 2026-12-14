@@ -936,3 +936,140 @@ async fn shell_preserves_heredoc_headings_across_retry_and_legacy_suffix() {
     assert!(third_out.contains("- Mode? -> strict"), "{third_out}");
     assert!(third_out.contains("revised-tail-ran"), "{third_out}");
 }
+
+#[tokio::test]
+async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_model_calls() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+    const REPORT: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: notes.md";
+
+    let m = Magpie::start(Vec::new());
+    let (db, s) = store("brief_shell_no_wake").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        needs: goals::TaskNeeds {
+            no_wake: true,
+            ..goals::TaskNeeds::default()
+        },
+        ..new_task("Run standalone shell script", other())
+    };
+    let (goal, _, tasks) =
+        open_goal(&s, "alpha", "Standalone shell task", "run script", &[spec]).await;
+    let core = driver(&db, &m);
+    let runner = Runner::shell(&core, &tok);
+
+    let given = runner.take().await;
+    assert_eq!(given.brief, SCRIPT);
+    runner.upload(&given, "notes.md", b"shell artifact\n").await;
+    let before_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
+    let before_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+    runner.exit(&given, REPORT).await;
+
+    reaches(&s, tasks[0], given.run, "proven").await;
+    assert_eq!(task_state(&s, tasks[0]).await, "done");
+    let exit_code: Option<i32> = q1(
+        &s,
+        "SELECT exit_code FROM goals.runs WHERE run_id = $1",
+        &[&given.run.0],
+    )
+    .await;
+    assert_eq!(exit_code, Some(0));
+    let stored_result: String = q1(
+        &s,
+        "SELECT result FROM goals.runs WHERE run_id = $1",
+        &[&given.run.0],
+    )
+    .await;
+    assert_eq!(stored_result, REPORT);
+    let artifact_bytes: i64 = q1(
+        &s,
+        "SELECT bytes FROM goals.artifacts WHERE run_id = $1 AND name = 'notes.md'",
+        &[&given.run.0],
+    )
+    .await;
+    assert_eq!(artifact_bytes, 15);
+
+    let closed = shared(&s, async |tx| {
+        goals::goal_done(tx, goal, Some("Standalone shell done."), &[], &[]).await
+    })
+    .await;
+    assert!(closed);
+    assert_eq!(goal_state(&s, goal).await, "done");
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(m.requests().len(), 0);
+    let after_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
+    assert_eq!(after_all - before_all, 0);
+    let after_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+    assert_eq!(after_alpha - before_alpha, 0);
+    let agent_calls: i64 = sq1(
+        &s,
+        "alpha",
+        "SELECT count(*) FROM public.model_calls WHERE purpose IN ('turn', 'goal_turn', 'sentence', 'worker')",
+        &[],
+    )
+    .await;
+    assert_eq!(agent_calls, 0);
+    let turns: i64 = sq1(&s, "alpha", "SELECT count(*) FROM talk.turns", &[]).await;
+    assert_eq!(turns, 0);
+    let wakes: i32 = q1(
+        &s,
+        "SELECT wakes FROM goals.goals WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert_eq!(wakes, 0);
+}
+
+#[tokio::test]
+async fn normal_shell_goal_wakes_agent_and_announces_goal_end() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+    const REPORT: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: notes.md";
+
+    let m = keyed(vec![
+        ("goal", done("Shell task finished.")),
+        ("goal", text("Finish report: Shell task finished.")),
+        ("app", text("Shell task is done.")),
+    ]);
+    let (db, s) = store("brief_shell_normal_wake").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        ..new_task("Run normal shell script", other())
+    };
+    let (goal, _, tasks) = open_goal(&s, "alpha", "Normal shell task", "do it well", &[spec]).await;
+    let core = driver(&db, &m);
+    let runner = Runner::shell(&core, &tok);
+
+    let given = runner.take().await;
+    runner.upload(&given, "notes.md", b"shell artifact\n").await;
+    runner.exit(&given, REPORT).await;
+
+    reaches(&s, tasks[0], given.run, "proven").await;
+    wait_app_complete(&s).await;
+    assert_eq!(goal_state(&s, goal).await, "done");
+
+    let agent_calls: i64 = sq1(
+        &s,
+        "alpha",
+        "SELECT count(*) FROM public.model_calls WHERE run_id IS NULL AND purpose IN ('goal_turn', 'turn')",
+        &[],
+    )
+    .await;
+    assert!(
+        agent_calls >= 2,
+        "expected goal_turn and turn model calls, got {agent_calls}"
+    );
+    let worker_calls: i64 = sq1(
+        &s,
+        "alpha",
+        "SELECT count(*) FROM public.model_calls WHERE run_id = $1 AND purpose = 'worker'",
+        &[&given.run.0],
+    )
+    .await;
+    assert_eq!(worker_calls, 0);
+}

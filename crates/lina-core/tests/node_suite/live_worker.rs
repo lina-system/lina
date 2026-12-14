@@ -908,7 +908,11 @@ async fn a_worker_resumed_after_a_limit_asks_the_model_it_started_on() {
     .unwrap();
     open_limit.send(()).unwrap();
     wait("the resumed run never finished", async || {
-        (!matches!(h.run_state(run).await.as_str(), "queued" | "running")).then_some(())
+        (!matches!(
+            h.run_state(run).await.as_str(),
+            "queued" | "running" | "checking"
+        ))
+        .then_some(())
     })
     .await;
     assert_eq!(h.run_state(run).await, "proven");
@@ -969,7 +973,11 @@ async fn a_resumed_worker_keeps_the_result_it_wrote_before_the_limit() {
     let (_, token) = h.join("resume").await;
     let _node = h.runner("machine", &token, 1, &[]);
     wait("the resumed run never finished", async || {
-        (!matches!(h.run_state(run).await.as_str(), "queued" | "running")).then_some(())
+        (!matches!(
+            h.run_state(run).await.as_str(),
+            "queued" | "running" | "checking"
+        ))
+        .then_some(())
     })
     .await;
     assert_eq!(h.run_state(run).await, "proven");
@@ -1155,3 +1163,5 @@ async fn a_worker_whose_request_the_provider_refuses_as_too_long_compacts_and_se
 
 #[path = "code_kit.rs"]
 mod code_kit;
+#[path = "research_kit.rs"]
+mod research_kit;

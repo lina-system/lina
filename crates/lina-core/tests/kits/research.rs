@@ -5,7 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use lina_core::goals::kit::research::{self, Config, RERUN_LIMIT, Verdict};
+use lina_core::goals::kit::Verdict;
+use lina_core::goals::kit::research::{self, Config, RERUN_LIMIT};
 use lina_core::goals::run_skills::{Folder, GatherError};
 use serde_json::{Value, json};
 use uuid::Uuid;

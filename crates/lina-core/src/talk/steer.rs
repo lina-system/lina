@@ -225,6 +225,7 @@ mod tests {
             target: Target {
                 conversation: Some(conversation),
                 item: None,
+                clarification: false,
             },
             id,
             input: Input::from_words(Client::Web, words),

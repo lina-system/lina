@@ -25,6 +25,7 @@ fn new(cron: &'static str, zone: &'static str) -> RoutineChange<'static> {
         cron: Some(cron),
         zone: Some(zone),
         prompt: Some(PROMPT),
+        condition: None,
         on: None,
     }
 }
@@ -348,6 +349,36 @@ async fn a_fire_that_completed_is_not_replayed_by_the_next_core() {
     assert_eq!(fire_rows(&s).await.len(), 1);
     assert_eq!(turns(&s, conv).await.len(), 1);
     assert_eq!(m.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_monitor_lists_only_its_condition_and_checks_it_in_the_scheduled_turn() {
+    let (db, s) = store("tick_monitor").await;
+    let condition = "Stock below 10";
+    let args = json!({"name":"stock", "cron":"0 8 * * *", "zone":"UTC",
+        "condition":condition, "prompt":PROMPT});
+    let model = Magpie::start(vec![
+        call_id("watch", "routine_set", args),
+        text("Checking every morning."),
+    ]);
+    let core = Core::start(&db, &model);
+    talk(
+        &core,
+        "Check inventory every morning and notify me below 10.",
+    )
+    .await;
+    let listed = get_json(&core, "/agents/alpha/automations").await;
+    let monitor = &listed["automations"][0];
+    assert_eq!(monitor["kind"], "monitor");
+    assert_eq!(monitor["when"], condition);
+    assert!(!listed.to_string().contains(PROMPT));
+    drop(core);
+    let due = DateTime::from_timestamp(monitor["next_run"].as_i64().unwrap(), 0).unwrap();
+    let fired = tick(&s, due).await;
+    assert_eq!(fired.len(), 1);
+    let check = &fired[0].content;
+    assert!(check.contains(condition) && check.contains("routine_no_update"));
+    assert!(check.ends_with(PROMPT));
 }
 
 #[tokio::test]
@@ -943,6 +974,191 @@ async fn a_quiet_routine_whose_turn_then_fails_stays_out_of_the_conversation() {
     assert_eq!(q1::<String>(&s, sql, &[]).await, "quiet");
     assert!(history(&core, "/agents/alpha/talk").await.is_empty());
     assert_eq!(agent_last_message_at(&core).await, Value::Null);
+}
+
+#[derive(Clone, Copy)]
+enum Failure {
+    Read,
+    Report,
+}
+
+const DRAFT: &str = "A draft that must stay hidden.";
+
+/// A failure and a quiet request in the given order, then a draft; the run ends cleanly or is cut off by a restart.
+/// History shows one failed run with its masked reason, the draft stays out of the chat, nothing is sent out, and a
+/// card the person has open stays answerable (lina#1276).
+async fn quiet_meets_failure(name: &str, failure: Failure, failure_first: bool, restart: bool) {
+    const MARKER: &str = "synthetic-only-1276";
+    let (db, s, conv) = due_routine(name, PROMPT).await;
+    let card = open_todo(&s, "alpha", new_todo(None, "Approve the budget?")).await;
+    let sent = "SELECT count(*) FROM public.outgoing";
+    let told = q1::<i64>(&s, sent, &[]).await;
+    let failing = match failure {
+        Failure::Read => call("read", json!({"path": "missing-source.txt"})),
+        Failure::Report => call(
+            "routine_report_failure",
+            json!({"reason": format!("The feed refused us. Password: {MARKER}")}),
+        ),
+    };
+    let quiet = call("routine_no_update", json!({}));
+    let (first, second) = if failure_first {
+        (failing, quiet)
+    } else {
+        (quiet, failing)
+    };
+    let draft = Reply::Said(
+        vec![DRAFT.into()],
+        vec![("draft-list".into(), "work_list".into(), "{}".into())],
+    );
+    let last = if restart {
+        Reply::Hold(vec!["More of the draft".into()])
+    } else {
+        text("The rest of the draft.")
+    };
+    let m = Magpie::start(vec![first, second, draft, last]);
+    let later = Magpie::start(vec![text("Noted.")]);
+    let mut core = Core::start(&db, &m);
+    if restart {
+        let stored = "SELECT count(*) FROM talk.messages
+            WHERE (role = 'assistant' AND content = $1) OR (role = 'tool' AND tool_call_id = 'draft-list')";
+        until("the draft and its call's result are stored", async || {
+            m.requests().len() == 4 && sq1::<i64>(&s, "alpha", stored, &[&DRAFT]).await == 2
+        })
+        .await;
+        drop(core);
+        core = Core::start(&db, &later);
+        until("the cut-off turn is interrupted", async || {
+            turns(&s, conv)
+                .await
+                .iter()
+                .any(|(_, st)| st == "interrupted")
+        })
+        .await;
+    } else {
+        wait_fire_complete(&s, conv).await;
+    }
+    let listed = get_json(&core, "/agents/alpha/automations").await;
+    let [fire] = &listed["automations"][0]["fires"].as_array().unwrap()[..] else {
+        panic!("{listed} is not one fire")
+    };
+    assert_eq!(fire["outcome"], "failed", "{name}: {fire}");
+    let reason = fire["reason"].as_str().unwrap();
+    match failure {
+        Failure::Read => assert_eq!(reason, "The read call failed.", "{name}"),
+        Failure::Report => {
+            assert!(
+                reason.starts_with("The feed refused us."),
+                "{name}: {reason}"
+            );
+            assert!(!reason.contains(MARKER), "{name}: {reason}");
+        }
+    }
+    let shown = history(&core, "/agents/alpha/talk").await;
+    assert!(
+        !shown.iter().any(|row| content(row).contains("draft")),
+        "{name}: {shown:?}"
+    );
+    assert_eq!(agent_last_message_at(&core).await, Value::Null, "{name}");
+    assert_eq!(q1::<i64>(&s, sent, &[]).await, told, "{name}");
+    answer_item(&core, card.0, "Approved.").await;
+}
+
+#[tokio::test]
+async fn a_failed_read_and_a_quiet_request_record_one_failure_in_either_order() {
+    for (name, failure_first, restart) in [
+        ("tick_read_first_clean", true, false),
+        ("tick_read_later_clean", false, false),
+        ("tick_read_first_cut", true, true),
+        ("tick_read_later_cut", false, true),
+    ] {
+        quiet_meets_failure(name, Failure::Read, failure_first, restart).await;
+    }
+}
+
+#[tokio::test]
+async fn a_reported_failure_and_a_quiet_request_record_one_failure_in_either_order() {
+    for (name, failure_first, restart) in [
+        ("tick_report_first_clean", true, false),
+        ("tick_report_later_clean", false, false),
+        ("tick_report_first_cut", true, true),
+        ("tick_report_later_cut", false, true),
+    ] {
+        quiet_meets_failure(name, Failure::Report, failure_first, restart).await;
+    }
+}
+
+#[tokio::test]
+async fn a_quiet_request_with_a_call_left_without_result_fails() {
+    let (db, s, conv) = due_routine("tick_quiet_missing", PROMPT).await;
+    let m = Magpie::start(vec![
+        call("routine_no_update", json!({})),
+        call_id("slow", "bash", json!({"command": "exec sleep 300"})),
+    ]);
+    let core = Core::start(&db, &m);
+    let made = "SELECT count(*) FROM talk.messages WHERE tool_calls @> '[{\"id\": \"slow\"}]'";
+    until("the slow call is stored", async || {
+        sq1::<i64>(&s, "alpha", made, &[]).await == 1
+    })
+    .await;
+    drop(core);
+    let core = Core::start(&db, &Magpie::start(Vec::new()));
+    until("the cut-off turn is interrupted", async || {
+        turns(&s, conv)
+            .await
+            .iter()
+            .any(|(_, st)| st == "interrupted")
+    })
+    .await;
+    let listed = get_json(&core, "/agents/alpha/automations").await;
+    let fire = &listed["automations"][0]["fires"][0];
+    assert_eq!(
+        (&fire["outcome"], &fire["reason"]),
+        (
+            &json!("failed"),
+            &json!("The bash call returned no result before the run ended.")
+        )
+    );
+    assert!(history(&core, "/agents/alpha/talk").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_call_stays_failed_when_a_retried_call_reuses_its_id() {
+    let refused = Reply::Status(500, json!({"error": {"message": "busy"}}).to_string());
+    let fire = vec![
+        call_id("same", "read", json!({"path": "missing-source.txt"})),
+        refused,
+        call_id("same", "work_list", json!({})),
+        call("routine_no_update", json!({})),
+        text("Nothing changed."),
+    ];
+    let f = fire_from_talk("tick_reused_id", fire).await;
+    let results =
+        "SELECT count(*) FROM talk.messages WHERE role = 'tool' AND tool_call_id = 'same'";
+    assert_eq!(sq1::<i64>(&f.s, "alpha", results, &[]).await, 2);
+    let fire = listed_fire(&f).await;
+    assert_eq!(
+        (&fire["outcome"], &fire["reason"]),
+        (&json!("failed"), &json!("The read call failed."))
+    );
+}
+
+#[tokio::test]
+async fn a_quiet_request_after_successful_reads_is_one_quiet_run() {
+    let fire = vec![
+        call("work_list", json!({})),
+        call("routine_no_update", json!({})),
+        text("Nothing changed."),
+    ];
+    let f = fire_from_talk("tick_quiet_read", fire).await;
+    assert_eq!(listed_fire(&f).await["outcome"], "quiet");
+    assert!(history(&f.core, "/agents/alpha/talk").await.is_empty());
+    assert_eq!(agent_last_message_at(&f.core).await, Value::Null);
+    let unread = "SELECT count(*) FROM talk.notices WHERE read_at IS NULL";
+    assert_eq!(sq1::<i64>(&f.s, "alpha", unread, &[]).await, 0);
+    let sent = "SELECT count(*) FROM public.outgoing";
+    assert_eq!(q1::<i64>(&f.s, sent, &[]).await, 0);
+    let owed = shared(&f.s, async |tx| lina_core::push::push_owed(tx).await).await;
+    assert!(owed.is_empty(), "{} pushes are owed", owed.len());
 }
 
 #[tokio::test]

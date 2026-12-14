@@ -2,6 +2,8 @@
 
 > Architecture: [Built-in library](../ARCHITECTURE.md#built-in-library)
 
+See the [library authoring guide](LIBRARY-GUIDE.md) ([한국어](LIBRARY-GUIDE.ko.md)) to decide what to add, combine, or test.
+
 `library/` holds LINA's four layers of certified built-in assets admitted through repository review and checks: base rules, playbooks, work kits, and official scenarios ([ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library)). Nothing in `library/` is created or modified at runtime; owner settings, personal scenarios, and custom skills live in core storage.
 
 | Path | Contents |

@@ -70,8 +70,13 @@ async fn end(
         Ended::Check(request) => return Ok(Json(request).into_response()),
         Ended::Complete => {
             tokio::spawn(async move {
-                if let Err(error) =
-                    verify::one(&app.services.store, run, app.services.forge.as_deref()).await
+                if let Err(error) = verify::one(
+                    &app.services.store,
+                    &app.services.home,
+                    run,
+                    app.services.forge.as_deref(),
+                )
+                .await
                 {
                     store::report(&error);
                 }
@@ -95,7 +100,8 @@ async fn submit(
     {
         return Err(stale_claim());
     }
-    verify::one(&app.services.store, run, app.services.forge.as_deref())
+    let s = &app.services;
+    verify::one(&s.store, &s.home, run, s.forge.as_deref())
         .await
         .map_err(super::Refusal::store)?;
     Ok(StatusCode::NO_CONTENT)
