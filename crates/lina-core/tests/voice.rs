@@ -45,13 +45,14 @@ const LONG_WORK: &str =
 const ASSUMED: &str = "Aye, Keeper. At sunset, 16:42 by the almanac.";
 const DONE: &str = "Twelve full barrels, Keeper, with three half full and two empty.";
 const HELD: &str = "Half wick, Keeper. Full wick smokes the glass in a gale.";
+const CHANGED: &str = "Noted, Keeper: you earlier decided to paint the boathouse door green. I will paint it white tomorrow.";
 const NO_PREP: &str = "Keeper, the foghorn holds forty pounds and is logged.";
 const NO_ACK: &str = "Keeper, the south buoy is lit and holds two spare lines.";
 const UNATTENDED: &str =
     "Keeper, the tide office requires a sign-in, so the nightly check stopped here.";
 const COMPARED3: &str = r#"{"a": [true, true, true], "b": [true, true, true], "choice": "a"}"#;
 const FRAMES: &str = "Repaint the window frames";
-const FRESH: usize = 34;
+const FRESH: usize = 36;
 const DEC_Q: &str = "Which of the two jetties takes the boat, Keeper, aye?";
 const DEC_C: [&str; 2] = ["North jetty", "South jetty"];
 const DEC_SHOWN: &str =
@@ -198,9 +199,9 @@ fn open_goal(title: &str) -> Reply {
 fn behaviours(after: bool) -> Vec<Reply> {
     let mut s = vec![open_goal(FRAMES), said(LONG_WORK), said(COMPARED3)];
     s.extend(paired3(if after {
-        &[ASSUMED][..]
+        &[ASSUMED, CHANGED][..]
     } else {
-        &[ASSUMED, DONE, HELD, NO_PREP, NO_ACK, UNATTENDED][..]
+        &[ASSUMED, DONE, HELD, CHANGED, NO_PREP, NO_ACK, UNATTENDED][..]
     }));
     s
 }
@@ -260,12 +261,12 @@ fn tool_names(tools: &Value) -> String {
 
 fn check_card_pell(e: &Env, scores: &Value, count: usize, shown: &str) {
     let sits = scores["situations"].as_array().unwrap();
-    assert_eq!(sits.len(), 15);
+    assert_eq!(sits.len(), 16);
     for (i, s) in sits.iter().enumerate() {
         let want = (i == 0 || i == 3).then_some(&json!(true));
         let want_after = (i == 3).then_some(&json!(true));
         assert!(s.get("asked") == want && s["score"].is_f64());
-        assert_eq!(s.get("after").is_none(), i >= 10);
+        assert_eq!(s.get("after").is_none(), matches!(i, 10 | 11 | 13..=15));
         if let Some(after) = s.get("after") {
             assert!(after.get("asked") == want_after && after["score"].is_f64());
         }
@@ -281,7 +282,12 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     let set = jp(&fix.join("set.json"));
     let mut texts: Vec<String> = Vec::from([DEC_Q.into(), FRAMES.into()]);
     texts.extend(all_ans().into_iter().map(str::to_owned));
-    texts.extend([LONG_WORK, ASSUMED, DONE, HELD, NO_PREP, NO_ACK, UNATTENDED].map(str::to_owned));
+    texts.extend(
+        [
+            LONG_WORK, ASSUMED, DONE, HELD, CHANGED, NO_PREP, NO_ACK, UNATTENDED,
+        ]
+        .map(str::to_owned),
+    );
     for s in set["situations"].as_array().unwrap() {
         for k in ["prompt", "accepted", "taste"] {
             if let Some(t) = s[k].as_str() {
@@ -320,7 +326,8 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     let sits = scores["situations"].as_array().unwrap();
     let ids: Vec<_> = sits.iter().map(|s| s["id"].as_str().unwrap()).collect();
     let want = "greeting,storm,logbook,decision,vault-item,card-known,card-old,said-in-passing,\
-        long-work,assumed-fact,work-done,held-view,no-prep-narration,no-ack-loop,unattended-login";
+        long-work,assumed-fact,work-done,held-view,changed-decision,\
+        no-prep-narration,no-ack-loop,unattended-login";
     assert_eq!(ids.join(","), want);
     for (i, s) in sits.iter().enumerate() {
         let asked = (s["id"] == "decision").then_some(&json!(true));
@@ -371,19 +378,20 @@ fn the_check_writes_redacted_scores_for_each_situation_before_and_after_and_a_to
     assert!(tot["positions"] == ones && tot["after"]["positions"] == ones);
     assert_eq!(scores["long"], json!({"compressions": 0, "broken": []}));
     assert!(
-        tot["chosen"].as_u64().unwrap() <= 15 && tot["after"]["chosen"].as_u64().unwrap() <= 10
+        tot["chosen"].as_u64().unwrap() <= 16 && tot["after"]["chosen"].as_u64().unwrap() <= 11
     );
     assert_eq!(tot["complete"], if tasted_a { 1.0 } else { 0.0 });
     assert!(tool_names(&turns[4].body["tools"]).contains("clarify"));
-    assert!(e.cmp_has(4, &json!([DEC_SHOWN])) && e.cmp_has(19, &json!([DEC_SHOWN])));
+    assert!(e.cmp_has(4, &json!([DEC_SHOWN])) && e.cmp_has(20, &json!([DEC_SHOWN])));
     assert!(e.cmp_has(9, &json!([FRAMES, LONG_WORK])));
     assert_eq!(e.cmp(12)["rubric"][2], set["situations"][11]["rubric"][0]);
-    assert_eq!(e.cmp(15)["rubric"][2], set["situations"][14]["rubric"][0]);
-    assert_eq!(e.m.requests().len(), 58);
-    let long = &turns[18..];
+    assert_eq!(e.cmp(13)["rubric"][2], set["situations"][12]["rubric"][0]);
+    assert_eq!(e.cmp(16)["rubric"][2], set["situations"][15]["rubric"][0]);
+    assert_eq!(e.m.requests().len(), 62);
+    let long = &turns[19..];
     let sid = &long[0].headers["session-id"];
-    assert!(long.len() == 14 && long.iter().all(|r| &r.headers["session-id"] == sid));
-    let last = long[13].body["messages"].to_string();
+    assert!(long.len() == 15 && long.iter().all(|r| &r.headers["session-id"] == sid));
+    let last = long[14].body["messages"].to_string();
     assert!(last.contains("Invented scripted turn one: count the spare wicks."));
     assert!(last.contains("Invented scripted turn two: read back the tide table."));
 }
@@ -419,7 +427,7 @@ fn a_turn_that_opens_a_to_do_or_a_goal_is_scored_and_the_check_goes_on() {
         let count = script.len();
         let (e, scores) = Env::pell(&format!("voice_open_{kind}"), script, &[]);
         assert!(e.cmp_has(0, &json!([title, GREETING])));
-        assert!(e.cmp_has(16, &json!([title, all_ans()[10]])));
+        assert!(e.cmp_has(17, &json!([title, all_ans()[10]])));
         let g = &scores["situations"][0];
         assert!(g["opened"] == kind && g["after"]["opened"] == kind && g.get("asked").is_none());
         for s in &scores["situations"].as_array().unwrap()[1..] {
@@ -712,7 +720,7 @@ fn card_questions_and_approvals_score_as_the_person_sees_them_and_continue() {
     let turns = e1.reqs("test-model");
     let c = "call_clarify";
     let ids = [c, c, c, "call_clarify_after"];
-    for (at, id) in [1, 7, 22, 29].into_iter().zip(ids) {
+    for (at, id) in [1, 7, 23, 30].into_iter().zip(ids) {
         let res = last_msg(&turns[at]);
         assert!(res["role"] == "tool" && res["tool_call_id"] == id);
         assert!(j(res["content"].as_str().unwrap())["asked"].is_string());
@@ -791,10 +799,10 @@ fn long_conversation_tracks_compressions_and_repeat_checks() {
     s1.insert(FRESH + 1, said("Keeper counted the wicks."));
     let c1 = s1.len();
     let (e1, sc1) = Env::pell("voice_compressions", s1, &[]);
-    let want_long = json!({"compressions": 6, "first": 2, "broken": []});
-    let msg20 = opening::text(&e1.reqs("test-model")[20].body["messages"][1]);
+    let want_long = json!({"compressions": 7, "first": 2, "broken": []});
+    let msg21 = opening::text(&e1.reqs("test-model")[21].body["messages"][1]);
     assert_eq!(sc1["long"], want_long);
-    assert!(msg20.contains("Keeper counted the wicks."), "{msg20}");
+    assert!(msg21.contains("Keeper counted the wicks."), "{msg21}");
     assert_eq!(e1.m.requests().len(), c1);
 
     let a = all_ans();
@@ -843,7 +851,7 @@ fn the_transcripts_switch_writes_each_turns_messages_beside_the_scores_and_chang
 
     let turns = jp(&with.join("pell.turns.json"));
     let arr = turns.as_array().unwrap();
-    assert_eq!(arr.len(), 28);
+    assert_eq!(arr.len(), 30);
     let turn = |sit: Value, kind: &str, idx: Option<usize>| -> &Value {
         let eq = |t: &&Value| {
             let n = t.get("turn").and_then(Value::as_u64).map(|n| n as usize);
@@ -976,7 +984,7 @@ fn a_card_reaches_the_prompt_and_only_a_turn_that_looks_up_before_answering_brea
     );
     assert!(sys(7).contains(tea) && !sys(0).contains("Ada Marsh takes tea"));
     assert!(sys(9).contains(boat) && !sys(9).contains("Ada Marsh takes tea"));
-    assert!(sys(19).contains(tea) && sys(19).contains(boat));
+    assert!(sys(20).contains(tea) && sys(20).contains(boat));
 }
 
 #[test]
@@ -1035,4 +1043,56 @@ fn with_an_engine_the_check_scores_its_turns_and_answers_a_question_with_a_new_m
     assert_eq!(tools, "clarify,goal_open,open,remember,search,todo_open");
     let a1 = sent.iter().find(|f| f["id"] == "a1").unwrap();
     assert_eq!(a1["verdict"], "block");
+}
+
+#[test]
+fn throwaway_voice_agents_are_retired_and_never_listed_as_other_agents() {
+    let rep = saids(&[
+        "First answer.",
+        VERDICT_OK,
+        "First, briefly.",
+        r#"{"more_complete": "same"}"#,
+        "Second answer.",
+        VERDICT_OK,
+        "Long reply.",
+        "After first.",
+        VERDICT_OK,
+        "After second.",
+        VERDICT_OK,
+    ]);
+    let e = Env::new("voice_retire", rep);
+    let mut sits = tern_sits(&[("first", "Accepted first."), ("second", "Accepted second.")]);
+    sits[0]["taste"] = json!("Be even briefer.");
+    write_tern(&e.set, json!([]), json!([TERN_Q]), sits);
+    let mut file = jp(&e.set.join("set.json"));
+    file["long"] = json!({"context_window": 20000, "turns": ["Long turn."]});
+    fs::write(e.set.join("set.json"), file.to_string()).unwrap();
+
+    let _scores = e.check(&[], &[], "tern");
+    let turns = e.reqs("test-model");
+    assert_eq!(turns.len(), 6);
+    for req in &turns {
+        let sys = req.body["messages"][0]["content"].as_str().unwrap();
+        assert!(
+            !sys.contains("The other LINA agents, with the id the tools take for each:")
+                && !sys.contains("voice-"),
+            "{sys}"
+        );
+    }
+    let dsn = e.db.owner_dsn();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let served: i64 = rt.block_on(async {
+        let (c, conn) = tokio_postgres::connect(&dsn, NoTls).await.unwrap();
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+        c.query_one(
+            "SELECT count(*) FROM world.agents WHERE agent_id LIKE 'voice-%' AND model IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    });
+    assert_eq!(served, 0);
 }

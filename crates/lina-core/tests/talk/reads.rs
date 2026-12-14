@@ -420,3 +420,411 @@ async fn retained_frozen_rules_and_startup_compaction_record_delivered_receipts(
         .collect();
     assert_eq!(t3_briefing, vec![line_2]);
 }
+
+#[tokio::test]
+async fn mid_turn_compaction_records_new_briefing_and_rule_receipts_while_retaining_prior() {
+    let db = alpha_db("talk_reads_mid_turn_compact");
+    let h = home("talk_reads_mid_turn_compact");
+    let window: i32 = 4_000;
+    db_exec(
+        &db,
+        "UPDATE world.agents SET context_window = $1 WHERE agent_id = 'alpha'",
+        &[&window],
+    )
+    .await;
+    let own = owner(&db).await;
+    let seed_msg_id: i64 = own
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ('alpha:seed3', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'Use tables.', 'x', now())
+             RETURNING message_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let rule_id = Uuid::new_v4();
+    let app_store = store(&db).await;
+    let alpha_id = AgentId::new("alpha");
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed3', 'conduct', 'all', '*', NULL, 'Use tables.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    own.execute(
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+         VALUES ('person:owner', '*', 'person', 'owner', '', 'owner')",
+        &[],
+    )
+    .await
+    .unwrap();
+    let line_1: i64 = own
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+             VALUES ('*', 'person:owner', '2026-11-20', 'agent', 'Rowan reviews on Mondays.')
+             RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    own.execute(
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'alpha')",
+        &[&line_1, &seed_msg_id],
+    )
+    .await
+    .unwrap();
+
+    let words: Vec<String> = (1..700_u64)
+        .map(|n| format!("w{:06x}", n * 2_654_435_761 % 0xff_ffff))
+        .collect();
+    let oldest = format!("I will remember the plum dumpling. {}", words.join(" "));
+    let m = Magpie::start(rs! {
+        Reply::Stream(vec![oldest], Some(usage(500, 3))),
+        Reply::Stream(vec!["Second answer.".to_owned()], Some(usage(500, 3))),
+        Reply::Asked(
+            vec![call("call_search", "search", json!({"query": "zzqxvk"}))],
+            usage(3_500, 3),
+        ),
+        says("The person asked the agent to remember a snack, and it agreed."),
+        Reply::Stream(vec!["I looked.".to_owned()], Some(usage(500, 3)))
+    });
+    let core = core_at(&db, &m, &h);
+
+    done(&say(&core, "Please remember the plum dumpling.").await);
+    done(&say(&core, "A second request.").await);
+
+    // Update the standing rule to v2, end line_1, and add line_2 before Turn 3 starts.
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed3', 'conduct', 'all', '*', NULL, 'Use lists.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    own.execute(
+        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'changed' WHERE line_id = $1",
+        &[&line_1],
+    )
+    .await
+    .unwrap();
+    let line_2: i64 = own
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+             VALUES ('*', 'person:owner', '2026-11-22', 'agent', 'Rowan prefers tea.')
+             RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    own.execute(
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'alpha')",
+        &[&line_2, &seed_msg_id],
+    )
+    .await
+    .unwrap();
+
+    // Turn 3 starts with the frozen prompt (rule v1, line_1), then compacts mid-turn to rule v2 and line_2.
+    done(&say(&core, "A third request.").await);
+
+    let turn_ids: Vec<Uuid> = own
+        .query(
+            "SELECT t.turn_id FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
+             WHERE c.kind = 'app' ORDER BY t.seq",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(turn_ids.len(), 3);
+
+    let t3_rules: Vec<(i32, String)> = own
+        .query(
+            "SELECT rule_version, words FROM memory.reads
+             WHERE turn_id = $1 AND via = 'rule' ORDER BY rule_version",
+            &[&turn_ids[2]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(
+        t3_rules,
+        vec![(1, "Use tables.".to_owned()), (2, "Use lists.".to_owned())]
+    );
+
+    let t3_briefing: Vec<i64> = own
+        .query(
+            "SELECT line_id FROM memory.reads
+             WHERE turn_id = $1 AND via = 'briefing' ORDER BY line_id",
+            &[&turn_ids[2]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(t3_briefing, vec![line_1, line_2]);
+}
+
+#[tokio::test]
+async fn pre_0276_app_conversation_initializes_prompt_rules_on_warm_turn() {
+    let db = alpha_db("talk_reads_pre_0276_app");
+    let h = home("talk_reads_pre_0276_app");
+    let own = owner(&db).await;
+    let app_store = store(&db).await;
+    let alpha_id = AgentId::new("alpha");
+    let m = Magpie::start(rs! {
+        says("First."),
+        says("Second."),
+        says("Third."),
+        says("Fourth."),
+        says("Fifth.")
+    });
+    let core = core_at(&db, &m, &h);
+
+    // Turn 1 freezes the prompt with genuinely zero standing rules.
+    done(&say(&core, "First turn with no rules.").await);
+
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+         VALUES ('alpha:seed4', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'Use tables.', 'x', now())",
+        &[],
+    )
+    .await
+    .unwrap();
+    let rule_id = Uuid::new_v4();
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed4', 'conduct', 'all', '*', NULL, 'Use tables.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // Turn 2 is warm and its frozen prompt has no rules section, so prompt_rules must stay empty.
+    done(&say(&core, "Second turn without rules in prompt.").await);
+    let prompt_rules_after_t2: Value = own
+        .query_one(
+            "SELECT prompt_rules FROM talk.conversations WHERE kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(prompt_rules_after_t2, json!([]));
+
+    // Turn 3 compacts and renders the standing rule into system_prompt.
+    own.execute(
+        "UPDATE talk.conversations SET stale = true WHERE kind = 'app'",
+        &[],
+    )
+    .await
+    .unwrap();
+    done(&say(&core, "Third turn renders rule.").await);
+
+    // Simulate a pre-0276 conversation row whose system_prompt has standing rules while prompt_rules defaults to [].
+    own.execute(
+        "UPDATE talk.conversations SET prompt_rules = '[]'::jsonb WHERE kind = 'app'",
+        &[],
+    )
+    .await
+    .unwrap();
+
+    // Turn 4 is warm; it must initialize prompt_rules from system_prompt and record the rule receipt.
+    done(&say(&core, "Fourth turn initializes legacy prompt_rules.").await);
+
+    // End the rule on the same calendar day with the same statement (creating ended v2 and marking v1 replaced),
+    // then simulate a legacy warm row whose prompt still holds v1. Recovery must select v1, never ended v2.
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed4', 'conduct', 'all', '*', NULL, 'Use tables.', 'ended')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    own.execute(
+        "UPDATE talk.conversations SET prompt_rules = '[]'::jsonb WHERE kind = 'app'",
+        &[],
+    )
+    .await
+    .unwrap();
+    done(&say(&core, "Fifth turn recovers v1 after same-day end.").await);
+
+    let turn_ids: Vec<Uuid> = own
+        .query(
+            "SELECT t.turn_id FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
+             WHERE c.kind = 'app' ORDER BY t.seq",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(turn_ids.len(), 5);
+
+    let t2_rule_count: i64 = own
+        .query_one(
+            "SELECT count(*) FROM memory.reads WHERE turn_id = $1 AND via = 'rule'",
+            &[&turn_ids[1]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(t2_rule_count, 0);
+
+    let t4_rules: Vec<(Uuid, i32, String)> = own
+        .query(
+            "SELECT rule_id, rule_version, words FROM memory.reads
+             WHERE turn_id = $1 AND via = 'rule'",
+            &[&turn_ids[3]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    assert_eq!(t4_rules, vec![(rule_id, 1, "Use tables.".to_owned())]);
+
+    let t5_rules: Vec<(Uuid, i32, String)> = own
+        .query(
+            "SELECT rule_id, rule_version, words FROM memory.reads
+             WHERE turn_id = $1 AND via = 'rule'",
+            &[&turn_ids[4]],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    assert_eq!(t5_rules, vec![(rule_id, 1, "Use tables.".to_owned())]);
+
+    let persisted_rules: Value = own
+        .query_one(
+            "SELECT prompt_rules FROM talk.conversations WHERE kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        persisted_rules,
+        json!([{"rule_id": rule_id, "version": 1, "words": "Use tables."}])
+    );
+}
+
+#[tokio::test]
+async fn pre_0276_ambiguous_same_day_revision_is_not_misattributed() {
+    let db = alpha_db("talk_reads_pre_0276_ambiguous");
+    let h = home("talk_reads_pre_0276_ambiguous");
+    let own = owner(&db).await;
+    let app_store = store(&db).await;
+    let alpha_id = AgentId::new("alpha");
+
+    own.execute(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+         VALUES ('alpha:seed5', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'Use tables.', 'x', now())",
+        &[],
+    )
+    .await
+    .unwrap();
+    let rule_id = Uuid::new_v4();
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed5', 'conduct', 'all', '*', NULL, 'Use tables.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let m = Magpie::start(rs! { says("First."), says("Second.") });
+    let core = core_at(&db, &m, &h);
+
+    // Turn 1 freezes the prompt with rule v1.
+    done(&say(&core, "First turn.").await);
+
+    // Record an active v2 on the same calendar day with whitespace-only differences so v1 and v2 render identically.
+    app_store
+        .scoped(&alpha_id, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, 'alpha:seed5', 'conduct', 'all', '*', NULL, 'Use  tables.')",
+                &[&rule_id],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    // Simulate a pre-0276 warm row whose frozen prompt holds v1 while prompt_rules defaults to [].
+    own.execute(
+        "UPDATE talk.conversations SET prompt_rules = '[]'::jsonb WHERE kind = 'app'",
+        &[],
+    )
+    .await
+    .unwrap();
+
+    // Turn 2 must not misattribute the frozen prompt to undelivered v2.
+    done(&say(&core, "Second turn.").await);
+
+    let turn_ids: Vec<Uuid> = own
+        .query(
+            "SELECT t.turn_id FROM talk.turns t JOIN talk.conversations c USING (conversation_id)
+             WHERE c.kind = 'app' ORDER BY t.seq",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(turn_ids.len(), 2);
+
+    let t2_rule_count: i64 = own
+        .query_one(
+            "SELECT count(*) FROM memory.reads WHERE turn_id = $1 AND via = 'rule'",
+            &[&turn_ids[1]],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(t2_rule_count, 0);
+
+    let persisted_rules: Value = own
+        .query_one(
+            "SELECT prompt_rules FROM talk.conversations WHERE kind = 'app'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(persisted_rules, json!([]));
+}

@@ -16,6 +16,7 @@ pub(crate) mod repeats;
 pub(crate) mod run;
 pub(crate) mod running;
 pub(crate) mod shells;
+pub(crate) mod source_quote;
 pub(crate) mod speech;
 pub(crate) mod split;
 pub(crate) mod steer;
@@ -43,6 +44,7 @@ use crate::permissions::ask::todo;
 use crate::prompt;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::wire::lines::Conversation;
+use crate::world::others::others;
 use failure::Failure;
 use frames::Frame;
 use input::Input;
@@ -68,7 +70,10 @@ const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, se
 const PAUSED: &str = "SELECT system_prompt, prompt_rules FROM talk.conversations AS c
      WHERE conversation_id = $1 AND NOT EXISTS (SELECT FROM talk.turns AS t
          WHERE t.conversation_id = c.conversation_id AND t.ended_at > now() - make_interval(secs => $2))";
+const WARM_EMPTY_RULES: &str = "SELECT system_prompt FROM talk.conversations WHERE conversation_id = $1 AND prompt_rules = '[]'::jsonb";
 const RENDERED: &str = "UPDATE talk.conversations SET system_prompt = $2, prompt_rules = $3 WHERE conversation_id = $1";
+const SET_PROMPT_RULES: &str =
+    "UPDATE talk.conversations SET prompt_rules = $2 WHERE conversation_id = $1";
 const UNKNOWN: &str =
     "UPDATE talk.tool_calls SET state = 'unknown' WHERE turn_id = $1 AND state = 'staged'";
 const START_TURN: &str =
@@ -248,12 +253,14 @@ pub(crate) async fn system(
     row: &Row,
 ) -> Result<(String, Vec<briefing::RuleReceipt>), StoreError> {
     let rendered = briefing::render(tx, agent).await?;
+    let others = others(tx, agent).await?;
     let text = prompt::system(
         agent.as_str(),
         row.get("display_name"),
         row.get("specialty"),
         row.get("persona"),
         &rendered,
+        &others,
     );
     Ok((text, rendered.rule_receipts().to_vec()))
 }
@@ -578,10 +585,31 @@ pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Store
     Ok(())
 }
 
+pub(crate) async fn set_prompt_rules(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    receipts: &[briefing::RuleReceipt],
+) -> Result<(), StoreError> {
+    let rules_json = serde_json::to_value(receipts).expect("rule receipts serialize");
+    tx.execute(SET_PROMPT_RULES, &[&conversation, &rules_json])
+        .await?;
+    Ok(())
+}
+
 /// Refreshes the stored system prompt if the conversation has been idle longer than the prompt cache life.
 pub(crate) async fn keep_prompt(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
     let life = model::CACHE_LIFE.as_secs_f64();
     let Some(stored) = tx.query_opt(PAUSED, &[&turn.conversation, &life]).await? else {
+        if let Some(row) = tx
+            .query_opt(WARM_EMPTY_RULES, &[&turn.conversation])
+            .await?
+        {
+            let prompt: &str = row.get(0);
+            let receipts = briefing::prompt_rule_receipts(tx, &turn.agent, prompt).await?;
+            if !receipts.is_empty() {
+                set_prompt_rules(tx, turn.conversation, &receipts).await?;
+            }
+        }
         return Ok(());
     };
     let Some(row) = agent(tx, &turn.agent).await? else {

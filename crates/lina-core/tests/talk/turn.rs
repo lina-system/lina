@@ -203,7 +203,8 @@ async fn turn_stream_replay_bubbles_and_agents() {
         let sys_p = vs(&sent[0], "content");
         has! { sys_p; "You are Beta, a LINA agent.\nYour domain: Reviews the plans." };
         assert!(sys_p.ends_with("\n\nBeta speaks plainly."));
-        lacks! { sys_p; "Alpha", "Keeps the calendar.", "Alpha answers warmly." };
+        has! { sys_p; "The other LINA agents, with the id the tools take for each:\n- Alpha, id alpha: Keeps the calendar." };
+        lacks! { sys_p; "You are Alpha", "Alpha answers warmly." };
         let a_hist = hist(&core).await;
         assert!(a_hist["session_id"] != f[0].data["session_id"]);
         let contents: Vec<_> = said(&a_hist).into_iter().map(|s| s.2).collect();

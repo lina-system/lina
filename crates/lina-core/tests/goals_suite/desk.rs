@@ -717,6 +717,220 @@ async fn a_write_names_the_version_it_read_and_a_stale_one_changes_nothing() {
 }
 
 #[tokio::test]
+async fn work_search_finds_related_work_and_opens_its_files() {
+    use crate::{new_todo, open_todo};
+    use lina_core::{forge::Git, memory::pages};
+
+    let d = Desk::open("work_search", &["album", "brain", "inbox"], Some("album")).await;
+    let goal = open_goal(&d.s, "alpha", "굿즈", Some("album")).await;
+    open_goal(&d.s, "alpha", "여름 굿즈 준비", None).await;
+    let commit = d.s1(
+        "album",
+        &format!("{}/notes.md", goal.0),
+        b"sample",
+        "Save notes",
+    );
+    let (task, run) = d.ran(goal, "album", &commit).await;
+    ex! { &d.s, "UPDATE goals.runs SET result = $1 WHERE run_id = $2", "result: done\nstands: 시안 완성\nnext: share\n\ninternal-only", run.0 };
+    d.verified(task, run).await;
+    let todo = open_todo(&d.s, "alpha", new_todo(None, None, "굿즈 확인"))
+        .await
+        .unwrap();
+    let mut card = new_todo(Some(goal), None, "굿즈 색상 결정");
+    card.opened_by = goals::OpenedBy::Agent;
+    let card = open_todo(&d.s, "alpha", card).await.unwrap();
+    let page = "---\ntype: idea\ntitle: 굿즈 구상\n---\n\nNotes\n";
+    d.s1("brain", "plan.md", page.as_bytes(), "Add an idea");
+    let forge = Git::new(
+        &format!("file://{}/{{repo}}.git", d.forge.display()),
+        &d.forge,
+    );
+    pages::sync(&d.s, &forge).await.unwrap();
+
+    sc! { &d.s, "alpha", |tx| {
+        tx.execute("INSERT INTO goals.reports (report_id, agent_id, title, summary, version) VALUES ('rep_000000000005', 'alpha', 'Summary', 'Final', 2)", &[]).await?;
+        tx.execute("INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body) VALUES
+            ('rep_000000000005', 1, 'alpha', 'Summary', 'Draft', 'obsolete'),
+            ('rep_000000000005', 2, 'alpha', 'Summary', 'Final', '굿즈 목록')", &[]).await?;
+        Ok(())
+    } };
+    let search = async |query: &str| {
+        d.post(
+            "/goals/search",
+            json!({"query":query}).to_string().into_bytes(),
+        )
+        .await
+    };
+    let response = search(" 굿즈 ").await;
+    let hits = response["matches"].as_array().unwrap();
+    eq!(hits[0]["id"], json!(goal.0));
+    for (kind, id) in [("task", task.0), ("todo", todo.0), ("card", card.0)] {
+        assert!(
+            hits.iter()
+                .any(|hit| hit["kind"] == kind && hit["id"] == json!(id)),
+            "{response}"
+        );
+        eq!(d.get(&format!("/goals/items/{id}")).await["id"], json!(id));
+    }
+    assert!(
+        hits.contains(&json!({"kind":"run", "title":"시안 완성", "task":task.0, "run":run.0})),
+        "{response}"
+    );
+    assert!(
+        hits.contains(&json!({"kind":"file", "title":"notes.md", "path":"notes.md", "run":run.0, "source":"굿즈 · Write the notes · #1"})),
+        "{response}"
+    );
+    assert!(
+        hits.contains(&json!({"kind":"idea", "title":"굿즈 구상", "path":"plan.md"})),
+        "{response}"
+    );
+    eq!(
+        d.bytes(&format!("/runs/{}/artifacts/notes.md", run.0))
+            .await
+            .0,
+        b"sample"
+    );
+    eq!(
+        d.bytes("/desk/file?repo=brain&path=plan.md").await.0,
+        page.as_bytes()
+    );
+    eq!(search("안 완").await["matches"][0]["run"], json!(run.0));
+    let report = &search("목록").await["matches"][0];
+    eq!(report["kind"], "report");
+    eq!(report["id"], "rep_000000000005");
+    eq!(
+        d.get("/reports/rep_000000000005").await["body"],
+        "굿즈 목록"
+    );
+    for hidden in ["internal-only", "obsolete"] {
+        eq!(search(hidden).await["matches"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn work_search_uses_the_owner_gate_and_matches_only_visible_text() {
+    let d = Desk::open("work_search_scope", &["inbox"], None).await;
+    let mut hidden = crate::new_todo(Some(d.goal), None, "Which wood?");
+    let options = ["Oak".to_owned(), "Pine".to_owned()];
+    hidden.held = true;
+    hidden.judgement = true;
+    hidden.opened_by = goals::OpenedBy::Agent;
+    hidden.why = "The workshop needs the dimensions";
+    hidden.options = &options;
+    hidden.recommend = "Oak";
+    let todo = crate::open_todo(&d.s, "alpha", hidden).await.unwrap();
+    sh! { &d.s, |tx| goals::went_ahead(tx, d.goal, todo, "Which wood?", "Oak", true).await };
+    let shown = async || -> Value {
+        q1! { &d.s, "SELECT jsonb_build_array(i.state, i.on_person, goals.went_ahead(w.todo_id), w.shown_at IS NOT NULL)
+        FROM goals.todos w JOIN goals.items i ON i.item_id = w.todo_id WHERE w.todo_id = $1", todo.0 }
+    };
+    eq!(shown().await, json!(["waiting", false, true, false]));
+    open_goal(
+        &d.s,
+        "alpha",
+        "Trip https://user:unlisted@example.com",
+        None,
+    )
+    .await;
+    let path = "/goals/search";
+    let request = async |q: &str, token: Option<&str>| {
+        api_req(Method::POST, &d.core, path, token, None)
+            .json(&json!({"query": q}))
+            .send()
+            .await
+            .unwrap()
+    };
+    eq!(
+        request("Trip", None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    eq!(
+        request("  ", Some(TOKEN)).await.status(),
+        StatusCode::BAD_REQUEST
+    );
+    let found = request("trip", Some(TOKEN)).await;
+    eq!(found.headers()["cache-control"], "no-store");
+    let found = ok_json(found).await;
+    eq!(found["matches"].as_array().unwrap().len(), 1);
+    assert!(!found.to_string().contains("unlisted"));
+    for q in ["unlisted", "wood", "dimensions", "%_"] {
+        eq!(
+            ok_json(request(q, Some(TOKEN)).await).await,
+            json!({"matches": []})
+        );
+    }
+    assert!(sh! { &d.s, |tx| goals::todo_release(tx, todo).await });
+    eq!(shown().await, json!(["waiting", false, true, true]));
+    for q in ["wood", "dimensions"] {
+        eq!(
+            ok_json(request(q, Some(TOKEN)).await).await,
+            json!({"matches": [{"kind": "card", "id": todo.0, "agent": "alpha", "title": "Which wood?"}]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn work_search_hides_sign_in_values_and_keeps_amounts_and_dates() {
+    let d = Desk::open("work_search_mask", &["album"], Some("album")).await;
+    let goal = open_goal(
+        &d.s,
+        "alpha",
+        "Order total: 89,000원 / 인증번호 482913 / 배송 12월 20일",
+        Some("album"),
+    )
+    .await;
+    let commit = d.s1("album", "notes.md", b"sample", "Save notes");
+    let (task, run) = d.ran(goal, "album", &commit).await;
+    ex! { &d.s, "UPDATE goals.runs SET result = $1 WHERE run_id = $2", "result: done\nstands: Invoice 1,250,000 KRW due 2026-12-31, verification code is 731942\nnext: send it\n", run.0 };
+    d.verified(task, run).await;
+    sc! { &d.s, "alpha", |tx| {
+        tx.execute("INSERT INTO goals.reports (report_id, agent_id, title, summary, version) VALUES ('rep_000000000006', 'alpha', 'Payout', 'password: hunter2', 1)", &[]).await?;
+        tx.execute("INSERT INTO goals.report_versions (report_id, version, agent_id, title, summary, body) VALUES
+            ('rep_000000000006', 1, 'alpha', 'Payout', 'password: hunter2', 'Payout 3,400,000원 on 2027-01-05. OTP: 558201')", &[]).await?;
+        Ok(())
+    } };
+    let search = async |query: &str| {
+        d.post(
+            "/goals/search",
+            json!({"query": query}).to_string().into_bytes(),
+        )
+        .await
+    };
+    let values = ["482913", "731942", "hunter2", "558201"];
+    for value in values {
+        eq!(search(value).await, json!({"matches": []}), "{value}");
+    }
+    let masked = "Order total: 89,000원 / 인증번호 «redacted-secret» / 배송 12월 20일";
+    let mut seen = String::new();
+    for (query, kind, title) in [
+        ("89,000원", "goal", masked),
+        (
+            "1,250,000 KRW",
+            "run",
+            "Invoice 1,250,000 KRW due 2026-12-31, verification code is «redacted-secret»",
+        ),
+        ("3,400,000원", "report", "Payout"),
+        ("notes.md", "file", "notes.md"),
+    ] {
+        let found = search(query).await;
+        let hit = &found["matches"][0];
+        eq!(
+            (hit["kind"].as_str(), hit["title"].as_str()),
+            (Some(kind), Some(title)),
+            "{found}"
+        );
+        seen.push_str(&found.to_string());
+    }
+    assert!(
+        seen.contains(&format!("{masked} · Write the notes · #1")),
+        "{seen}"
+    );
+    for value in values {
+        assert!(!seen.contains(value), "{value} in {seen}");
+    }
+}
+
+#[tokio::test]
 async fn a_device_that_is_not_the_owner_s_cannot_save_or_restore_a_desk_file() {
     let d = Desk::open("desk_stranger", &["album", "inbox", "brain"], Some("album")).await;
     let refused = (StatusCode::FORBIDDEN, json!("not_owner_device"), None);

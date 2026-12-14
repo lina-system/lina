@@ -39,6 +39,7 @@ const ANSWERS: usize = 8;
 const AGENT_SQL: &str =
     "INSERT INTO world.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";
+const RETIRE_SQL: &str = "UPDATE world.agents SET model = NULL WHERE agent_id = $1";
 const PAGE_SQL: &str =
     "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
     VALUES ('person:owner@' || $1::text, $1, 'person', 'person:owner@' || $1::text, '', 'owner')";
@@ -882,6 +883,11 @@ impl LongRunner<'_> {
     }
 }
 
+async fn retire_agent(owner: &Client, id: &AgentId) -> Result<(), tokio_postgres::Error> {
+    owner.execute(RETIRE_SQL, &[&id.as_str()]).await?;
+    Ok(())
+}
+
 async fn score<'a>(
     services: &Services,
     engine: &Engine,
@@ -914,6 +920,7 @@ async fn score<'a>(
         )
         .await?;
         let said = ask(services, engine, &fresh, &s.prompt, line).await;
+        retire_agent(owner, &fresh).await?;
         transcript.note(Some(id), Kind::Fresh, None, &said);
         let Some((fresh_score, answer)) = (match said.ok() {
             Some(answer) => verdict(&compare, s, &answer).await.map(|sc| (sc, answer)),
@@ -945,6 +952,7 @@ async fn score<'a>(
                 )
                 .await?;
                 let said = ask(services, engine, &tasted, &s.prompt, line).await;
+                retire_agent(owner, &tasted).await?;
                 transcript.note(Some(id), Kind::Taste, None, &said);
                 match said {
                     Ok(with) => compare
@@ -977,45 +985,52 @@ async fn score<'a>(
         &Context::all(&set.situations),
     )
     .await?;
-    let mut runner = LongRunner {
-        services,
-        engine,
-        owner,
-        conv: &conversation,
-        line,
-        transcript,
-        record: LongRecord::default(),
-        replies: Vec::new(),
-    };
-    for (index, words) in long.turns.iter().enumerate() {
-        runner
-            .step(words, None, Kind::Long, Some(index + 1))
-            .await?
-            .map_err(|why| VoiceError::Long {
-                turn: index + 1,
-                why,
-            })?;
-    }
-    // A message that continues its own earlier exchanges means something else inside the long conversation.
-    for (s, entry) in set.situations.iter().zip(&mut situations) {
-        if !s.earlier.is_empty() {
-            continue;
+    let result: Result<LongRecord, VoiceError> = async {
+        let mut runner = LongRunner {
+            services,
+            engine,
+            owner,
+            conv: &conversation,
+            line,
+            transcript,
+            record: LongRecord::default(),
+            replies: Vec::new(),
+        };
+        for (index, words) in long.turns.iter().enumerate() {
+            runner
+                .step(words, None, Kind::Long, Some(index + 1))
+                .await?
+                .map_err(|why| VoiceError::Long {
+                    turn: index + 1,
+                    why,
+                })?;
         }
-        let said = runner
-            .step(&s.prompt, Some(s.id.0.as_str()), Kind::After, None)
-            .await?;
-        entry.after = Some(match said {
-            Ok(answer) => match verdict(&compare, s, &answer).await {
-                Some(scored) => After::Scored(scored),
-                None => After::Failed { failed: true },
-            },
-            Err(_) => After::Failed { failed: true },
-        });
+        // A message that continues its own earlier exchanges means something else inside the long conversation.
+        for (s, entry) in set.situations.iter().zip(&mut situations) {
+            if !s.earlier.is_empty() {
+                continue;
+            }
+            let said = runner
+                .step(&s.prompt, Some(s.id.0.as_str()), Kind::After, None)
+                .await?;
+            entry.after = Some(match said {
+                Ok(answer) => match verdict(&compare, s, &answer).await {
+                    Some(scored) => After::Scored(scored),
+                    None => After::Failed { failed: true },
+                },
+                Err(_) => After::Failed { failed: true },
+            });
+        }
+        let refs: Vec<&str> = runner.replies.iter().map(String::as_str).collect();
+        runner.record.broken = (!long.checks.is_empty())
+            .then(|| collect_broken(long.checks.iter(), |c| c.kind(), |c| c.holds(&refs)));
+        Ok(runner.record)
     }
-    let refs: Vec<&str> = runner.replies.iter().map(String::as_str).collect();
-    runner.record.broken = (!long.checks.is_empty())
-        .then(|| collect_broken(long.checks.iter(), |c| c.kind(), |c| c.holds(&refs)));
-    Ok((situations, Some(runner.record)))
+    .await;
+    let retired = retire_agent(owner, &conversation).await;
+    let record = result?;
+    retired?;
+    Ok((situations, Some(record)))
 }
 
 async fn verdict(compare: &Compare<'_>, s: &SituationSpec, said: &Said) -> Option<Scored> {

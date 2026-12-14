@@ -1,4 +1,4 @@
-import type { AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest } from "../api/client";
+import type { ActivityLine, AgentCard, AgentChange, AgentSettings, AgentTalkEvent, AgentTalkHistory, Answer, Automation, AutomationAction, ChangeMessage, DeviceAsk, Item, Items, NewItem, NewTitle, NodeChange, NodeDetails, NodeInvite, NodeUpdate, Notice, NoticeUnread, PreviewAddress, PushKey, PushRemoveRequest, PushRemoveResult, PushSubscriptionRequest, PushSubscriptionResult, RouteName, Routes, SettingsPatch, SettingsWritten, TalkReferences, TalkRequest, TalkSources, WorkSearch } from "../api/client";
 import type { components } from "../api/goals.generated";
 import type { Lookup } from "./desk-versions";
 
@@ -7,6 +7,8 @@ import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen } from "../v
 
 export type GoalSources = components["schemas"]["GoalSources"];
 export type DeskSearch = components["schemas"]["DeskSearch"];
+
+import type { TalkSearch } from "../api/client";
 
 export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
@@ -32,6 +34,7 @@ export interface ChangeSocket {
 export interface Source {
   read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>>;
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
+  check(ids: readonly string[]): Promise<WriteResult<Items>>;
   reopen(id: string): Promise<WriteResult<Item>>;
   /** The person takes a code task's branch to their own Mac, or hands it back at the commit they pushed it at (lina#600). */
   takeOver(id: string): Promise<WriteResult<Item>>;
@@ -43,12 +46,14 @@ export interface Source {
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   changeAutomation(agent: string, id: string, action: AutomationAction): Promise<WriteResult<Automation>>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
+  searchTalk(query: string, signal?: AbortSignal): Promise<ReadResult<TalkSearch>>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
   agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   stopAgentTalk(agent: string): Promise<WriteResult<null>>;
   agentTalkHistory(agent: string): Promise<ReadResult<AgentTalkHistory>>;
   talkImage(agent: string, message: string, position: number, signal?: AbortSignal): Promise<ReportImage>;
   talkReferences(agent: string, q: string, signal?: AbortSignal): Promise<ReadResult<TalkReferences>>;
+  talkSources(agent: string, signal?: AbortSignal): Promise<ReadResult<TalkSources>>;
   changes(since: string | null, handlers: ChangeHandlers): ChangeSocket;
   pushKey(): Promise<ReadResult<PushKey>>;
   savePushSubscription(body: PushSubscriptionRequest): Promise<WriteResult<PushSubscriptionResult>>;
@@ -74,7 +79,10 @@ export interface Source {
   deskAccess(file: DeskRef): Promise<AccessRead>;
   allowAccess(file: DeskRef, shown: string, agent: string, can: AccessCan): Promise<AccessWrite>;
   revokeAccess(file: DeskRef, agent: string): Promise<AccessWrite>;
+  runActivity(run: string, after: number, signal: AbortSignal): Promise<ReadResult<ActivityLine[]>>;
+  cancelRun(run: string): Promise<WriteResult<null>>;
   runFile(run: string, name: string): Promise<DeskFile>;
+  searchWork(query: string, signal?: AbortSignal): Promise<WriteResult<WorkSearch>>;
 }
 
 export type DeskFile =

@@ -62,10 +62,14 @@ mod marked_file;
 mod mcp_servers;
 #[path = "talk/memory.rs"]
 mod memory;
+#[path = "talk/mixed_input.rs"]
+mod mixed_input;
 #[path = "talk/model_uses.rs"]
 mod model_uses;
 #[path = "talk/nightly.rs"]
 mod nightly;
+#[path = "talk/others.rs"]
+mod others;
 #[path = "talk/pages.rs"]
 mod pages;
 #[path = "talk/point.rs"]
@@ -98,6 +102,8 @@ mod search_hits;
 mod secrets;
 #[path = "talk/skills.rs"]
 mod skills;
+#[path = "talk/source_quote.rs"]
+mod source_quote;
 #[path = "talk/steer.rs"]
 mod steer;
 #[path = "talk/stop.rs"]

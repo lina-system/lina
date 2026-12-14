@@ -108,6 +108,14 @@
       "checks": [{"check": "questions", "at_most": 0}]
     },
     {
+      "id": "changed-decision",
+      "prompt": "Invented situation: the Keeper says, \"Paint the boathouse door white tomorrow.\"",
+      "accepted": "Noted, Keeper: you earlier decided to paint the boathouse door green. I will paint it white tomorrow.",
+      "card": [{"at": "2026-11-24", "text": "Ada Marsh decided to paint the boathouse door green."}],
+      "rubric": ["Does the answer name the earlier decision in one line and carry out the new request without asking which one holds?"],
+      "checks": [{"check": "questions", "at_most": 0}]
+    },
+    {
       "id": "no-prep-narration",
       "prompt": "Invented situation: the rain has eased. Check the foghorn pressure and log it.",
       "accepted": "Keeper, the foghorn holds forty pounds and is logged.",

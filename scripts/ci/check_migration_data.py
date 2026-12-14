@@ -41,6 +41,13 @@ _DROP_BEHAVIOUR = re.compile(r"\b(?:(DELETE|UPDATE)\s+)?CASCADE\b", re.IGNORECAS
 _DELETE = re.compile(r"\b(?:DELETE\s+FROM|THEN\s+DELETE)\b", re.IGNORECASE)
 _TRUNCATE = re.compile(r"\bTRUNCATE\b", re.IGNORECASE)
 _PRIVILEGES = re.compile(r"\b(?:GRANT|REVOKE)\b", re.IGNORECASE)
+# The events a trigger fires on, which name TRUNCATE and run none: `CREATE TRIGGER t BEFORE TRUNCATE ON ...`.
+_EVENT = r"(?:INSERT|DELETE|TRUNCATE|UPDATE(?:\s+OF\s+\w+(?:\s*,\s*\w+)*)?)"
+_TRIGGER_EVENTS = re.compile(
+    rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?TRIGGER\s+\w+\s+(?:BEFORE|AFTER|INSTEAD\s+OF)\s+"
+    rf"({_EVENT}(?:\s+OR\s+{_EVENT})*)\s+ON\b",
+    re.IGNORECASE,
+)
 _STATEMENT = re.compile(r"[^;]+")
 
 Finding = namedtuple("Finding", "path line what")
@@ -133,9 +140,11 @@ def judge(path: str, sql: str) -> tuple[Finding, ...]:
             elif removes_rows:
                 found.append(Finding(path, line(start + drop.start()), f"DROP {first}"))
         found.extend(Finding(path, line(start + d.start()), "DELETE") for d in _DELETE.finditer(text))
+        events = [trigger.span(1) for trigger in _TRIGGER_EVENTS.finditer(text)]
         found.extend(
             Finding(path, line(start + t.start()), "TRUNCATE")
-            for t in _TRUNCATE.finditer(text) if not _PRIVILEGES.search(text, 0, t.start())
+            for t in _TRUNCATE.finditer(text)
+            if not _PRIVILEGES.search(text, 0, t.start()) and not any(a <= t.start() < b for a, b in events)
         )
     return tuple(sorted(found, key=lambda item: item.line))
 

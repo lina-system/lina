@@ -1,7 +1,8 @@
 use chrono::{DateTime, TimeDelta, Utc};
 use lina_core::goals::{EndedBy, NewTodo, OpenedBy};
 use lina_core::outgoing::{
-    self, Attention, Class, DndState, Kind, NewOutgoing, NewRisk, OutgoingError, Purpose, Released,
+    self, Attention, Class, DndState, InterruptionLevel, Kind, NewOutgoing, NewRisk, OutgoingError,
+    Purpose, Released,
 };
 use lina_core::permissions;
 use lina_core::store::AgentId;
@@ -1188,4 +1189,462 @@ async fn todo_open_computes_due_at_in_person_timezone() {
         outgoing::dnd::format_rfc3339(due_utc),
         "2026-12-20T14:59:59Z"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivered_later_digest_promotes_to_now_on_due_day_and_sends_single_once() {
+    let db = db_init("outgoing_digest_promote_due", &["alpha"]);
+    let s = store(&db, 2).await;
+
+    revise_settings(&s, &json!({"todos": {"times": ["09:00", "18:00"]}})).await;
+
+    let day1 = utc("2026-12-14T01:00:00Z"); // 10:00 KST Dec 14
+    let day1_slot = utc("2026-12-14T09:00:00Z"); // 18:00 KST Dec 14
+    let day2_due = utc("2026-12-15T14:59:59Z"); // 23:59:59 KST Dec 15
+    let day2_morning = utc("2026-12-15T00:30:00Z"); // 09:30 KST Dec 15
+
+    let id = sh!(&s, |tx| {
+        Ok(outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "alpha",
+                kind: Kind::Question,
+                purpose: Some(Purpose::Attention),
+                item_kind: Some("todo"),
+                item_id: Some("todo-digest-due"),
+                title: "Approve quarterly budget",
+                body: "Needs sign-off by tomorrow",
+                attention: Some(Attention {
+                    question: "Approve quarterly budget".to_owned(),
+                    options: vec!["Approve".to_owned(), "Hold".to_owned()],
+                    recommended: "Approve".to_owned(),
+                }),
+                due_at: Some(day2_due),
+                deliver_after: None,
+                once_key: Some("digest-promote:1"),
+                blocking: true,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            day1,
+            "Asia/Seoul",
+        )
+        .await
+        .unwrap()
+        .unwrap())
+    });
+
+    // Day 1 at 18:00 KST: delivered once in a passive LaterDigest (`state = 'sent'`).
+    let first = sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, day1_slot, "Asia/Seoul", None).await
+    });
+    ok!(first.promoted.is_empty());
+    eq!(first.released.len(), 1);
+    ok!(matches!(first.released[0], Released::LaterDigest { .. }));
+
+    let (state1, class1, kind1): (String, String, String) = sh!(&s, |tx| {
+        let row = tx
+            .query_one(
+                "SELECT state, class, delivery_kind FROM public.outgoing WHERE id = $1",
+                &[&id.0],
+            )
+            .await?;
+        Ok((row.get(0), row.get(1), row.get(2)))
+    });
+    eq!(state1, "sent");
+    eq!(class1, "later");
+    eq!(kind1, "later_digest");
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+    let (_, badge_before) = api_json(&core, Method::GET, "/outgoing/badge", None, None).await;
+    eq!(badge_before["count"], 0);
+
+    // Day 2: due today in Asia/Seoul -> promoted to `now`, counted in badge, delivered once as Single.
+    let second = sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, day2_morning, "Asia/Seoul", None).await
+    });
+    eq!(second.promoted, vec![id]);
+    eq!(second.released.len(), 1);
+    match &second.released[0] {
+        Released::Single { row, interruption } => {
+            eq!(row.id, id);
+            eq!(row.class, Class::Now);
+            eq!(row.delivery_kind, "single");
+            eq!(*interruption, InterruptionLevel::TimeSensitive);
+        }
+        other => panic!("expected Single on due day, got {other:?}"),
+    }
+
+    let (_, badge_after) = api_json(&core, Method::GET, "/outgoing/badge", None, None).await;
+    eq!(badge_after["count"], 1);
+
+    // Subsequent sweeps do not re-promote or duplicate delivery.
+    let third = sh!(&s, |tx| {
+        outgoing::dispatch_due(
+            tx,
+            day2_morning + TimeDelta::seconds(10),
+            "Asia/Seoul",
+            None,
+        )
+        .await
+    });
+    ok!(third.promoted.is_empty());
+    ok!(third.released.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn todo_revise_and_ask_again_sync_outgoing_snapshot_and_deliver_latest() {
+    let db = db_init("outgoing_todo_sync", &["alpha"]);
+    let s = store(&db, 2).await;
+
+    let now = outgoing::now_utc();
+    let t_until = now + TimeDelta::hours(1);
+    let seoul = outgoing::dispatch::parse_zone("Asia/Seoul");
+    let today_seoul = now.with_timezone(&seoul).date_naive();
+    let future_day = today_seoul + chrono::Days::new(7);
+
+    // Enable 1-hour DND in Asia/Seoul.
+    let dnd = DndState {
+        enabled: true,
+        until: Some(outgoing::dnd::format_rfc3339(t_until)),
+        daily_start: None,
+        daily_end: None,
+        zone: Some("Asia/Seoul".to_owned()),
+        override_until_next_window: None,
+    };
+    sh!(&s, |tx| {
+        outgoing::write_dnd(tx, &dnd, &json!({"kind": "app"}), now, "Asia/Seoul")
+            .await
+            .unwrap();
+        Ok(())
+    });
+
+    let orig_opts = vec!["Option A".to_owned(), "Option B".to_owned()];
+    let todo_id = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            goal: None,
+            task: None,
+            what: "Pick launch window",
+            why: "Initial rationale",
+            recommend: "Option A",
+            material: "",
+            once_key: None,
+            options: &orig_opts,
+            due: Some(future_day),
+            judgement: true,
+            held: false,
+            opened_by: OpenedBy::Agent,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Under DND, the future-due question is held.
+    let during = sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, now, "Asia/Seoul", None).await
+    });
+    eq!(during.held.len(), 1);
+
+    // Revise the todo while held: public.outgoing snapshot updates in the same transaction.
+    let rev_opts = vec!["Option B".to_owned(), "Option C".to_owned()];
+    let revised = sh!(&s, |tx| {
+        lina_core::goals::todo_revise(
+            tx,
+            todo_id,
+            lina_core::goals::Revision {
+                what: "Pick launch window v2",
+                why: "Updated rationale",
+                recommend: "Option B",
+                material: "",
+                options: &rev_opts,
+            },
+        )
+        .await
+    });
+    ok!(revised);
+
+    let (title1, body1, att1, state1): (String, String, Option<serde_json::Value>, String) =
+        sh!(&s, |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT title, body, attention, state FROM public.outgoing
+                     WHERE item_kind = 'todo' AND item_id = $1",
+                    &[&todo_id.0.to_string()],
+                )
+                .await?;
+            Ok((
+                row.get(0),
+                row.get(1),
+                row.get::<_, Option<tokio_postgres::types::Json<serde_json::Value>>>(2)
+                    .map(|tokio_postgres::types::Json(v)| v),
+                row.get(3),
+            ))
+        });
+    eq!(title1, "Pick launch window v2");
+    eq!(body1, "Updated rationale");
+    eq!(state1, "held");
+    eq!(att1.as_ref().unwrap()["recommended"], "Option B");
+
+    // When DND ends, DndSummary carries the revised title.
+    let flushed = sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, t_until, "Asia/Seoul", None).await
+    });
+    eq!(flushed.released.len(), 1);
+    match &flushed.released[0] {
+        Released::DndSummary { titles, .. } => {
+            eq!(titles, &vec!["Pick launch window v2".to_owned()]);
+        }
+        other => panic!("expected DndSummary, got {other:?}"),
+    }
+
+    // Ask the same question again with an updated recommendation and today's due date.
+    let ask_opts = vec!["Option C".to_owned(), "Defer".to_owned()];
+    let asked_id = sh!(&s, |tx| {
+        lina_core::goals::todo_ask_again(
+            tx,
+            &AgentId::new("alpha"),
+            NewTodo {
+                goal: None,
+                task: None,
+                what: "Pick launch window v2",
+                why: "Deadline moved to today",
+                recommend: "Option C",
+                material: "",
+                once_key: None,
+                options: &ask_opts,
+                due: Some(today_seoul),
+                judgement: true,
+                held: false,
+                opened_by: OpenedBy::Agent,
+            },
+        )
+        .await
+    });
+    eq!(asked_id, Some(todo_id));
+
+    let (body2, att2, class2, state2, due2): (
+        String,
+        Option<serde_json::Value>,
+        String,
+        String,
+        Option<std::time::SystemTime>,
+    ) = sh!(&s, |tx| {
+        let row = tx
+            .query_one(
+                "SELECT body, attention, class, state, due_at FROM public.outgoing
+                 WHERE item_kind = 'todo' AND item_id = $1",
+                &[&todo_id.0.to_string()],
+            )
+            .await?;
+        Ok((
+            row.get(0),
+            row.get::<_, Option<tokio_postgres::types::Json<serde_json::Value>>>(1)
+                .map(|tokio_postgres::types::Json(v)| v),
+            row.get(2),
+            row.get(3),
+            row.get(4),
+        ))
+    });
+    eq!(body2, "Deadline moved to today");
+    eq!(att2.as_ref().unwrap()["recommended"], "Option C");
+    eq!(class2, "now");
+    eq!(state2, "pending");
+    let due2_local = DateTime::<Utc>::from(due2.unwrap()).with_timezone(&seoul);
+    eq!(due2_local.date_naive(), today_seoul);
+    eq!(
+        due2_local.time(),
+        chrono::NaiveTime::from_hms_opt(23, 59, 59).unwrap()
+    );
+
+    // Next dispatch delivers the revised urgent question as Single.
+    let redelivered = sh!(&s, |tx| {
+        outgoing::dispatch_due(tx, t_until + TimeDelta::seconds(5), "Asia/Seoul", None).await
+    });
+    eq!(redelivered.released.len(), 1);
+    match &redelivered.released[0] {
+        Released::Single { row, interruption } => {
+            eq!(row.title, "Pick launch window v2");
+            eq!(row.body, "Deadline moved to today");
+            eq!(row.attention.as_ref().unwrap().recommended, "Option C");
+            eq!(*interruption, InterruptionLevel::TimeSensitive);
+        }
+        other => panic!("expected Single after todo_ask_again, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn digest_and_dnd_summary_push_resolve_display_name_and_mark_worded() {
+    let db = db_init("outgoing_digest_display_name", &["alpha", "beta"]);
+    db.lina_core(&[
+        "agent",
+        "set",
+        "alpha",
+        "--model",
+        "test-model",
+        "--display-name",
+        "Alpha Lead",
+    ]);
+    let s = store(&db, 2).await;
+
+    sh!(&s, |tx| {
+        lina_core::push::push_subscribe(
+            tx,
+            "https://fcm.googleapis.com/fcm/send/test-digest-name",
+            &[4u8; 65],
+            &[1u8; 16],
+            None,
+        )
+        .await?;
+        Ok(())
+    });
+
+    revise_settings(&s, &json!({"todos": {"times": ["12:00"]}})).await;
+    let t0 = utc("2026-12-14T11:00:00Z");
+    let t_slot = utc("2026-12-14T12:00:00Z");
+
+    sh!(&s, |tx| {
+        outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "alpha",
+                kind: Kind::Report,
+                purpose: Some(Purpose::Answer),
+                item_kind: Some("report"),
+                item_id: Some("rep-alpha"),
+                title: "Approve budget",
+                body: "",
+                attention: None,
+                due_at: None,
+                deliver_after: None,
+                once_key: Some("digest-name:alpha"),
+                blocking: false,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            t0,
+            "UTC",
+        )
+        .await
+        .unwrap();
+        outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "beta",
+                kind: Kind::Report,
+                purpose: Some(Purpose::Answer),
+                item_kind: Some("report"),
+                item_id: Some("rep-beta"),
+                title: "Check schedule",
+                body: "",
+                attention: None,
+                due_at: None,
+                deliver_after: None,
+                once_key: Some("digest-name:beta"),
+                blocking: false,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            t0,
+            "UTC",
+        )
+        .await
+        .unwrap();
+        Ok(())
+    });
+
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_slot, "UTC", None)
+        .await);
+    let owed = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    let digest = owed
+        .iter()
+        .map(|o| serde_json::from_str::<serde_json::Value>(&o.message).unwrap())
+        .find(|v| {
+            v["tag"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("later-digest:")
+        })
+        .expect("expected LaterDigest push payload");
+    eq!(digest["title"], "Waiting items");
+    eq!(digest["worded"], true);
+    eq!(digest["interruptionLevel"], "passive");
+    let body = digest["body"].as_str().unwrap();
+    ok!(
+        body.contains("Alpha Lead - Approve budget"),
+        "expected display name in digest body, got: {body}"
+    );
+    ok!(
+        body.contains("Check schedule"),
+        "expected fallback agent item in digest body, got: {body}"
+    );
+
+    // DndSummary also sets `worded: true` and `interruptionLevel: "passive"`.
+    let t_dnd = utc("2026-12-14T13:00:00Z");
+    let t_dnd_end = t_dnd + TimeDelta::hours(1);
+    let dnd = DndState {
+        enabled: true,
+        until: Some(outgoing::dnd::format_rfc3339(t_dnd_end)),
+        daily_start: None,
+        daily_end: None,
+        zone: Some("UTC".to_owned()),
+        override_until_next_window: None,
+    };
+    sh!(&s, |tx| {
+        outgoing::write_dnd(tx, &dnd, &json!({"kind": "app"}), t_dnd, "UTC")
+            .await
+            .unwrap();
+        outgoing::record(
+            tx,
+            NewOutgoing {
+                agent: "alpha",
+                kind: Kind::ReachOut,
+                purpose: Some(Purpose::Answer),
+                item_kind: Some("conversation"),
+                item_id: Some("conv-summary-worded"),
+                title: "Quiet window item",
+                body: "",
+                attention: None,
+                due_at: None,
+                deliver_after: None,
+                once_key: Some("dnd-worded:1"),
+                blocking: false,
+                irreversible_loss_on_wait: false,
+                monitor_exceeded: false,
+                failed_or_stopped_run: false,
+            },
+            t_dnd,
+            "UTC",
+        )
+        .await
+        .unwrap();
+        Ok(())
+    });
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_dnd, "UTC", None)
+        .await);
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_dnd_end, "UTC", None)
+        .await);
+    let owed_dnd = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
+    let summary = owed_dnd
+        .iter()
+        .map(|o| serde_json::from_str::<serde_json::Value>(&o.message).unwrap())
+        .find(|v| {
+            v["tag"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("dnd-summary:")
+        })
+        .expect("expected DndSummary push payload");
+    eq!(summary["title"], "While quiet");
+    eq!(summary["worded"], true);
+    eq!(summary["interruptionLevel"], "passive");
+    ok!(summary["body"]
+        .as_str()
+        .unwrap()
+        .contains("Quiet window item"));
 }

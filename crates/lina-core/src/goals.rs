@@ -24,6 +24,7 @@ pub mod check;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
+mod evidence;
 mod fit;
 mod goal;
 mod grounds;
@@ -72,6 +73,7 @@ pub(crate) use answers::unread as run_unread;
 pub use branch::{Moved, branch_hand_back, branch_take_over, run_may_push};
 pub use drive::{acts_settle, go_ahead, show_held};
 pub use end::admit as ends;
+pub use evidence::{TodosChecked, todos_check};
 pub use goal::{
     AreaSet, Closed, Content, Decision, GoalFolder, Marked, Origin, Renamed, decision_add,
     goal_area, goal_area_by_person, goal_area_kept, goal_closed, goal_done, goal_done_and_verified,

@@ -5,6 +5,7 @@ use std::path::Path;
 use chrono::{Days, NaiveDate};
 
 use crate::memory::briefing::Briefing;
+use crate::world::others::Other;
 
 const BASE: [&str; 3] = [
     include_str!("../../../library/base/how-lina-works.md"),
@@ -14,9 +15,11 @@ const BASE: [&str; 3] = [
 
 /// Ceiling on the combined length of library/base/*.md.
 #[cfg(test)]
-const BASE_CHARS: usize = 15_409;
+const BASE_CHARS: usize = 16_097;
 
 const GOAL: &str = include_str!("goals/session.md");
+
+const OTHERS: &str = "The other LINA agents, with the id the tools take for each:";
 
 pub fn system(
     agent: &str,
@@ -24,6 +27,7 @@ pub fn system(
     specialty: &str,
     persona: &str,
     briefing: &Briefing,
+    others: &[Other],
 ) -> String {
     let name = if display_name.is_empty() {
         agent
@@ -36,10 +40,11 @@ pub fn system(
         format!("\nYour domain: {specialty}")
     };
     let identity = format!("You are {name}, a LINA agent.{domain}");
+    let others = listed(others);
     BASE.iter()
         .map(|p| p.trim())
         .chain(briefing.sections())
-        .chain([identity.as_str(), persona.trim()])
+        .chain([identity.as_str(), others.as_str(), persona.trim()])
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -51,12 +56,31 @@ pub fn goal_system(
     specialty: &str,
     persona: &str,
     briefing: &Briefing,
+    others: &[Other],
 ) -> String {
     format!(
         "{}\n\n{}",
-        system(agent, display_name, specialty, persona, briefing),
+        system(agent, display_name, specialty, persona, briefing, others),
         GOAL.trim()
     )
+}
+
+fn listed(others: &[Other]) -> String {
+    if others.is_empty() {
+        return String::new();
+    }
+    let lines = others.iter().map(|o| {
+        if o.domain.is_empty() {
+            format!("- {}, id {}", o.name, o.id)
+        } else {
+            format!("- {}, id {}: {}", o.name, o.id, o.domain)
+        }
+    });
+    [OTHERS.to_owned()]
+        .into_iter()
+        .chain(lines)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Today and next 14 days with weekdays so the model never guesses weekdays while keeping prompts day-cacheable.
@@ -90,12 +114,32 @@ mod tests {
 
     use super::{BASE, BASE_CHARS, calendar, goal_system, setup, system};
     use crate::memory::briefing::Briefing;
+    use crate::world::others::Other;
+
+    fn other(id: &str, name: &str, domain: &str) -> Other {
+        Other { id: id.to_owned(), name: name.to_owned(), domain: domain.to_owned() }
+    }
+
+    #[test]
+    fn names_each_other_agent_between_who_the_agent_is_and_its_persona() {
+        let b = Briefing::default();
+        let others = [other("b", "Beta", "Handles deliveries."), other("d", "d", "")];
+        for build in [system, goal_system] {
+            let alone = build("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly.", &b, &[]);
+            let listed = build("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly.", &b, &others);
+            assert_eq!(listed, alone.replace(
+                "Your domain: Keeps the calendar.\n\nAlpha answers warmly.",
+                "Your domain: Keeps the calendar.\n\nThe other LINA agents, with the id the tools take for each:\n\
+                 - Beta, id b: Handles deliveries.\n- d, id d\n\nAlpha answers warmly.",
+            ));
+        }
+    }
 
     #[test]
     fn no_prompt_holds_a_placeholder_or_a_slot() {
         let b = Briefing::default();
         for build in [system, goal_system] {
-            let prompt = build("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly.", &b);
+            let prompt = build("a", "Alpha", "Keeps the calendar.", "Alpha answers warmly.", &b, &[]);
             assert!(!prompt.contains(['{', '}']), "a placeholder in braces");
             for slot in ["# Persona", "# Fixed rules", "# Live context"] { assert!(!prompt.contains(slot), "{slot}"); }
         }
@@ -106,12 +150,12 @@ mod tests {
         let base = BASE.map(str::trim).join("\n\n");
         let chars = base.chars().count();
         assert!(chars <= BASE_CHARS, "the base texts take {chars} characters, over {BASE_CHARS}");
-        assert!(system("a", "", "", "", &Briefing::default()).starts_with(&base));
+        assert!(system("a", "", "", "", &Briefing::default(), &[]).starts_with(&base));
     }
 
     #[test]
     fn asks_an_answer_from_a_page_or_a_search_to_link_its_source() {
-        let prompt = system("a", "Alpha", "", "", &Briefing::default());
+        let prompt = system("a", "Alpha", "", "", &Briefing::default(), &[]);
         assert!(prompt.contains("name that page or result and link its address as [name](url)"),
             "no rule to link the page or the search result an answer comes from");
     }
