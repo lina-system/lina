@@ -239,8 +239,8 @@ async fn concurrent_attach_goal_and_goal_talk_run_in_persisted_seq_order() {
     let (db, m, core) = start_alpha(
         "talk_intake_seq_order",
         rs! {
-            says("First goal reply.");
-            says("Second goal reply.");
+            says("First goal reply."),
+            says("Second goal reply."),
         },
     );
     let open = with_id(
