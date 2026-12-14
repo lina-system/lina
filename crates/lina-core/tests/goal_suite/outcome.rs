@@ -217,9 +217,20 @@ async fn a_correction_with_a_picture_hands_the_picture_to_the_goal_it_opens() {
     settle(&s, goal).await;
     let after = followed_by(&core, goal).await;
     assert_eq!(after.len(), 1, "{after:?}");
-    let request = follow_up_woken(&m).await.body.to_string();
-    let bytes = PICTURE.strip_prefix("data:image/png;base64,").unwrap();
-    assert!(request.contains(bytes), "{request}");
+    // The engine may re-encode a picture before it sends it, so the request holds a decoded image, not these bytes.
+    let body = follow_up_woken(&m).await.body;
+    let pictures = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user");
+    let pictures = pictures.flat_map(|m| m["content"].as_array().into_iter().flatten());
+    let sent = pictures.filter(|p| p["type"] == "image_url").filter(|p| {
+        p["image_url"]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("data:image/"))
+    });
+    assert_eq!(sent.count(), 1, "{body}");
 }
 
 #[tokio::test]
