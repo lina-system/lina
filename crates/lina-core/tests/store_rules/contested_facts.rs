@@ -1,4 +1,4 @@
-//! Contested facts and subject-key reconciliation (migration 0287, lina#152):
+//! Contested facts and subject-key reconciliation (migration 0289, lina#152):
 //! - Lines on the same page with the same subject key and different values reconcile by date:
 //!   clearly ordered dates end the earlier line with `superseded`; the same date marks both `contested`,
 //!   each pointing to the other.
