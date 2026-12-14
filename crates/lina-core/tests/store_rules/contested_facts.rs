@@ -956,3 +956,206 @@ async fn newer_dated_keyed_repeat_of_unkeyed_line_adopts_key_and_supersedes_orig
         current_count => 0;
     }
 }
+
+#[tokio::test]
+async fn explicit_replacement_of_contested_member_reconciles_surviving_rival() {
+    let (_db, o) = open_owner("contested_replace_reconciles").await;
+    let a = agent(&_db, "alpha").await;
+    let page_newer: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+    let page_same: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Northwind', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let m1 = outside(&o, "mr:1", "convr:1").await;
+    let m2 = outside(&o, "mr:2", "convr:2").await;
+    let m3 = outside(&o, "mr:3", "convr:3").await;
+    let m4 = outside(&o, "mr:4", "convr:4").await;
+    let m5 = outside(&o, "mr:5", "convr:5").await;
+    let m6 = outside(&o, "mr:6", "convr:6").await;
+
+    // 1. Newer-date replacement C (D2) of contested A (D1) supersedes surviving rival B (D1).
+    let (oa, line_a): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', $2, NULL, NULL, 'q1_revenue')",
+        &[&page_newer, &m1],
+    )
+    .await;
+    let (ob, line_b): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.', $2, NULL, NULL, 'q1_revenue')",
+        &[&page_newer, &m2],
+    )
+    .await;
+    assert_eq!((oa.as_str(), ob.as_str()), ("added", "added"));
+
+    let (oc, line_c): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-20'::date, 'Harborline Q1 revenue was 45M USD.', $2, $3, NULL, 'q1_revenue')",
+        &[&page_newer, &m3, &line_a],
+    )
+    .await;
+    assert_eq!(oc, "added");
+
+    let (a_state, a_repl, a_with): (String, Option<i64>, Option<i64>) = r3(
+        &o,
+        "SELECT state, replaced_by, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_a],
+    )
+    .await;
+    let (b_state, b_reason, b_with): (String, Option<String>, Option<i64>) = r3(
+        &o,
+        "SELECT state, end_reason, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_b],
+    )
+    .await;
+    let (c_state, c_with): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_c],
+    )
+    .await;
+    check! {
+        (a_state, a_repl, a_with) => ("replaced".into(), Some(line_c), None);
+        (b_state, b_reason, b_with) => ("ended".into(), Some("superseded".into()), None);
+        (c_state, c_with) => ("current".into(), None);
+    }
+
+    // 2. Same-date replacement C2 (D1) of contested A2 (D1) contests with surviving rival B2 (D1).
+    let (_, line_a2): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Northwind Q1 revenue was 10M USD.', $2, NULL, NULL, 'q1_revenue')",
+        &[&page_same, &m4],
+    )
+    .await;
+    let (_, line_b2): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Northwind Q1 revenue was 12M USD.', $2, NULL, NULL, 'q1_revenue')",
+        &[&page_same, &m5],
+    )
+    .await;
+    let (oc2, line_c2): (String, i64) = r2(
+        &a,
+        "SELECT outcome, line_id FROM memory.remember_line($1, '2026-04-15'::date, 'Northwind Q1 revenue was 14M USD.', $2, $3, NULL, 'q1_revenue')",
+        &[&page_same, &m6, &line_a2],
+    )
+    .await;
+    assert_eq!(oc2, "added");
+
+    let (a2_state, a2_repl, a2_with): (String, Option<i64>, Option<i64>) = r3(
+        &o,
+        "SELECT state, replaced_by, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_a2],
+    )
+    .await;
+    let (b2_state, b2_with): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_b2],
+    )
+    .await;
+    let (c2_state, c2_with): (String, Option<i64>) = r2(
+        &o,
+        "SELECT state, contested_with FROM memory.lines WHERE line_id = $1",
+        &[&line_c2],
+    )
+    .await;
+    check! {
+        (a2_state, a2_repl, a2_with) => ("replaced".into(), Some(line_c2), None);
+        (b2_state, b2_with) => ("contested".into(), Some(line_c2));
+        (c2_state, c2_with) => ("contested".into(), Some(line_b2));
+    }
+}
+
+#[tokio::test]
+async fn repeated_channel_evidence_counts_independent_rooms_for_trust_verdict() {
+    let (db, o) = open_owner("contested_channel_repeat_corroboration").await;
+    let a = agent(&db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('organization', 'Harborline', '{}', false, true)",
+        &[],
+    )
+    .await;
+
+    let ch_msg = |room_key: &'static str, msg_key: &'static str, text: &'static str| {
+        let o = &o;
+        async move {
+            let q = "WITH account AS (
+                        INSERT INTO memory.channel_accounts (channel, key)
+                        VALUES ('signal', 'me')
+                        ON CONFLICT (channel, key) DO UPDATE SET key = excluded.key
+                        RETURNING account_id
+                     ),
+                     room AS (
+                        INSERT INTO memory.channel_rooms (account_id, key)
+                        SELECT account_id, $1 FROM account
+                        ON CONFLICT (account_id, key) DO UPDATE SET key = excluded.key
+                        RETURNING room_id, account_id
+                     )
+                     INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+                     SELECT room_id, $2, account_id, now(), $3, true FROM room
+                     RETURNING message_id";
+            one::<i64>(o, q, &[&room_key, &msg_key, &text]).await
+        }
+    };
+
+    let cm1 = ch_msg("room-1", "cm1", "Harborline Q1 revenue was 42M USD.").await;
+    let cm2 = ch_msg("room-2", "cm2", "Harborline Q1 revenue was 42M USD.").await;
+    let cm3 = ch_msg("room-3", "cm3", "Harborline Q1 revenue was 38M USD.").await;
+
+    let line_a: i64 = one(
+        &a,
+        "SELECT memory.add_channel_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', $2, 'q1_revenue')",
+        &[&page, &cm1],
+    )
+    .await;
+    let repeat_ret: Option<i64> = a
+        .query_one(
+            "SELECT memory.add_channel_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 42M USD.', $2, 'q1_revenue')",
+            &[&page, &cm2],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(repeat_ret, None);
+
+    let line_b: i64 = one(
+        &a,
+        "SELECT memory.add_channel_line($1, NULL, '2026-04-15'::date, 'Harborline Q1 revenue was 38M USD.', $2, 'q1_revenue')",
+        &[&page, &cm3],
+    )
+    .await;
+
+    let ev_rows = a
+        .query(
+            "SELECT line_id, independent_sources FROM memory.line_trust_evidence($1) ORDER BY line_id",
+            &[&vec![line_a, line_b]],
+        )
+        .await
+        .unwrap();
+    let counts: Vec<(i64, i64)> = ev_rows.iter().map(|r| (r.get(0), r.get(1))).collect();
+    assert_eq!(counts, vec![(line_a, 2), (line_b, 1)]);
+
+    let store = lina_core::store::Store::connect(&db.app_dsn(), 1)
+        .await
+        .unwrap();
+    let verdict = store
+        .scoped(&lina_core::ids::AgentId::new("alpha"), async |tx| {
+            Ok(lina_core::memory::trust::verdicts(tx, &[(line_a, line_b)])
+                .await?
+                .remove(&line_a))
+        })
+        .await
+        .unwrap()
+        .expect("verdict for channel-corroborated pair");
+    assert_eq!(verdict.trusted, Some(line_a));
+    assert_eq!(verdict.reason, "more independent sources (2 over 1)");
+}

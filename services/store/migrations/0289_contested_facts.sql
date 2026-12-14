@@ -110,6 +110,9 @@ BEGIN
             RETURN QUERY SELECT 'refused', prior.line_id;
             RETURN;
         END IF;
+        IF norm_subject IS NULL AND prior.subject_key IS NOT NULL THEN
+            norm_subject := nullif(btrim(prior.subject_key), '');
+        END IF;
     END IF;
 
     SELECT l.* INTO held_row
@@ -238,7 +241,8 @@ BEGIN
         INSERT INTO memory.line_events (line_id, kind, sources, channel_source, before)
         VALUES (prior.line_id, 'replaced', write_line.sources, write_line.channel_source, left(prior.text, 300));
         PERFORM memory.stale_compiled(prior.page_slug);
-    ELSIF reconcile AND effective_subject IS NOT NULL AND write_line.page IS NOT NULL THEN
+    END IF;
+    IF reconcile AND effective_subject IS NOT NULL AND write_line.page IS NOT NULL THEN
         SELECT EXISTS (
             SELECT 1 FROM memory.lines AS l
             WHERE l.page_slug = write_line.page
@@ -527,11 +531,20 @@ BEGIN ATOMIC
                     AND m.forgotten_at IS NULL
                 UNION
                 SELECT 'channel:' || r.room_id::text AS src_key
-                FROM memory.line_channel_sources AS cs
-                JOIN memory.channel_messages AS cm ON cm.message_id = cs.message_id
+                FROM (
+                    SELECT cs.message_id
+                    FROM memory.line_channel_sources AS cs
+                    WHERE cs.line_id = l.line_id
+                    UNION
+                    SELECT e.channel_source AS message_id
+                    FROM memory.line_events AS e
+                    WHERE e.line_id = l.line_id
+                        AND e.kind = 'repeated'
+                        AND e.channel_source IS NOT NULL
+                ) AS ch
+                JOIN memory.channel_messages AS cm ON cm.message_id = ch.message_id
                 JOIN memory.channel_rooms AS r ON r.room_id = cm.room_id
-                WHERE cs.line_id = l.line_id
-                    AND cm.live
+                WHERE cm.live
                     AND NOT r.left_out
             ) AS distinct_sources
         ) AS independent_sources
