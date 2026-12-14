@@ -90,8 +90,14 @@ const THANKS: &str = "thanks thank you thx ty tysm so very much a lot ok okay k 
     최고예요 수고했어 수고했어요 수고하셨습니다 잘했어 잘했어요 훌륭해 훌륭해요 멋져 멋져요 정말 진짜 너무 아주 완전";
 /// Words before what a sentence asks or says, which change neither.
 const SOFT: &str = "please pls kindly just also so and then ok okay hey oh actually now mind";
-/// Modals that, with `you` or `we` after them, ask for something to be done.
+/// Modals that, with `you` or `we` after them, may ask for something to be done.
 const MODALS: &str = "could can would will couldn't can't wouldn't won't";
+/// Verbs that, after `could you` or `can we`, ask for the result to change. Any other verb there asks about it
+/// (`Can we trust these numbers?`, `Could you have used an outdated source?`).
+const CHANGES: &str = "change make use fix update redo rewrite write replace add remove delete drop move rename switch \
+    edit correct adjust set put turn swap include exclude try do revise shorten lengthen cut trim expand translate convert \
+    format reorder sort split merge apply reword retitle recolor paint resize rerun repeat undo revert restore rebuild \
+    simplify";
 /// Verbs that ask to be told something rather than for the result to change.
 const TELLS: &str = "tell telling explain explaining show showing describe describing clarify clarifying remind reminding";
 /// First words of a question. `do` and `have` open one only before who does it, since they also open an instruction.
@@ -121,11 +127,32 @@ fn corrects(typed: &str) -> bool {
 
 /// Each sentence, and whether it ends in a question mark.
 fn sentences(text: &str) -> impl Iterator<Item = (&str, bool)> {
-    text.split_inclusive(ENDS).filter_map(|piece| {
+    let mut cuts: Vec<usize> = text
+        .char_indices()
+        .filter_map(|(at, c)| {
+            let after = at + c.len_utf8();
+            ends_sentence(c, text[after..].chars().next()).then_some(after)
+        })
+        .collect();
+    cuts.push(text.len());
+    let mut start = 0;
+    cuts.into_iter().filter_map(move |cut| {
+        let piece = &text[start..cut];
+        start = cut;
         let asked = piece.trim_end().ends_with(QUESTION);
         let sentence = piece.trim_matches(|c: char| c.is_whitespace() || ENDS.contains(&c));
         (!sentence.is_empty()).then_some((sentence, asked))
     })
+}
+
+/// A full-width mark or a line break ends a sentence where it stands. Any other mark ends one only before a space,
+/// another mark or the end, so `docs.python.org` and `1.2` stay inside their sentence.
+fn ends_sentence(mark: char, next: Option<char>) -> bool {
+    match mark {
+        '。' | '！' | '？' | '\n' => true,
+        '?' | '!' | '.' | '؟' => next.is_none_or(|n| n.is_whitespace() || ENDS.contains(&n)),
+        _ => false,
+    }
 }
 
 fn says(sentence: &str, asked: bool) -> Says {
@@ -155,8 +182,8 @@ fn skip_soft<'a, 'w>(words: &'a [&'w str]) -> &'a [&'w str] {
     &words[soft..]
 }
 
-/// `could you ...`, `can we ...`, and an instruction to tell: asking to be told something asks, asking for anything
-/// else wants it.
+/// `could you ...`, `can we ...`, and an instruction to tell: asking for the result to change wants it, asking for
+/// anything else asks.
 fn request(words: &[&str]) -> Option<Says> {
     let (modal, verb) = match skip_soft(words) {
         [modal, "you" | "we", rest @ ..] if listed(MODALS, modal) => (true, skip_soft(rest)),
@@ -169,9 +196,20 @@ fn request(words: &[&str]) -> Option<Says> {
     };
     match (modal, tells) {
         (_, true) => Some(Says::Asks),
-        (true, false) => Some(Says::Wants),
+        (true, false) => Some(match verb {
+            [verb, ..] if changes(verb) => Says::Wants,
+            _ => Says::Asks,
+        }),
         (false, false) => None,
     }
+}
+
+/// `changing` reads as `change`, `fixing` as `fix`.
+fn changes(verb: &str) -> bool {
+    listed(CHANGES, verb)
+        || verb
+            .strip_suffix("ing")
+            .is_some_and(|stem| listed(CHANGES, stem) || listed(CHANGES, &format!("{stem}e")))
 }
 
 /// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something asks, asking for anything else wants it.
