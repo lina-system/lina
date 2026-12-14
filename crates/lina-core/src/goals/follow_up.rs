@@ -450,7 +450,7 @@ fn wh_question(wh: &str, rest: &[&str]) -> bool {
         |w: &str| listed(AUXILIARIES, w) || matches!(w, "do" | "have" | "don't" | "haven't");
     match rest {
         [] | ["not" | "about", ..] => true,
-        [next, ..] if leads(*next) => true,
+        [next, ..] if leads(next) => true,
         [next, ..] if listed(WHO, next) => false,
         [next, after @ ..] if matches!(wh, "who" | "what") && inflected(next) => !after
             .iter()
