@@ -83,6 +83,29 @@ const field = (view: { container: Element }) => view.container.querySelector<HTM
 describe("a notice opens the chat at its card (lina#33)", () => {
   const front = new SyntheticSource().scene.agents.agents[0].id, other = new SyntheticSource().scene.agents.agents.at(-1)!.id;
 
+  test("swiping back from a notice in the same chat leaves the chat in place without a menu preview", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    vi.stubGlobal("navigator", { ...navigator, standalone: true });
+    const view = await openAt("#/talk", new SyntheticSource({ layout: true }), false);
+    const row = await view.findByTestId("nav-talk-0");
+    fireEvent.click(row.querySelector("a")!);
+    const chat = await view.findByTestId("agent-talk");
+    const screen = chat.closest<HTMLElement>(".stack")!;
+    const address = window.location.hash;
+    view.pushHost.open({ kind: "ask", target: "l-ask", hash: `${address}?card=l-ask`, tag: "todo:l-ask" });
+    await waitFor(() => expect(marked(view, "l-ask")).not.toBeNull());
+
+    const start = { clientX: 12, clientY: 80 }, end = { clientX: 200, clientY: 80 };
+    fireEvent.touchStart(document, { touches: [start], changedTouches: [start] });
+    fireEvent.touchMove(document, { touches: [end], changedTouches: [end] });
+    expect(view.queryByTestId("sidebar")).toBeNull();
+    fireEvent.touchEnd(document, { changedTouches: [end] });
+    await waitFor(() => expect(window.location.hash).toBe(address));
+    expect(view.getByTestId("agent-talk")).toBe(chat);
+    expect(screen.style.translate).toBe("");
+    expect(view.queryByTestId("sidebar")).toBeNull();
+  });
+
   for (const wide of [true, false]) {
     for (const [form, address] of [["without its agent", (id: string) => `#/talk?card=${id}`], ["with its agent, as the core sends it", (id: string) => `#/talk/${other}?card=${id}`]] as const) {
       test(`an item the app has not loaded, ${form}: its agent's chat at its card, the field ready (${wide ? "wide" : "phone"})`, async () => {

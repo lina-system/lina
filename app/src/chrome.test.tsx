@@ -127,6 +127,29 @@ describe("first screen, notifications, freshness, chrome & install label", () =>
     return render(<App store={new Store(new SyntheticSource({ scene: { ...baseScene(), settings } }))} />);
   };
 
+  test("an installed phone previews the prior visit and restores both menu offsets on back", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(display-mode: standalone)", media, addEventListener() {}, removeEventListener() {} }));
+    window.history.replaceState(null, "", "/app/#/talk");
+    const view = render(<App store={new Store(new SyntheticSource())} />);
+    const menu = await view.findByTestId("sidebar");
+    const rail = menu.querySelector<HTMLElement>(".sidebar-scroll")!;
+    rail.scrollLeft = 12;
+    rail.scrollTop = 137;
+    fireEvent.click(within(menu).getByTestId("nav-nodes").querySelector("a")!);
+    await view.findByTestId("screen-nodes");
+    const start = { clientX: 32, clientY: 50 };
+    const end = { clientX: 188, clientY: 50 };
+    fireEvent.touchStart(document, { touches: [start], changedTouches: [start] });
+    fireEvent.touchMove(document, { touches: [end], changedTouches: [end] });
+    const preview = view.container.querySelector<HTMLElement>("[inert] .sidebar-scroll");
+    expect(preview?.scrollTop).toBe(137);
+    fireEvent.touchEnd(document, { changedTouches: [end] });
+    await waitFor(() => expect(view.queryByTestId("screen-nodes")).toBeNull());
+    const restored = view.getByTestId("sidebar").querySelector<HTMLElement>(".sidebar-scroll")!;
+    expect([restored.scrollLeft, restored.scrollTop]).toEqual([12, 137]);
+  });
+
   test("first screen picks named/first agent, renders owner avatar/letter/fallback, and routes phone/notice opens", async () => {
     const scene = baseScene(), first = scene.agents.agents[0].id, named = scene.agents.agents[1].id;
     const vN = mountSettings({ ...scene.settings, linaAgent: named });

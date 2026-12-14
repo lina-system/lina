@@ -1,4 +1,5 @@
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, RefObject } from "preact";
+import { createPortal } from "preact/compat";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { type AgentTalkEvent, type AgentTalkHistory, type Item, newMessageId, sentMessageId, type TalkRequest, type ToolStep } from "../api/client";
 import type { Source, TalkResult } from "../data/source";
@@ -11,11 +12,11 @@ import { answerLabel, openTodos } from "../model/todos";
 import { messageParts, referencesAsSummaries } from "../report/reference";
 import { DraftReportCard, ReportCard, reportLinkClick } from "../report/viewer";
 import { ViewCard } from "../views/view-route";
-import { href, linkClick, openedAgain, type MessageTarget } from "../router";
+import { href, linkClick, navigate, openedAgain, type MessageTarget } from "../router";
 import { clock, clockAt } from "../time";
 import { type CardQuote, ItemCard } from "../ui/card";
 import { PanelIcon } from "../ui/icons";
-import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useResize } from "../ui/parts";
+import { AgentMark, agentName, ErrorLine, SeenCtx, useApp, useDismiss, useResize } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { GoalSourcePicker } from "./goal-sources";
 import { setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
@@ -190,11 +191,40 @@ function AgentLine({ text, streaming, steps }: { text: string; streaming: boolea
   );
 }
 
-function Thread({ lines, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
-  const { model, now, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
+function DockedApproval({ id, label }: { id: string; label?: string }) {
+  const dock = useRef<HTMLDivElement>(null);
+  useResize(() => dock.current, () => {
+    const card = dock.current, host = card?.closest<HTMLElement>(".agent-talk");
+    if (!card || !host) return;
+    const layout = host.closest<HTMLElement>(".stack") ?? host;
+    layout.style.setProperty("--chat-docked", `${card.getBoundingClientRect().height + 16}px`);
+  }, []);
+  useLayoutEffect(() => {
+    const host = dock.current?.closest<HTMLElement>(".agent-talk");
+    const layout = host?.closest<HTMLElement>(".stack") ?? host;
+    return () => { layout?.style.removeProperty("--chat-docked"); };
+  }, []);
+  return <div class="talk-dock" ref={dock} data-testid="talk-dock">{label ? <KindLabel text={label} /> : null}<ItemCard id={id} docked /></div>;
+}
+
+function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
+  const listed = store.listed(), itemOf = (id: string) => listed.find((row) => row.id === id) ?? store.get("item", id);
+  const parts = threadOf(lapsedInPlace(lines, itemOf), now);
+  const waiting = parts.flatMap((part) => {
+    if (part.kind !== "card" || part.line.ref.kind !== "item") return [];
+    const item = itemOf(part.line.ref.id);
+    return item?.kind === "todo" && item.todo.approval && openTodos([item]).length ? [{ item, label: part.line.label }] : [];
+  }).sort((a, b) => b.item.since - a.item.since || (a.item.id < b.item.id ? 1 : -1))[0];
+  const docked = waiting?.item.id;
+  const approval = docked ? <DockedApproval id={docked} label={waiting.label} /> : null;
+  return { parts, docked, itemOf, approval };
+}
+
+function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
+  const { model, wide } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
-  const name = agentName(model, agent) || "", listed = store.listed(), itemOf = (id: string) => listed.find((row) => row.id === id) ?? store.get("item", id);
+  const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
   const pin = (scroller: HTMLElement) => { scroller.scrollTop = scroller.scrollHeight; lastTop.current = scroller.scrollTop; };
   // When new words show at the end while the owner is there, the ported use-stick-to-bottom's spring carries the window
   // down to them; reading up stops it. The window decides when to follow, as before: the kit only moves it. Opening the
@@ -216,13 +246,14 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
   // that moved it, and must not take the old place for the owner's (lina#745).
   const moved = (scroller: HTMLElement) => {
     noteTop();
-    const up = scroller.scrollTop < lastTop.current, end = atBottom(scroller);
+    const end = atBottom(scroller);
+    const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
     if (up) { follow.stopScroll(); springing.current = false; }
     if (!end && !up) return;
     atEnd.current = end; setAway(!end); if (end) setUnseen(0);
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scrolled = (event: Event) => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
@@ -233,7 +264,8 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
   }, []);
   useResize(() => {
     const scroller = list.current && scrollerOf(list.current);
-    return scroller ? [scroller, list.current, list.current?.closest(".agent-talk")?.querySelector(".agent-talk-form")] : [];
+    const chat = list.current?.closest(".agent-talk");
+    return scroller ? [scroller, list.current, wide ? chat?.querySelector(".agent-talk-form") : chat] : [];
   }, () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !seen.current.lines.length) return;
@@ -263,21 +295,6 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine]);
   useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [lines.length, last?.key, last?.text, last?.ref?.id]);
-  // The newest approval of this chat still waiting on the owner leaves its place in the thread and docks above the
-  // composer, whatever came after it; answered, it is drawn where it was asked again (docs/design/chat.md).
-  const parts = threadOf(lapsedInPlace(lines, itemOf), now);
-  const waiting = parts.flatMap((part) => {
-    if (part.kind !== "card" || part.line.ref.kind !== "item") return [];
-    const item = itemOf(part.line.ref.id);
-    return item?.kind === "todo" && item.todo.approval && openTodos([item]).length ? [{ item, label: part.line.label }] : [];
-  }).sort((a, b) => b.item.since - a.item.since || (a.item.id < b.item.id ? 1 : -1))[0];
-  const docked = waiting?.item.id;
-  const dock = useRef<HTMLDivElement>(null);
-  // On a phone the button back to the latest sits above the docked card, so the window knows its height.
-  useLayoutEffect(() => {
-    const host = list.current?.closest<HTMLElement>(".agent-talk");
-    host?.style.setProperty("--chat-docked", dock.current ? `${dock.current.getBoundingClientRect().height + 16}px` : "0px");
-  });
   const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
   const markDrawn = mark !== undefined && itemOf(mark) !== undefined;
@@ -287,7 +304,7 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
     lastAgain.current = again;
     if (!target || marked.current === target || !list.current) return;
     const element = message ? list.current.querySelector<HTMLElement>("[data-search-hit]")
-      : [...(list.current.parentElement?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].find((each) => each.dataset.item === mark);
+      : [...(list.current.closest(".agent-talk")?.querySelectorAll<HTMLElement>("[data-item]") ?? [])].find((each) => each.dataset.item === mark);
     if (!element) return;
     marked.current = target;
     const scroller = scrollerOf(list.current);
@@ -297,6 +314,7 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
     atEnd.current = atBottom(scroller); setAway(!atEnd.current); noteTop();
     element.classList.remove("is-marked"); void element.offsetWidth; element.classList.add("is-marked");
   }, [mark, message, lines.length, markDrawn, again]);
+  const jump = away ? <button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button> : null;
   return (
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
@@ -334,8 +352,8 @@ function Thread({ lines, agent, after, mark, message, inPage = false, onResend, 
           );
         })}
       </ol>
-      {docked ? <div class="talk-dock" ref={dock} data-testid="talk-dock">{waiting?.label ? <KindLabel text={waiting.label} /> : null}<ItemCard id={docked} docked /></div> : null}
-      {away ? <div class="talk-jump-bar"><button type="button" class="talk-jump" data-testid="talk-jump" aria-label={W.toLatest(unseen)} onClick={toEnd}><TalkSvg d="M12 5v14M5 12l7 7 7-7" />{unseen ? <span class="talk-jump-count">{unseen}</span> : null}</button></div> : null}
+      {wide && layout.approval}
+      {jump && (jumpSlot.current ? createPortal(jump, jumpSlot.current) : <div class="talk-jump-bar">{jump}</div>)}
     </>
   );
 }
@@ -833,7 +851,41 @@ function GoalPointer({ id }: { id: string }) {
   return <button type="button" class="talk-to-goal one-line" data-testid="talk-to-goal" onClick={() => open({ kind: "item", id })}>{goalName(item)}</button>;
 }
 
-/** Where the next message goes when it is not the agent, and the one way to take that back. */
+function WaitingBar({ agent, lines }: { agent: string; lines: readonly ThreadLine[] }) {
+  const { model } = useApp(), open = useOpen(), side = useSideNav(), [expanded, setExpanded] = useState(false);
+  const rows = model.todoList.groups.flatMap((group) => group.rows.filter((row) => row.item.agent === agent));
+  if (!rows.length) return null;
+  return (
+    <div class="talk-waiting" data-testid="talk-waiting">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+        <strong>{W.waitingFor(rows.length)}</strong><span class="one-line">{rows[0].title}</span><TalkSvg d="m6 9 6 6 6-6" />
+      </button>
+      {expanded && rows.map(({ id, title }) => (
+        <button key={id} type="button" onClick={() => {
+          setExpanded(false);
+          if (!lines.some((line) => line.ref?.kind === "item" && line.ref.id === id)) return open({ kind: "item", id });
+          navigate(side.agent === agent ? { name: "talk", id: agent, card: id } : { name: "todos", panel: { kind: "chat", agent, card: id } }, { again: true, replace: true });
+        }}><span class="one-line">{title}</span></button>
+      ))}
+    </div>
+  );
+}
+
+function GoalPicker({ agent, choose }: { agent: string; choose: (id: string) => void }) {
+  const { model } = useApp(), [open, setOpen] = useState(false), root = useRef<HTMLDivElement>(null);
+  const goals = model.agentGoals.find((entry) => entry.agent.id === agent)?.goals;
+  useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
+  if (!goals?.length) return null;
+  return (
+    <div ref={root} class="talk-goals">
+      <button type="button" aria-expanded={open} data-testid="choose-goal" onClick={() => setOpen(!open)}>{W.chooseGoal}</button>
+      {open && <ul class="talk-mention" aria-label={W.chooseGoal} data-testid="goal-options">
+        {goals.map(({ id, title }) => <li key={id}><button type="button" class="one-line" onClick={() => choose(id)}>{title}</button></li>)}
+      </ul>}
+    </div>
+  );
+}
+
 function TargetLine({ agent, target }: { agent: string; target: TalkTarget }) {
   const { store } = useApp(), name = goalName(store.listed().find((row) => row.id === target.id) ?? store.get("item", target.id));
   return (
@@ -851,8 +903,9 @@ export function hasMessage(history: AgentTalkHistory, agent: string, message: Me
 }
 
 export function AgentTalk({ agent, card, message, suspended }: { agent: string; card?: string; message?: MessageTarget; suspended?: boolean }) {
+  const jumpSlot = useRef<HTMLDivElement>(null);
   const [checked, setChecked] = useState<MessageTarget>();
-  const { model, store } = useApp(), drew = useContext(SeenCtx);
+  const { model, store, wide, now: clockNow } = useApp(), drew = useContext(SeenCtx);
   const [lines, setLines] = useState<readonly ThreadLine[] | null>(null), [flight, setFlight] = useState(NO_FLIGHT);
   const [historyError, setHistoryError] = useState(false), [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null), [, redraw] = useState(0);
@@ -874,7 +927,6 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
   const target = useTalkTarget(store, agent), goalBox = outbox(store.source, agent);
   const redrawGoals = () => { redraw((c) => c + 1); outbox(store.source, agent).window?.redraw(); };
   useEffect(() => () => setTalkTarget(store, agent, null), [agent, store]);
-  // Quoting a goal's card is the one way to point the next message at it (lina#800); quoting it again takes it back.
   // A saved page is quoted only to the agent, so pointing at a goal drops it.
   const quoteGoal = (goal: string) => {
     if (box.draft.quote) edit((draft) => ({ ...draft, quote: null }));
@@ -1036,21 +1088,26 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
 
   if (suspended) return null;
   if (missing) return <section class="agent-talk" aria-label={W.talkMissing} data-testid="talk-missing"><p class="empty">{W.talkMissing}<br /><a class="text-button" href={href({ name: "talks" })} onClick={linkClick}>{W.talk}</a></p></section>;
+  const loading = (lines === null && !shown.length) || (message && checked !== message);
+  const failed = historyError && (message || !shown.length);
+  const layout = !loading && !failed && shown.length ? threadLayout(shown, store, clockNow) : null;
+  const composer = (
+    <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
+      {target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
+      {outcome?.kind === "todo" && outcome.todo.answer && <p class="sub" role="status">{outcome.title}{SEP}{answerLabel(outcome, outcome.todo.answer)}</p>}
+      <ErrorLine line={error ?? undefined} />
+      <Glass radius={20} />
+    </TalkField>
+  );
   return (
     <section class="agent-talk" aria-label={`${name} ${W.talk}`} data-testid="agent-talk">
       <div class="agent-talk-turns">
-        {(lines === null && !shown.length) || (message && checked !== message) ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
-          : historyError && (message || !shown.length) ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
-          : shown.length ? <Thread lines={shown} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
+        <WaitingBar key={agent} agent={agent} lines={shown} />
+        {loading ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
+          : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
+          : layout ? <Thread lines={shown} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
-      <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card}>
-        {/* Keep inside field bar: sticky phone bar covers siblings below it (lina-app#158). */}
-        {/* One row above the field: while a goal is the target it takes the doing line's place, so no other goal's name sits beside it (lina#793). */}
-        {target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
-        {outcome?.kind === "todo" && outcome.todo.answer && <p class="sub" role="status">{outcome.title}{SEP}{answerLabel(outcome, outcome.todo.answer)}</p>}
-        <ErrorLine line={error ?? undefined} />
-        <Glass radius={20} />
-      </TalkField>
+      {wide ? composer : <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout?.approval}{composer}</div>}
     </section>
   );
 }

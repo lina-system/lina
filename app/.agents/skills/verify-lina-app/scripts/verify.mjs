@@ -396,7 +396,14 @@ async function swipe(page, from, to) {
   await page.evaluate(
     ({ from, to }) => {
       const touch = (point) => new Touch({ identifier: 1, target: document.elementFromPoint(point.x, point.y) || document.body, clientX: point.x, clientY: point.y });
-      const send = (type, point, active) => document.elementFromPoint(from.x, from.y).dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: active ? [touch(point)] : [], changedTouches: [touch(point)] }));
+      const target = document.elementFromPoint(from.x, from.y);
+      let timeStamp = 0;
+      const send = (type, point, active) => {
+        const event = new TouchEvent(type, { bubbles: true, cancelable: true, touches: active ? [touch(point)] : [], changedTouches: [touch(point)] });
+        Object.defineProperty(event, "timeStamp", { value: timeStamp });
+        timeStamp += 100;
+        target.dispatchEvent(event);
+      };
       send("touchstart", from, true);
       for (let step = 1; step <= 6; step += 1) send("touchmove", { x: from.x + ((to.x - from.x) * step) / 6, y: from.y + ((to.y - from.y) * step) / 6 }, true);
       send("touchend", to, false);
@@ -1135,11 +1142,11 @@ const drivers = {
       check(!after.includes("nav-talk-2"), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("the footer holds the Desk, the nodes and the settings in that order, and the nodes row opens the nodes screen", async () => {
+    await step("Desk precedes the conversations, Settings precedes Nodes and the nodes row opens its screen", async () => {
       await openApp(page, "#/talk");
       const foot = page.getByTestId("sidebar-foot");
-      const order = await foot.locator("li").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-desk", "nav-nodes", "nav-settings"]), "the footer reads " + JSON.stringify(order));
+      const order = await page.getByTestId("sidebar").locator("li[data-testid], [data-testid=person]").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["nav-todos", "nav-desk", "nav-talk-0", "nav-talk-2", "nav-talk-1", "nav-settings", "nav-nodes", "person"]), "the menu reads " + JSON.stringify(order));
       await foot.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
       check(new URL(page.url()).hash === "#/nodes", "the address is " + new URL(page.url()).hash);
@@ -1454,7 +1461,7 @@ const drivers = {
         })();
         results.push(["installed, from the middle", await tryIt(app, "#/todos", { x: 120, y: 400 }, { x: 320, y: 410 }), "#/todos"]);
         results.push(["installed, mostly vertical", await tryIt(app, "#/todos", { x: 6, y: 300 }, { x: 60, y: 600 }), "#/todos"]);
-        results.push(["installed, short", await tryIt(app, "#/todos", { x: 6, y: 400 }, { x: 50, y: 400 }), "#/todos"]);
+        results.push(["installed, short and slow", await tryIt(app, "#/todos", { x: 6, y: 400 }, { x: 50, y: 400 }), "#/todos"]);
         results.push(["installed, on the first screen", await tryIt(app, "#/", { x: 6, y: 400 }, { x: 200, y: 400 }), "#/"]);
         results.push(["browser tab, edge to the right", await tryIt(tab, "#/todos", { x: 6, y: 400 }, { x: 200, y: 410 }), "#/todos"]);
         const wrong = results.filter(([, got, want]) => got !== want);

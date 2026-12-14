@@ -13,6 +13,42 @@ import { keptLines, lapsedInPlace, threadOf, withTurns, type Sent, type ThreadLi
 import { FAKE_TIMERS, openApp, openGate, setWide, typeText } from "./test/helpers";
 import { W } from "./words";
 
+test("choosing the same waiting question again returns to its card without adding history", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
+  const chat = within(view.getByTestId("agent-talk"));
+  const card = await waitFor(() => {
+    const item = chat.getAllByTestId("item-card").find((el) => el.dataset.item === "l-ask");
+    if (!item) throw new Error("Waiting question has not appeared");
+    return item;
+  });
+  const scroll = vi.fn();
+  Object.defineProperty(card, "scrollIntoView", { value: scroll });
+  const historyLength = window.history.length;
+  const waiting = within(chat.getByTestId("talk-waiting"));
+  for (const count of [1, 2]) {
+    fireEvent.click(waiting.getByRole("button", { expanded: false }));
+    fireEvent.click(waiting.getByRole("button", { name: "오래된 스냅숏은 얼마나 남길까요?" }));
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(count));
+    expect(window.history.length).toBe(historyLength);
+  }
+});
+
+test("the chat lists pending work and the composer targets one of this agent's goals without losing text", async () => {
+  const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ todoList: true }) });
+  const chat = within(view.getByTestId("agent-talk"));
+  const summary = chat.getByTestId("talk-waiting");
+  fireEvent.click(within(summary).getByRole("button"));
+  expect(within(summary).getAllByRole("button").length).toBeGreaterThan(1);
+  const field = chat.getByRole("textbox", { name: W.talkField });
+  if (!(field instanceof HTMLTextAreaElement)) throw new Error("Expected a multiline composer");
+  typeText(field, "draft");
+  fireEvent.click(chat.getByTestId("choose-goal"));
+  fireEvent.click(within(chat.getByTestId("goal-options")).getAllByRole("button")[0]);
+  expect(chat.getByTestId("talk-target").textContent).toContain(W.sendTo);
+  expect(chat.getByRole("textbox")).toBe(field);
+  expect(field.value).toBe("draft");
+});
+
 afterEach(async () => {
   await act(async () => cleanup());
   vi.useRealTimers();
@@ -151,6 +187,34 @@ function scrollBox(el: HTMLElement, height: number, view: number) {
 }
 
 describe("talk chat window, scroll, markdown and pointing bubbles", () => {
+  test("phone chat follows a taller control area only while reading the latest message", async () => {
+    const observers = new Map<Element, Set<() => void>>();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private readonly resize: () => void) {}
+      observe(el: Element) {
+        if (!observers.has(el)) observers.set(el, new Set());
+        observers.get(el)!.add(this.resize);
+      }
+      disconnect() { for (const callbacks of observers.values()) callbacks.delete(this.resize); }
+    });
+    const view = await openApp("#/talk/ag-1/me", { wide: false });
+    const chat = view.getByTestId("agent-talk"), pane = chat.closest<HTMLElement>(".phone-main")!;
+    const box = scrollBox(pane, 2000, 400);
+    await within(chat).findByTestId("talk-reply");
+    const grow = () => {
+      box.grow(49);
+      for (const resize of observers.get(chat) ?? []) resize();
+    };
+    box.to(1600);
+    grow();
+    expect(box.top).toBe(1649);
+    box.to(300);
+    grow();
+    expect(box.top).toBe(300);
+    fireEvent.click(await within(chat).findByTestId("talk-jump"));
+    expect(box.top).toBe(1698);
+  });
+
   test("groups bubbles under dates, renders markdown for agent only, and keeps pointing bubbles plain", async () => {
     const at = new Date();
     at.setHours(23, 59, 30, 0);
@@ -197,6 +261,20 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
       expect(v3.container.querySelectorAll("[data-testid=item-card][data-item=G6]")).toHaveLength(1);
       v3.unmount();
     }
+  });
+
+  test("a scroll to the first message shows the jump button even when the browser coalesces the initial scroll", async () => {
+    const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ layout: true }) });
+    const chat = view.getByTestId("agent-talk");
+    await within(chat).findByTestId("talk-dock");
+    const pane = chat.querySelector<HTMLElement>(".agent-talk-turns")!;
+    const box = scrollBox(pane, 2200, 800);
+    pane.scrollTop = 1400;
+    box.to(0);
+    const jump = await within(chat).findByTestId("talk-jump");
+    expect(box.top).toBe(0);
+    fireEvent.click(jump);
+    expect(box.top).toBe(1400);
   });
 
   test("scroll-up jump button counts new replies without pulling, and bottom stays pinned as lines grow", async () => {

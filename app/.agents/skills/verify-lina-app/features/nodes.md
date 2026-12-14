@@ -20,7 +20,7 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 - `노드 이름` `편집` opens a sheet with the name; `저장` saves the trimmed name and the address becomes `#/settings/device/<new name>`. `맡은 에이전트` `편집` lists the agents; a tap saves.
 - `토큰 교체` and `노드 제거` open a sheet that reads `<name> · 토큰 교체` or `<name> · 노드 제거` and turns its button on only when the node's name is typed. A new token turns the sheet into the join sheet with the new command; the node reads `참여 대기` until it joins again. Removal goes back to `#/nodes` without the node.
 - A refused change is shown in words in the sheet and the page stays: `이 기기에서는 보기만 가능` (403), `찾을 수 없음` (404), `이미 있는 이름` (409), `이름이 올바르지 않음` and `없는 에이전트` (400).
-- The sidebar's footer holds the nodes row between the Desk and the settings (sidebar.md). The work-only install has no nodes screen.
+- The sidebar's footer shows Nodes next to Settings above the user (sidebar.md). The work-only install has no nodes screen.
 
 ## Sub-features
 
