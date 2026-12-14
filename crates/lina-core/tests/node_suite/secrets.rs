@@ -60,6 +60,7 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
         owner_store: lina_core::store::OwnerStore::connect(dsn, 2).await.unwrap(),
         secrets: Some(Arc::new(vault)),
         spool: None,
+        stall: lina_core::goals::STALL,
         store,
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),

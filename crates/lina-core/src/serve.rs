@@ -100,6 +100,8 @@ pub struct Core {
     pub preview_life: Duration,
     pub secrets: Option<Arc<Vault>>,
     pub spool: Option<PathBuf>,
+    /// When a quiet running run wakes its goal session, and when the core stops it (crate::goals::stall).
+    pub stall: crate::goals::Stall,
     pub store: Store,
     pub ticket_life: Duration,
     pub tool_limit: Duration,
@@ -119,6 +121,7 @@ struct App {
     push_key: Option<String>,
     services: Services,
     spool: Option<PathBuf>,
+    stall: crate::goals::Stall,
     /// When this core started. No silent run is taken before one lease after it.
     started: Instant,
     /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
@@ -273,6 +276,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
             tool_limit: core.tool_limit,
         },
         spool: core.spool,
+        stall: core.stall,
         started: Instant::now(),
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: Tickets::new(core.ticket_life),

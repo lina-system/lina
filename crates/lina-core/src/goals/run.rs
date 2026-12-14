@@ -22,6 +22,8 @@ use crate::world::agent::requested_model;
 pub(super) const CORE: &str = "core";
 
 const LIMIT: &str = "usage limit";
+/// The cause of a run the core stopped for writing no activity (crate::goals::stall).
+pub(super) const STALLED: &str = "stalled";
 const PIN_HOLD: &str = "interval '5 minutes'";
 const LIMIT_WAIT_FLOOR: Duration = Duration::from_secs(60);
 // Allow four five-hour reset windows, but stop before a multi-day wait.
@@ -517,6 +519,7 @@ async fn move_run(
     let leaves: Vec<&str> = m.leaves.iter().map(|s| s.as_str()).collect();
     let failure = match m.enters {
         State::Rejected if m.lapsed => Some(Cause::Lost),
+        State::Rejected if m.cause.is_some_and(|c| c.starts_with(STALLED)) => Some(Cause::Stalled),
         State::Rejected => Some(Cause::Other),
         State::Unverified => match m.cause {
             Some("authentication") => Some(Cause::Authentication),
@@ -950,6 +953,22 @@ pub(crate) async fn run_round_limit(
         WHERE t.task_id = $1 AND g.goal_id = t.goal_id AND g.state = 'open' AND g.limit_reason IS NULL";
     tx.execute(sql, &[&task.0]).await?;
     Ok(true)
+}
+
+/// Stops a run that wrote no activity past the stall threshold (crate::goals::stall), under the claim that still holds
+/// it: rejected by the core, so the goal driver's follow-up takes it up, and its node finds the claim gone at its next
+/// renewal and stops the tool.
+pub(super) async fn run_stalled(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    cause: &str,
+) -> Result<bool, StoreError> {
+    let stopped = Move::to(&[State::Running], State::Rejected)
+        .cause(Some(cause))
+        .verified_by(Some(CORE))
+        .claim(claim);
+    move_locked(tx, run, stopped).await
 }
 
 /// Ends the run of a hand-back whose node did not find the person's branch on origin at the commit they handed it back

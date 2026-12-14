@@ -630,6 +630,10 @@ pub(super) async fn goals(app: Arc<App>) {
                 goals::runs_recover_quiet(tx, SystemTime::now(), app.hold).await
             })
             .await;
+            drive::shared_or(store, async |tx| {
+                goals::runs_stall(tx, SystemTime::now(), app.stall).await
+            })
+            .await;
         }
         let mut waiting = app.waiting.lock().await;
         let (turns, says) = drive::pass(&app.services).await;

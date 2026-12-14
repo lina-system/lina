@@ -101,7 +101,7 @@ The node classifies a failed worker before it chooses a reset time. The goal lin
 | Authentication | Check the sign-in or credential reference. A quota reset cannot fix a refusal. |
 | Usage limit | Wait for the reset and resume the same run. This consumes no new attempt. |
 | Permission denied | Check the required access or narrow the work. A retry grants no permission. |
-| Stalled progress | Check what completed and revise the brief before retrying. |
+| Stalled progress | Check what completed and revise the brief before retrying. A run the core stopped for no activity ([Stalled runs](#stalled-runs)) gets the automatic follow-up first. |
 | Missing program | Restore the required program or revise the work to avoid it. |
 | Lost node | Follow the lease and reassignment rules. Losing a node does not count as a failed attempt. |
 | Other failure | Review the result. A failed core check can supply a new instruction for the automatic follow-up. |
@@ -201,7 +201,16 @@ The app reads `GET /api/lina/runs/{run}/activity?after=0` with its app token. Th
 
 Use the highest `seq` received as `after` on the next request. Keep the latest `text` for each `data.message`. A newer row replaces the earlier text, so sequence numbers in the response can skip. A `usage` row gives the running total for one model. Each subagent belongs to its parent run. It gets no separate task or run. Its `start` row and terminal `end` or `failed` row share the same `id`. When a model is unavailable, `retry` keeps the running subagent's `id`. When the lead assigns the part again, `retry` comes before `start` with the new `id`. Its `from` field names the model requested for the first attempt. Keep both rows in sequence order. Model IDs describe requests and do not establish which model served them.
 
-When activity changes, the core sends a Goals event with `kind` set to `run` and `id` set to the run ID. Activity updates for a run share at most one event per second. The task view includes a short `line` for the run. After five minutes without activity, the line says how long the run has been quiet. A quiet run keeps its claim under the usual lease rules.
+When activity changes, the core sends a Goals event with `kind` set to `run` and `id` set to the run ID. Activity updates for a run share at most one event per second. The task view includes a short `line` for the run. After five minutes without activity, the line says how long the run has been quiet. A quiet run keeps its claim under the usual lease rules until it stalls.
+
+### Stalled runs
+
+A run can keep its lease while its worker hangs. The core does not wait for the node's 12-hour wall time: it reads every 10 seconds how long each running run has been quiet (`goals::runs_stall`, lina#1194). Time alone decides. The `stall` judge point is not asked here, because an answer of `moving` would replace the time limit and an answer of `stalled` would stop no run the limit does not stop.
+
+- **Quiet time.** A running run whose lease is still valid is quiet from the latest of its last activity, its claim and the last change of a to-do on its task. A run whose tool writes no activity, other than the worker engine, is not read.
+- **Not quiet.** A run that waits on the person has an open to-do on its task, such as an approval card, and is not read while that to-do is open. A run that waits for a usage limit to reset is `queued`, and its next claim starts the clock again. A step the run started and has not ended, such as a long command, holds the clock for one hour from its start, the longest time the worker engine gives a command.
+- **First threshold (`--stall-wake`, default 1,200 seconds).** The run is `progress_stalled`: the core records one `progress_stalled` decision with the run, its task, the start of the quiet time, the quiet seconds and the second threshold. A new activity starts a new quiet time, which gets its own decision. Each decision wakes the goal session once, when no turn of the session is on its way, with the run's last five activity rows other than `usage`, quoted as the run's data. A decision recorded before the session's last turn began wakes nothing.
+- **Second threshold (`--stall-stop`, default 2,400 seconds).** The core rejects the run as the core, with cause `stalled: no activity for <minutes> minutes` and failure kind `stalled`, under the claim it holds. The goal line reads `The worker stopped making progress.`. The node finds its claim gone at its next renewal and stops the tool. The goal driver then takes the task up as it does every run the core rejects ([Run recovery](#run-recovery)).
 
 An `end` row can carry a branch, files, pictures and numbers with their sources. The core reads `pull_request` from the run when its checks match the run and full commit ID. A link can appear while the run is `unverified` and remain after rejection. Read the run state for the verdict. The link does not add a row or change `seq`. On a run event, refresh the run to see its latest link even when the activity cursor has reached the end.
 
