@@ -1533,6 +1533,12 @@ export interface AssistantMessage {
 	errorStatus?: number;
 	/** The explicit `error.code` from a failed HTTP response. */
 	errorCode?: string;
+	/**
+	 * The provider's own HTTP status and error code, as a relay in front of it reported them beside its own answer.
+	 * For the record of the request only: retries read `errorStatus` and `errorCode`.
+	 */
+	gatewayStatus?: number;
+	gatewayCode?: string;
 	/** Structured machine-readable error classifier; see `utils/error-id.ts` for bit layout and helpers. */
 	errorId?: number;
 	/**

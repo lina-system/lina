@@ -36,7 +36,7 @@ import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
-import { type Failed, failureKind } from "./failure";
+import { type Failed, recordedKind } from "./failure";
 import {
 	type CoreFrame,
 	type Effort,
@@ -645,8 +645,8 @@ export class Engine {
 			...(message.responseModel !== undefined &&
 				MODEL_ID.test(message.responseModel) && { response_model: message.responseModel }),
 			...(message.stopReason === "error" && {
-				failure: failureKind(message, extractRetryHint(undefined, message.errorMessage)),
-				...(message.errorStatus !== undefined && { status: message.errorStatus }),
+				failure: recordedKind(message, extractRetryHint(undefined, message.errorMessage)),
+				...(message.gatewayStatus !== undefined && { status: message.gatewayStatus }),
 			}),
 			...marks,
 		});

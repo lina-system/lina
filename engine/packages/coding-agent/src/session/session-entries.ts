@@ -278,6 +278,8 @@ export interface ModelUsageEntry extends SessionEntryBase {
 	errorStatus?: number;
 	errorCode?: string;
 	errorId?: number;
+	gatewayStatus?: number;
+	gatewayCode?: string;
 	/**
 	 * A cache-warm refresh that answered for the conversation as it stood: when it was sent (a hit restarts
 	 * the cache lifetime then) and whether it read the cache. Absent on a failed, replaced or outdated refresh.

@@ -111,6 +111,7 @@ const FIELD_RULES: Record<string, Rule> = {
 		"isolated",
 		"streamIndex",
 		"errorStatus",
+		"gatewayStatus",
 		"errorId",
 		"requestBodyReadTimeoutFullReplay",
 		"errorFromAgentLoop",

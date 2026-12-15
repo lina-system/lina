@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use axum::{Json, Router};
 use futures_util::{Stream, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{AGENT, TICK};
 use crate::goals::recovery::{Cause, classify};
 use crate::goals::worker::Engine;
-use crate::model::Magpie;
+use crate::model::{Magpie, Refused};
 use crate::serve::{App, AppState, Refusal};
 use crate::store::AgentId;
 use crate::wire::frame::{Effort, Subagents, UnknownEffort};
@@ -274,7 +274,7 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
     }
     let upstream = match app.services.model.relay(body, &run.to_string()).await {
         Ok(upstream) => upstream,
-        Err(e) => return Ok(refused(e.status, e.retry_after, e.message)),
+        Err(e) => return Ok(refused(e)),
     };
     if !holds(&app, run, claim).await? {
         return Err(super::stale_claim());
@@ -323,11 +323,17 @@ fn refusal_of(status: u16, message: String) -> Refusal {
     Refusal::new(status, code, message)
 }
 
-fn refused(status: u16, retry_after: Option<HeaderValue>, message: String) -> Response {
-    let refusal = refusal_of(status, message);
+/// The answer to a refused request. `error.gateway` says what the gateway itself answered, for the attempt's record
+/// only: the status and the code beside it stay what the engine acts on. An answer the gateway did not give has none.
+fn refused(refused: Refused) -> Response {
+    let refusal = refusal_of(refused.status, refused.message);
     let limited = refusal.status == StatusCode::TOO_MANY_REQUESTS;
-    let mut response = refusal.into_response();
-    if let Some(wait) = retry_after.filter(|_| limited) {
+    let mut error = json!({"code": refusal.code, "message": refusal.message});
+    if let Some(gateway) = refused.gateway {
+        error["gateway"] = json!(gateway);
+    }
+    let mut response = (refusal.status, Json(json!({"error": error}))).into_response();
+    if let Some(wait) = refused.retry_after.filter(|_| limited) {
         response.headers_mut().insert(header::RETRY_AFTER, wait);
     }
     response
@@ -380,6 +386,7 @@ fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Gateway;
     use crate::wire::frame::Model;
 
     fn engine(ids: &[&str]) -> Engine {
@@ -474,6 +481,39 @@ mod tests {
         assert!(!BUSY.lock().unwrap().contains_key(&run));
     }
 
+    fn gateway_said(status: u16, wait: Option<HeaderValue>, message: &str) -> Refused {
+        Refused {
+            status,
+            retry_after: wait,
+            message: message.into(),
+            gateway: Some(Gateway { status, code: None }),
+        }
+    }
+
+    async fn error_of(response: Response) -> Value {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()["error"].take()
+    }
+
+    #[tokio::test]
+    async fn an_answer_says_the_gateways_own_status_only_when_the_gateway_gave_one() {
+        for status in [401, 404, 429, 529] {
+            let error = error_of(refused(gateway_said(status, None, "no"))).await;
+            assert_eq!(error["gateway"], json!({"status": status}));
+        }
+        let own = Refused {
+            gateway: None,
+            ..gateway_said(502, None, "model request failed")
+        };
+        let error = error_of(refused(own)).await;
+        assert_eq!(
+            error,
+            json!({"code": "model_unavailable", "message": "model request failed"})
+        );
+    }
+
     #[test]
     fn a_refused_credential_reaches_the_engine_as_authentication_and_never_as_a_limit() {
         for (status, message) in [
@@ -491,7 +531,11 @@ mod tests {
                 ),
                 "{status} {message}"
             );
-            let answer = refused(status, Some(HeaderValue::from_static("7")), message.into());
+            let answer = refused(gateway_said(
+                status,
+                Some(HeaderValue::from_static("7")),
+                message,
+            ));
             assert!(answer.headers().get(header::RETRY_AFTER).is_none());
         }
         assert_eq!(refusal_of(429, "out of quota".into()).code, "model_limit");
@@ -500,14 +544,14 @@ mod tests {
     #[test]
     fn the_gateways_refusals_reach_the_engine_as_the_cores_own() {
         let wait = HeaderValue::from_static("7");
-        let limited = refused(429, Some(wait.clone()), "out of quota".into());
+        let limited = refused(gateway_said(429, Some(wait.clone()), "out of quota"));
         assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(limited.headers()[header::RETRY_AFTER], wait);
-        let long = refused(400, Some(wait.clone()), "context length".into());
+        let long = refused(gateway_said(400, Some(wait.clone()), "context length"));
         assert_eq!(long.status(), StatusCode::BAD_REQUEST);
         assert!(long.headers().get(header::RETRY_AFTER).is_none());
         for status in [401, 403, 404, 500, 503] {
-            let answer = refused(status, None, "no".into());
+            let answer = refused(gateway_said(status, None, "no"));
             assert_eq!(answer.status(), StatusCode::BAD_GATEWAY, "{status}");
         }
     }

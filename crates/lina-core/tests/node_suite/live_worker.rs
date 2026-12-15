@@ -887,6 +887,10 @@ async fn a_refused_credential_ends_a_live_worker_as_authentication_and_never_wai
         "{line}"
     );
     assert_eq!(asks(&h).len(), 1, "the run asked again");
+    assert_eq!(
+        attempts_of(&db, run).await,
+        [(None, Some("sign_in".into()), Some(429), true)]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -939,6 +943,48 @@ async fn a_worker_resumed_after_a_limit_asks_the_model_it_started_on() {
     assert_eq!(h.run_state(run).await, "proven");
     let models: Vec<Value> = asks(&h).iter().map(|r| r.body["model"].clone()).collect();
     assert_eq!(models, [json!(MODEL), json!(MODEL), json!(MODEL)]);
+}
+
+/// The cancel ends the claim, and a report without a live claim is refused: the request it breaks off adds no row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_from_the_app_keeps_the_rows_before_it_and_adds_none_for_the_request_it_breaks_off()
+ {
+    let steps = vec![
+        at_once(Reply::Asked(
+            vec![call("c1", "bash", json!({"command": "true"}))],
+            usage(120, 30),
+        )),
+        at_once(Reply::Hold(vec!["Counting the lemons".into()])),
+    ];
+    let (h, _gate) = start("live_cancel_rows", steps).await;
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Count the lemons.",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    let db = owner(&h).await;
+    wait("the second request did not come", async || {
+        (asks(&h).len() == 2).then_some(())
+    })
+    .await;
+    let before = calls_of(&db, run).await;
+    assert_eq!(before.len(), 1);
+    let groups = engine_groups(&h.dir("machine"));
+    assert!(!groups.is_empty());
+    assert_eq!(cancel(&h, run).await, StatusCode::NO_CONTENT);
+    h.reaches(run, "cancelled").await;
+    wait("the engine is still there", async || {
+        groups.iter().all(|g| group_gone(*g)).then_some(())
+    })
+    .await;
+    assert_eq!(calls_of(&db, run).await, before);
+    assert_eq!(attempts_of(&db, run).await, [(None, None, None, false)]);
+    assert_eq!(asks(&h).len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

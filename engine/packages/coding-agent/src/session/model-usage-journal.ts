@@ -105,6 +105,8 @@ export function journalCompletion(
 					errorStatus: message.errorStatus,
 					errorCode: message.errorCode,
 					errorId: message.errorId,
+					gatewayStatus: message.gatewayStatus,
+					gatewayCode: message.gatewayCode,
 					duration: message.duration,
 					ttft: message.ttft,
 					...(options.usageOnly ? {} : { completion: completionRecord(prompt, message) }),

@@ -432,8 +432,8 @@ pub struct Usage {
     /// How a failed request failed, as the engine sorted it; none for a request that did not fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<FailureKind>,
-    /// The HTTP status the engine received for a failed request, when it received one. On a worker run that is the
-    /// core relay's (`serve/node/model.rs`), which answers `502` for most of the gateway's.
+    /// The HTTP status the gateway itself gave a failed request, as the core's relay saw it; none when the gateway gave
+    /// none, so a `502` of the relay's own is never here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
 }
@@ -443,7 +443,7 @@ pub struct Usage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[rustfmt::skip]
-pub enum FailureKind { NotServed, Transient, Limited, Quota, SignIn, Refusal, Malformed, TooLong, Unknown }
+pub enum FailureKind { NotServed, Transient, Quota, SignIn, Refusal, Malformed, TooLong, Unknown }
 
 impl FailureKind {
     /// The kind's name in a usage frame and in `public.model_calls.failure`.
@@ -451,7 +451,6 @@ impl FailureKind {
         match self {
             Self::NotServed => "not_served",
             Self::Transient => "transient",
-            Self::Limited => "limited",
             Self::Quota => "quota",
             Self::SignIn => "sign_in",
             Self::Refusal => "refusal",

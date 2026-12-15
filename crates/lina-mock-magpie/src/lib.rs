@@ -35,6 +35,8 @@ pub enum Reply {
     /// A mixed answer whose every chunk names `model`, as a gateway names the model it answered with.
     Named(String, Vec<Part>, Option<Value>),
     Raw(String),
+    /// The connection closes with no answer at all.
+    Gone,
 }
 
 pub enum Part {
@@ -395,6 +397,7 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             send_parts(&mut socket, &sse_events(&deltas(&chunks), false))?;
             return Ok(Some(socket));
         }
+        Reply::Gone => return Ok(None),
         Reply::Gated(chunks, gate) => return send_streamed(&mut socket, &chunks, None, Some(gate)),
         Reply::Slow(chunks, pause) => {
             return send_streamed(&mut socket, &chunks, Some(pause), None);

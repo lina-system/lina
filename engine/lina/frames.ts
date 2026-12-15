@@ -227,7 +227,7 @@ export type EngineFrame =
 			compaction?: true;
 			/** The model the gateway's response named, only when it named one. */
 			response_model?: string;
-			/** How a failed request failed (`failure.ts`), and the HTTP status the engine received, the core relay's on a worker run. */
+			/** How a failed request failed (`failure.ts`), and the HTTP status the gateway itself gave, as the core's relay passed it on. */
 			failure?: FailureKind;
 			status?: number;
 	  }

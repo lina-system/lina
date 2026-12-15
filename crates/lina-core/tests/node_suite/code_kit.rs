@@ -1,7 +1,7 @@
 //! The code kit end to end on a live worker run (#538): the real `library/skills` and the kit's sample config, served
 //! by the real core, node and engine to a scripted model.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -421,29 +421,63 @@ async fn a_live_code_run_whose_task_names_arena_gets_arena_and_no_other_gated_sk
     assert_eq!(asked(&h).0.len(), 1);
 }
 
+/// A model whose lead hands out one part per name of `parts`, one after the other, then breaks its answer off; each
+/// part's requests are answered by its own name.
+fn parts_model(parts: &'static [&'static str], reply: fn(&str, usize) -> Reply) -> Magpie {
+    let mark = helper_mark();
+    let (mut led, mut tries) = (0, BTreeMap::<&str, usize>::new());
+    Magpie::answering(move |req| {
+        if from_helper(req, &mark) {
+            let asked = texts(&req.body, &["user"]).join("\n");
+            let name = parts
+                .iter()
+                .find(|n| asked.contains(&format!("Part {n}.")))
+                .unwrap();
+            let n = tries.entry(name).or_default();
+            *n += 1;
+            return reply(name, *n);
+        }
+        if !is_worker_ask(req) {
+            return Reply::Status(500, "unscripted request".into());
+        }
+        led += 1;
+        match parts.get(led - 1) {
+            Some(name) => {
+                let args = json!({"context": "Count the lemons.", "tasks": [{"agent": "code", "name": name,
+                    "task": format!("Part {name}."), "solutionSpace": "one number"}]});
+                Reply::Asked(vec![call(&format!("c{led}"), "task", args)], usage(140, 20))
+            }
+            None => Reply::Broken(vec!["Half of an answer".into()]),
+        }
+    })
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn each_try_of_a_live_runs_part_and_an_answer_that_broke_off_is_one_row_that_says_how_it_went()
- {
-    let task_call = json!({"context": "Count the lemons.", "tasks": [
-        {"agent": "code", "name": "Counter", "task": "Say how many lemons the list holds.", "solutionSpace": "one number"}
-    ]});
-    let lead = vec![
-        Reply::Asked(vec![call("c1", "task", task_call)], usage(140, 20)),
-        Reply::Broken(vec!["Half of an answer".into()]),
+async fn each_request_of_a_live_run_is_one_row_with_the_gateways_own_status_and_its_kind() {
+    const PARTS: &[&str] = &[
+        "overload", "unserved", "absent", "limited", "spent", "denied", "gone",
     ];
-    let overloaded = || {
-        Reply::Status(
-            529,
-            r#"{"error": {"message": "overloaded synthetic-text"}}"#.into(),
-        )
-    };
-    let answer = vec![Part::Text("Three lemons.".into())];
-    let helper = vec![
-        overloaded(),
-        overloaded(),
-        Reply::Named("model-a-2026-12".into(), answer, Some(usage(60, 5))),
-    ];
-    let (h, _gate) = start_on("live_code_attempts", kit_model(lead, helper)).await;
+    let magpie = parts_model(PARTS, |name, n| {
+        let refusal = |status: u16, code: &str| {
+            let error = json!({"error": {"message": "synthetic-text", "code": code}});
+            Reply::Status(status, error.to_string())
+        };
+        match name {
+            "overload" if n < 3 => refusal(529, "overloaded_error"),
+            "overload" => Reply::Named(
+                "model-a-2026-12".into(),
+                vec![Part::Text("Three lemons.".into())],
+                Some(usage(60, 5)),
+            ),
+            "unserved" => refusal(404, "model_not_found"),
+            "absent" => refusal(404, "no_such_route"),
+            "limited" => refusal(429, "slow_down"),
+            "spent" => refusal(429, "account_limit"),
+            "denied" => refusal(401, "invalid_api_key"),
+            _ => Reply::Gone,
+        }
+    });
+    let (h, _gate) = start_on("live_code_attempts", magpie).await;
     install_library(&h);
     let origin = origin_with_agents(&h.scratch.0);
     let (_, run) = queue_engine(
@@ -466,18 +500,38 @@ async fn each_try_of_a_live_runs_part_and_an_answer_that_broke_off_is_one_row_th
     .await;
 
     let (lead, helper) = asked(&h);
-    assert_eq!((lead.len(), helper.len()), (2, 3));
     let db = super::owner(&h).await;
-    let rows = attempts_of(&db, run).await;
-    // The relay answers the gateway's 529 with a 502.
-    let refused = (None, Some("transient".to_owned()), Some(502), true);
-    assert_eq!(rows.len(), 5, "{rows:?}");
-    assert_eq!(rows[0], (None, None, None, false));
-    assert_eq!(rows[1..3], [refused.clone(), refused]);
-    assert_eq!(rows[3], (Some("model-a-2026-12".into()), None, None, false));
-    let (named, failure, status, failed) = &rows[4];
-    assert_eq!((named, status, failed), (&None, &None, &true), "{rows:?}");
-    assert!(failure.is_some(), "{rows:?}");
+    let mut rows = attempts_of(&db, run).await;
+    assert_eq!(rows.len(), lead.len() + helper.len(), "{rows:?}");
+    let failed = |kind: &str, status| (None, Some(kind.to_owned()), status, true);
+    let led = (None, None, None, false);
+    assert_eq!(
+        rows[..4],
+        [
+            led.clone(),
+            failed("transient", Some(529)),
+            failed("transient", Some(529)),
+            (Some("model-a-2026-12".into()), None, None, false),
+        ]
+    );
+    let (named, failure, status, broke) = rows.pop().unwrap();
+    assert_eq!((named, status, broke), (None, None, true));
+    assert!(failure.is_some());
+    // How often a part asks again is not this test's: its rows all say the same.
+    let mut rest = rows.split_off(4);
+    rest.dedup();
+    let want: Vec<_> = [
+        ("not_served", Some(404)),
+        ("unknown", Some(404)),
+        ("unknown", Some(429)),
+        ("quota", Some(429)),
+        ("sign_in", Some(401)),
+        ("transient", None),
+    ]
+    .into_iter()
+    .flat_map(|(kind, status)| [led.clone(), failed(kind, status)])
+    .collect();
+    assert_eq!(rest, want);
     let kept: bool = db
         .query_one(
             "SELECT bool_or(to_jsonb(c)::text LIKE '%synthetic-text%') FROM public.model_calls c WHERE run_id = $1",

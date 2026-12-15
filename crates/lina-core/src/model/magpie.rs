@@ -79,6 +79,30 @@ pub struct Refused {
     pub status: u16,
     pub retry_after: Option<HeaderValue>,
     pub message: String,
+    /// None when the gateway gave no answer, so `status` is the core's own.
+    pub gateway: Option<Gateway>,
+}
+
+/// What the gateway answered a refused request, for the record of the attempt: its HTTP status, and its `error.code`
+/// only when that is one of [`SORTED_CODES`]. Nothing else of its answer is in it (lina#1408).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Gateway {
+    pub status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
+}
+
+/// The codes the engine sorts a failure by (engine/lina/failure.ts).
+const SORTED_CODES: [&str; 3] = ["model_not_found", "account_limit", "content_filter"];
+
+impl Gateway {
+    fn of(status: u16, body: &Value) -> Self {
+        let code = body["error"]["code"].as_str();
+        Self {
+            status,
+            code: SORTED_CODES.into_iter().find(|known| code == Some(known)),
+        }
+    }
 }
 
 /// Magpie's OpenAI-compatible chat completions client, streamed.
@@ -320,6 +344,7 @@ impl Magpie {
             status: 500,
             retry_after: None,
             message: "the session id is not a valid header value".to_owned(),
+            gateway: None,
         })?;
         let mut response = self
             .http
@@ -335,6 +360,7 @@ impl Magpie {
                 status: 502,
                 retry_after: None,
                 message: transport(&error, &self.key),
+                gateway: None,
             })?;
         if response.status().is_success() {
             return Ok(response);
@@ -350,6 +376,7 @@ impl Magpie {
             status,
             retry_after,
             message,
+            gateway: Some(Gateway::of(status, &body)),
         })
     }
 
