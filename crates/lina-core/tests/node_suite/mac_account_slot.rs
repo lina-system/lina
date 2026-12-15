@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -15,12 +14,7 @@ use super::lina_node::{self, Runner, Scratch};
 use super::mac_slot::{MacAccountConfig, MacAccountSlot, account_name, sweep_once};
 use super::owner::{Ledger, ObjectKind, Owner, node_id_for_folder, prepare_run_temp};
 use super::slot::unix_now;
-use super::{Harness, LEASE, TaskOpts, eventually};
-
-fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 fn pid_alive(raw: i32) -> bool {
     Pid::from_raw(raw).is_some_and(|p| test_kill_process(p).is_ok())

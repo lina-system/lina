@@ -67,9 +67,10 @@ mod verify_code;
 #[path = "node_suite/worker_model.rs"]
 mod worker_model;
 
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env as std_env, fs};
 
@@ -87,6 +88,21 @@ use serde_json::{Value, json};
 use server::Core;
 use support::Database;
 use uuid::Uuid;
+
+// A concurrent fork in this test process could inherit a writable script and block exec on Linux.
+fn write_executable(path: &Path, body: &str) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(body.as_bytes()).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
 
 #[allow(dead_code)]
 const LEASE: &str = "2";
