@@ -324,12 +324,17 @@ async fn node_reports_only_the_outcome_of_the_requested_login() {
             json!({"core":base,"token":"synthetic-node","room":1}).to_string(),
         )
         .unwrap();
+        let version_marker = uuid::Uuid::new_v4().to_string();
         if let Some(exit) = exit {
             let binary = folder.join(tool);
             fs::write(
                 &binary,
                 format!(
                     r#"#!/bin/sh
+if [ "{case}" = failure ] && [ "$*" = "--version" ]; then
+    echo '{version_marker}'
+    exit 2
+fi
 if [ "$*" = "login status" ] || [ "$*" = "auth status" ]; then
     echo status >> "$HOME/calls"
     echo '{ADDRESS}' >&2
@@ -369,6 +374,9 @@ exit {exit}
             let row = tools.as_array().unwrap().iter().find(|r| r["name"] == tool);
             if state != "started"
                 && let Some(row) = row
+                && (case != "failure"
+                    || (row["failure"]["kind"] == "version"
+                        && row["failure"]["tail"] == version_marker))
             {
                 break row.clone();
             }
