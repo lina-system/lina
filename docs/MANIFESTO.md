@@ -38,7 +38,7 @@ The need can surface halfway through a joke, a complaint, or an unrelated conver
 
 ## The legwork belongs to the agents
 
-LINA breaks a goal into to-dos, does the deep research, and coordinates the workers on each one. LINA keeps the whole effort pointed at the original problem.
+LINA breaks a goal into tasks, does the deep research, and coordinates the workers on each one. LINA keeps the whole effort pointed at the original problem.
 
 Planning, research, execution, verification. Code, the browser, the screen. LINA does all of it with its own hands. LINA also picks what to use and in what order. You don't need to know the names of the tools. Routine work moves forward without asking a human to approve the obvious. Only what affects the outside, costs money, or can't be undone gets asked. Silence is not taken for consent. You decide what's worth solving and whether the result actually solves it.
 

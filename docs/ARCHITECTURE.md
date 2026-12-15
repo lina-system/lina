@@ -35,11 +35,15 @@ All code, comments, docs, issues, and the roadmap follow this baseline. When imp
 
 ## Work, knowledge, and client contract
 
-LINA's primary product loop centers on **goal-driven task management**, cycling deliverables (Desk) into durable knowledge (Brain) that informs future work.
+In LINA, an agent takes responsibility for the user’s goal, plans and carries out the work, and verifies the result. The work saved in Desk and the knowledge accumulated in Brain help the agent pursue the next goal.
+
+- **A goal** specifies the outcome the user wants and how to verify it.
+- **A task** is a unit of work within a goal whose result can be verified independently.
+- **A to-do** tracks an action, question, or decision for the user or an agent. It can exist outside a goal and is not a step within a task. A question can stay open after the agent follows its recommendation, so an open to-do need not be waiting for the user. Completing a to-do cannot substitute for consent on an approval card.
 
 ```mermaid
 flowchart LR
-  talk["Talk · talk"] -- "open goal and to-do" --> goals["Goals and to-dos · goals"]
+  talk["Talk · talk"] -- "open goal and to-do" --> goals["Goals, tasks, and to-dos · goals"]
   goals -- "artifacts · reports · code" --> desk["Desk<br/>active work space"]
   desk -- "refine knowledge" --> brain["Brain<br/>shared knowledge system (memory)"]
   talk -- "raw sources · refinement" --> brain
@@ -49,7 +53,7 @@ flowchart LR
   brain -. "markdown Git versions" .-> forge
 ```
 
-- **Goals and to-dos (`goals`).** The execution spine tracking what needs to finish, including tasks, completion conditions, and progress state. Completed goals deliver versioned completion reports and Desk deliverables as evidence, and owner corrections or feedback after review flow back into future proxy judgments and the Brain.
+- **Goals, tasks, and to-dos (`goals`).** This domain tracks each goal’s completion criteria and the progress of its tasks. Completed goals deliver versioned completion reports and Desk deliverables as evidence, and owner corrections or feedback after review flow back into future proxy judgments and the Brain.
 - **Desk (active workspace layer).** The workspace layer on top of the Forge holding drafts, reports, code, per-area project repositories (`areas`), and unsorted intake (`inbox`). Desk is a workspace file layer connected to `goals` and `talk`, not a separate core domain. Every file supports history, diff, and restore, and files above the size threshold commit as content-hash pointers into the large-file store.
 - **Brain (knowledge management system).** The hybrid shared knowledge system managed by `memory`. Raw event and conversation sources plus agent-private memories live in the database's raw-memory layer, while shared knowledge and compiled truths that the owner reads, edits, and approves live in the Brain layer synced between Forge Git markdown and database indexes. Knowledge edits refined by agents apply to the Brain at once and can be reverted at any time through Forge history. Agents never overwrite text the owner wrote or `owner`-grade facts, and the accumulated knowledge feeds back into future conversations and goals as briefings, search results, and proxy-judgment grounds.
 - **Forge (internal Git server).** A self-hosted internal Git server backing Desk code and deliverables alongside Brain markdown documents. It provides branches, pull requests and reviews, and check hooks, with external GitHub connected optionally when needed. The owner's direct edits and restores on Desk and Brain are accepted only from an authenticated owner client.
