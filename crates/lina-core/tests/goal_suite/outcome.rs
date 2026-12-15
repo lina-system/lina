@@ -254,22 +254,49 @@ async fn a_korean_question_ending_in_na_on_a_closed_goal_opens_no_goal() {
 
 #[tokio::test]
 async fn a_korean_instruction_with_an_indefinite_word_opens_one_linked_goal_on_a_fresh_item() {
-    let (_db, s, _m, core, goal) = closed("outcome_ko_anyone").await;
-    let before = goal_count(&s).await;
-    let words = "누구나 읽기 쉽게 바꿔 주세요";
-    for _ in 0..2 {
-        correct(&core, goal, FIRST, words).await;
-        settle(&s, goal).await;
+    let said = [
+        ("outcome_ko_anyone", "누구나 읽기 쉽게 바꿔 주세요"),
+        ("outcome_ko_some", "몇몇 오류를 고쳐 주세요"),
+    ];
+    for (name, words) in said {
+        let (_db, s, _m, core, goal) = closed(name).await;
+        let before = goal_count(&s).await;
+        for _ in 0..2 {
+            correct(&core, goal, FIRST, words).await;
+            settle(&s, goal).await;
+        }
+        let after = followed_by(&core, goal).await;
+        assert_eq!(after.len(), 1, "{words}: {after:?}");
+        let next = next_goal(&core, &after[0]).await;
+        assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
+        assert!(
+            next["direction"].as_str().unwrap().contains(words),
+            "{next}"
+        );
+        assert_eq!(goal_count(&s).await, before + 1, "{words}");
+        assert_eq!(goal_state(&s, goal).await, "done", "{words}");
     }
-    let after = followed_by(&core, goal).await;
-    assert_eq!(after.len(), 1, "{after:?}");
-    let next = next_goal(&core, &after[0]).await;
-    assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
-    assert!(
-        next["direction"].as_str().unwrap().contains(words),
-        "{next}"
-    );
-    assert_eq!(goal_count(&s).await, before + 1);
+}
+
+#[tokio::test]
+async fn a_korean_question_with_a_doubled_question_word_opens_no_goal() {
+    let (_db, s, _m, core, goal) = closed("outcome_ko_doubled").await;
+    let before = goal_count(&s).await;
+    let said = [
+        (FIRST, "뭐뭐 수정했어"),
+        (SECOND, "어디어디 바꿨어"),
+        (MORE[0], "뭐뭐 수정했는지 표로 보여 줘"),
+    ];
+    for (id, words) in said {
+        correct(&core, goal, id, words).await;
+        settle(&s, goal).await;
+        assert_eq!(
+            followed_by(&core, goal).await,
+            Vec::<Value>::new(),
+            "{words}"
+        );
+    }
+    assert_eq!(goal_count(&s).await, before);
     assert_eq!(goal_state(&s, goal).await, "done");
 }
 
