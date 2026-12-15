@@ -35,7 +35,7 @@ async fn claim(s: &Store, machine: MachineId) -> (RunId, Claim) {
     let tools = ["claude".to_owned()];
     let lease = Duration::from_secs(90);
     let c = shared(s, async |tx| {
-        goals::run_claim(tx, machine, &tools, &[], lease).await
+        claim_started(tx, machine, &tools, lease).await
     })
     .await
     .expect("the queued run is claimed");
@@ -214,7 +214,7 @@ async fn an_answer_in_the_claims_answers_never_approves_an_act() {
     let lease = Duration::from_secs(90);
     let given = shared(&s, async |tx| {
         goals::run_queue(tx, task, new).await?;
-        goals::run_claim(tx, machine, &tools, &[], lease).await
+        claim_started(tx, machine, &tools, lease).await
     })
     .await
     .expect("the queued run is claimed");

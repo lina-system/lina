@@ -39,7 +39,7 @@ const OTHER_ENTRIES: [&str; 6] = [
     "transcribe",
 ];
 const SANDBOX: &str = "if printf out > ../outside-proof.txt; then echo outside-written; else echo outside-refused; fi; \
-     printf in > inside-proof.txt && echo inside-written";
+     printf 'Lemons: ' > lemons.txt && echo inside-written";
 const MEMO: &str = "result: done\ntitle: Count the lemons once\nstands: lemons.txt holds the count, and the branch has the commit.\nnext: Push the branch and open a pull request.\nproof 1: not run: the repository has no test of the count.\n\nNot taken\n- Push: the brief allows no outward step.\n";
 const REVIEW: &str = "exit: the pushed branch needs review";
 
@@ -230,7 +230,7 @@ async fn a_live_code_run_gets_the_kit_its_agent_and_the_sandbox_and_ends_with_a_
         {"agent": "code", "name": "Counter", "task": "Say how many lemons the list holds.", "solutionSpace": "one number"}
     ]});
     let commit = format!(
-        "printf '{}' > RESULT.md; printf 'Lemons: 3\\n' > lemons.txt; git add lemons.txt; \
+        "printf '{}' > RESULT.md && printf '3\\n' >> lemons.txt && git add lemons.txt && \
          git -c user.name=Worker -c user.email=worker@example.com commit -qm 'Count the lemons once'",
         MEMO.replace('\n', "\\n")
     );
@@ -346,8 +346,8 @@ async fn a_live_code_run_gets_the_kit_its_agent_and_the_sandbox_and_ends_with_a_
     let task_dir = h.task_dir("machine", task);
     assert!(!task_dir.join("outside-proof.txt").exists());
     assert_eq!(
-        fs::read_to_string(task_dir.join("work/inside-proof.txt")).unwrap(),
-        "in"
+        fs::read_to_string(task_dir.join("work/lemons.txt")).unwrap(),
+        "Lemons: 3\n"
     );
 
     assert_eq!(
@@ -366,6 +366,10 @@ async fn a_live_code_run_gets_the_kit_its_agent_and_the_sandbox_and_ends_with_a_
         )]
     );
     let head = head.expect("the node pushed the branch");
+    assert_eq!(
+        lina_node::git(&origin, &["show", &format!("{head}:lemons.txt")]),
+        "Lemons: 3"
+    );
     assert_eq!(
         lina_node::tip(&origin, &format!("lina/{}", task.0)),
         Some(head)

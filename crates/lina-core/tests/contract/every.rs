@@ -29,6 +29,8 @@ use super::{
     plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
 };
 
+#[path = "channel_coverage.rs"]
+mod channel_coverage;
 #[path = "mail_recovery.rs"]
 mod mail_recovery;
 
@@ -241,13 +243,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         revisions(&database, &[json!({"worker": {"default_runner": "claude"}})]).await;
     }
     let sha256 = lina_core::artifacts::sha256(b"the notes");
-    let sign_in = Uuid::new_v4();
     let (notice, pairing, silent, serving) = sh! { store, |tx|
         let alpha = AgentId::new("alpha");
         assert!(goals::todo_close(tx, reopen, Some(""), EndedBy::Person, None).await?);
         let notice = talk::notice_add(tx, &alpha, talk::Notice::Word("The train leaves at nine."), Some(goal.0)).await?;
-        seq! { nodes::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE public.nodes SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {}})]).await?; }
-        tx.execute("INSERT INTO public.node_asks (ask_id, node_id, action, target) SELECT $1, node_id, 'sign-in', 'codex' FROM public.nodes WHERE name = 'box'", &[&sign_in]).await?;
+        seq! { nodes::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE public.nodes SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {},"codex":{}})]).await?; }
         let pairing = permissions::pairing_start(tx, "phone", "ABCDEFGHJK", Duration::from_secs(60)).await?;
         let silent = goals::run_queue(tx, water, NewRun { brief: "water", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
         let shed = nodes::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?.unwrap();
@@ -282,6 +282,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         cron: c,
         zone: Some("UTC"),
         prompt: p,
+        check_script: None,
         condition: Some("Stock below 10"),
         on: None,
     };
@@ -481,6 +482,15 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         flow["grant_id"].as_str().unwrap()
     );
 
+    let start_device = "/nodes/box/codex-device-sign-in";
+    let started = send(
+        to(start_device)
+            .req(&core, "POST")
+            .header("x-lina-token", TOKEN),
+    )
+    .await;
+    let sign_in = started.json()["ask"].as_str().unwrap().to_owned();
+    let prompt = format!("/nodes/box/sign-in/{sign_in}/prompt");
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
@@ -493,6 +503,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "GET /usage/agents" => to("/usage/agents");
         "platform" "GET /usage/cache-breaks" => to("/usage/cache-breaks?date=2032-01-02"), to("/usage/cache-breaks?date=tomorrow");
         "platform" "GET /nodes" => to("/nodes");
+        "platform" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
         "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
@@ -568,7 +579,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "POST /nodes/{name}/remove" => with("/nodes/laptop/remove", json!({"renew": true})), with("/nodes/nowhere/remove", json!({}));
         "platform" "POST /nodes/{name}/restart" => with("/nodes/box/restart", json!({"service": "worker"})), with("/nodes/nowhere/restart", json!({"service": "worker"}));
         "platform" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"tool": "claude"})), with("/nodes/box/sign-in", json!({"tool": "nothing"}));
+        "platform" "GET /nodes/{name}/sign-in/{ask}/prompt" => to(&prompt), to(&prompt).other_device();
         "platform" "POST /nodes/{name}/sign-in/{ask}/cancel" => to(format!("/nodes/box/sign-in/{sign_in}/cancel")), to(format!("/nodes/box/sign-in/{sign_in}/cancel")).other_device();
+        "platform" "POST /nodes/{name}/codex-device-sign-in" => to(start_device), to(start_device).other_device();
         "goals" "GET /runs/{run}/activity" => to(format!("/runs/{r}/activity")), to(format!("/runs/{z}/activity"));
         "goals" "GET /desk/tree" => to("/desk/tree");
         "goals" "GET /desk/file" => to(format!("/desk/file?repo=inbox&path={dp}&commit={f1}")), to("/desk/file?repo=inbox&path=none.md");

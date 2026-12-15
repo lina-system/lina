@@ -6,6 +6,7 @@ mod app;
 mod channels;
 mod decisions;
 mod desk;
+mod device_sign_in;
 mod devices;
 mod forge;
 mod gate;
@@ -116,6 +117,7 @@ pub struct Core {
 }
 
 struct App {
+    prompts: device_sign_in::Prompts,
     engine: Engine,
     hold: Duration,
     large_files: LargeFiles,
@@ -277,11 +279,17 @@ pub async fn serve_with_readers(
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
-    let mcp_oauth = Arc::new(permissions::mcp_oauth::McpOAuthRuntime::new(
-        core.home.clone(),
-    ));
+    let mcp_oauth = Arc::new(
+        permissions::mcp_oauth::McpOAuthRuntime::serving(
+            core.home.clone(),
+            core.store.clone(),
+            core.owner_store.clone(),
+        )
+        .await?,
+    );
     mcp_oauth.proxy.start().await?;
     let app = Arc::new(App {
+        prompts: Default::default(),
         engine: Engine {
             engines: crate::wire::engines::Engines::new(usize::from(core.engine_limit.get())),
             program: core.engine,
@@ -369,6 +377,15 @@ pub async fn serve_with_readers(
         .with_state(Arc::clone(&app));
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));
+    }
+    let pending = crate::scheduler::pending(&app.services.store)
+        .await
+        .map_err(io::Error::other)?;
+    {
+        let mut waiting = app.waiting.lock().await;
+        for turn in pending {
+            talk::push_quiet(&app, &mut waiting, turn);
+        }
     }
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));

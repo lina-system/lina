@@ -30,6 +30,7 @@ const JUST_NOW = "방금";
 export const CRUMB = " › ";
 
 export const W = {
+  noBrowser: "브라우저 없는 기기", deviceLogin: "기기 코드로 로그인", deviceHint: "직접 요청한 코드만 auth.openai.com/codex/device에 입력 · 다른 사람과 공유 금지",
   toolMissing: "도구 없음", cancelLogin: "로그인 취소", loginUnverified: "로그인 여부 미확인", signedOut: "로그인되지 않음", loginCheckFailed: "로그인 상태 확인 실패",
   loginRequested: "로그인 요청됨", loginCancelled: "로그인 취소됨", loginExpired: "로그인 시간 만료", loginFailed: "로그인 실패",
   mcpLogin: "외부 서비스 로그인", mcpDefault: "기본 계정", mcpRoute: "서버 이름", mcpAccount: "계정", callback: "콜백 URL", openLogin: "브라우저에서 로그인", badCallback: "잘못된 콜백 URL", nextLogin: "다른 방식으로 로그인", loggedIn: "로그인됨", signOutMcp: "로그아웃", finishLogin: "로그인 완료",
@@ -51,6 +52,12 @@ export const W = {
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
   unsupportedPreview: "미리보기를 지원하지 않는 형식", missingFileUrl: "파일 주소 없음",
   fileExpired: "파일 주소 만료", fileRefused: "파일 접근 거절",
+  approvalTime: (seconds: number) => {
+    if (seconds <= 0) return "승인 기한 만료";
+    if (seconds < 60) return `${seconds}초 남음`;
+    const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
+    return hours ? `${hours}시간 ${minutes}분 남음` : `${minutes}분 남음`;
+  },
   readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),
   loading: "불러오는 중", notFound: "찾을 수 없음", empty: "없음", send: "보내기", sendWhyBusy: "보내는 중",
   justNow: JUST_NOW, writeFailed: "보내지 못함", answerField: "답 달기", answered: "답함", undo: "되돌리기", cancel: "취소", retry: "다시 시도",
@@ -156,7 +163,7 @@ export const W = {
 };
 
 export const AUTOMATION = {
-  monitor: "모니터", quiet: "변경 없음", failed: "실패",
+  monitor: "모니터", quiet: "변경 없음", failed: "실패", skipped_by_check: "사전 확인으로 건너뜀",
   title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
   history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };

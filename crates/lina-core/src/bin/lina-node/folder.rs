@@ -117,6 +117,10 @@ impl Dir {
         at::renameat(&self.0, &tmp, &self.0, name.as_ref()).map_err(Into::into)
     }
 
+    pub fn symlink(&self, from: &Path, name: &OsStr) -> io::Result<()> {
+        Ok(at::symlinkat(from, &self.0, name)?)
+    }
+
     pub fn link(&self, from: &Path, name: impl AsRef<OsStr>) -> io::Result<()> {
         match at::linkat(CWD, from, &self.0, name.as_ref(), AtFlags::empty()) {
             Ok(()) | Err(Errno::EXIST) => Ok(()),
@@ -492,16 +496,9 @@ impl Folder {
         ]
     }
 
-    pub async fn prepare(
-        &self,
-        given: &Given,
-        tool: &Tool,
-        disk: u64,
-        in_container: bool,
-        answers: &Answers,
-    ) -> Result<Prepared, SetUp> {
+    pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
         let mut continued = self.work.exists();
-        let mut checkout = match &given.repo {
+        let checkout = match &given.repo {
             None => {
                 fs::create_dir_all(&self.work)?;
                 None
@@ -530,7 +527,10 @@ impl Folder {
                     );
                     fs::remove_dir_all(&self.work)?;
                     continued = false;
-                } else if continued && !checkout.follows(&self.log).await? {
+                } else if continued
+                    && given.pinned.is_none()
+                    && !checkout.follows(&self.log).await?
+                {
                     note(
                         &self.log,
                         "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
@@ -544,10 +544,45 @@ impl Folder {
                     checkout.make(&partial, given, &self.log).await?;
                     fs::rename(&partial, &self.work)?;
                 }
+                if let Some(pin) = &given.pinned {
+                    let base = pin
+                        .checkout
+                        .as_deref()
+                        .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?;
+                    let head = self.revision().await?;
+                    if head != given.workspace_head.as_deref().unwrap_or(base) {
+                        return Err(SetUp::Git("different checkout".into()));
+                    }
+                    if head != base {
+                        git(
+                            &self.work,
+                            &self.log,
+                            "merge-base",
+                            &["--is-ancestor", base, &head],
+                        )
+                        .await?;
+                    }
+                }
                 exclude(&self.work, "/large/")?;
                 Some(checkout)
             }
         };
+        Ok((continued, checkout))
+    }
+    pub async fn revision(&self) -> Result<String, SetUp> {
+        read_git(&self.work, &["rev-parse", "--verify", "HEAD"])
+            .await
+            .ok_or_else(|| SetUp::Git("rev-parse HEAD".into()))
+    }
+    pub async fn prepare(
+        &self,
+        given: &Given,
+        (continued, mut checkout): (bool, Option<Checkout>),
+        tool: &Tool,
+        disk: u64,
+        in_container: bool,
+        answers: &Answers,
+    ) -> Result<Prepared, SetUp> {
         // A resumed engine session replays the receipt of the step that wrote RESULT.md and need not write it
         // again, so only a new run starts without one.
         let resumed = continued && given.engine.as_ref().is_some_and(|engine| engine.resume);
@@ -617,7 +652,9 @@ impl Checkout {
                 at: at.clone(),
             });
         }
-        let start = if has_pushed.is_some() {
+        let start = if let Some(commit) = given.pinned.as_ref().and_then(|p| p.checkout.as_ref()) {
+            given.workspace_head.as_ref().unwrap_or(commit).clone()
+        } else if has_pushed.is_some() {
             format!("origin/{}", self.branch)
         } else if given.branch_pushed {
             return Err(SetUp::NotPushed(self.branch.clone()));

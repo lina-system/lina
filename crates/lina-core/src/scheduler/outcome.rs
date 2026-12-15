@@ -8,6 +8,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
     Quiet,
+    SkippedByCheck,
     Failed { reason: String },
 }
 
@@ -42,6 +43,7 @@ pub(crate) async fn record(
     lock(tx).await?;
     let agent = agent.as_str();
     let row = match outcome {
+        Outcome::SkippedByCheck => return Ok(Recorded::Refused),
         Outcome::Quiet => {
             tx.query_opt(ASK_QUIET, &[&agent, &conversation, &turn])
                 .await?

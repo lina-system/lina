@@ -6,6 +6,7 @@ mod activity;
 mod answers;
 mod build_cache;
 mod check;
+mod device_sign_in;
 mod disk;
 mod drive;
 mod fetch;
@@ -650,10 +651,28 @@ impl PollDriver for Runner {
                 let _ = h.notes.send(noted);
             }
         }
-        let claimed = if let Some(given) = answer.run {
+        let claimed = if let Some(given) = answer.prepare {
             self.start(given).await;
             true
         } else {
+            if let Some(legacy) = answer.run {
+                let held = Held {
+                    run: legacy.run,
+                    claim: legacy.claim,
+                };
+                let mut refusal = drive::failed(protocol::Cause::Exit);
+                refusal.line = Some(
+                    if legacy.goal.is_none() {
+                        "run has no goal id"
+                    } else {
+                        "core did not negotiate a runtime"
+                    }
+                    .to_owned(),
+                );
+                if let Err(error) = self.core.end(held, &refusal, false).await {
+                    eprintln!("lina-node: {error}");
+                }
+            }
             false
         };
         self.sign_ins.retain(|_, task| !task.is_finished());
@@ -1035,7 +1054,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
     let runner = Runner {
-        folder: folder.to_owned(),
+        folder: folder.canonicalize()?,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,
@@ -1150,6 +1169,21 @@ pub(crate) mod test_support {
         pub fn path(&self) -> &Path { &self.0 }
     }
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    // A writable fd opened in this multi-threaded process can be inherited by another
+    // test's fork, and Linux then rejects execve of this script with ETXTBSY.
+    pub fn script(dir: &Path, name: &str, body: &str) {
+        let path = dir.join(name);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    }
 
     pub fn write(path: &Path, data: impl AsRef<[u8]>) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

@@ -15,6 +15,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "name": {"type": "string", "description": "Short name of the routine, e.g. 'morning-news'; the same name changes the same routine"},
             "cron": {"type": "string", "description": "Five fields: minute hour day-of-month month day-of-week, e.g. '0 8 * * *' for 08:00 every day"},
             "zone": {"type": "string", "description": "IANA time zone of the person's wall clock, e.g. 'Asia/Seoul'"},
+            "check_script": {"type": "string", "description": "Approved filename for a scheduled pre-check. Omit to keep it or pass an empty string to clear it."},
             "condition": {"type": "string", "description": "For a monitor, the single line condition to check at each scheduled time. Visible on the agent page. Omit to keep it, or use an empty string to remove it."},
             "prompt": {"type": "string", "description": "What to do at each run, or only when the monitor condition holds"},
             "state": {"type": "string", "enum": ["on", "off"], "description": "'off' pauses the routine, 'on' resumes it; a new routine starts on"}
@@ -27,6 +28,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let name = args["name"].as_str().ok_or_else(|| err("routine_set needs a name"))?;
             let change = RoutineChange {
                 cron: args["cron"].as_str(), zone: args["zone"].as_str(),
+                check_script: args.get("check_script").map(|v| v.as_str().ok_or_else(|| err("check_script needs a filename"))).transpose()?,
                 condition: args["condition"].as_str(), prompt: args["prompt"].as_str(),
                 on: args["state"].as_str().map(|s| s == "on"),
             };

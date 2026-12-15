@@ -605,7 +605,10 @@ pub async fn run(
         started = async {
             send(&frames, Frame::RunStarted { content: turn.content.clone() });
             start(services, engine, &turn, &frames).await
-        } => Some(started),
+        } => match started.transpose() {
+            Some(start) => Some(start),
+            None => return,
+        },
     };
     let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
@@ -777,20 +780,28 @@ async fn start(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
 ) -> Result<
-    (
+    Option<(
         Setup,
         Tools,
         BTreeMap<String, Access>,
         Handle,
         UnboundedReceiver<Report>,
         usize,
-    ),
+    )>,
     Failure,
 > {
-    let mut setup = turn
-        .scoped(&services.store, async |tx| setup(tx, services, turn).await)
+    let Some(mut setup) = turn
+        .scoped(&services.store, async |tx| {
+            if !super::begin(tx, turn).await? {
+                return Ok(None);
+            }
+            setup(tx, services, turn).await.map(Some)
+        })
         .await
-        .map_err(Failure::store)?;
+        .map_err(Failure::store)?
+    else {
+        return Ok(None);
+    };
     let mut base = 0;
     if setup.kind == Kind::App {
         if let Some((prompt, rules)) = compact::compact(services, turn)
@@ -837,7 +848,7 @@ async fn start(
     };
     setup.servers = granted.servers;
     let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
-    Ok((setup, tools, granted.access, handle, reports, base))
+    Ok(Some((setup, tools, granted.access, handle, reports, base)))
 }
 
 async fn record_prompt_reads(
@@ -968,7 +979,6 @@ async fn setup(
     services: &Services,
     turn: &Turn,
 ) -> Result<Setup, StoreError> {
-    super::begin(tx, turn).await?;
     let kind = super::kind(tx, turn).await?;
     match kind {
         Kind::App => super::keep_prompt(tx, turn).await?,

@@ -375,6 +375,9 @@ fn arguments(tool: &str) -> Value {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
         "goal_tell" => json!({"goal": "no-such-goal"}),
+        "mcp_connection" => {
+            json!({"action": "connect", "url": "https://example.invalid/mcp", "route": "sample", "account": "default"})
+        }
         "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),
@@ -541,6 +544,32 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     post(&core, &awaiting(&json!([command("c-4", push)]))).await;
     assert_eq!(c.answer("c-3")["verdict"], "allow");
     assert_card(&c.stand_in, "c-4");
+}
+
+#[tokio::test]
+async fn a_stale_approval_view_cannot_issue_a_grant() {
+    let c = TurnCtx::new("stale_approval").await;
+    c.post(&awaiting(&json!([command(
+        "original",
+        "chmod 777 example"
+    )])))
+    .await;
+    let cards = c.on_person().await;
+    let id = cards[0]["id"].as_str().unwrap();
+    c.owner.execute(
+        "UPDATE goals.todos SET approval = approval || jsonb_build_object('data', jsonb_build_object('valid_until', extract(epoch FROM now()) - 1)) WHERE todo_id = $1",
+        &[&Uuid::parse_str(id).unwrap()],
+    ).await.unwrap();
+    let url = format!("{}/goals/items/{id}/answer", api(&c.core));
+    let (status, _) = exchange(client().post(url).json(&json!({"option":"approve"}))).await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
+            .await,
+        0
+    );
+    assert_eq!(c.turns().await.len(), 1);
+    assert_eq!(c.on_person().await[0]["id"], id);
 }
 
 #[tokio::test]

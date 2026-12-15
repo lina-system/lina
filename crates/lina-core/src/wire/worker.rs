@@ -17,6 +17,7 @@ use crate::permissions::redact;
 
 #[derive(Default)]
 pub struct Access {
+    pub expected_build: Option<String>,
     pub ports: Vec<u16>,
     pub readable: Vec<std::path::PathBuf>,
 }
@@ -77,6 +78,7 @@ impl Worker {
         let tmp_dir = tmp.map_or_else(|| dir.join("tmp"), Path::to_path_buf);
         let mut launch =
             Launch::worker(program.into(), root.join("work"), dir.join("home"), tmp_dir);
+        launch.expected_build = access.expected_build;
         launch.variables = variables;
         launch.outbound_ports = access.ports;
         launch.readable = access.readable;
@@ -86,6 +88,7 @@ impl Worker {
     pub fn start_contained(
         runtime: &Path,
         runtime_args: Vec<OsString>,
+        build: String,
         root: &Path,
         open: Open,
         start: Start<'_>,
@@ -101,12 +104,13 @@ impl Worker {
                 fs::create_dir(&home)?;
             }
         }
-        let launch = Launch::contained(
+        let mut launch = Launch::contained(
             runtime.to_path_buf(),
             runtime_args,
             root.join("work"),
             dir.join("home"),
         );
+        launch.expected_build = Some(build);
         Self::start_launch(root, run, open, start, launch)
     }
 

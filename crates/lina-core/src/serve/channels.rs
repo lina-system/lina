@@ -1,12 +1,12 @@
-//! Helper channel intake (`POST /api/lina/channels/intake`): stores new messages from the owner's
-//! devices idempotently and records each pass (good or failed) in `memory.channel_passes`.
+//! Owner read progress and helper channel intake.
 
 use std::sync::Arc;
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
-use axum::routing::post;
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::DateTime;
 use serde::Deserialize;
@@ -16,9 +16,26 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal};
 use crate::memory::keep::{self, KeepError, channels::ExportLine};
 use crate::memory::people::{self, PeopleError};
+use crate::memory::readers::ReaderState;
 
 pub(super) fn routes() -> Router<Arc<App>> {
-    Router::new().route("/channels/intake", post(intake))
+    Router::new()
+        .route("/channels/intake", post(intake))
+        .route("/channels/coverage", get(coverage))
+}
+
+async fn coverage(State(app): AppState, _device: Device) -> super::Res {
+    let client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let state = ReaderState::load(&app.services.home.join("channel-readers-state.json"));
+    let channels = state
+        .coverage(&client, app.started)
+        .await
+        .map_err(|error| Refusal::store(error.into()))?;
+    Ok((
+        [("cache-control", "no-store")],
+        Json(json!({"channels":channels})),
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]

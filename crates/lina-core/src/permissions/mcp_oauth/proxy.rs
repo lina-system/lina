@@ -1,6 +1,6 @@
 //! Local loopback MCP OAuth proxy (`127.0.0.1:0`).
 //! Hands engines only a route+agent-scoped HMAC bearer and local proxy URL, injects the real
-//! upstream OAuth token, refreshes once on `401` with per-(grant_id, generation) coalescing,
+//! upstream OAuth token, shares a refresh before expiry or on `401` per grant generation,
 //! never returns `401` to the engine, and stops routes immediately on disable or sign-out.
 
 use std::collections::HashMap;
@@ -15,6 +15,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
+use axum::serve::ListenerExt;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit, Mac};
@@ -29,6 +30,7 @@ use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_c
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_READY_BYTES: usize = 64 * 1024;
 
 /// Scoped proxy credentials handed to an engine session instead of raw OAuth tokens.
 pub struct ProxyRouteGrant {
@@ -44,8 +46,29 @@ struct GrantCoordinator {
 
 struct GrantLiveState {
     record: GrantRecord,
+    issued_at: Option<i64>,
     active: bool,
     bearers: Vec<(std::sync::Weak<SecretMasker>, String)>,
+}
+
+impl GrantLiveState {
+    fn renewal_due(&self, now: i64) -> bool {
+        let tokens = &self.record.tokens;
+        let Some(expiry) = tokens.expires_at else {
+            return false;
+        };
+        let remaining = expiry.saturating_sub(now);
+        remaining <= 0
+            || (remaining <= UPSTREAM_CONNECT_TIMEOUT.as_secs() as i64
+                && self
+                    .issued_at
+                    .is_none_or(|start| remaining <= now.saturating_sub(start))
+                && tokens
+                    .refresh_token
+                    .as_ref()
+                    .is_some_and(|token| !token.is_empty())
+                && self.record.token_endpoint.is_some())
+    }
 }
 
 type RefreshResult = Result<u64, String>;
@@ -103,6 +126,9 @@ impl McpOAuthProxy {
         }
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;
+        let listener = listener.tap_io(|stream| {
+            let _ = stream.set_nodelay(true);
+        });
         *self.bound_addr.lock().expect("addr lock") = Some(addr);
         let router = self.router();
         tokio::spawn(async move {
@@ -124,7 +150,8 @@ impl McpOAuthProxy {
         let coord = self.coordinator_for(&record);
         let mut state = coord.pub_lock.lock().await;
         let current = self.store.get_by_key(&record.key)?;
-        if current.as_ref().map_or(0, |r| r.generation) != previous || !self.store.enabled(&record)
+        if current.as_ref().map_or(0, |r| r.generation) != previous
+            || !self.store.enabled(&record).await
         {
             return Err(io::Error::other("sign-in changed"));
         }
@@ -132,6 +159,7 @@ impl McpOAuthProxy {
         state.bearers.clear();
         self.store.commit(&record)?;
 
+        state.issued_at = Some(now_epoch_secs());
         state.record = record;
         state.active = true;
         Ok(())
@@ -163,7 +191,7 @@ impl McpOAuthProxy {
             if !state.active
                 || state.record != *record
                 || self.store.get_by_key(&record.key).ok().flatten().as_ref() != Some(record)
-                || !self.store.enabled(record)
+                || !self.store.enabled(record).await
             {
                 return Err("sign in again".into());
             }
@@ -210,6 +238,7 @@ impl McpOAuthProxy {
                 refresh: AsyncMutex::new(()),
                 pub_lock: AsyncMutex::new(GrantLiveState {
                     record: record.clone(),
+                    issued_at: None,
                     active: record.active,
                     bearers: Vec::new(),
                 }),
@@ -284,7 +313,7 @@ impl McpOAuthProxy {
     ) -> RefreshResult {
         let snapshot = {
             let state = coord.pub_lock.lock().await;
-            if !state.active {
+            if !state.active || !self.store.enabled(&state.record).await {
                 return Err("grant is signed out or disabled".to_owned());
             }
             if state.record.generation != expected_gen {
@@ -369,15 +398,19 @@ impl McpOAuthProxy {
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .or_else(|| snapshot.tokens.refresh_token.clone());
+        let issued_at = now_epoch_secs();
         let expires_at = val
             .get("expires_in")
             .and_then(Value::as_i64)
-            .map(|secs| now_epoch_secs().saturating_add(secs));
+            .map(|secs| issued_at.saturating_add(secs));
 
+        if expires_at.is_some_and(|expiry| expiry <= now_epoch_secs()) {
+            return Err(self.record_diagnostic("token refresh returned an expired token"));
+        }
         let mut state = coord.pub_lock.lock().await;
         if !state.active
             || state.record.generation != expected_gen
-            || !self.store.enabled(&state.record)
+            || !self.store.enabled(&state.record).await
         {
             return Err(self.record_diagnostic(
                 "grant was signed out or rotated during refresh; discarding stale tokens",
@@ -399,6 +432,7 @@ impl McpOAuthProxy {
             )));
         }
 
+        state.issued_at = Some(issued_at);
         state.record = updated;
         Ok(state.record.generation)
     }
@@ -411,9 +445,12 @@ impl McpOAuthProxy {
         body: &Replay,
     ) -> Result<reqwest::Response, String> {
         let mut req = self.http.request(method.clone(), &record.upstream_url);
-        if let Some(config) = self.store.config(&record.key.route)
-            && let Some(extra) = config["headers"].as_object()
-        {
+        let config = self
+            .store
+            .active_config(record)
+            .await
+            .ok_or("grant is signed out or disabled")?;
+        if let Some(extra) = config["headers"].as_object() {
             for (name, value) in extra {
                 if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
                     && !is_proxy_managed_header(&header)
@@ -472,7 +509,7 @@ async fn handle_proxy_request(
     };
     let authorize = async || {
         let mut state = coord.pub_lock.lock().await;
-        if !proxy.store.enabled(&state.record) {
+        if !proxy.store.enabled(&state.record).await {
             state.bearers.clear();
             return None;
         }
@@ -484,7 +521,11 @@ async fn handle_proxy_request(
                 .then(|| weak.upgrade())
                 .flatten()
         })?;
-        Some((state.record.clone(), masks))
+        Some((
+            state.record.clone(),
+            masks,
+            state.renewal_due(now_epoch_secs()),
+        ))
     };
     if authorize().await.is_none() {
         return StatusCode::FORBIDDEN.into_response();
@@ -493,55 +534,77 @@ async fn handle_proxy_request(
         Ok(body) => body,
         Err(status) => return status.into_response(),
     };
-    let Some((record, masks)) = authorize().await else {
+    let Some((mut record, masks, mut renew)) = authorize().await else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let generation = record.generation;
-    let account = &record.key.account;
-
-    let resp = match proxy.forward_once(&method, &record, &headers, &body).await {
-        Ok(r) => r,
-        Err(msg) => return json_rpc_error(&body, -32002, &msg),
-    };
-
-    if resp.status() == StatusCode::UNAUTHORIZED {
-        if let Err(err) = proxy.refresh_coalesced(&coord, grant_id, generation).await {
-            let msg = format!(
-                "MCP OAuth authentication failed for account '{account}'; sign-in required ({err})"
-            );
-            return json_rpc_error(&body, -32001, &masks.mask(&msg));
+    let changed = || json_rpc_error(&body, -32001, "MCP OAuth grant is no longer current");
+    let resp = loop {
+        if renew {
+            if let Err(err) = proxy
+                .refresh_coalesced(&coord, grant_id, record.generation)
+                .await
+            {
+                let msg = format!(
+                    "MCP OAuth authentication failed for account '{}'; sign-in required ({err})",
+                    record.key.account
+                );
+                return json_rpc_error(&body, -32001, &masks.mask(&msg));
+            }
+            let Some((current, _, _)) = authorize().await else {
+                return changed();
+            };
+            record = current;
         }
-
-        let Some((retry, _)) = authorize().await else {
-            return json_rpc_error(
-                &body,
-                -32001,
-                &format!("MCP OAuth grant for account '{account}' is no longer active"),
-            );
-        };
-
-        let retry_resp = match proxy.forward_once(&method, &retry, &headers, &body).await {
+        let response = match proxy.forward_once(&method, &record, &headers, &body).await {
             Ok(r) => r,
             Err(msg) => return json_rpc_error(&body, -32002, &msg),
         };
-
-        if retry_resp.status() == StatusCode::UNAUTHORIZED {
+        if response.status() != StatusCode::UNAUTHORIZED {
+            break response;
+        }
+        if renew {
             return json_rpc_error(
                 &body,
                 -32001,
-                &format!(
-                    "MCP OAuth authentication rejected after refresh for account '{account}'; sign-in required"
-                ),
+                "MCP OAuth authentication rejected after refresh; sign-in required",
             );
         }
-
-        return relay_upstream_response(retry_resp, &masks).await;
+        renew = true;
+    };
+    let grant = ResponseGrant {
+        coord,
+        store: Arc::clone(&proxy.store),
+        session: Arc::downgrade(&masks),
+    };
+    if !grant.current().await {
+        return changed();
     }
-
-    relay_upstream_response(resp, &masks).await
+    relay_upstream_response(resp, &masks, grant)
 }
 
-async fn relay_upstream_response(resp: reqwest::Response, masker: &SecretMasker) -> Response {
+struct ResponseGrant {
+    coord: Arc<GrantCoordinator>,
+    store: Arc<GrantStore>,
+    session: std::sync::Weak<SecretMasker>,
+}
+
+impl ResponseGrant {
+    async fn current(&self) -> bool {
+        let state = self.coord.pub_lock.lock().await;
+        state.active
+            && state
+                .bearers
+                .iter()
+                .any(|(session, _)| session.ptr_eq(&self.session))
+            && self.store.enabled(&state.record).await
+    }
+}
+
+fn relay_upstream_response(
+    resp: reqwest::Response,
+    masker: &SecretMasker,
+    grant: ResponseGrant,
+) -> Response {
     if resp
         .headers()
         .get_all(header::CONTENT_ENCODING)
@@ -568,22 +631,44 @@ async fn relay_upstream_response(resp: reqwest::Response, masker: &SecretMasker)
     let variants = masker.variants();
     let mask = crate::permissions::redact::Exact::new(variants.iter().map(String::as_str));
     let stream = futures_util::stream::try_unfold(
-        (resp, false, mask),
-        move |(mut response, done, mut current)| async move {
+        (resp, false, true, mask, grant),
+        move |(mut response, done, first, mut current, grant)| async move {
             if done {
                 return Ok::<_, io::Error>(None);
             }
-            let chunk = response
-                .chunk()
-                .await
-                .map_err(|_| io::Error::other("MCP read failed"))?;
-            let bytes = match &chunk {
-                Some(b) => current.push(b),
-                None => current.end(),
-            };
+            let mut bytes = Vec::new();
+            let mut done = false;
+            let deadline = tokio::time::Instant::now() + Duration::from_millis(1);
+            while bytes.len() < MAX_READY_BYTES {
+                let chunk = if bytes.is_empty() {
+                    response.chunk().await
+                } else if first {
+                    break;
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = tokio::time::sleep_until(deadline) => break,
+                        chunk = response.chunk() => chunk,
+                    }
+                };
+                match chunk.map_err(|_| io::Error::other("MCP read failed"))? {
+                    Some(chunk) => bytes.extend(current.push(&chunk)),
+                    None => {
+                        done = true;
+                        bytes.extend(current.end());
+                        break;
+                    }
+                }
+            }
+            if bytes.is_empty() && done {
+                return Ok(None);
+            }
+            if !grant.current().await {
+                return Err(io::Error::other("MCP OAuth grant changed during read"));
+            }
             Ok(Some((
                 Bytes::from(bytes),
-                (response, chunk.is_none(), current),
+                (response, done, false, current, grant),
             )))
         },
     );

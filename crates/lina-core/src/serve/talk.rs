@@ -190,6 +190,7 @@ async fn talk(
     State(app): AppState,
     Extension(caller): Extension<Caller>,
     client: Client,
+    device: Option<Device>,
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
@@ -207,7 +208,7 @@ async fn talk(
         AgentId::new(agent),
         target,
         client,
-        None,
+        device,
         body,
     )
     .await
@@ -404,6 +405,7 @@ async fn said(
                 && request.source_quote.is_none()
                 && input.is_plain_text()
             {
+                input.owner_device = device.is_some();
                 let typed = input.typed();
                 if typed.trim().is_empty() {
                     None
@@ -803,9 +805,34 @@ pub(super) async fn routines(app: Arc<App>) {
             }
         }
         let mut waiting = app.waiting.lock().await;
-        for turn in tick::tick(&app.services.store, SystemTime::now().into()).await {
+        let batch = tick::tick(&app.services.store, SystemTime::now().into()).await;
+        for turn in batch.turns {
             push_quiet(&app, &mut waiting, turn);
         }
+        drop(waiting);
+        for check in batch.checks {
+            tokio::spawn(run_check(Arc::clone(&app), check));
+        }
+    }
+}
+
+async fn run_check(app: Arc<App>, check: scheduler::Check) {
+    let store = &app.services.store;
+    let decision = match std::env::current_exe() {
+        Ok(program) => check
+            .run(store, &app.services.home, &program)
+            .await
+            .unwrap_or_else(|error| {
+                crate::store::report(&error);
+                scheduler::Decision::Wake
+            }),
+        Err(_) => scheduler::Decision::Wake,
+    };
+    let mut waiting = app.waiting.lock().await;
+    match check.finish(store, decision).await {
+        Ok(Some(turn)) => push_quiet(&app, &mut waiting, turn),
+        Ok(None) => (),
+        Err(error) => crate::store::report(&error),
     }
 }
 

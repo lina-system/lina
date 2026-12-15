@@ -163,6 +163,7 @@ pub struct Launch {
     pub tmp: Option<PathBuf>,
     pub(crate) place: Option<super::engines::Place>,
     worker: bool,
+    pub expected_build: Option<String>,
     /// When true, `program` is a container runtime client attaching to a pre-created container slot
     /// that already carries the worker's isolation, environment, mounts, and resource limits.
     pub contained: bool,
@@ -189,6 +190,7 @@ impl Launch {
             tmp: None,
             place: None,
             worker: false,
+            expected_build: None,
             contained: false,
             variables: Vec::new(),
             held: false,
@@ -397,6 +399,7 @@ pub fn start(
         child,
         group,
         launch.place,
+        launch.expected_build,
         stdout,
         errors,
         writes,
@@ -603,7 +606,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
 )]
 #[rustfmt::skip]
 async fn run_pump(
-    child: Child, listed: Option<Listed>, place: Option<super::engines::Place>, stdout: ChildStdout, errors: JoinHandle<()>,
+    child: Child, listed: Option<Listed>, place: Option<super::engines::Place>, expected_build:Option<String>, stdout: ChildStdout, errors: JoinHandle<()>,
     writes: mpsc::UnboundedSender<Vec<u8>>, mut commands: mpsc::UnboundedReceiver<Order>,
     reports: mpsc::UnboundedSender<Report>, open: Open, lines: Vec<String>, (start_time, stop_time): (Duration, Duration),
 ) {
@@ -633,7 +636,12 @@ async fn run_pump(
         }
         acts = tokio::select! {
             read = async { match drained { Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)), None => lines.next().await } } => match read {
-                Ok(true) => match frame::decode(&lines.line) { Ok(frame) => session.frame(with_held(frame)), Err(broken) => session.broken(&broken) },
+                Ok(true) => match frame::decode(&lines.line) {
+                    Ok(FromEngine::Hello{..}) if expected_build.as_ref().is_some_and(|build| {
+                        serde_json::from_slice::<serde_json::Value>(&lines.line).ok().and_then(|v|v["build"].as_str().map(|s|s==build))!=Some(true)
+                    }) => break 'session End::Version,
+                    Ok(frame) => session.frame(with_held(frame)), Err(broken) => session.broken(&broken)
+                },
                 Ok(false) | Err(_) => session.output_closed(),
             },
             _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => { drained = Some(Instant::now() + DRAIN); Vec::new() }

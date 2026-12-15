@@ -9,6 +9,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -57,6 +58,8 @@ const ROW: &str = "SELECT agent_id, what, undo, spent_by, CASE WHEN kind = 'rout
 const SPENT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
     SELECT agent_id, NULL, $2, $3, $4, $5 FROM permissions.decisions WHERE decision_id = $1 RETURNING decision_id";
 const SPEND: &str = "UPDATE permissions.decisions SET spent_by = $2 WHERE decision_id = $1";
+const CLAIM: &str =
+    "SELECT 1 FROM permissions.decisions WHERE decision_id = $1 AND spent_by IS NULL FOR UPDATE";
 const UNSPENT: &str =
     "SELECT decision_id, undo, extract(epoch FROM at)::bigint FROM permissions.decisions
     WHERE kind = 'kept' AND undo IS NOT NULL AND spent_by IS NULL ORDER BY at, decision_id";
@@ -246,6 +249,29 @@ pub async fn sweep(store: &Store, kept: &Path, now: i64) {
     sweep_within(store, kept, now, age, room).await;
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct NodeCopy {
+    pub node: Uuid,
+    pub snapshot: Uuid,
+    pub digest: String,
+    pub bytes: u64,
+}
+
+impl NodeCopy {
+    pub fn path(&self, kept: &Path) -> std::path::PathBuf {
+        kept.join("nodes")
+            .join(self.node.to_string())
+            .join(self.snapshot.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CopyLocation {
+    Local(Handle),
+    Node(NodeCopy),
+}
+
 pub async fn sweep_within(
     store: &Store,
     kept: &Path,
@@ -253,6 +279,19 @@ pub async fn sweep_within(
     most_age: Duration,
     most_room: u64,
 ) {
+    let folder = kept.to_owned();
+    let _kept_dir_lock = match tokio::task::spawn_blocking(move || {
+        let dir = std::fs::File::open(folder)?;
+        dir.lock()?;
+        Ok::<_, std::io::Error>(dir)
+    })
+    .await
+    {
+        Ok(Ok(dir)) => Some(dir),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(Err(error)) => return eprintln!("lina-core: locking kept copies for removal: {error}"),
+        Err(error) => return eprintln!("lina-core: starting removal of kept copies: {error}"),
+    };
     let rows = match store
         .shared(async |tx| Ok(tx.query(UNSPENT, &[]).await?))
         .await
@@ -260,15 +299,22 @@ pub async fn sweep_within(
         Ok(rows) => rows,
         Err(error) => return crate::store::report(&error),
     };
-    let found: Vec<(i64, Handle, i64)> = rows
+    let found: Vec<(i64, CopyLocation, i64)> = rows
         .iter()
         .filter_map(|r| {
-            let handle: Handle = serde_json::from_value(r.get::<_, Value>(1)).ok()?;
+            let handle = serde_json::from_value(r.get::<_, Value>(1)).ok()?;
             Some((r.get(0), handle, r.get(2)))
         })
         .collect();
     // Snapshots share stored files, so the room is the store's, read again after each removal.
-    let mut total = keep::store_size(kept);
+    let mut remote: u64 = found
+        .iter()
+        .map(|(_, copy, _)| match copy {
+            CopyLocation::Local(_) => 0,
+            CopyLocation::Node(copy) => copy.bytes,
+        })
+        .sum();
+    let mut total = keep::store_size(kept) + remote;
     let oldest = now - i64::try_from(most_age.as_secs()).unwrap_or(i64::MAX);
     for (decision, handle, at) in found {
         let choice = if at < oldest {
@@ -278,10 +324,36 @@ pub async fn sweep_within(
         } else {
             continue;
         };
-        let room = keep::room(kept, &handle);
         let what = format!("the kept snapshot of decision {decision}");
+        let mut measuring = None;
         let written = store
             .shared(async |tx| {
+                if tx.query_opt(CLAIM, &[&decision]).await?.is_none() {
+                    return Ok(None);
+                }
+                // An undo of a different decision can free space while the claim waits.
+                if at >= oldest {
+                    let dir = kept.to_owned();
+                    let measured = tokio::task::spawn_blocking(move || {
+                        let lock = keep::hold(&dir, false)?;
+                        Ok::<_, std::io::Error>((lock, keep::store_size(&dir)))
+                    })
+                    .await;
+                    match measured {
+                        Ok(Ok((lock, bytes))) if bytes + remote > most_room => {
+                            measuring = Some(lock)
+                        }
+                        Ok(Ok(_)) => return Ok(None),
+                        error => {
+                            eprintln!("lina-core: measuring kept copies for removal: {error:?}");
+                            return Ok(None);
+                        }
+                    }
+                }
+                let room = match &handle {
+                    CopyLocation::Local(local) => keep::room(kept, local),
+                    CopyLocation::Node(copy) => copy.bytes,
+                };
                 spend(
                     tx,
                     decision,
@@ -291,12 +363,26 @@ pub async fn sweep_within(
                     json!({"decision": decision, "bytes": room}),
                 )
                 .await
+                .map(Some)
             })
             .await;
+        drop(measuring);
         match written {
-            Ok(_) => {
-                keep::discard(kept, &handle);
-                total = keep::store_size(kept);
+            Ok(by) => {
+                if by.is_some() {
+                    match handle {
+                        CopyLocation::Local(local) => keep::discard(kept, &local),
+                        CopyLocation::Node(copy) => {
+                            if let Err(error) = std::fs::remove_file(copy.path(kept)) {
+                                eprintln!(
+                                    "lina-core: removing node copy of decision {decision}: {error}"
+                                );
+                            }
+                            remote -= copy.bytes;
+                        }
+                    }
+                }
+                total = keep::store_size(kept) + remote;
             }
             Err(error) => crate::store::report(&error),
         }

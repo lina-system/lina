@@ -58,7 +58,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
-                                             [--state on|off]
+                                             [--check-script <filename>] [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
@@ -808,6 +808,7 @@ async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Erro
         match flag {
             "--cron" => change.cron = Some(value),
             "--zone" => change.zone = Some(value),
+            "--check-script" => change.check_script = Some(value),
             "--prompt" => change.prompt = Some(value),
             "--state" => change.on = Some(switch(value)?),
             _ => return Err(Error::Usage),
@@ -1079,6 +1080,19 @@ async fn main() -> ExitCode {
         .skip(1)
         .map(|a| a.into_string().ok())
         .collect();
+    if let Some([flag, name, id, deadline]) = args.as_deref()
+        && flag == "--routine-check"
+    {
+        use lina_core::scheduler::{Decision, supervised_check};
+        return match (id.parse(), deadline.parse()) {
+            (Ok(id), Ok(deadline))
+                if supervised_check(name, id, deadline).await == Decision::Skip =>
+            {
+                ExitCode::SUCCESS
+            }
+            _ => ExitCode::FAILURE,
+        };
+    }
     let res = match args {
         Some(args) => run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await,
         None => Err(Error::Usage),

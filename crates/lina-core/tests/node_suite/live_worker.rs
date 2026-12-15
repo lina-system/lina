@@ -18,6 +18,8 @@ use super::magpie::{Magpie, Reply, Request};
 use super::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
 use super::{Harness, Store, TaskOpts, support};
 
+#[path = "hand_back.rs"]
+mod hand_back;
 #[path = "resume.rs"]
 mod resume;
 
@@ -133,6 +135,14 @@ async fn start(name: &str, steps: Vec<Step>) -> (Harness, Scratch) {
 }
 
 async fn start_on(name: &str, magpie: Magpie) -> (Harness, Scratch) {
+    start_with_files(name, magpie, None).await
+}
+
+async fn start_with_files(
+    name: &str,
+    magpie: Magpie,
+    files: Option<&support::s3::Fake>,
+) -> (Harness, Scratch) {
     let db = support::database(name);
     db.lina_core(&["agent", "set", "alpha", "--model", MODEL]);
     let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
@@ -146,7 +156,10 @@ async fn start_on(name: &str, magpie: Magpie) -> (Harness, Scratch) {
     let mut args = vec!["--lease".to_owned(), lease.to_owned()];
     args.extend(owner_args(&gate.0));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let core = Core::start_with_args(&db, &magpie, &args);
+    let core = match files {
+        Some(files) => super::large_files::with_store(&db, &magpie, files, &args),
+        None => Core::start_with_args(&db, &magpie, &args),
+    };
     db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let scratch = Scratch::new(name);
     let bin = lina_node::stand_in(&scratch.0);

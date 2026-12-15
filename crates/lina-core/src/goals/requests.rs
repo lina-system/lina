@@ -18,9 +18,9 @@ use crate::store::{AgentId, Store, StoreError, Transaction};
 /// The run `$1` while the claim `$2` may ask a model.
 macro_rules! asks_under_claim {
     () => {
-        "r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND r.lease_until > clock_timestamp()
-      AND r.tool = 'lina-engine' AND (r.limit_waited <= interval '0' OR
-        (r.restored_claim=r.claim AND EXISTS (SELECT FROM goals.resume_points p WHERE p.run_id=r.run_id AND p.revision=r.resume_revision AND p.state='committed' AND p.pins=r.resume_pins)))"
+        concat!("r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND r.lease_until > clock_timestamp()
+      AND ", crate::goals::runtime::started!(), " AND r.tool = 'lina-engine' AND (r.resume_revision IS NULL OR
+        (r.restored_claim=r.claim AND EXISTS (SELECT FROM goals.resume_points p WHERE p.run_id=r.run_id AND p.revision=r.resume_revision AND p.state='committed' AND p.pins=r.resume_pins)))")
     };
 }
 

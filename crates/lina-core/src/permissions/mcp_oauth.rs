@@ -1,5 +1,6 @@
 pub mod proxy;
 pub mod redact;
+pub(crate) mod registration;
 pub mod relay;
 mod replay;
 pub mod ssrf;
@@ -23,17 +24,34 @@ pub struct McpOAuthRuntime {
     pub store: Arc<GrantStore>,
     pub proxy: Arc<McpOAuthProxy>,
     pub relay: Arc<OAuthRelay>,
+    pub(crate) removal: Option<crate::store::OwnerStore>,
 }
 
 impl McpOAuthRuntime {
     pub fn new(home: PathBuf) -> Self {
-        let store = Arc::new(GrantStore::new(home));
+        Self::from_store(GrantStore::new(home), None)
+    }
+
+    pub(crate) async fn serving(
+        home: PathBuf,
+        registry: crate::store::Store,
+        owner: crate::store::OwnerStore,
+    ) -> std::io::Result<Self> {
+        let mut store = GrantStore::new(home);
+        store.registry = Some(crate::services::mcp::Registry(registry));
+        store.recover().await?;
+        Ok(Self::from_store(store, Some(owner)))
+    }
+
+    fn from_store(store: GrantStore, removal: Option<crate::store::OwnerStore>) -> Self {
+        let store = Arc::new(store);
         let proxy = Arc::new(McpOAuthProxy::new(Arc::clone(&store)));
         let relay = Arc::new(OAuthRelay::new(Arc::clone(&store), Arc::clone(&proxy)));
         Self {
             store,
             proxy,
             relay,
+            removal,
         }
     }
 }

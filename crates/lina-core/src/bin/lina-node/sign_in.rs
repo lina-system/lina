@@ -18,7 +18,17 @@ pub(super) async fn run(
     binary: Option<PathBuf>,
     checked_protocol: bool,
 ) {
-    let outcome = login(&request.tool, binary).await;
+    let outcome = match (request.device, binary) {
+        (false, path) => login(&request.tool, path).await,
+        (true, Some(path)) if request.tool == "codex" && checked_protocol => {
+            let flow = super::device_sign_in::login(&core, request.ask, &path);
+            match timeout(Duration::from_secs(540), flow).await {
+                Ok(Some(())) => checked("codex", &path).await,
+                _ => SignInOutcome::Failed,
+            }
+        }
+        (true, _) => SignInOutcome::Failed,
+    };
     let report = report(outcome, checked_protocol);
     let path = format!("sign-ins/{}", request.ask);
     for attempt in 1..=3 {
@@ -44,7 +54,7 @@ fn report(outcome: SignInOutcome, checked_protocol: bool) -> SignInReport {
     SignInReport { outcome }
 }
 
-fn command(binary: &Path) -> Command {
+pub(super) fn command(binary: &Path) -> Command {
     let mut command = Command::new(binary);
     command
         .stdin(Stdio::null())
@@ -65,16 +75,18 @@ async fn login(tool: &str, binary: Option<PathBuf>) -> SignInOutcome {
     };
     let mut login = command(&binary);
     match timeout(Duration::from_secs(540), login.args(args).status()).await {
-        Ok(Ok(status)) if status.success() => {
-            timeout(Duration::from_secs(10), verify(tool, &binary))
-                .await
-                .unwrap_or(SignInOutcome::CheckFailed)
-        }
+        Ok(Ok(status)) if status.success() => checked(tool, &binary).await,
         Ok(Ok(status)) if status.code() == Some(130) || status.signal() == Some(2) => {
             SignInOutcome::Cancelled
         }
         _ => SignInOutcome::Failed,
     }
+}
+
+async fn checked(tool: &str, binary: &Path) -> SignInOutcome {
+    timeout(Duration::from_secs(10), verify(tool, binary))
+        .await
+        .unwrap_or(SignInOutcome::CheckFailed)
 }
 
 async fn verify(tool: &str, binary: &Path) -> SignInOutcome {
@@ -115,16 +127,12 @@ async fn verify(tool: &str, binary: &Path) -> SignInOutcome {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::test_support::{TempDir, script};
 
     async fn run_fake(tool: &str, login_action: &str, status_action: &str) -> SignInOutcome {
         let dir = TempDir::new("sign-in");
-        let binary = dir.path().join(tool);
-        let script = format!(
+        let body = format!(
             r#"#!/bin/sh
 case "${{0##*/}} $*" in
     'codex login'|'claude auth login') {login_action} ;;
@@ -133,9 +141,8 @@ case "${{0##*/}} $*" in
 esac
 "#
         );
-        fs::write(&binary, script).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        login(tool, Some(binary)).await
+        script(dir.path(), tool, &body);
+        login(tool, Some(dir.path().join(tool))).await
     }
 
     #[tokio::test]

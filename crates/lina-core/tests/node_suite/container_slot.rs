@@ -36,7 +36,7 @@ for arg in "$@"; do
   fi
 done
 if [ "${{1:-}}" = "image" ] && [ "${{2:-}}" = "inspect" ]; then
-  printf 'sha256:fake-slot-image\n'
+  printf 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'
   exit 0
 fi
 printf '%s\n' "$*" >> "$LOG"
@@ -315,7 +315,7 @@ async fn container_slot_enforces_labels_limits_and_reclaims_after_normal_exit_an
         "{create_line}"
     );
     let container_opts = create_line
-        .split("sha256:fake-slot-image")
+        .split("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
         .next()
         .unwrap_or(create_line);
     assert!(
@@ -550,7 +550,7 @@ case "${{1:-}}" in
   lina) ;;
   *) exit 1 ;;
 esac
-echo '{{"type":"hello","version":1}}'
+echo '{{"type":"hello","version":1,"build":"test"}}'
 if ! read -r _open; then
   exit 0
 fi

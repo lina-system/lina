@@ -1,5 +1,5 @@
 import { NOTEBOOK } from "../fixtures/notebook";
-import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup } from "./desk-versions";
 import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
@@ -56,7 +56,8 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
         id: "00000000-0000-4000-8000-0000000a0002", kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
         fires: [
           { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
-          { ...fired(next - 2 * DAY_S, 3), outcome: "quiet" },
+          { at: next - 2 * DAY_S, missed: 0, slot: next - 2 * DAY_S, outcome: "skipped_by_check" },
+          { ...fired(next - 3 * DAY_S, 3), outcome: "quiet" },
         ],
       },
     ] : [];
@@ -934,6 +935,18 @@ export class SyntheticSource implements Source {
     if (this.oauthFlow?.flow_id === id) this.oauthFlow.status = "cancelled";
     return { ok: true, data: { flow_id: id, status: "cancelled" } } as const; }
   async revokeOAuth(id: string) { return { ok: true, data: { grant_id: id, revoked: true } } as const; }
+  async startCodexDevice(name: string): Promise<WriteResult<CodexDeviceRequest>> {
+    const result = await this.signInDevice(name, "codex");
+    if (!result.ok) return result;
+    const ask = this.scene.devices.nodes.find(node => node.name === name)?.tools.find(tool => tool.name === "codex")?.signInRequest;
+    return ask ? okData({ ask }) : fail(409, "no pending request");
+  }
+
+  async codexPrompt(name: string, ask: string): Promise<ReadResult<CodexDevicePrompt>> {
+    const pending = this.scene.devices.nodes.find(node => node.name === name)?.tools.some(tool => tool.signInRequest === ask && tool.signingIn);
+    return pending ? { kind: "data", data: { code: "TEST-ONLY" }, at: nowSeconds() } : { kind: "missing", at: nowSeconds() };
+  }
+
   async signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>> {
     const machine = this.scene.devices.nodes.find((e) => e.name === name), found = machine?.tools.find((e) => e.name === tool);
     if (!machine) return fail(404, "no work machine has this name");

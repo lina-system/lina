@@ -44,6 +44,9 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    pub prepare: Option<Given>,
+    #[serde(default)]
+    pub protected: lina_core::goals::runtime::ProtectedVersions,
     pub sign_in: Option<lina_core::nodes::SignIn>,
     pub active_sign_ins: Option<Vec<Uuid>>,
     pub run: Option<Given>,
@@ -85,6 +88,10 @@ pub struct Noted {
 
 #[derive(Deserialize)]
 pub struct Given {
+    pub workspace_head: Option<String>,
+    pub setup: Option<String>,
+    pub kit: Option<String>,
+    pub pinned: Option<lina_core::goals::runtime::Runtime>,
     pub checkpoint: Option<lina_core::goals::resume::Assignment>,
     #[serde(default)]
     pub supports_command_until: bool,
@@ -101,6 +108,7 @@ pub struct Given {
     #[serde(default)]
     pub goal: Option<Uuid>,
     pub tool: Option<String>,
+    #[serde(default)]
     pub brief: String,
     /// The person's answers on the task, which the node writes to the run's answers file (lina#573).
     #[serde(default)]
@@ -326,6 +334,12 @@ pub struct Core {
     token: String,
 }
 
+pub enum Release {
+    Unavailable,
+    NotHanded,
+    CheckoutFailed,
+}
+
 impl Core {
     pub fn new(core: &str, token: String) -> Result<Self, reqwest::Error> {
         Ok(Self {
@@ -386,8 +400,8 @@ impl Core {
         claims: &[Held],
     ) -> Result<Answer, CallError> {
         let body = json!({
-            "facts": facts, "room": room, "free_gpus": free_gpus,
-            "tools": tools, "failing": failing, "claims": claims, "accepts_sign_in": true,
+            "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
+            "tools": tools, "failing": failing, "claims": claims, "accepts_sign_in": true, "accepts_device_sign_in":true,
         });
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
@@ -395,6 +409,34 @@ impl Core {
             .timeout(POLL_TIMEOUT)
             .json(&body);
         Ok(check_status(req, false).await?.json().await?)
+    }
+
+    pub async fn release(&self, held: Held, reason: Release) -> Result<(), CallError> {
+        let body = match reason {
+            Release::Unavailable => json!({"release":held}),
+            Release::NotHanded => json!({"release":held,"not_handed":true}),
+            Release::CheckoutFailed => json!({"checkout_failed":held}),
+        };
+        let url = Url::parse(&format!("{}/poll", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(CALL_TIMEOUT)
+            .json(&body);
+        check_status(req, false).await?;
+        Ok(())
+    }
+    pub async fn accept(
+        &self,
+        held: Held,
+        observed: &lina_core::goals::runtime::Runtime,
+    ) -> Result<Option<Given>, CallError> {
+        let body = json!({"start":{"run":held.run,"claim":held.claim,"observed":observed}});
+        let url = Url::parse(&format!("{}/poll", self.base))?;
+        let req = self
+            .req(Method::POST, url)
+            .timeout(POLL_TIMEOUT)
+            .json(&body);
+        Ok(check_status(req, false).await?.json::<Answer>().await?.run)
     }
 
     /// Posts activity rows, oldest first. The same rows may be posted again until the core takes them.
@@ -525,6 +567,13 @@ impl Core {
     pub async fn probe_end(&self, probe: Uuid, report: &ProbeReport) -> Result<(), CallError> {
         self.finish_request(&format!("probes/{probe}"), report)
             .await
+    }
+
+    pub async fn device_prompt(&self, id: Uuid, code: &str) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/sign-ins/{id}/prompt", self.base))?;
+        let req = self.req(Method::POST, url).json(&json!({"code":code}));
+        check_status(req, false).await?;
+        Ok(())
     }
 
     pub async fn finish_request(

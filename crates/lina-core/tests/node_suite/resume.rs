@@ -128,6 +128,143 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upstream_is_read_only_before_the_engine_resumes() {
+    for mode in ["machine", "second", "changed"] {
+        check_upstream(mode).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn check_upstream(mode: &str) {
+    use lina_core::artifacts;
+    let (h, _gate) = start(
+        &format!("upstream_{mode}"),
+        vec![
+            command("first", "echo ok > regular"),
+            at_once(Reply::Limited(600)),
+            command("second", WRITE_REPORT),
+            at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
+        ],
+    )
+    .await;
+    let mut r = super::super::research_with(h, Some("lina-engine")).await;
+    drop(r._runner.take());
+    let h = &r.h;
+    let run = h
+        .queue_run(r.report, "Write the report.", Some("lina-engine"))
+        .await;
+    let db = owner(h).await;
+    let node = h.runner("machine", &r.token, 1, &[]);
+    wait("upstream saved", async || {
+        db.query_opt(
+            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND limit_until IS NOT NULL",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+    })
+    .await;
+    drop(node);
+    let original = h.task_dir("machine", r.report).join("work");
+    let source = "after/1/lund.md";
+    let expected = "Lund has 128000 people.\n";
+    assert_eq!(fs::read_to_string(original.join(source)).unwrap(), expected);
+    assert_eq!(
+        fs::read_to_string(original.join("regular")).unwrap(),
+        "ok\n"
+    );
+    assert_eq!(asks(h).len(), 2);
+    if mode == "changed" {
+        let bytes = b"Lund has 129000 people.\n";
+        let digest = artifacts::sha256(bytes);
+        let upstream = RunId(
+            db.query_one(
+                "SELECT run_id FROM goals.runs WHERE task_id=$1 AND state='proven'",
+                &[&r.research.0],
+            )
+            .await
+            .unwrap()
+            .get(0),
+        );
+        fs::write(artifacts::blob(&h.core.home, upstream, &digest), bytes).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE goals.artifacts SET sha256=$2 WHERE run_id=$1 AND name='lund.md'",
+                &[&upstream.0, &&digest[..]]
+            )
+            .await
+            .unwrap(),
+            1
+        );
+    }
+    let (dest, key) = if mode != "machine" {
+        assert!(!h.task_dir("second", r.report).exists());
+        ("second", h.join("second").await.1)
+    } else {
+        ("machine", r.token.clone())
+    };
+    db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
+    let engine = h.bin.join("lina-engine");
+    let files = h.dir(dest).join("files");
+    fs::create_dir_all(&files).unwrap();
+    let real = files.join("test-engine");
+    assert!(
+        Command::new("cp")
+            .arg(engine.canonicalize().unwrap())
+            .arg(&real)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::remove_file(&engine).unwrap();
+    super::super::write_executable(
+        &engine,
+        &format!(
+            r#"#!/bin/sh
+if test -f regular && test -f after/1/lund.md; then
+    f=after/1/lund.md
+    printf '%s %s %s\n' "$(id -u)" "$(stat -c %u "$f")" "$(stat -c %a "$f")" > observation
+    if (printf changed >> "$f") 2>/dev/null; then echo writable >> observation; else echo denied >> observation; fi
+    cat "$f" >> observation
+    echo resumed >> regular
+fi
+exec '{}' "$@"
+"#,
+            real.display()
+        ),
+    );
+    let _node = h.runner(dest, &key, 1, &[]);
+    if mode == "changed" {
+        wait("changed input rejected",async || db.query_opt("SELECT 1 FROM goals.runs r JOIN goals.resume_points p USING(run_id) WHERE run_id=$1 AND p.state='invalid' AND restored_claim IS NULL AND cause LIKE 'resume: inputs%'", &[&run.0]).await.unwrap()).await;
+        assert_eq!(asks(h).len(), 2);
+        return;
+    }
+    wait("resumed request", async || {
+        let state = h.run_state(run).await;
+        let requests = asks(h);
+        assert!(
+            requests.len() >= 3 || matches!(state.as_str(), "queued" | "running"),
+            "{mode} stopped in {state}"
+        );
+        requests.get(2).cloned()
+    })
+    .await;
+    let restored = h.task_dir(dest, r.report).join("work");
+    let uid = rustix::process::getuid().as_raw();
+    assert_ne!(uid, 0);
+    assert_eq!(
+        fs::read_to_string(restored.join("observation")).unwrap(),
+        format!("{uid} {uid} 444\ndenied\n{expected}")
+    );
+    assert_eq!(
+        fs::read_to_string(restored.join("regular")).unwrap(),
+        "ok\nresumed\n"
+    );
+    assert_eq!(fs::read_to_string(restored.join(source)).unwrap(), expected);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_relocated_worker_reads_the_answer_given_during_the_wait() {
     let (send, receive) = mpsc::channel::<String>();
     let mut request = 0;
@@ -318,4 +455,294 @@ async fn relocating_a_worker_preserves_local_notes_and_spill_ids() {
             .unwrap()
             .contains("SECOND-OUTPUT")
     );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetched_files_survive_relocation() {
+    for case in ["hash", "pointer", "shared"] {
+        fetch_case(case).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn large_recovery_rejects_untrusted_links_and_records_the_cause() {
+    for case in [
+        "alias",
+        "escape",
+        "existing",
+        "missing",
+        "replaced",
+        "target_link",
+        "download",
+    ] {
+        fetch_case(case).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continued_workspaces_recover_only_evicted_cache_entries() {
+    for case in ["evicted", "redirected", "unavailable"] {
+        fetch_case(case).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetched_files_survive_relative_node_paths() {
+    fetch_case("alias_root").await;
+    fetch_case("relative").await;
+    fetch_case("cache_link").await;
+}
+
+#[cfg(target_os = "linux")]
+async fn fetch_case(case: &str) {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let fake = support::s3::Fake::start().await;
+    let mib = if case == "shared" { 33 } else { 9 };
+    let data = vec![b'K'; mib * 1024 * 1024];
+    let digest = lina_core::goals::resume::hash(&data);
+    fake.put("files", &digest, &data);
+    let under = if matches!(case, "pointer" | "shared") {
+        "clips/input.dat"
+    } else {
+        &digest
+    };
+    let check = format!(
+        "sha256sum < large/{}",
+        if case == "shared" { &digest } else { under }
+    );
+    let (read, send) = held(command("read", &check).1);
+    let steps = vec![
+        command("prepare", "echo ready > ready"),
+        read,
+        at_once(Reply::Limited(600)),
+        command("again", &format!("{check}\n{WRITE_REPORT}")),
+        at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
+    ];
+    let (h, _gate) =
+        start_with_files(&format!("fetch_resume_{case}"), model(steps), Some(&fake)).await;
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Use the large input.",
+            done_when: r#"{"nonempty_files":["report.md"]}"#,
+            ..Default::default()
+        },
+    )
+    .await;
+    let db = owner(&h).await;
+    let (_, key) = h.join("first").await;
+    let work = h.task_dir("first", task).join("work");
+    fs::create_dir_all(h.dir("first").join("files")).unwrap();
+    let runner = |name: &str, token: &str| {
+        if case == "alias_root" {
+            return lina_node::Runner::start(
+                &h.dir(name).join("..").join(name),
+                &h.core,
+                token,
+                1,
+                &h.bin,
+                &[],
+            );
+        }
+        if !matches!(case, "relative" | "cache_link") {
+            return h.runner(name, token, 1, &[]);
+        }
+        let cwd = std::env::current_dir().unwrap();
+        let mut relative: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+        relative.push(h.dir(name).strip_prefix("/").unwrap());
+        assert!(relative.is_relative());
+        lina_node::Runner::start(&relative, &h.core, token, 1, &h.bin, &[])
+    };
+    let node = runner("first", &key);
+    wait("worker started", async || {
+        work.join("ready").exists().then_some(())
+    })
+    .await;
+    if matches!(case, "pointer" | "shared") {
+        fs::create_dir_all(work.join("clips")).unwrap();
+        fs::write(
+            work.join(under),
+            lina_core::large_files::Pointer {
+                sha256: digest.parse().unwrap(),
+                size: data.len() as u64,
+            }
+            .bytes(),
+        )
+        .unwrap();
+    }
+    let fetched = tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+        .current_dir(&work)
+        .args(["fetch", under])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        fetched.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetched.stderr)
+    );
+    let attempt: i32 = db
+        .query_one("SELECT attempt FROM goals.runs WHERE run_id=$1", &[&run.0])
+        .await
+        .unwrap()
+        .get(0);
+    if case == "shared" {
+        assert!(
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+                .current_dir(&work)
+                .args(["fetch", &digest])
+                .status()
+                .await
+                .unwrap()
+                .success()
+        );
+    }
+    let link = work.join("large").join(under);
+    assert!(link.is_symlink());
+    assert_eq!(fs::read(&link).unwrap(), data);
+    if case == "existing" {
+        fs::write(work.join("large/plain"), "ordinary").unwrap();
+    }
+    if case == "alias" {
+        symlink(fs::read_link(&link).unwrap(), link.with_file_name("other")).unwrap();
+    }
+    if case == "escape" {
+        symlink("../ready", link.with_file_name("escape")).unwrap();
+    }
+    send.send(()).unwrap();
+    let row=wait("large save",async || db.query_opt("SELECT state,cause FROM goals.runs WHERE run_id=$1 AND (limit_until IS NOT NULL OR state NOT IN ('queued','running'))",&[&run.0]).await.unwrap()).await;
+    drop(node);
+    let before = texts(&asks(&h)[2].body, &["tool"]).pop().unwrap();
+    assert!(before.contains(&digest), "{before}");
+    if matches!(case, "alias" | "escape") {
+        assert_eq!(row.get::<_, String>(0), "unverified");
+        assert!(
+            db.query_opt(
+                "SELECT 1 FROM goals.resume_points WHERE run_id=$1 AND state='committed'",
+                &[&run.0]
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        return;
+    }
+    assert_eq!(
+        row.get::<_, String>(0),
+        "queued",
+        "{:?}",
+        row.get::<_, Option<String>>(1)
+    );
+    let (dest, other) = if matches!(case, "evicted" | "redirected" | "unavailable") {
+        fs::remove_file(h.dir("first").join("files").join(&digest)).unwrap();
+        assert!(link.is_symlink() && !link.exists());
+        if case == "redirected" {
+            fs::remove_file(&link).unwrap();
+            symlink("../ready", &link).unwrap();
+        }
+        ("first", key)
+    } else {
+        ("second", h.join("second").await.1)
+    };
+    let cache = h.dir(dest).join("files");
+    if dest == "second" {
+        assert!(!cache.exists());
+    }
+    if case == "cache_link" {
+        fs::create_dir_all(h.dir(dest)).unwrap();
+        symlink(h.dir("first").join("files"), &cache).unwrap();
+    }
+    if case == "existing" {
+        let dir = h.task_dir("second", task).join("work/large");
+        fs::create_dir_all(&dir).unwrap();
+        symlink("../ready", dir.join("plain")).unwrap();
+    }
+    if matches!(case, "missing" | "unavailable") {
+        fake.objects.lock().unwrap().clear();
+    }
+    if case == "download" {
+        fake.put("files", &digest, b"wrong");
+    }
+    if matches!(case, "replaced" | "target_link") {
+        fs::create_dir_all(&cache).unwrap();
+        let target = cache.join(&digest);
+        if case == "replaced" {
+            fs::write(&target, vec![b'Q'; data.len()]).unwrap();
+            fs::set_permissions(&target, fs::Permissions::from_mode(0o444)).unwrap();
+        } else {
+            symlink(fs::read_link(&link).unwrap(), target).unwrap();
+        }
+    }
+    db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
+    let _resumed = runner(dest, &other);
+    let final_row=wait("large resume",async || db.query_opt("SELECT state,cause FROM goals.runs WHERE run_id=$1 AND state NOT IN ('queued','running','checking')",&[&run.0]).await.unwrap()).await;
+    if matches!(
+        case,
+        "download"
+            | "replaced"
+            | "target_link"
+            | "existing"
+            | "missing"
+            | "redirected"
+            | "cache_link"
+            | "unavailable"
+    ) {
+        let cause = final_row.get::<_, String>(1);
+        if case == "redirected" {
+            assert!(!cache.join(&digest).exists());
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("../ready"));
+        }
+        if matches!(case, "missing" | "unavailable" | "cache_link") {
+            assert_eq!(cause, "resume: could not retrieve the large file");
+        } else if case != "existing" {
+            assert_eq!(cause, "resume: large file failed integrity verification");
+        }
+        assert_eq!(final_row.get::<_, String>(0), "unverified");
+        assert_eq!(asks(&h).len(), 3);
+        assert!(db.query_one("SELECT r.restored_claim IS NULL AND p.state='invalid' FROM goals.runs r JOIN goals.resume_points p USING(run_id) WHERE run_id=$1",&[&run.0]).await.unwrap().get::<_,bool>(0));
+        return;
+    }
+    assert_eq!(
+        final_row.get::<_, String>(0),
+        "proven",
+        "{:?}",
+        final_row.get::<_, Option<String>>(1)
+    );
+    let read = texts(&asks(&h)[4].body, &["tool"]).pop().unwrap();
+    assert!(read.contains(&digest), "{read}");
+    let restored = h.task_dir(dest, task).join("work/large").join(under);
+    assert_eq!(
+        fs::read_link(&restored).unwrap(),
+        h.dir(dest)
+            .canonicalize()
+            .unwrap()
+            .join("files")
+            .join(&digest)
+    );
+    assert_eq!(fs::read(&restored).unwrap(), data);
+    if matches!(case, "shared" | "evicted") {
+        let after: i32 = db
+            .query_one("SELECT attempt FROM goals.runs WHERE run_id=$1", &[&run.0])
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(attempt, after);
+    }
+    if case == "shared" {
+        for dest in ["first", "second"] {
+            let root = h.task_dir(dest, task).join("work/large");
+            assert_eq!(
+                fs::read_link(root.join(under)).unwrap(),
+                fs::read_link(root.join(&digest)).unwrap()
+            );
+            assert_eq!(fs::read_dir(h.dir(dest).join("files")).unwrap().count(), 1);
+        }
+        let meta=db.query_one("SELECT (SELECT count(*)::int FROM jsonb_object_keys(pair->'large')), octet_length(pair::text) FROM goals.resume_points WHERE run_id=$1",&[&run.0]).await.unwrap();
+        assert_eq!(meta.get::<_, i32>(0), 2);
+        assert!(meta.get::<_, i32>(1) < 1024 * 1024);
+    }
 }

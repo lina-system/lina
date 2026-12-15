@@ -111,6 +111,11 @@ impl Session {
         port: Option<&preview::Port>,
     ) -> io::Result<Self> {
         let folder = dirs.folder;
+        let build = given
+            .pinned
+            .as_ref()
+            .and_then(|r| r.engine.clone())
+            .ok_or_else(|| io::Error::other("no accepted engine build"))?;
         let reducer = Reducer::for_run(given, dirs.wall.into_std());
         let package = given
             .worker
@@ -312,6 +317,7 @@ impl Session {
             let worker = Worker::start_contained(
                 &slot.runtime().binary,
                 slot.start_args(),
+                build,
                 &task_root,
                 open,
                 start,
@@ -391,8 +397,14 @@ impl Session {
                 outbound_port: Some(outbound_port),
             };
             let (launch_bin, launch_args) = mac_slot.engine_launch(&spec);
-            let worker =
-                Worker::start_contained(&launch_bin, launch_args, &folder.root, open, start)?;
+            let worker = Worker::start_contained(
+                &launch_bin,
+                launch_args,
+                build,
+                &folder.root,
+                open,
+                start,
+            )?;
             (worker, None, Some(mac_slot))
         } else {
             let outbound_port = dirs.outbound.proxy_port().ok_or_else(|| {
@@ -430,6 +442,7 @@ impl Session {
                 variables,
                 Some(&dirs.temp.tmp),
                 lina_core::wire::worker::Access {
+                    expected_build: Some(build),
                     ports: vec![outbound_port, dirs.ledger.port()],
                     readable: kit
                         .into_iter()

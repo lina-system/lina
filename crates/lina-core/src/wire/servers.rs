@@ -49,7 +49,7 @@ const NOT_CARRIED: [&str; 5] = [
 /// Engine timers fire immediately above 2^31 - 1 ms.
 const MAX_TIMEOUT_MS: u64 = i32::MAX as u64 - 1;
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 struct File {
     // Values so one malformed entry drops only that server.
     #[serde(rename = "mcpServers", default)]
@@ -81,16 +81,23 @@ pub async fn read_for_agent(
     if names.is_empty() {
         return granted;
     }
-    let Some((mut file, seeds)) = load_mcp_file(home) else {
-        return granted;
-    };
+    use crate::permissions::mcp_oauth::store::Source;
+    let (mut file, seeds) = load_mcp_file(home).unwrap_or_default();
     for name in names.iter().collect::<BTreeSet<_>>() {
-        if seeds.contains(name) {
-            continue;
-        }
-        let built = match file.servers.remove(name) {
-            None => Err("mcp.json does not define it".to_owned()),
-            Some(entry) => server_for_agent(agent, name, entry, runtime).await,
+        let source = match runtime {
+            Some(rt) => rt.store.source(agent, name).await,
+            None => Ok(Source::File),
+        };
+        let built = match source {
+            Ok(Source::Chat(id, entry)) => {
+                server_for_agent(agent, name, entry, runtime, Some(id)).await
+            }
+            Ok(Source::File) if seeds.contains(name) => continue,
+            Ok(Source::File) => match file.servers.remove(name) {
+                None => Err("mcp.json does not define it".to_owned()),
+                Some(entry) => server_for_agent(agent, name, entry, runtime, None).await,
+            },
+            Ok(Source::Disabled) | Err(_) => Err("its registration is unavailable".to_owned()),
         };
         match built {
             Ok((server, access)) => {
@@ -113,7 +120,9 @@ fn load_mcp_file(home: &Path) -> Option<(File, BTreeSet<String>)> {
     let mut file = match parsed {
         Ok(file) => file,
         Err(reason) => {
-            eprintln!("lina-core: mcp.json cannot be read, so no MCP server is offered: {reason}");
+            eprintln!(
+                "lina-core: mcp.json cannot be read, so no server from that file is offered: {reason}"
+            );
             return None;
         }
     };
@@ -143,6 +152,7 @@ async fn server_for_agent(
     name: &str,
     entry: Value,
     runtime: Option<&McpOAuthRuntime>,
+    registration: Option<uuid::Uuid>,
 ) -> Result<(McpServer, Access), String> {
     for key in NOT_CARRIED.iter().filter(|k| entry.get(**k).is_some()) {
         eprintln!("lina-core: mcp server '{name}': {key} is not applied to a turn on the engine");
@@ -170,7 +180,8 @@ async fn server_for_agent(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .unwrap_or("default");
-                let key = GrantKey::new(agent, name, account);
+                let mut key = GrantKey::new(agent, name, account);
+                key.registration = registration;
                 let grant = match rt.store.get_by_key(&key) {
                     Ok(Some(record)) if record.active => {
                         if record.upstream_url != url {

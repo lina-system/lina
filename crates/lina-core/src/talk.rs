@@ -789,9 +789,31 @@ pub(crate) async fn kind(tx: &Transaction<'_>, turn: &Turn) -> Result<Kind, Stor
     )
 }
 
-pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<(), StoreError> {
-    tx.execute(START_TURN, &[&turn.id]).await?;
-    Ok(())
+pub(crate) async fn pending_routines(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+) -> Result<Vec<Turn>, StoreError> {
+    let sql = "SELECT t.turn_id, t.conversation_id, m.uid, m.content FROM talk.turns t
+        JOIN talk.messages m ON m.turn_id = t.turn_id
+        WHERE t.agent_id = $1 AND t.state = 'queued' AND talk.pending_routine(t)
+          AND m.uid = 'agent:' || t.agent_id || ':' || replace(t.turn_id::text, '-', '') ORDER BY t.seq";
+    Ok(tx
+        .query(sql, &[&agent.as_str()])
+        .await?
+        .iter()
+        .map(|row| Turn {
+            agent: agent.clone(),
+            id: row.get(0),
+            conversation: row.get(1),
+            message: row.get(2),
+            content: row.get(3),
+            routine: true,
+        })
+        .collect())
+}
+
+pub(crate) async fn begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
+    Ok(tx.execute(START_TURN, &[&turn.id]).await? == 1)
 }
 
 pub(crate) async fn set_prompt_rules(

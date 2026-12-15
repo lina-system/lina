@@ -2,7 +2,7 @@ import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
-  type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
+  type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
@@ -165,7 +165,7 @@ export class HttpSource implements Source {
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
 
-  private async get<T>(url: string, signal?: AbortSignal, tagged = true): Promise<ReadResult<T>> {
+  private async get<T>(url: string, signal?: AbortSignal, tagged = true, retryStatuses?: readonly number[]): Promise<ReadResult<T>> {
     const headers = this.withToken({ Accept: "application/json" });
     if (!headers) return { kind: "failed", offline: false, at: nowSeconds(), denied: true };
     const etag = tagged ? this.etags.get(url) : undefined;
@@ -176,6 +176,7 @@ export class HttpSource implements Source {
     if (response.status === 304) return { kind: "unchanged", at };
     if (response.status === 404 || response.status === 405) return { kind: "missing", at };
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
+    if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
     try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag && tagged) this.etags.set(url, tag); return { kind: "data", data, at }; }
     catch { return { kind: "failed", offline: false, at }; }
@@ -213,6 +214,8 @@ export class HttpSource implements Source {
   completeOAuth = (id: string, query: string) => this.post<OAuth["OAuthCompleted"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id) + "/complete", { query });
   cancelOAuth = (id: string) => this.post<OAuth["OAuthCancelled"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id) + "/cancel", {});
   revokeOAuth = (id: string) => this.post<OAuth["OAuthRevoked"]>(BOARD_BASE + "/oauth/grants/" + encodeURIComponent(id) + "/revoke", {});
+  startCodexDevice = (name: string) => this.post<CodexDeviceRequest>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/codex-device-sign-in`, {});
+  codexPrompt = (name: string, ask: string, signal: AbortSignal) => this.get<CodexDevicePrompt>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in/${encodeURIComponent(ask)}/prompt`, signal, false, [500, 503]);
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
   cancelDeviceSignIn = (name: string, ask: string) => this.postEmpty(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in/${encodeURIComponent(ask)}/cancel`);
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });

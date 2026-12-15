@@ -78,6 +78,7 @@ function measure(scrolled: boolean): Measured {
     const A = boxes[i], B = boxes[j], ox = Math.min(A.r, B.r) - Math.max(A.x, B.x), oy = Math.min(A.b, B.b) - Math.max(A.y, B.y);
     if (ox > 0.5 && oy > 0.5 && !(scrolled && A.fixed !== B.fixed)) fails.push(`overlap: ${A.el} x ${B.el} (${ox.toFixed(0)}x${oy.toFixed(0)})`);
   }
+  if (!scrolled) (window as JumpWindow).jumpTrace?.beforeCapture();
   return { fails, agent: agent.length, boxes: boxes.length, gap, column: c.width };
 }
 
@@ -94,6 +95,9 @@ type JumpWindow = typeof window & { jumpTrace: ReturnType<typeof traceJump> };
 
 // CI publishes test-results. Keep page content and network data out of the timeline.
 function traceJump() {
+  let layoutFrameAt: number | null = null;
+  let beforeCaptureAt: number | null = null;
+  let measureFrameAt: number | null = null;
   const events: { at: number; event: string; top: number; height: number; viewport: number; present: boolean; visible: boolean }[] = [];
   function record(event: "layout" | "scroll" | "button" | "failure") {
     const pane = document.querySelector(".agent-talk-turns");
@@ -102,6 +106,7 @@ function traceJump() {
     const rect = button?.getBoundingClientRect();
     const visible = !!button && !!rect && rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility === "visible";
     events.push({ at: performance.now(), event, top: pane.scrollTop, height: pane.scrollHeight, viewport: pane.clientHeight, present: !!button, visible });
+    if (event === "layout") requestAnimationFrame(() => { layoutFrameAt = performance.now(); });
   }
   document.addEventListener("scroll", e => {
     if (e.target instanceof Element && e.target.matches(".agent-talk-turns")) record("scroll");
@@ -114,13 +119,17 @@ function traceJump() {
   let frame: ReturnType<typeof sample> | null = null;
   let timer: ReturnType<typeof sample> | null = null;
   const trace = Object.freeze({
+    beforeCapture() {
+      beforeCaptureAt = performance.now();
+      requestAnimationFrame(() => { measureFrameAt = performance.now(); });
+    },
     afterScroll() {
       requestAnimationFrame(() => { frame = sample(); });
       setTimeout(() => { timer = sample(); }, 0);
     },
     read() {
       record("failure");
-      return { events, frame, timer };
+      return { events, layoutFrameAt, beforeCaptureAt, measureFrameAt, frame, timer };
     },
   });
   Object.defineProperty(window, "jumpTrace", { value: trace });
@@ -139,7 +148,10 @@ test.describe("chat layout", () => {
           await page.emulateMedia({ colorScheme });
           await openLayout(page, panel);
           const m = await page.evaluate(measure, false);
-          await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
+          const capturePath = info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`);
+          const captureStartedAt = trace ? performance.now() : undefined;
+          await page.screenshot({ path: capturePath });
+          const captureReturnedAt = trace ? performance.now() : undefined;
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
           const scroll = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el, trace) => {
             const topBefore = trace ? el.scrollTop : undefined;
@@ -161,7 +173,7 @@ test.describe("chat layout", () => {
               const caughtAt = performance.now();
               try {
                 const observations = await page.evaluate(() => (window as JumpWindow).jumpTrace.read());
-                const runner = { evaluateReturnedAt, assertionStartedAt, caughtAt };
+                const runner = { captureStartedAt, captureReturnedAt, evaluateReturnedAt, assertionStartedAt, caughtAt };
                 writeFileSync(info.outputPath("jump-trace.json"), JSON.stringify({ page: { ...scroll, ...observations }, runner }));
               } catch {
                 console.warn("Could not save the jump timeline.");

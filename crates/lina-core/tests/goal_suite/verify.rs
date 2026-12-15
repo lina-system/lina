@@ -35,10 +35,7 @@ async fn queue_spec(s: &Store, spec: NewTask) -> (GoalId, TaskId, RunId) {
 }
 async fn try_claim(s: &Store, machine: MachineId, tool: &str) -> Option<Claimed> {
     let (tools, dur) = ([tool.into()], Duration::from_secs(600));
-    shared(s, async |tx| {
-        goals::run_claim(tx, machine, &tools, &[], dur).await
-    })
-    .await
+    shared(s, async |tx| claim_started(tx, machine, &tools, dur).await).await
 }
 async fn claim(s: &Store, machine: MachineId) -> Claimed {
     try_claim(s, machine, "claude").await.unwrap()

@@ -66,7 +66,7 @@ const HELD: &str = concat!(
 /// is sent neither. An engine that names no id sends neither.
 const REQUEST: &str = "x-lina-request";
 const REQUEST_BY: &str = "x-lina-request-by";
-const RESUMES: &str = "SELECT limit_waited > interval '0' FROM goals.runs WHERE run_id = $1";
+const RESUMES: &str = "SELECT resume_revision IS NOT NULL FROM goals.runs WHERE run_id = $1";
 /// The model the run's own first request named. A run that resumes after a usage limit stays on it, though the agent's
 /// model changed while it waited.
 const STARTED_ON: &str =

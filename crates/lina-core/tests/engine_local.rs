@@ -11,6 +11,8 @@ mod cache_breaks;
 mod goal;
 #[path = "engine_local/limits.rs"]
 mod limits;
+#[path = "engine_local/precheck.rs"]
+mod precheck;
 #[path = "engine_local/reembed.rs"]
 mod reembed;
 #[path = "engine_local/sweep.rs"]
