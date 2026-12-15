@@ -777,7 +777,10 @@ struct Researched {
 }
 
 async fn researched(name: &str) -> Researched {
-    let h = Harness::new(name).await;
+    research_with(Harness::new(name).await, None).await
+}
+
+async fn research_with(h: Harness, report_tool: Option<&str>) -> Researched {
     let goal = h.goal("report").await;
     let tasks = h
         .shared(async |tx| {
@@ -800,7 +803,10 @@ async fn researched(name: &str) -> Researched {
                 goal,
                 &[
                     mk("Research Lund", RESEARCH, "lund.md", vec![]),
-                    mk("Write the report", REPORT, "report.md", vec![1]),
+                    NewTask {
+                        tool: report_tool.map(str::to_owned),
+                        ..mk("Write the report", REPORT, "report.md", vec![1])
+                    },
                 ],
                 &[],
             )

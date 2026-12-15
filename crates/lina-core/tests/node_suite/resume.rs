@@ -128,6 +128,132 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upstream_is_read_only_before_the_engine_resumes() {
+    for mode in ["machine", "second", "changed"] {
+        check_upstream(mode).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn check_upstream(mode: &str) {
+    use lina_core::artifacts;
+    use std::os::unix::fs::PermissionsExt;
+    let (h, _gate) = start(
+        &format!("upstream_{mode}"),
+        vec![
+            command("first", "echo ok > regular"),
+            at_once(Reply::Limited(600)),
+            command("second", WRITE_REPORT),
+            at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
+        ],
+    )
+    .await;
+    let mut r = super::super::research_with(h, Some("lina-engine")).await;
+    drop(r._runner.take());
+    let h = &r.h;
+    let run = h
+        .queue_run(r.report, "Write the report.", Some("lina-engine"))
+        .await;
+    let db = owner(h).await;
+    let node = h.runner("machine", &r.token, 1, &[]);
+    wait("upstream saved", async || {
+        db.query_opt(
+            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND limit_until IS NOT NULL",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+    })
+    .await;
+    drop(node);
+    let original = h.task_dir("machine", r.report).join("work");
+    let source = "after/1/lund.md";
+    let expected = "Lund has 128000 people.\n";
+    assert_eq!(fs::read_to_string(original.join(source)).unwrap(), expected);
+    assert_eq!(
+        fs::read_to_string(original.join("regular")).unwrap(),
+        "ok\n"
+    );
+    assert_eq!(asks(h).len(), 2);
+    if mode == "changed" {
+        let bytes = b"Lund has 129000 people.\n";
+        let digest = artifacts::sha256(bytes);
+        let upstream = RunId(
+            db.query_one(
+                "SELECT run_id FROM goals.runs WHERE task_id=$1 AND state='proven'",
+                &[&r.research.0],
+            )
+            .await
+            .unwrap()
+            .get(0),
+        );
+        fs::write(artifacts::blob(&h.core.home, upstream, &digest), bytes).unwrap();
+        assert_eq!(
+            db.execute(
+                "UPDATE goals.artifacts SET sha256=$2 WHERE run_id=$1 AND name='lund.md'",
+                &[&upstream.0, &&digest[..]]
+            )
+            .await
+            .unwrap(),
+            1
+        );
+    }
+    let (dest, key) = if mode != "machine" {
+        assert!(!h.task_dir("second", r.report).exists());
+        ("second", h.join("second").await.1)
+    } else {
+        ("machine", r.token.clone())
+    };
+    db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
+    let engine = h.bin.join("lina-engine");
+    let files = h.dir(dest).join("files");
+    fs::create_dir_all(&files).unwrap();
+    let real = files.join("test-engine");
+    fs::copy(engine.canonicalize().unwrap(), &real).unwrap();
+    fs::remove_file(&engine).unwrap();
+    fs::write(&engine,format!(r#"#!/bin/sh
+if test -f regular && test -f after/1/lund.md; then
+    f=after/1/lund.md
+    printf '%s %s %s\n' "$(id -u)" "$(stat -c %u "$f")" "$(stat -c %a "$f")" > observation
+    if (printf changed >> "$f") 2>/dev/null; then echo writable >> observation; else echo denied >> observation; fi
+    cat "$f" >> observation
+    echo resumed >> regular
+fi
+exec '{}' "$@"
+"#,real.display())).unwrap();
+    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+    let _node = h.runner(dest, &key, 1, &[]);
+    if mode == "changed" {
+        wait("changed input rejected",async || db.query_opt("SELECT 1 FROM goals.runs r JOIN goals.resume_points p USING(run_id) WHERE run_id=$1 AND p.state='invalid' AND restored_claim IS NULL AND cause LIKE 'resume: inputs%'", &[&run.0]).await.unwrap()).await;
+        assert_eq!(asks(h).len(), 2);
+        return;
+    }
+    wait("resumed request", async || {
+        let state = h.run_state(run).await;
+        let requests = asks(h);
+        assert!(
+            requests.len() >= 3 || matches!(state.as_str(), "queued" | "running"),
+            "{mode} stopped in {state}"
+        );
+        requests.get(2).cloned()
+    })
+    .await;
+    let restored = h.task_dir(dest, r.report).join("work");
+    let uid = rustix::process::getuid().as_raw();
+    assert_ne!(uid, 0);
+    assert_eq!(
+        fs::read_to_string(restored.join("observation")).unwrap(),
+        format!("{uid} {uid} 444\ndenied\n{expected}")
+    );
+    assert_eq!(
+        fs::read_to_string(restored.join("regular")).unwrap(),
+        "ok\nresumed\n"
+    );
+    assert_eq!(fs::read_to_string(restored.join(source)).unwrap(), expected);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_relocated_worker_reads_the_answer_given_during_the_wait() {
     let (send, receive) = mpsc::channel::<String>();
     let mut request = 0;
