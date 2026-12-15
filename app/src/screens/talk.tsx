@@ -220,8 +220,9 @@ function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
   return { parts, docked, itemOf, approval };
 }
 
-function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
-  const { model, wide } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
+function Thread({ lines, historyPending, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
+  const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
+  const box = agent && !inPage ? outbox(store.source, agent) : null;
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
@@ -235,22 +236,35 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     follow.scrollRef(scrollerOf(list.current)); follow.contentRef(list.current);
     return () => { follow.stopScroll(); follow.scrollRef(null); follow.contentRef(null); };
   }, []);
-  const toEnd = () => { const scroller = list.current && scrollerOf(list.current); springing.current = false; if (scroller) pin(scroller); atEnd.current = true; setAway(false); setUnseen(0); };
+  const toEnd = () => {
+    const scroller = list.current && scrollerOf(list.current);
+    if (box) box.reading = undefined;
+    springing.current = false; if (scroller) pin(scroller); atEnd.current = true; setAway(false); setUnseen(0);
+  };
   const noteTop = () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !list.current) return;
     const edge = scrollerEdge(scroller), el = [...list.current.children].find((child) => child.getBoundingClientRect().bottom > edge + 1);
     topMessage.current = el ? { element: el, gap: el.getBoundingClientRect().top - edge } : null;
   };
+  const readingPosition = () => {
+    const top = topMessage.current, key = top?.element.getAttribute("data-thread-key");
+    return top && key ? { key, gap: top.gap } : undefined;
+  };
   // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
   // that moved it, and must not take the old place for the owner's (lina#745).
   const moved = (scroller: HTMLElement) => {
-    noteTop();
+    // A delayed restore event can arrive after reflow but before the new layout mounts.
+    const changed = scroller.scrollTop !== lastTop.current;
+    const pending = box?.reading && !seen.current.lines.length;
+    if (pending && !changed) return;
+    if (!topMessage.current || changed) noteTop();
     const end = atBottom(scroller);
+    if (pending) box.reading = end ? undefined : readingPosition();
     const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
     if (up) { follow.stopScroll(); springing.current = false; }
-    if (!end && !up) return;
+    if (!end && !up && !pending) return;
     atEnd.current = end; setAway(!end); if (end) setUnseen(0);
   };
   useLayoutEffect(() => {
@@ -260,7 +274,10 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
       moved(scroller);
     };
     document.addEventListener("scroll", scrolled, true);
-    return () => document.removeEventListener("scroll", scrolled, true);
+    return () => {
+      document.removeEventListener("scroll", scrolled, true);
+      if (box && seen.current.lines.length) box.reading = atEnd.current ? undefined : readingPosition();
+    };
   }, []);
   useResize(() => {
     const scroller = list.current && scrollerOf(list.current);
@@ -271,8 +288,9 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     if (!scroller || !seen.current.lines.length) return;
     // Only a move up counts as the owner reading up: a move down is the layout's, and the anchor below brings it back.
     if (scroller.scrollTop < lastTop.current) moved(scroller);
-    if (atEnd.current && !springing.current) pin(scroller);
-    else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
+    if (atEnd.current) {
+      if (!springing.current) pin(scroller);
+    } else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
@@ -283,9 +301,19 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
   for (const line of lines) if (line.mine && line.state !== "kept") lastMine = line.key;
   useLayoutEffect(() => {
     const before = seen.current;
-    seen.current = { lines, lastMine };
     if (!lines.length) return;
-    if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
+    const reading = !before.lines.length && !mark && !message ? box?.reading : undefined;
+    if (reading && historyPending) return;
+    const row = reading && list.current && [...list.current.children].find((el) => el.getAttribute("data-thread-key") === reading.key);
+    seen.current = { lines, lastMine };
+    if (reading && row) {
+      const scroller = scrollerOf(row);
+      scroller.scrollTop += row.getBoundingClientRect().top - scrollerEdge(scroller) - reading.gap;
+      lastTop.current = scroller.scrollTop;
+      atEnd.current = atBottom(scroller);
+      setAway(!atEnd.current);
+    }
+    else if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
     else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
       springing.current = true; setUnseen(0);
       void Promise.resolve(follow.scrollToBottom("smooth")).finally(() => { springing.current = false; });
@@ -293,8 +321,8 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     else if (before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine) || atEnd.current) toEnd();
     else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
-  }, [lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine]);
-  useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [lines.length, last?.key, last?.text, last?.ref?.id]);
+  }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
+  useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id]);
   const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
   const markDrawn = mark !== undefined && itemOf(mark) !== undefined;
@@ -319,15 +347,15 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
         {parts.map((part) => {
-          if (part.kind === "day") return <li key={part.key} class="talk-day" data-testid="talk-day"><span>{part.label}</span></li>;
+          if (part.kind === "day") return <li key={part.key} data-thread-key={part.key} class="talk-day" data-testid="talk-day"><span>{part.label}</span></li>;
           if (part.kind === "card" && part.line.ref.kind === "item" && part.line.ref.id === docked) return null;
           if (part.kind !== "group") {
             const arrived = part.kind !== "asked" && fresh(part.line) ? " is-arrived" : "";
             const body = part.kind === "asked" ? <AskedCard asked={part.asked} /> : part.kind === "draft" ? <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} /> : part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} {...(quote ? { quote: quoteOf(quote, part.line.ref.id) } : {})} /> : part.line.ref.kind === "view" ? <ViewCard id={part.line.ref.id} title={part.line.ref.title} line={part.line.text} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />;
-            return <li key={part.key} class={`talk-card${arrived}`}>{part.line.label ? <KindLabel text={part.line.label} /> : null}{body}</li>;
+            return <li key={part.key} data-thread-key={part.line.id ?? part.key} class={`talk-card${arrived}`}>{part.line.label ? <KindLabel text={part.line.label} /> : null}{body}</li>;
           }
           return (
-            <li key={part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
+            <li key={part.key} data-thread-key={part.lines[0].id ?? part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
               {!part.mine && <AgentMark id={part.agent ?? agent} />}
               <div class="talk-lines">
                 {!part.mine && <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>}
@@ -539,7 +567,7 @@ export interface Sent {
 }
 interface Refusal { readonly question?: string; readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly overPrior?: true; readonly goal?: TalkTarget; }
 interface TalkWindow { closed(question: string): void; redraw(): void; failed(line?: string): void; reread(): void; refused(refusal: Refusal): void; }
-interface Outbox { draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
+interface Outbox { reading?: { key: string; gap: number }; draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
@@ -572,12 +600,12 @@ function outbox(source: Source, agent: string): Outbox {
 
 function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
   const pace = turn.state === "stopped" || turn.state === "failed" ? {} : { pace: { key: `${turn.key}:${bubble.draft?.call ?? bubble.call ?? bubble.id ?? index}`, ready: !bubble.open || bubble.draft !== undefined || index < turn.bubbles.length - 1 } };
-  return { key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`, mine: false, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), ...(bubble.ref ? { ref: bubble.ref } : {}), ...(bubble.draft ? { draft: bubble.draft } : {}), ...(bubble.steps?.length ? { steps: bubble.steps } : {}), ...(bubble.label ? { label: bubble.label } : {}), ...pace };
+  return { key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`, id: bubble.id ?? undefined, mine: false, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), ...(bubble.ref ? { ref: bubble.ref } : {}), ...(bubble.draft ? { draft: bubble.draft } : {}), ...(bubble.steps?.length ? { steps: bubble.steps } : {}), ...(bubble.label ? { label: bubble.label } : {}), ...pace };
 }
 const mineKey = (turn: Sent) => `${turn.key}-mine`;
 function sentLines(turn: Sent): ThreadLine[] {
   const shown = turn.attached ? shownOfSent(turn.attached) : [];
-  const mine: ThreadLine = { key: mineKey(turn), mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" || turn.state === "unsent" || turn.state === "stopped" ? turn.state : "done", ...(shown.length ? { attached: shown } : {}) };
+  const mine: ThreadLine = { key: mineKey(turn), id: turn.id ?? undefined, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" || turn.state === "unsent" || turn.state === "stopped" ? turn.state : "done", ...(shown.length ? { attached: shown } : {}) };
   return turn.state === "sending" ? [mine] : [mine, ...turn.bubbles.map((b, i) => bubbleLine(turn, b, i))];
 }
 
@@ -833,7 +861,7 @@ export function withGoalSends(lines: readonly ThreadLine[], sends: readonly Goal
   for (const sent of sends) {
     let at = sent.after === null ? 0 : out.findIndex((line) => line.id === sent.after) + 1;
     if (at === 0 && sent.after !== null) at = out.length;
-    for (let next = out.at(at); next && next.id === undefined && next.at !== null && next.at <= sent.at; next = out.at(at)) at += 1;
+    for (let next = out.at(at); next && (next.id === undefined || next.state !== "kept") && next.at !== null && next.at <= sent.at; next = out.at(at)) at += 1;
     out.splice(at, 0, goalLine(sent));
   }
   return out;
@@ -1034,11 +1062,15 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     edit(restore);
     if (target || priorTarget) setTalkTarget(store, agent, priorTarget ?? null);
   };
+  const beginSend = () => {
+    box.reading = undefined;
+    showComplete(); setError(null); restoreDraft();
+  };
   const sendToGoal = (to: TalkTarget) => {
     const message = text.trim(), sentAttached = attached;
     if (to.source && (to.source.kind !== "ready" || !message)) return;
     if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
-    showComplete(); setError(null); restoreDraft();
+    beginSend();
     const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId(), ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last, ...(prior ? { overPrior: true as const } : {}) };
     goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
@@ -1048,7 +1080,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     if (target) return sendToGoal(target);
     const question = box.draft.question, message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
     if ((quoted ? !message || quoted.gone : !message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
-    showComplete(); setError(null); restoreDraft();
+    beginSend();
     const sentAt = Date.now() / 1000, request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id: newMessageId(), ...(quoted ? { source_quote: quoted.source.reference } : {}) };
     setClosed(undefined);
     if (question) usedCard.current = question;
@@ -1105,7 +1137,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         <WaitingBar key={agent} agent={agent} lines={shown} />
         {loading ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
-          : layout ? <Thread lines={shown} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
+          : layout ? <Thread lines={shown} historyPending={lines === null} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
       {wide ? composer : <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout?.approval}{composer}</div>}
     </section>
