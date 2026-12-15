@@ -132,11 +132,18 @@ const ASKED: &str = "SELECT todo_id FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
-/// The last column is an approval card, as `todos_gated_wait` (0213) tells one.
-const STATE: &str = "SELECT state, options, recommend, goal_id, judgement,
+/// Read the clock after acquiring the card. A wait for the row can outlast the request.
+const STATE: &str = "WITH card AS MATERIALIZED (
+        SELECT state, options, recommend, goal_id, judgement, ended_by, answer, once_key,
+            approval IS NOT NULL AS is_approval, approval #> '{data,valid_until}' AS deadline
+        FROM goals.todos WHERE todo_id = $1 FOR UPDATE
+    ) SELECT state, options, recommend, goal_id, judgement,
         coalesce(state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> '', false),
-        approval IS NOT NULL OR coalesce(once_key LIKE 'question:%:approval:%', false)
-    FROM goals.todos WHERE todo_id = $1";
+        is_approval OR coalesce(once_key LIKE 'question:%:approval:%', false),
+        CASE WHEN deadline IS NULL THEN false
+             WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
+             ELSE true END
+    FROM card";
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
     "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
@@ -1033,6 +1040,16 @@ pub async fn todo_answer(
     let defaulted: bool = row.get(5);
     if row.get::<_, &str>(0) != "open" && !(defaulted && !matches!(answer, Answer::Rest)) {
         return Ok(Answered::NotOpen);
+    }
+    if row.get::<_, bool>(7)
+        && matches!(
+            answer,
+            Answer::Option(crate::permissions::ask::todo::APPROVE)
+        )
+    {
+        return Ok(Answered::Refused(
+            "The approval request has expired.".into(),
+        ));
     }
     // An approval card ends only on its own approve or reject (lina#772): typed words are neither.
     if row.get::<_, bool>(6) && matches!(answer, Answer::Text(_)) {

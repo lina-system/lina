@@ -128,6 +128,21 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
         );
     }
     let rule = code.and_then(rule);
+    if code == Some("delete_for_good")
+        && text("action") == Some("forget")
+        && text("scope") == Some("page_and_history")
+    {
+        // The target is masked by Question::asked. Raw references and request text are not display fields.
+        return laid_out(
+            rule.unwrap_or(target).to_owned(),
+            Some(target.to_owned()),
+            false,
+            vec![
+                "페이지와 전체 Git 이력".to_owned(),
+                "실행 전 원요청, 대상, 삭제 권한 재확인".to_owned(),
+            ],
+        );
+    }
     let title = text("title");
     // An outward act's card (crate::permissions::outward) shows the masked draft it would send: where it goes, then
     // the rest of its fields.
@@ -146,6 +161,9 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     if let Some(fields) = &draft {
         let rest = fields.iter().enumerate().filter(|(at, _)| Some(*at) != to);
         beside.extend(rest.map(|(_, (_, value))| value.clone()));
+        if data.get("digest").is_some() && data.get("run").is_some() {
+            beside.push("실행 전 담당 작업과 승인한 내용 재확인".to_owned());
+        }
     }
     let addresses: Vec<&str> = data["addresses"]
         .as_array()
