@@ -167,7 +167,9 @@ impl Cursor {
         Ok(ids)
     }
 }
-const GOAL_STATE: &str = "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals WHERE goal_id = $1";
+const GOAL_STATE: &str =
+    "SELECT state, wakes, title, limit_reason, final_turn, line FROM goals.goals
+    WHERE goal_id = $1 AND agent = public.lina_current_agent() AND conversation_id = $2";
 const FINAL: &str = "UPDATE goals.goals SET limit_reason = $2, final_turn = $3 WHERE goal_id = $1";
 /// Whether the session has a turn on its way, when its last turn began, when its last complete turn began, and when
 /// its last turn ended: as ANSWERED reads them, an answer of the person's after the third, or one the session gave
@@ -674,7 +676,10 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     let Some(row) = talk::agent(tx, &goal.agent).await? else {
         return Ok(Driven::None);
     };
-    let Some(goal_row) = tx.query_opt(GOAL_STATE, &[&goal.id.0]).await? else {
+    let Some(goal_row) = tx
+        .query_opt(GOAL_STATE, &[&goal.id.0, &goal.conversation])
+        .await?
+    else {
         return Ok(Driven::None);
     };
     let (state, wakes): (String, i32) = (goal_row.get(0), goal_row.get(1));
