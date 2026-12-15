@@ -259,6 +259,22 @@ async fn a_korean_request_with_a_look_alike_question_word_opens_one_linked_goal(
         ("outcome_ko_some", "몇몇 오류를 고쳐 주세요"),
         ("outcome_ko_distorted", "왜곡된 이미지를 고쳐 줄 수 있어요?"),
         ("outcome_ko_distortion", "왜곡을 제거해 주실 수 있습니까?"),
+        (
+            "outcome_ko_nobody",
+            "누구도 오해하지 않게 바꿔 줄 수 있어요?",
+        ),
+        (
+            "outcome_ko_nowhere",
+            "어디에도 오류가 없도록 고쳐 주실 수 있나요?",
+        ),
+        (
+            "outcome_ko_quoted_title",
+            "제목을 \"어떻게 시작할까\"로 바꿔 주실 수 있어요?",
+        ),
+        (
+            "outcome_ko_quoted_word",
+            "제목의 \"누구\"를 \"담당자\"로 바꿔 줄 수 있어요?",
+        ),
     ];
     for (name, words) in said {
         let (_db, s, _m, core, goal) = closed(name).await;
@@ -292,6 +308,11 @@ async fn a_korean_question_with_a_question_word_opens_no_goal() {
         (MORE[2], "이 결과가 뭐죠"),
         (MORE[3], "가격이 얼마죠"),
         (MORE[4], "담당자가 누구세요"),
+        (
+            MORE[5],
+            "제목을 \"시작\"으로 바꾸면 어떤 오류를 잡아 줄 수 있습니까?",
+        ),
+        (MORE[6], "누구도 모르는 오류를 어떻게 찾아 줄 수 있어요?"),
     ];
     for (id, words) in said {
         correct(&core, goal, id, words).await;
