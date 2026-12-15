@@ -55,6 +55,7 @@ fn open() -> Open {
         agents: Vec::new(),
         compaction: false,
         worker_activity: false,
+        worker_commands: false,
     }
 }
 

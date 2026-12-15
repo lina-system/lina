@@ -595,11 +595,14 @@ export function limitedTimeout(asked: unknown, limit: number): number | undefine
 	return typeof asked === "number" && (asked === 0 || asked > limit) ? limit : undefined;
 }
 
-export function createToolLimitExtension(limit: number): ExtensionFactory {
+export function createToolLimitExtension(limit: number, workerCommands = false): ExtensionFactory {
 	return pi => {
 		if (limit === 0) return;
-		pi.on("tool_call", event => {
+		pi.on("tool_call", (event, ctx) => {
 			if (event.toolName !== "bash") return undefined;
+			if (workerCommands && ctx.agent.kind !== "sub" && event.input.timeout === 0) {
+				sendFrame({ type: "command_declared", call: event.toolCallId });
+			}
 			const timeout = limitedTimeout(event.input.timeout, limit);
 			return timeout === undefined ? undefined : { input: { ...event.input, timeout } };
 		});

@@ -2,7 +2,7 @@ mod masker;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{CallError, Core, Given, Held, Posted};
@@ -68,8 +68,14 @@ struct Streaming {
     shown: String,
 }
 
+enum BashStart {
+    Ordinary(Option<String>),
+    Declared,
+}
+
 #[derive(Default)]
 struct Pending {
+    awaiting_start: Option<BashStart>,
     command: Option<String>,
     path: Option<String>,
     added: u64,
@@ -89,6 +95,8 @@ struct Closing {
 }
 
 pub struct Reducer {
+    command_wall: Option<Instant>,
+    declared: HashSet<String>,
     masker: Masker,
     next: i64,
     ready: VecDeque<Row>,
@@ -101,7 +109,7 @@ pub struct Reducer {
 }
 
 impl Reducer {
-    pub fn for_run(given: &Given) -> Self {
+    pub fn for_run(given: &Given, wall: Instant) -> Self {
         let secrets = given
             .secrets
             .iter()
@@ -111,6 +119,7 @@ impl Reducer {
             })
             .collect();
         let mut reducer = Self::new(secrets, given.activity_after);
+        reducer.command_wall = given.supports_command_until.then_some(wall);
         for (model, total) in &given.activity_usage {
             reducer.tokens.insert(model.clone(), (*total, false));
         }
@@ -119,6 +128,8 @@ impl Reducer {
 
     pub fn new(secrets: Vec<Secret>, after: i64) -> Self {
         Self {
+            command_wall: None,
+            declared: HashSet::new(),
             masker: Masker::new(secrets),
             next: after + 1,
             ready: VecDeque::new(),
@@ -191,6 +202,12 @@ impl Reducer {
             Event::Unasked(unasked) => self.scan_json_strings(&unasked.arguments),
             Event::Subagent(part) => self.subagent(part, now),
             Event::Retry(retry) => self.retry(retry, now),
+            Event::CommandDeclared { call } => {
+                if self.command_wall.is_some() && self.declared.len() < CALLS {
+                    self.declared.insert(self.ident(call));
+                }
+            }
+            Event::CommandStarted { call, until } => self.command_started(call, *until, now),
             Event::ReportCard(_) | Event::Settled { .. } | Event::Held | Event::Stopped => {}
         }
     }
@@ -548,9 +565,22 @@ impl Reducer {
         };
         let (id, name) = (self.ident(id), self.ident(name));
         let args = &part["arguments"];
+        let mut intent = args["intent"]
+            .as_str()
+            .and_then(|text| text.lines().next())
+            .map(|text| cap(self.masker.mask(text), TITLE_CHARS));
         let mut pending = Pending::default();
         match name.as_str() {
             "bash" => {
+                if self.command_wall.is_some() {
+                    pending.awaiting_start = Some(
+                        if self.declared.remove(&id) || args["timeout"].as_f64() == Some(0.0) {
+                            BashStart::Declared
+                        } else {
+                            BashStart::Ordinary(intent.take())
+                        },
+                    );
+                }
                 pending.command = args["command"]
                     .as_str()
                     .map(|c| cap(self.masker.mask(c), COMMAND_CHARS));
@@ -566,7 +596,11 @@ impl Reducer {
         if self.calls.len() >= CALLS {
             self.calls.clear();
         }
+        let deferred = pending.awaiting_start.is_some();
         self.calls.insert(id.clone(), pending);
+        if deferred {
+            return;
+        }
         self.push(
             now,
             Activity::Step {
@@ -574,10 +608,45 @@ impl Reducer {
                 name,
                 phase: Phase::Start,
                 command_until: None,
-                intent: args["intent"]
-                    .as_str()
-                    .and_then(|text| text.lines().next())
-                    .map(|text| cap(self.masker.mask(text), TITLE_CHARS)),
+                intent,
+                failed: None,
+            },
+        );
+    }
+
+    fn command_started(&mut self, call: &str, until: Option<i64>, now: Stamp) {
+        let Some(wall) = self.command_wall else {
+            return;
+        };
+        let id = self.ident(call);
+        let Some(start) = self
+            .calls
+            .get_mut(&id)
+            .and_then(|p| p.awaiting_start.take())
+        else {
+            return;
+        };
+        let left = wall.saturating_duration_since(now.at).as_secs();
+        let limit = now
+            .unix
+            .saturating_add(i64::try_from(left).unwrap_or(i64::MAX))
+            .min(253402300799);
+        let end = until.map_or(limit, |at| at.min(limit));
+        if end <= now.unix {
+            return;
+        }
+        let (command_until, intent) = match start {
+            BashStart::Declared => (Some(end), None),
+            BashStart::Ordinary(intent) => (None, intent),
+        };
+        self.push(
+            now,
+            Activity::Step {
+                id,
+                name: "bash".into(),
+                phase: Phase::Start,
+                command_until,
+                intent,
                 failed: None,
             },
         );
@@ -679,6 +748,9 @@ impl Reducer {
                     && details["jobId"].is_null())
                 .then_some(0)
             });
+        if exit_code.is_none() && message["isError"] == true {
+            return;
+        }
         let tests = test_counts(&lines);
         self.push(
             now,

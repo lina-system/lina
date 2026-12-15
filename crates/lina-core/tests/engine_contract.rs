@@ -81,6 +81,7 @@ fn open(magpie: &Magpie) -> Open {
         agents: Vec::new(),
         compaction: false,
         worker_activity: false,
+        worker_commands: false,
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {

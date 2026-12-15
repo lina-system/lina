@@ -22,7 +22,7 @@ pub enum Event {
     Line(String), Rewrite { from: u64, lines: Vec<String>, size: u64 }, ToolCall(Call), Ask(Ask), Unasked(Unasked),
     ReportCard(ReportCard),
     Piece { answer: String, text: String }, Usage(Usage), Read(Read), Settled { says: u32, outcome: Outcome }, Held,
-    Subagent(Subagent), Retry(Retry),
+    Subagent(Subagent), Retry(Retry), CommandDeclared { call: String }, CommandStarted { call: String, until: Option<i64> },
     /// Placed by `wire::kept` after [`super::pump::Handle::stop_to_sent`]: the events before it came before the stop
     /// and the ones after it after.
     Stopped,
@@ -196,6 +196,8 @@ impl Session {
             FromEngine::Held => emit(Event::Held),
             FromEngine::Subagent(part) => emit(Event::Subagent(part)),
             FromEngine::Retry(retry) => emit(Event::Retry(retry)),
+            FromEngine::CommandDeclared { call } => emit(Event::CommandDeclared { call }),
+            FromEngine::CommandStarted { call, until } => emit(Event::CommandStarted { call, until }),
             FromEngine::Read(mut read) => {
                 read.source = redact::exact(&self.secrets, &read.source);
                 if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.secrets, text); }
@@ -352,7 +354,7 @@ mod tests {
     use super::*;
     use crate::wire::frame::{CommandEnv, Effort};
 
-    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false } }
+    fn open() -> Open { Open { system_prompt: "p".into(), tools: vec![], models: vec![], model: "m".into(), effort: Effort::None, session: "conversation".into(), mcp_servers: vec![], tool_limit: 0, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None, subagents: crate::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false, worker_commands: false } }
     fn started(env: CommandEnv) -> Session {
         let (mut s, _) = Session::start(Open { env, ..open() }, vec![]);
         s.frame(FromEngine::Hello { version: VERSION });

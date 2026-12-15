@@ -199,6 +199,8 @@ pub struct Open {
     /// The engine sends `subagent` and `retry` frames only to a core that keeps them (a node's run activity).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub worker_activity: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub worker_commands: bool,
 }
 
 /// The engine holds each as a hard stop.
@@ -614,6 +616,8 @@ pub enum FromEngine {
     Held,
     Subagent(Subagent),
     Retry(Retry),
+    CommandDeclared { call: String },
+    CommandStarted { call: String, until: Option<i64> },
     Error { name: String, message: String },
 }
 
@@ -630,9 +634,9 @@ pub enum Broken {
 /// Decode one engine line (without trailing newline); inspects `type` first to distinguish unknown vs malformed frames.
 pub fn decode(line: &[u8]) -> Result<FromEngine, Broken> {
     #[rustfmt::skip]
-    const KNOWN: [&str; 16] = [
+    const KNOWN: [&str; 18] = [
         "hello", "line", "rewrite", "tool_call", "ask", "unasked", "mask",
-        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "retry", "error",
+        "piece", "report_card", "usage", "read", "settled", "held", "subagent", "retry", "command_declared", "command_started", "error",
     ];
     if line.len() > FRAME_LIMIT {
         return Err(Broken::Oversize);
