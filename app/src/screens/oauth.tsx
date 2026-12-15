@@ -3,7 +3,7 @@ import type { OAuth, Source } from "../data/source";
 import { W } from "../words";
 import "./oauth.css";
 
-type Stage = { kind: "ready" | "cancelled" } | { kind: "pending"; flow: OAuth["OAuthStarted"] } | { kind: "connected"; id: string };
+type Stage = { kind: "ready" | "cancelled" } | { kind: "pending"; flow: OAuth["OAuthStarted"] } | { kind: "cancelUnconfirmed"; flowId: string } | { kind: "connected"; id: string };
 type Props = { source: Pick<Source, "oauthStatus" | "startOAuth" | "cancelOAuth" | "completeOAuth" | "revokeOAuth">; agents: readonly { id: string; name: string }[] };
 
 export function OAuthForm({ source, agents }: Props) {
@@ -42,9 +42,13 @@ export function OAuthForm({ source, agents }: Props) {
     try { await action(); } catch { setError(W.writeFailed); } finally { setBusy(false); }
   };
   const cancel = async () => {
-    if (!pending) return false;
-    const result = await source.cancelOAuth(pending.flow_id);
-    if (!result.ok) { setError(result.detail || W.writeFailed); return false; }
+    const flowId = stage.kind === "cancelUnconfirmed" ? stage.flowId : pending?.flow_id;
+    if (!flowId) return false;
+    const result = await source.cancelOAuth(flowId).catch(() => null);
+    if (!result?.ok || result.data?.flow_id !== flowId || result.data.status !== "cancelled") {
+      setStage({ kind: "cancelUnconfirmed", flowId });
+      return false;
+    }
     setStage({ kind: "cancelled" }); return true;
   };
   const start = async () => {
@@ -84,6 +88,10 @@ export function OAuthForm({ source, agents }: Props) {
       <label>{W.mcpAccount}<input placeholder={W.mcpDefault} value={account} onInput={e => setAccount(e.currentTarget.value)} /></label>
     </fieldset>
     {stage.kind === "cancelled" && <span role="status">{W.loginCancelled}</span>}
+    {stage.kind === "cancelUnconfirmed" && <>
+      <span role="alert">{W.cancelUnconfirmed}</span>
+      <button type="button" disabled={busy} onClick={() => void run(async () => { await cancel(); })}>{W.retryCancel}</button>
+    </>}
     {ready && <button disabled={busy || !route.trim() || !current}>{W.signIn}</button>}
     {pending && <>
       <a href={pending.authorize_url} target="_blank" rel="noopener noreferrer">{W.openLogin}</a>
