@@ -4,7 +4,8 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { type GoalSend, type Sent, type ThreadLine, withGoalSends, withTurns } from "./screens/talk";
 import { NO_ATTACHED } from "./screens/talk-attach";
 import { navigate } from "./router";
-import type { AgentTalkResult } from "./data/source";
+import type { RouteName, Routes } from "./api/client";
+import type { AgentTalkResult, ReadResult } from "./data/source";
 import { openApp, openGate, typeText } from "./test/helpers";
 
 afterEach(async () => {
@@ -120,6 +121,37 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     const back = within(await waitFor(() => screen.getByTestId("agent-talk")));
     await waitFor(() => expect(back.getByRole("textbox", { name: "메시지" })).toBeTruthy());
     expect(back.queryByTestId("talk-target")).toBeNull();
+  });
+
+  test.each(["", "기존 초안"])("a failed refresh keeps the goal and blocks delivery until recovery with draft '%s'", async text => {
+    class InterruptedList extends SyntheticSource {
+      failing = false;
+      override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+        if (this.failing && name === "items" && id === undefined) return { kind: "failed", offline: false, at: this.scene.now };
+        return super.read(name, id);
+      }
+    }
+    const source = new InterruptedList({ todoList: true });
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    if (text) typeText(field(talk), text);
+    source.failing = true;
+    await act(async () => { await view.store.refresh(); });
+    if (!text) typeText(field(talk), "새 초안");
+    fireEvent.keyDown(field(talk), { key: "Enter" });
+    expect(agent).not.toHaveBeenCalled();
+    expect(item).not.toHaveBeenCalled();
+    expect(talk.getByTestId("talk-target").textContent).toContain("릴리스 노트 정리");
+    expect(talk.getByRole("button", { name: "보내기" }).hasAttribute("disabled")).toBe(true);
+    source.failing = false;
+    await act(async () => { await view.store.refresh(); });
+    expect(field(talk).value).toBe(text || "새 초안");
+    expect(item).not.toHaveBeenCalled();
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    expect(item.mock.calls[0][0]).toBe("G1");
+    expect(agent).not.toHaveBeenCalled();
   });
 
   class ClosingGoal extends SyntheticSource {
