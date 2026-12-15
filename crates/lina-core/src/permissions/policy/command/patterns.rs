@@ -326,7 +326,7 @@ pub(super) static UNHELD_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 /// One `ssh` call (maybe under `timeout`) to a literal host with a single-quoted remote command, no local command or port/user/hop options.
 pub(super) static SSH_ONLY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(?:timeout(?:[ \t]+--?[A-Za-z][\w.=-]*)*[ \t]+\d+[smh]?[ \t]+)?ssh(?:[ \t]+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-i[ \t]*[\w.@:%/~-]+|-o[ \t]*(?i:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|ServerAliveInterval|ServerAliveCountMax|LogLevel|IdentitiesOnly|UserKnownHostsFile|Compression)[=[ \t]][\w.@:/~%-]+))*[ \t]+(?P<host>[A-Za-z0-9_][\w.@-]*)[ \t]+'[^']*'$",
+        r"^(?:timeout(?:[ \t]+--?[A-Za-z][\w.=-]*)*[ \t]+\d+[smh]?[ \t]+)?ssh(?:[ \t]+(?:-[46AaCfGgKkMNnqsTtVvXxYy]+|-i[ \t]*[\w.@:%/~-]+|-o[ \t]*(?i:BatchMode|ConnectTimeout|ConnectionAttempts|StrictHostKeyChecking|ServerAliveInterval|ServerAliveCountMax|LogLevel|IdentitiesOnly|UserKnownHostsFile|Compression)[=[ \t]][\w.@:/~%-]+))*[ \t]+(?P<host>[A-Za-z0-9_][\w.@-]*)[ \t]+'(?P<inner>[^']*)'$",
     )
     .expect("the ssh pattern compiles")
 });

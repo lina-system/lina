@@ -171,6 +171,7 @@ pub(crate) async fn within<R>(
 
 #[derive(Clone)]
 pub struct Store {
+    pub(crate) copies: std::sync::Arc<crate::nodes::copies::Exchange>,
     pool: Pool,
     wake: watch::Sender<()>,
 }
@@ -187,6 +188,7 @@ impl Store {
         Self {
             pool,
             wake: watch::Sender::new(()),
+            copies: Default::default(),
         }
     }
 
@@ -195,6 +197,7 @@ impl Store {
         Ok(Store {
             pool,
             wake: watch::Sender::new(()),
+            copies: Default::default(),
         })
     }
 

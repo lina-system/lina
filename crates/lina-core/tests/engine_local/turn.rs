@@ -18,6 +18,8 @@ use super::{
 
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
+#[path = "turn/node_undo.rs"]
+mod node_undo;
 #[path = "notebook.rs"]
 mod notebook;
 #[path = "turn/source_dates.rs"]
@@ -40,6 +42,14 @@ impl TurnCtx {
     }
 
     async fn with_args(name: &str, setup: &[&str]) -> Self {
+        Self::with_server(name, setup, |_| Vec::new()).await
+    }
+
+    async fn with_server(
+        name: &str,
+        setup: &[&str],
+        args: impl FnOnce(&Path) -> Vec<String>,
+    ) -> Self {
         let database = support::database(&format!("engine_turn_{name}"));
         if setup.is_empty() {
             alpha(&database);
@@ -48,7 +58,10 @@ impl TurnCtx {
         }
         let magpie = Magpie::start(Vec::new());
         let stand_in = StandIn::new("engine-turn", name);
-        let core = stand_in.core_default(&database, &magpie);
+        let extra = args(stand_in.home.parent().unwrap());
+        let mut flags = vec!["--engine", stand_in.script.to_str().unwrap()];
+        flags.extend(extra.iter().map(String::as_str));
+        let core = Core::start_with_args(&database, &magpie, &flags);
         let owner = owner_client(&database).await;
         Self {
             database,

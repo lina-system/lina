@@ -145,8 +145,7 @@ fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) 
     match verdict {
         command::Verdict::Refused(why) => Rule::Block(why.to_owned()),
         command::Verdict::Asks(hit) => {
-            // On one of the person's own machines a delete or an overwrite is what a kept copy answers here, but the
-            // core keeps no copy on another machine: it asks as an act that cannot be undone (lina#614, until #720).
+            // The host can replace this card only after a joined node supplies a recoverable copy.
             let remote = command::ssh_host(text).filter(|h| command::own_host(h, own));
             if let Some(host) = remote
                 && command::asked_codes(text)

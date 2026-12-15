@@ -1025,6 +1025,25 @@ async fn join(code: &str, mut state: State, folder: Option<PathBuf>) -> Result<(
     .await
 }
 
+async fn snapshots(core: Arc<Core>, folder: PathBuf) {
+    use lina_core::nodes::copies::Reply;
+    let mut reply = None;
+    loop {
+        match core.snapshot(&reply).await {
+            Ok(Some(request)) => {
+                let dir = folder.clone();
+                let ticket = request.ticket;
+                let outcome = tokio::task::spawn_blocking(move || request.operation.run(&dir))
+                    .await
+                    .unwrap_or(lina_core::permissions::keep::remote::Outcome::Unavailable);
+                reply = Some(Reply { ticket, outcome });
+            }
+            Ok(None) => reply = None,
+            Err(_) => tokio::time::sleep(PAUSE).await,
+        }
+    }
+}
+
 async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let state: State = serde_json::from_slice(&fs::read(folder.join("state.json"))?)?;
     let container = options
@@ -1083,7 +1102,9 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
+    let snapshots = tokio::spawn(snapshots(Arc::clone(&runner.core), folder.to_owned()));
     runner.serve(reports, noted).await;
+    snapshots.abort();
     Ok(())
 }
 

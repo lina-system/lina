@@ -3,6 +3,7 @@
 //! `public.nodes`, `public.node_asks` and `public.node_probes`, and reaches a domain only through that domain's code.
 //! Which node a run goes to is goals' dispatch (`goals::run_claim`).
 
+pub mod copies;
 pub mod outbound;
 mod probe;
 
@@ -79,7 +80,7 @@ const REMOVE: &str = "UPDATE public.nodes
     WHERE name = $1 AND removed_at IS NULL RETURNING node_id";
 const JOINED: &str = "SELECT node_id FROM public.nodes
     WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
-const OWN: &str = "SELECT name, coalesce(facts->>'hostname', '') FROM public.nodes
+const OWN: &str = "SELECT name, coalesce(facts->>'hostname', ''), node_id FROM public.nodes
     WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
 const BY_TOKEN: &str = "SELECT node_id FROM public.nodes
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
@@ -314,6 +315,18 @@ pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> 
         .flat_map(|r| [r.get::<_, String>(0), r.get::<_, String>(1)])
         .filter(|n| !n.is_empty())
         .collect())
+}
+
+pub(crate) async fn ssh_machine(
+    tx: &Transaction<'_>,
+    host: &str,
+) -> Result<Option<MachineId>, StoreError> {
+    let mut ids = tx.query(OWN, &[]).await?.into_iter().filter_map(|row| {
+        let names = [row.get(0), row.get(1)];
+        crate::permissions::policy::command::own_host(host, &names).then(|| MachineId(row.get(2)))
+    });
+    let first = ids.next();
+    Ok(first.filter(|_| ids.next().is_none()))
 }
 
 pub(crate) async fn last_polls(

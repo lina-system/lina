@@ -64,6 +64,39 @@ const UNSPENT: &str =
     "SELECT decision_id, undo, extract(epoch FROM at)::bigint FROM permissions.decisions
     WHERE kind = 'kept' AND undo IS NOT NULL AND spent_by IS NULL ORDER BY at, decision_id";
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Remote {
+    pub ssh_node: Uuid,
+    pub snapshot: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Vec<Option<String>>>,
+}
+
+pub(crate) async fn kept_on_node(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    command: &str,
+    rules: &[&str],
+    remote: &Remote,
+    paths: &[std::path::PathBuf],
+) -> Result<i64, StoreError> {
+    let evidence = json!({"rules":rules,"kept":paths,"node":remote.ssh_node});
+    Ok(tx
+        .query_one(
+            KEPT,
+            &[
+                &agent.as_str(),
+                &conversation,
+                &command,
+                &Json(evidence),
+                &Json(remote),
+            ],
+        )
+        .await?
+        .get(0))
+}
+
 /// Writes the row of a command that ran after the core kept a copy of what it changes; its handle has no `after`
 /// prints until [`settle`] records them.
 pub async fn kept(
@@ -204,12 +237,44 @@ pub async fn undo(
                 .await?;
                 return Ok(Ok(by));
             }
-            let Some(handle) = undo.and_then(|u| serde_json::from_value::<Handle>(u).ok()) else {
+            let Some(undo) = undo else {
                 return Ok(Err(Unundone::NoHandle));
             };
-            let restored = tokio::task::spawn_blocking(move || keep::restore(&kept, &handle))
-                .await
-                .unwrap_or_else(|e| Err(Unrestored::Failed(e.to_string())));
+            let restored = if undo.get("ssh_node").is_some() {
+                use keep::remote::{Operation, Outcome};
+                let Ok(remote) = serde_json::from_value::<Remote>(undo) else {
+                    return Ok(Err(Unundone::NoHandle));
+                };
+                if remote
+                    .after
+                    .is_none_or(|a| a.is_empty() || a.iter().any(Option::is_none))
+                {
+                    return Ok(Err(Unundone::Unrestored(Unrestored::Unsettled)));
+                }
+                match store
+                    .copies
+                    .call(
+                        crate::nodes::MachineId(remote.ssh_node),
+                        Operation::Undo {
+                            id: remote.snapshot,
+                        },
+                    )
+                    .await
+                {
+                    Some(Outcome::Restored) => Ok(()),
+                    Some(Outcome::Changed { paths }) => Err(Unrestored::Changed(paths)),
+                    _ => Err(Unrestored::Failed(
+                        "the node or its snapshot is unavailable".into(),
+                    )),
+                }
+            } else {
+                let Ok(handle) = serde_json::from_value::<Handle>(undo) else {
+                    return Ok(Err(Unundone::NoHandle));
+                };
+                tokio::task::spawn_blocking(move || keep::restore(&kept, &handle))
+                    .await
+                    .unwrap_or_else(|e| Err(Unrestored::Failed(e.to_string())))
+            };
             if let Err(why) = restored {
                 return Ok(Err(Unundone::Unrestored(why)));
             }
