@@ -125,7 +125,7 @@ async fn vectors_semantic_search_fallback_and_page_reembedding() {
                 f["vector_leg"]
                     .as_str()
                     .unwrap_or_default()
-                    .starts_with("missing: magpie returned HTTP 500")
+                    .starts_with("missing: HTTP 500: the model call failed")
             );
         }
     }
@@ -235,7 +235,8 @@ async fn vectors_errors_too_long_and_model_checks() {
         // The core prints the startup check's line before it listens; stderr is read on a thread of its own.
         core.logged("does not know the embedding model").await;
         let refused = lines_about(&core, "does not know the embedding model");
-        has! { &refused[0]; "LINA_EMBEDDING_MODEL", "qwen3-embedding-8b", "magpie knows no model" };
+        has! { &refused[0]; "LINA_EMBEDDING_MODEL", "qwen3-embedding-8b", "HTTP 404", "refused" };
+        lacks! { &refused[0]; "magpie knows no model" };
         stays(&calls, 1).await;
         say(&core, FACT).await;
         stays(&calls, 1).await;
@@ -307,4 +308,46 @@ async fn vectors_errors_too_long_and_model_checks() {
         stays(&calls, 1).await;
         assert!(about(&core.stop_reading(), "does not know the embedding model").len() == 1);
     }
+}
+
+#[tokio::test]
+async fn memory_requests_protect_index_and_reused_page() {
+    let db = alpha_db("memory_requests_page");
+    db_batch(&db, "INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256) VALUES ('orchard', 7, 'concepts/orchard.md', 'concept', 'orchard', '고양이 Honey 42000 won. password=orchidDemo\nX-Api-Key: placeholder\nAmount=42000', 'x')").await;
+    let m = Magpie::start(
+        rs! { says("Ready."), search("고양이 Honey password: lilacDemo"), rcall!("open_page", open {"ref":"page:orchard"}), says("Done.") },
+    );
+    m.embeddings(concept);
+    let core = Core::start(&db, &m);
+    say(&core, "Hello.").await;
+    page_vector(&db, |_| true).await;
+    say(&core, "Read the note.").await;
+    let inputs = m
+        .embedding_requests()
+        .iter()
+        .map(|r| r.body["input"].to_string())
+        .collect::<Vec<_>>();
+    assert!(inputs.iter().any(|s| s.contains("Honey 42000 won")));
+    assert!(inputs.iter().any(|s| s.contains("Honey password: ")));
+    assert!(
+        inputs
+            .iter()
+            .all(|s| !s.contains("orchidDemo") && !s.contains("lilacDemo"))
+    );
+    for i in [2, 3] {
+        let result = found(&m, i);
+        assert!(result.is_object());
+        let text = result.to_string();
+        has! { &text; "Honey 42000 won", "page:orchard" };
+        lacks! { &text; "orchidDemo", "placeholder" };
+        has! { &text; "Amount=42000" };
+    }
+    assert_eq!(
+        db_one::<String>(
+            &db,
+            "SELECT compiled_truth FROM memory.pages WHERE page_id = 7"
+        )
+        .await,
+        "고양이 Honey 42000 won. password=orchidDemo\nX-Api-Key: placeholder\nAmount=42000"
+    );
 }

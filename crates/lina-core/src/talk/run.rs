@@ -868,7 +868,7 @@ async fn launch(
         }
     }
     let open = Open {
-        system_prompt: setup.prompt.clone(),
+        system_prompt: crate::permissions::redact::stored(&setup.prompt),
         tools: tools.engine_tools(setup.kind),
         models,
         model: setup.model.clone(),
