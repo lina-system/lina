@@ -142,6 +142,7 @@ async fn launch(
         app: None,
         cors: None,
         engine: server::engine(),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         forge: None,
         forge_sync: None,
         goal_driver: false,

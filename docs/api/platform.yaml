@@ -455,7 +455,7 @@ components:
       additionalProperties: false
       required: [name, ok, line, at, staleAfter, stale, state, file]
       properties: {name: {type: string}, ok: {type: boolean}, line: {type: string}, at: {type: number}, staleAfter: {type: number, minimum: 0, nullable: true}, stale: {type: boolean}, state: {type: string, enum: [ok, failing, stale, error]}, file: {type: string}}
-    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
+    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, engines, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, engines: {type: object, additionalProperties: false, required: [running, waiting], properties: {running: {type: integer, minimum: 0}, waiting: {type: integer, minimum: 0}}}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
     CacheBreaksView:
       type: object
       additionalProperties: false

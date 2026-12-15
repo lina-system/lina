@@ -77,6 +77,8 @@ pub use crate::wire::pump::end_engines;
 pub use gate::{HalfOwner, Origin, Owner};
 pub use receipt::goal_receipt;
 
+pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
+
 const VERSION: u32 = 1;
 type AppState = State<Arc<App>>;
 type Res<T = Response> = Result<T, Refusal>;
@@ -91,6 +93,7 @@ pub struct Core {
     /// The outside host the Forge's branches are copied to. Unset copies them nowhere.
     pub forge_sync: Option<OutsideSync>,
     pub engine: PathBuf,
+    pub engine_limit: std::num::NonZeroU16,
     /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     pub hold: Duration,
@@ -280,6 +283,7 @@ pub async fn serve_with_readers(
     mcp_oauth.proxy.start().await?;
     let app = Arc::new(App {
         engine: Engine {
+            engines: crate::wire::engines::Engines::new(usize::from(core.engine_limit.get())),
             program: core.engine,
             home,
         },
