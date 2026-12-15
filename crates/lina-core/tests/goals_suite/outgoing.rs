@@ -914,7 +914,9 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
             material: "",
             once_key: None,
             options: &["Room A".to_owned(), "Room B".to_owned()],
-            due: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
+            // Far-future due day: the live Core started below would otherwise promote and resend
+            // this todo on the wall-clock due day.
+            due: Some(chrono::NaiveDate::from_ymd_opt(2099, 12, 20).unwrap()),
             judgement: true,
             held: false,
             opened_by: OpenedBy::Agent,
@@ -1200,10 +1202,12 @@ async fn delivered_later_digest_promotes_to_now_on_due_day_and_sends_single_once
 
     revise_settings(&s, &json!({"todos": {"times": ["09:00", "18:00"]}})).await;
 
-    let day1 = utc("2026-12-14T01:00:00Z"); // 10:00 KST Dec 14
-    let day1_slot = utc("2026-12-14T09:00:00Z"); // 18:00 KST Dec 14
-    let day2_due = utc("2026-12-15T14:59:59Z"); // 23:59:59 KST Dec 15
-    let day2_morning = utc("2026-12-15T00:30:00Z"); // 09:30 KST Dec 15
+    // Far-future days: the live Core started below runs its own dispatcher on the wall clock,
+    // which would promote this row first once the real date reaches the due day.
+    let day1 = utc("2099-12-14T01:00:00Z"); // 10:00 KST Dec 14
+    let day1_slot = utc("2099-12-14T09:00:00Z"); // 18:00 KST Dec 14
+    let day2_due = utc("2099-12-15T14:59:59Z"); // 23:59:59 KST Dec 15
+    let day2_morning = utc("2099-12-15T00:30:00Z"); // 09:30 KST Dec 15
 
     let id = sh!(&s, |tx| {
         Ok(outgoing::record(
