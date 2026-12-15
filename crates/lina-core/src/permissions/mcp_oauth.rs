@@ -1,6 +1,7 @@
 pub mod proxy;
 pub mod redact;
 pub mod relay;
+mod replay;
 pub mod ssrf;
 pub mod store;
 #[cfg(test)]

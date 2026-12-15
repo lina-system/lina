@@ -379,3 +379,115 @@ async fn relay_uses_only_current_owner_flows_and_never_reports_provider_secrets(
     );
     fs::remove_dir_all(home).unwrap();
 }
+
+#[tokio::test]
+async fn large_tool_arguments_reach_the_server_and_replay_once() {
+    use axum::body::{Body, Bytes};
+    use sha2::{Digest, Sha256};
+    use std::sync::Mutex;
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&home).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let seen = received.clone();
+    let mock = Router::new()
+        .route(
+            "/mcp",
+            post(move |headers: HeaderMap, body: Body| {
+                let seen = seen.clone();
+                async move {
+                    let mut hash = Sha256::new();
+                    let mut stream = body.into_data_stream();
+                    while let Some(chunk) = stream.next().await {
+                        hash.update(chunk.unwrap());
+                    }
+                    let mut calls = seen.lock().unwrap();
+                    calls.push(hash.finalize());
+                    if calls.len() == 2 {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
+                    Json(json!({"result":headers["authorization"].to_str().unwrap()}))
+                        .into_response()
+                }
+            }),
+        )
+        .route(
+            "/token",
+            post(|| async { Json(json!({"access_token":"renewed-access"})) }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let rt = McpOAuthRuntime::new(home.clone());
+    rt.proxy.start().await.unwrap();
+    let url = format!("{base}/mcp");
+    fs::write(
+        home.join("mcp.json"),
+        json!({"mcpServers":{"mail":{"url":url,"auth":"oauth"}}}).to_string(),
+    )
+    .unwrap();
+    let key = GrantKey::new("alpha", "mail", "default");
+    let record = GrantRecord {
+        grant_id: rt.store.ensure_grant_id(&key).unwrap(),
+        key,
+        upstream_url: url,
+        token_endpoint: Some(format!("{base}/token")),
+        client_id: None,
+        client_secret: None,
+        generation: 1,
+        active: true,
+        tokens: TokenPair {
+            access_token: "initial-access".into(),
+            refresh_token: Some("sample-refresh".into()),
+            expires_at: None,
+        },
+    };
+    rt.store.commit(&record).unwrap();
+    let route = rt.proxy.issue_session_route_async(&record).await.unwrap();
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let addr = rt.proxy.bound_addr().unwrap();
+    let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let grant_id = record.grant_id;
+    let head = format!(
+        "POST /mcp/{grant_id} HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer invalid\r\nContent-Length: 67108865\r\n\r\n"
+    );
+    socket.write_all(head.as_bytes()).await.unwrap();
+    let mut status = String::new();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        BufReader::new(socket).read_line(&mut status),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(status.starts_with("HTTP/1.1 403"));
+    assert!(received.lock().unwrap().is_empty());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let mut expected = Vec::new();
+    for size in [(2 << 20) + 1, (64 << 20) + 1] {
+        let mut bytes = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"inspect","arguments":{"document":""#.to_vec();
+        let end = br#""}}}"#;
+        bytes.resize(size - end.len(), b'x');
+        bytes.extend_from_slice(end);
+        let digest = Sha256::digest(&bytes);
+        expected.push(digest);
+        if size > 64 << 20 {
+            expected.push(digest);
+        }
+        let response = client
+            .post(&route.proxy_url)
+            .bearer_auth(&route.bearer)
+            .header("content-type", "application/json")
+            .body(Bytes::from(bytes))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{size} bytes");
+        let answer = response.json::<Value>().await.unwrap();
+        assert_eq!(
+            answer["result"],
+            format!("Bearer {}", crate::permissions::redact::SECRET)
+        );
+        assert_eq!(*received.lock().unwrap(), expected);
+    }
+    fs::remove_dir_all(home).unwrap();
+}

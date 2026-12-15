@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::redact::SecretMasker;
+use super::replay::{Budget, Replay};
 use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
@@ -56,6 +57,7 @@ pub struct McpOAuthProxy {
     resolver: Arc<dyn DnsResolver>,
     last_diagnostic: Mutex<Option<String>>,
     http: reqwest::Client,
+    budget: Budget,
 }
 
 impl McpOAuthProxy {
@@ -79,6 +81,7 @@ impl McpOAuthProxy {
             grants: Mutex::new(HashMap::new()),
             resolver,
             last_diagnostic: Mutex::new(None),
+            budget: Budget::new(),
             http,
         }
     }
@@ -405,7 +408,7 @@ impl McpOAuthProxy {
         method: &Method,
         record: &GrantRecord,
         incoming_headers: &HeaderMap,
-        body: &Bytes,
+        body: &Replay,
     ) -> Result<reqwest::Response, String> {
         let mut req = self.http.request(method.clone(), &record.upstream_url);
         if let Some(config) = self.store.config(&record.key.route)
@@ -433,10 +436,8 @@ impl McpOAuthProxy {
             header::AUTHORIZATION,
             format!("Bearer {}", record.tokens.access_token),
         );
-        if !body.is_empty() {
-            req = req.body(body.clone());
-        }
-        req.send()
+        body.attach(req)
+            .send()
             .await
             .map_err(|e| self.record_diagnostic(&format!("upstream MCP request failed: {e}")))
     }
@@ -447,7 +448,7 @@ async fn handle_proxy_request(
     Path(grant_id_raw): Path<String>,
     method: Method,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Response {
     if !proxy.check_host(&headers) {
         return StatusCode::FORBIDDEN.into_response();
@@ -469,29 +470,34 @@ async fn handle_proxy_request(
     let Some(presented) = extract_bearer(&headers) else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let (record, generation, account, masks) = {
+    let authorize = async || {
         let mut state = coord.pub_lock.lock().await;
         if !proxy.store.enabled(&state.record) {
             state.bearers.clear();
-            return StatusCode::FORBIDDEN.into_response();
+            return None;
         }
         if !state.active || state.record.tokens.access_token.is_empty() {
-            return StatusCode::FORBIDDEN.into_response();
+            return None;
         }
-        let Some(masks) = state.bearers.iter().find_map(|(weak, expected)| {
+        let masks = state.bearers.iter().find_map(|(weak, expected)| {
             bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
                 .then(|| weak.upgrade())
                 .flatten()
-        }) else {
-            return StatusCode::FORBIDDEN.into_response();
-        };
-        (
-            state.record.clone(),
-            state.record.generation,
-            state.record.key.account.clone(),
-            masks,
-        )
+        })?;
+        Some((state.record.clone(), masks))
     };
+    if authorize().await.is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let body = match Replay::receive(body, &proxy.budget).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
+    };
+    let Some((record, masks)) = authorize().await else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let generation = record.generation;
+    let account = &record.key.account;
 
     let resp = match proxy.forward_once(&method, &record, &headers, &body).await {
         Ok(r) => r,
@@ -506,19 +512,12 @@ async fn handle_proxy_request(
             return json_rpc_error(&body, -32001, &masks.mask(&msg));
         }
 
-        let retry = {
-            let state = coord.pub_lock.lock().await;
-            if !state.active
-                || !state.bearers.iter().any(|(_, token)| token == presented)
-                || !proxy.store.enabled(&state.record)
-            {
-                return json_rpc_error(
-                    &body,
-                    -32001,
-                    &format!("MCP OAuth grant for account '{account}' is no longer active"),
-                );
-            }
-            state.record.clone()
+        let Some((retry, _)) = authorize().await else {
+            return json_rpc_error(
+                &body,
+                -32001,
+                &format!("MCP OAuth grant for account '{account}' is no longer active"),
+            );
         };
 
         let retry_resp = match proxy.forward_once(&method, &retry, &headers, &body).await {
@@ -591,11 +590,8 @@ async fn relay_upstream_response(resp: reqwest::Response, masker: &SecretMasker)
     out.body(axum::body::Body::from_stream(stream)).unwrap()
 }
 
-fn json_rpc_error(request_body: &Bytes, code: i64, message: &str) -> Response {
-    let id = serde_json::from_slice::<Value>(request_body)
-        .ok()
-        .and_then(|v| v.get("id").cloned())
-        .unwrap_or(Value::Null);
+fn json_rpc_error(request_body: &Replay, code: i64, message: &str) -> Response {
+    let id = request_body.request_id_from_first_block();
     let payload = json!({
         "jsonrpc": "2.0",
         "id": id,
