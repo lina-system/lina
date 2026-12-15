@@ -1134,7 +1134,9 @@ const streamOpenAICompletionsOnce = (
 				}
 				try {
 					const headersWithTimeout = withStainlessTimeout(
-						output.sentRequestId === undefined ? headers : { ...headers, [REQUEST_ID_HEADER]: output.sentRequestId },
+						output.sentRequestId === undefined
+							? headers
+							: { ...headers, [REQUEST_ID_HEADER]: output.sentRequestId },
 						options?.omitStainlessTimeoutHeader ? undefined : requestTimeoutMs,
 					);
 					const { events, response, requestId } = await postOpenAIStream<ChatCompletionChunk>({
