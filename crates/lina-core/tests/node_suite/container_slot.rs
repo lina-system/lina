@@ -16,12 +16,7 @@ use super::slot::{
     OUTBOUND_SOCK_IN_CONTAINER, container_name, sweep_once, unix_now,
 };
 use super::support::s3::hex;
-use super::{Harness, LEASE, TaskOpts, eventually};
-
-fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
+use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 /// Stand-in OCI runtime that enforces `--label`, records create argv, executes the container's
 /// command on `start -a -i`, tracks its PID group, and kills + removes it on `rm -f`.
