@@ -145,9 +145,9 @@ impl Ledger {
     }
 
     async fn act_todos(&self, act: Uuid) -> Vec<(TodoId, String)> {
-        let key = format!("act:{act}");
+        let key = format!("act:{act}:");
         sh! { &self.s, |tx| Ok(tx
-        .query("SELECT todo_id, state FROM goals.todos WHERE once_key = $1 ORDER BY created_at, todo_id", &[&key])
+        .query("SELECT todo_id, state FROM goals.todos WHERE starts_with(once_key, $1) ORDER BY created_at, todo_id", &[&key])
         .await?
         .iter()
         .map(|r| (TodoId(r.get(0)), r.get(1)))
@@ -428,7 +428,7 @@ async fn proof_settles_a_floor_act_without_the_person_and_no_proof_asks_them() {
     eq! { l.row(task, &keys[1]).await, ("failed".to_owned(), Some("the core read that it did not happen".to_owned())) };
     eq! { l.state(task, &keys[2]).await, "outcome_unknown" };
     let asked: Vec<String> = sh! { &l.s, |tx| Ok(tx.query("SELECT once_key FROM goals.todos", &[]).await?.iter().map(|r| r.get(0)).collect()) };
-    eq! { asked, [format!("act:{}", l.act_id(task, &keys[2]).await)] };
+    eq! { asked, [format!("act:{}:1", l.act_id(task, &keys[2]).await)] };
     eq! { l.count("SELECT count(*) FROM permissions.decisions WHERE kind = 'act'").await, 2 };
 }
 

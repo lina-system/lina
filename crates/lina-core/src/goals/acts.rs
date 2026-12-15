@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
-    Claim, Kind, NewTodo, OpenedBy, RunId, TaskId, TodoId, event, exec_hit, lock, query_map,
-    query_opt_col, todo_open,
+    Claim, EndedBy, Kind, NewTodo, OpenedBy, RunId, TaskId, TodoId, event, exec_hit, lock,
+    query_map, query_opt_col, todo_close, todo_open,
 };
 use crate::permissions::ask::todo::sorted;
 use crate::permissions::{decision, redact};
@@ -50,23 +50,37 @@ const START: &str = "INSERT INTO goals.acts (act_id, task_id, run_id, key, kind,
     VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, 'started')
     ON CONFLICT (task_id, key) DO UPDATE SET run_id = EXCLUDED.run_id, kind = EXCLUDED.kind,
         summary = EXCLUDED.summary, floor = EXCLUDED.floor, state = 'started', result = NULL, read_at = NULL,
-        state_at = now()
+        state_at = now(), attempt = goals.acts.attempt + 1
     WHERE goals.acts.state = 'failed'
     RETURNING act_id";
 const END: &str = "UPDATE goals.acts SET state = $3, result = $4, state_at = now()
     WHERE run_id = $1 AND key = $2 AND state = 'started' RETURNING act_id";
 const READ: &str = "UPDATE goals.acts SET read_at = now()
-    WHERE act_id = $1 AND state = 'outcome_unknown' AND read_at IS NULL";
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NULL";
 const UNKNOWN: &str = "UPDATE goals.acts SET state = 'outcome_unknown', state_at = now()
     WHERE run_id = $1 AND state = 'started' RETURNING act_id";
+/// Settles the attempt a reading or an answer was about (`$4`), and no later one.
 const SETTLE: &str = "UPDATE goals.acts SET state = $2, result = $3, state_at = now()
-    WHERE act_id = $1 AND state = 'outcome_unknown'";
-const UNSETTLED: &str = "SELECT a.act_id, a.task_id, a.run_id, a.key, a.kind, a.summary, a.floor,
+    WHERE act_id = $1 AND attempt = $4 AND state = 'outcome_unknown'";
+/// The person answers only about an attempt the core read and asked about.
+const ANSWER: &str = "UPDATE goals.acts SET state = $2, result = $3, state_at = now()
+    WHERE act_id = $1 AND attempt = $4 AND state = 'outcome_unknown' AND read_at IS NOT NULL";
+/// Whether the attempt a pass is about to ask about is still the act's attempt, unknown and read.
+const ASKABLE: &str = "SELECT FROM goals.acts
+    WHERE act_id = $1 AND attempt = $2 AND state = 'outcome_unknown' AND read_at IS NOT NULL";
+/// Open questions about the act that are not the question about attempt `$2`.
+const STALE: &str = "SELECT todo_id FROM goals.todos
+    WHERE state = 'open' AND (once_key = 'act:' || $1::uuid OR starts_with(once_key, 'act:' || $1::uuid || ':'))
+      AND once_key <> 'act:' || $1::uuid || ':' || $2::int";
+const STALE_NOTE: &str = "this question was about another attempt of the act";
+const UNSETTLED: &str =
+    "SELECT a.act_id, a.task_id, a.run_id, a.key, a.kind, a.summary, a.floor, a.attempt,
         a.read_at IS NULL AS unread, g.agent
     FROM goals.acts a JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE a.state = 'outcome_unknown'
       AND (a.read_at IS NULL OR a.floor AND NOT EXISTS (
-          SELECT FROM goals.todos w WHERE w.once_key = 'act:' || a.act_id AND w.state = 'open'))
+          SELECT FROM goals.todos w WHERE w.once_key = 'act:' || a.act_id || ':' || a.attempt
+            AND w.state = 'open'))
     ORDER BY a.state_at, a.act_id";
 
 str_enum!(enum State [Clone, Copy] {
@@ -225,26 +239,36 @@ pub(super) async fn started_to_unknown(tx: &Transaction<'_>, run: RunId) -> Resu
 
 async fn settle_row(
     tx: &Transaction<'_>,
-    act: Uuid,
+    sql: &str,
+    (act, attempt): (Uuid, i32),
     state: State,
     result: &str,
 ) -> Result<bool, StoreError> {
-    if !exec_hit(tx, SETTLE, &[&act, &state.as_str(), &result]).await? {
+    if !exec_hit(tx, sql, &[&act, &state.as_str(), &result, &attempt]).await? {
         return Ok(false);
     }
     event(tx, Kind::Act, act).await?;
     Ok(true)
 }
 
+/// The once key of the question about one attempt of an act: an answer settles that attempt and no other.
+fn question_key(act: Uuid, attempt: i32) -> String {
+    format!("act:{act}:{attempt}")
+}
+
+fn asked_about(once_key: &str) -> Option<(Uuid, i32)> {
+    let (act, attempt) = once_key.strip_prefix("act:")?.split_once(':')?;
+    Some((Uuid::parse_str(act).ok()?, attempt.parse().ok()?))
+}
+
+/// The person's answer on the question about one attempt, in the transaction that ends it. A question of another
+/// attempt, or of a record from before attempts were counted (`act:<act_id>`), settles nothing.
 pub(super) async fn answered(
     tx: &Transaction<'_>,
     once_key: &str,
     answer: &str,
 ) -> Result<(), StoreError> {
-    let Some(act) = once_key
-        .strip_prefix("act:")
-        .and_then(|id| Uuid::parse_str(id).ok())
-    else {
+    let Some(attempt) = asked_about(once_key) else {
         return Ok(());
     };
     let (state, result) = match answer {
@@ -252,7 +276,7 @@ pub(super) async fn answered(
         AGAIN => (State::Failed, BY_PERSON_AGAIN),
         _ => return Ok(()),
     };
-    settle_row(tx, act, state, result).await?;
+    settle_row(tx, ANSWER, attempt, state, result).await?;
     Ok(())
 }
 
@@ -311,6 +335,8 @@ pub(super) struct Unsettled {
     pub agent: AgentId,
     pub floor: bool,
     pub unread: bool,
+    /// The attempt the pass saw, which it reads, settles and asks about, and no later one.
+    attempt: i32,
     key: String,
 }
 
@@ -326,6 +352,7 @@ pub(super) async fn unsettled(tx: &Transaction<'_>) -> Result<Vec<Unsettled>, St
         agent: AgentId::new(row.get::<_, String>("agent")),
         floor: row.get("floor"),
         unread: row.get("unread"),
+        attempt: row.get("attempt"),
         key: row.get("key"),
     })
     .await
@@ -346,9 +373,12 @@ pub(super) async fn decide(
     let id = act.unknown.act;
     let settles = seen.settles();
     let (written, choice) = match settles {
-        Some((state, choice)) => (settle_row(tx, id, state, seen.read()).await?, choice),
+        Some((state, choice)) => (
+            settle_row(tx, SETTLE, (id, act.attempt), state, seen.read()).await?,
+            choice,
+        ),
         None => (
-            exec_hit(tx, READ, &[&id]).await?,
+            exec_hit(tx, READ, &[&id, &act.attempt]).await?,
             "left unknown, so no run does it again",
         ),
     };
@@ -373,8 +403,24 @@ pub(super) async fn ask(
     tx: &Transaction<'_>,
     act: &Unsettled,
 ) -> Result<Option<TodoId>, StoreError> {
+    lock(tx).await?;
+    let (id, attempt) = (act.unknown.act, act.attempt);
+    // The pass saw this attempt in an earlier transaction: it asks only while that attempt is still unknown and read.
+    if tx.query_opt(ASKABLE, &[&id, &attempt]).await?.is_none() {
+        return Ok(None);
+    }
+    for row in tx.query(STALE, &[&id, &attempt]).await? {
+        todo_close(
+            tx,
+            TodoId(row.get(0)),
+            None,
+            EndedBy::Core,
+            Some(STALE_NOTE),
+        )
+        .await?;
+    }
     let Unknown { kind, summary, .. } = &act.unknown;
-    let key = format!("act:{}", act.unknown.act);
+    let key = question_key(id, attempt);
     let what = format!("Was this done? {summary}");
     let why = format!(
         "The run stopped before it reported how this {kind} ended, so nobody knows whether it went out."

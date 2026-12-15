@@ -3,7 +3,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lina_core::goals::{self, AGAIN, Answer, NewRun, RunId, Seen, StartedBy, TaskId, TodoId};
+use lina_core::goals::{
+    self, AGAIN, Answer, NewRun, RunId, Seen, StartedBy, TaskId, TodoId, WAS_DONE,
+};
 use lina_core::store::AgentId;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -219,6 +221,8 @@ async fn an_act_cut_off_with_its_node_is_never_begun_again_and_a_stale_claim_dec
     approved(&h, &first, &one).await;
     let (_, twice) = act(&first, &one, message()).await;
     assert_eq!(twice["answer"], "outcome_unknown");
+    // A second `begin` of an act already begun is no new attempt.
+    assert_eq!(attempt(&h, task).await.0, 1);
     let stray = json!({"call": "end", "key": "0".repeat(64), "ok": true, "result": "sent"});
     assert_eq!(act(&first, &one, stray).await.1["recorded"], Value::Null);
     let wrong = json!({"call": "begin", "kind": "message_send", "summary": "", "content": {}});
@@ -308,17 +312,26 @@ const TWICE: &str = "If it did go out, approving this sends it a second time.";
 
 /// The person's answer on the open to-do about the task's act whose outcome nobody knows.
 async fn answer_unknown(h: &Harness, task: TaskId, option: &str) {
-    let open =
-        "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON w.once_key = 'act:' || a.act_id
-        WHERE a.task_id = $1 AND w.state = 'open'";
-    let todo: Uuid = h
-        .shared(async |tx| Ok(tx.query_one(open, &[&task.0]).await?.get(0)))
-        .await;
+    let open = questions(h, task).await;
+    let open: Vec<i32> = open
+        .iter()
+        .filter(|q| q.state == "open")
+        .map(|q| q.attempt)
+        .collect();
+    let [attempt] = open[..] else {
+        panic!("one open question, not {open:?}")
+    };
+    answer_on(h, task, attempt, Answer::Option(option)).await;
+}
+
+/// The person's answer on the to-do that asked about attempt `attempt` of the task's act, the open one if any.
+async fn answer_on(h: &Harness, task: TaskId, attempt: i32, answer: Answer<'_>) {
+    let todo = question(h, task, attempt).await;
     let alpha = AgentId::new("alpha");
     let ended = h
         .store
         .scoped(&alpha, async |tx| {
-            goals::todo_answer(tx, TodoId(todo), Answer::Option(option)).await
+            goals::todo_answer(tx, todo, answer).await
         })
         .await
         .unwrap();
@@ -327,16 +340,79 @@ async fn answer_unknown(h: &Harness, task: TaskId, option: &str) {
 
 /// The person reopens the to-do about the task's act whose outcome was unknown.
 async fn reopen_unknown(h: &Harness, task: TaskId) {
-    let old =
-        "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON w.once_key = 'act:' || a.act_id
-        WHERE a.task_id = $1";
-    let old: Uuid = h
-        .shared(async |tx| Ok(tx.query_one(old, &[&task.0]).await?.get(0)))
+    assert_eq!(reopen(h, task, 1).await, goals::Reopened::Open);
+}
+
+async fn reopen(h: &Harness, task: TaskId, attempt: i32) -> goals::Reopened {
+    let todo = question(h, task, attempt).await;
+    h.shared(async |tx| goals::todo_reopen(tx, todo).await)
+        .await
+}
+
+#[derive(Debug, PartialEq)]
+struct Question {
+    attempt: i32,
+    state: String,
+    ended_by: Option<String>,
+}
+
+/// The to-dos the core opened about the task's act, by the attempt each asked about, oldest first.
+async fn questions(h: &Harness, task: TaskId) -> Vec<Question> {
+    let q = "SELECT split_part(w.once_key, ':', 3)::int, w.state, w.ended_by
+        FROM goals.todos w JOIN goals.acts a ON starts_with(w.once_key, 'act:' || a.act_id || ':')
+        WHERE a.task_id = $1 ORDER BY 1, w.created_at";
+    h.shared(async |tx| Ok(tx.query(q, &[&task.0]).await?))
+        .await
+        .iter()
+        .map(|r| Question {
+            attempt: r.get(0),
+            state: r.get(1),
+            ended_by: r.get(2),
+        })
+        .collect()
+}
+
+fn asked(attempt: i32, state: &str, ended_by: Option<&str>) -> Question {
+    Question {
+        attempt,
+        state: state.to_owned(),
+        ended_by: ended_by.map(str::to_owned),
+    }
+}
+
+async fn question(h: &Harness, task: TaskId, attempt: i32) -> TodoId {
+    let q = "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON w.once_key = 'act:' || a.act_id || ':' || $2
+        WHERE a.task_id = $1 ORDER BY w.state = 'open' DESC, w.created_at DESC LIMIT 1";
+    let todo: Uuid = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one(q, &[&task.0, &attempt.to_string()])
+                .await?
+                .get(0))
+        })
         .await;
-    let reopened = h
-        .shared(async |tx| goals::todo_reopen(tx, TodoId(old)).await)
+    TodoId(todo)
+}
+
+/// The task's act: its attempt, its state, and whether the core has read that attempt.
+async fn attempt(h: &Harness, task: TaskId) -> (i32, String, bool) {
+    let q = "SELECT attempt, state, read_at IS NOT NULL FROM goals.acts WHERE task_id = $1";
+    let row = h
+        .shared(async |tx| Ok(tx.query_one(q, &[&task.0]).await?))
         .await;
-    assert_eq!(reopened, goals::Reopened::Open);
+    (row.get(0), row.get(1), row.get(2))
+}
+
+/// The person had a second attempt approved, and it went and was cut off too.
+async fn retried_and_lost(h: &Harness, node: &ScriptedRunner, task: TaskId) {
+    later(h, task).await;
+    let run = take(node).await;
+    let (todo, why) = waits_with(h, node, &run).await;
+    assert!(why.contains(TWICE), "{why}");
+    approve(h, &todo).await;
+    let (_, begun) = act(node, &run, message()).await;
+    assert_eq!(begun["answer"], "go", "{begun}");
+    killed(h, run.run).await;
 }
 
 /// The card a `begin` waits on, and why it says it is asked.
@@ -384,6 +460,7 @@ async fn a_retry_the_person_asked_for_on_an_unknown_outcome_never_reads_as_not_d
     assert_eq!(begun["answer"], "go", "{begun}");
     let end = json!({"call": "end", "key": begun["key"], "ok": false, "result": "the channel refused it"});
     assert_eq!(act(&second, &two, end).await.1["recorded"], "failed");
+    assert_eq!(attempt(&h, task).await.0, 2);
     killed(&h, two.run).await;
 
     later(&h, task).await;
@@ -429,4 +506,178 @@ async fn an_act_the_receiver_shows_did_not_happen_reads_as_not_done() {
     assert!(!two.brief.contains("asked to do it again"), "{}", two.brief);
     let (_, why) = waits_with(&h, &first, &two).await;
     assert!(!why.contains(TWICE), "{why}");
+}
+
+#[tokio::test]
+async fn an_answer_reaches_only_the_attempt_the_core_read_and_asked_about() {
+    let h = Harness::with_args("acts_answer_attempt", &["--lease", "90"]).await;
+    let (_, token) = h.join("first").await;
+    let node = h.scripted(&token);
+    let (_, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let one = take(&node).await;
+    approved(&h, &node, &one).await;
+    killed(&h, one.run).await;
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    answer_unknown(&h, task, AGAIN).await;
+    retried_and_lost(&h, &node, task).await;
+    let unread = (2, "outcome_unknown".to_owned(), false);
+    assert_eq!(attempt(&h, task).await, unread);
+
+    // Before the core reads the new attempt, the person reopens the first question and answers it: nothing changes.
+    reopen_unknown(&h, task).await;
+    answer_on(&h, task, 1, Answer::Option(AGAIN)).await;
+    assert_eq!(attempt(&h, task).await, unread);
+
+    // Reopened and left open, the first question does not stand for a question about the new attempt.
+    reopen_unknown(&h, task).await;
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    let first = asked(1, "done", Some("core"));
+    assert_eq!(questions(&h, task).await, [first, asked(2, "open", None)]);
+    // Reopened beside the second, its answer still changes nothing.
+    reopen_unknown(&h, task).await;
+    answer_on(&h, task, 1, Answer::Option(WAS_DONE)).await;
+    assert_eq!(
+        attempt(&h, task).await,
+        (2, "outcome_unknown".to_owned(), true)
+    );
+    // A second pass asks nothing more.
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    assert_eq!(questions(&h, task).await.len(), 2);
+
+    // The answer on the question about the new attempt is the one that counts.
+    answer_on(&h, task, 2, Answer::Option(AGAIN)).await;
+    later(&h, task).await;
+    let three = take(&node).await;
+    assert!(three.brief.contains(RETRIED), "{}", three.brief);
+    let (_, why) = waits_with(&h, &node, &three).await;
+    assert!(why.contains(TWICE), "{why}");
+}
+
+/// A reading a pass began on one attempt ends after the person answered, a new attempt went and was cut off: the pass
+/// neither settles nor reads the new attempt, and does not ask about it. Nothing is compared by time.
+#[tokio::test]
+async fn a_pass_that_outlives_its_attempt_reads_settles_and_asks_nothing_of_the_next() {
+    let h = Harness::with_args("acts_late_pass", &["--lease", "90"]).await;
+    let (_, token) = h.join("first").await;
+    let node = h.scripted(&token);
+    let (_, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let one = take(&node).await;
+    approved(&h, &node, &one).await;
+    killed(&h, one.run).await;
+
+    // The slow reading of attempt 1 comes back with proof that it did not happen, after attempt 2 was lost.
+    goals::acts_settle(&h.store, async |_| {
+        goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+        answer_unknown(&h, task, AGAIN).await;
+        retried_and_lost(&h, &node, task).await;
+        Seen::NotDone
+    })
+    .await;
+    assert_eq!(
+        attempt(&h, task).await,
+        (2, "outcome_unknown".to_owned(), false)
+    );
+    assert_eq!(
+        questions(&h, task).await,
+        [asked(1, "done", Some("person"))]
+    );
+
+    // A question the pass saw as asked and ended before the slow step opens nothing on the later attempt either.
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    answer_on(&h, task, 2, Answer::Text("not sure")).await;
+    let (_, desks, _) = h.queue_one("desks", TaskOpts::default()).await;
+    let other = take(&node).await;
+    approved(&h, &node, &other).await;
+    killed(&h, other.run).await;
+    let first = "UPDATE goals.acts SET state_at = (SELECT min(state_at) FROM goals.acts) - interval '1 second'
+        WHERE task_id = $1";
+    h.shared(async |tx| Ok(tx.execute(first, &[&desks.0]).await?))
+        .await;
+    goals::acts_settle(&h.store, async |_| {
+        goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+        answer_unknown(&h, task, AGAIN).await;
+        retried_and_lost(&h, &node, task).await;
+        Seen::Unavailable
+    })
+    .await;
+    assert_eq!(
+        attempt(&h, task).await,
+        (3, "outcome_unknown".to_owned(), false)
+    );
+    let person = |attempt| asked(attempt, "done", Some("person"));
+    assert_eq!(questions(&h, task).await, [person(1), person(2), person(2)]);
+
+    // The next pass reads attempt 3 and asks about it once.
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    let now = [person(1), person(2), person(2), asked(3, "open", None)];
+    assert_eq!(questions(&h, task).await, now);
+}
+
+/// A question from before attempts were counted (`act:<act_id>`) is kept and answers nothing, open or ended.
+#[tokio::test]
+async fn a_question_that_names_no_attempt_settles_nothing_and_the_core_asks_once_about_the_attempt()
+{
+    let h = Harness::with_args("acts_unattributed", &["--lease", "90"]).await;
+    let (_, token) = h.join("first").await;
+    let node = h.scripted(&token);
+    let (_, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let one = take(&node).await;
+    approved(&h, &node, &one).await;
+    killed(&h, one.run).await;
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    // As a store before the attempts kept it: the question names the act alone.
+    let old = "UPDATE goals.todos w SET once_key = 'act:' || a.act_id FROM goals.acts a
+        WHERE w.once_key = 'act:' || a.act_id || ':1' AND a.task_id = $1 RETURNING w.todo_id";
+    let old: Uuid = h
+        .shared(async |tx| Ok(tx.query_one(old, &[&task.0]).await?.get(0)))
+        .await;
+    let old = TodoId(old);
+    let old_id = old;
+    let alpha = AgentId::new("alpha");
+    let ended = h
+        .store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, old, Answer::Option(AGAIN)).await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(ended, goals::Answered::Ended(_)), "{ended:?}");
+    let read = (1, "outcome_unknown".to_owned(), true);
+    assert_eq!(attempt(&h, task).await, read);
+
+    // The core asks again, once, about the attempt it read.
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    assert_eq!(questions(&h, task).await, [asked(1, "open", None)]);
+    // Reopened beside it, the old question answers nothing.
+    let reopened = h.shared(async |tx| goals::todo_reopen(tx, old).await).await;
+    assert_eq!(reopened, goals::Reopened::Open);
+    let ended = h
+        .store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, old, Answer::Option(WAS_DONE)).await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(ended, goals::Answered::Ended(_)), "{ended:?}");
+    assert_eq!(attempt(&h, task).await, read);
+
+    // Reopened and left open, the core ends it when it next asks about the attempt, and asks once.
+    let reopened = h.shared(async |tx| goals::todo_reopen(tx, old).await).await;
+    assert_eq!(reopened, goals::Reopened::Open);
+    answer_on(&h, task, 1, Answer::Text("not sure")).await;
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    let old = "SELECT state, ended_by FROM goals.todos WHERE todo_id = $1";
+    let old: (String, Option<String>) = h
+        .shared(async |tx| {
+            let row = tx.query_one(old, &[&old_id.0]).await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await;
+    assert_eq!(old, ("done".to_owned(), Some("core".to_owned())));
+    let asked_now = [asked(1, "done", Some("person")), asked(1, "open", None)];
+    assert_eq!(questions(&h, task).await, asked_now);
+    assert_eq!(attempt(&h, task).await, read);
 }
