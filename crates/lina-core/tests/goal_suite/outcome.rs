@@ -268,6 +268,10 @@ async fn a_korean_request_with_a_look_alike_question_word_opens_one_linked_goal(
             "어디에도 오류가 없도록 고쳐 주실 수 있나요?",
         ),
         (
+            "outcome_ko_as_always",
+            "언제나처럼 제목을 4월로 바꿔 줄 수 있어요?",
+        ),
+        (
             "outcome_ko_quoted_title",
             "제목을 \"어떻게 시작할까\"로 바꿔 주실 수 있어요?",
         ),
@@ -313,6 +317,7 @@ async fn a_korean_question_with_a_question_word_opens_no_goal() {
             "제목을 \"시작\"으로 바꾸면 어떤 오류를 잡아 줄 수 있습니까?",
         ),
         (MORE[6], "누구도 모르는 오류를 어떻게 찾아 줄 수 있어요?"),
+        (MORE[7], "언제 제목을 4월로 바꿔 줄 수 있어요?"),
     ];
     for (id, words) in said {
         correct(&core, goal, id, words).await;
