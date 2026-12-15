@@ -528,21 +528,28 @@ async fn an_answer_reaches_only_the_attempt_the_core_read_and_asked_about() {
     answer_on(&h, task, 1, Answer::Option(AGAIN)).await;
     assert_eq!(attempt(&h, task).await, unread);
 
-    // Reopened and left open, the first question does not stand for a question about the new attempt.
-    reopen_unknown(&h, task).await;
+    // The core reads the new attempt and asks about it. Reopened beside that question, the first one answers nothing.
     goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
-    let first = asked(1, "done", Some("core"));
+    let first = asked(1, "done", Some("person"));
     assert_eq!(questions(&h, task).await, [first, asked(2, "open", None)]);
-    // Reopened beside the second, its answer still changes nothing.
     reopen_unknown(&h, task).await;
     answer_on(&h, task, 1, Answer::Option(WAS_DONE)).await;
-    assert_eq!(
-        attempt(&h, task).await,
-        (2, "outcome_unknown".to_owned(), true)
-    );
-    // A second pass asks nothing more.
+    let read = (2, "outcome_unknown".to_owned(), true);
+    assert_eq!(attempt(&h, task).await, read);
+
+    // Reopened and left open, the first question does not stand for one about the new attempt: when the core next
+    // asks about that attempt it ends the first, and it asks once.
+    reopen_unknown(&h, task).await;
+    answer_on(&h, task, 2, Answer::Text("not sure")).await;
     goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
-    assert_eq!(questions(&h, task).await.len(), 2);
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    let now = [
+        asked(1, "done", Some("core")),
+        asked(2, "done", Some("person")),
+        asked(2, "open", None),
+    ];
+    assert_eq!(questions(&h, task).await, now);
+    assert_eq!(attempt(&h, task).await, read);
 
     // The answer on the question about the new attempt is the one that counts.
     answer_on(&h, task, 2, Answer::Option(AGAIN)).await;

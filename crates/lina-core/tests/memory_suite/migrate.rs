@@ -1178,6 +1178,9 @@ const UNATTRIBUTED: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('
         (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f01', 'now', 'Was this done?');
     INSERT INTO public.events (source, kind, id) VALUES ('goals', 'todo', 'before');";
 
+/// A question's once key, state, answer, who ended it, and whether it has a note.
+type Asked = (String, String, Option<String>, Option<String>, bool);
+
 #[tokio::test]
 async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_keeps_every_question()
  {
@@ -1186,7 +1189,7 @@ async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_
     let attempts: Vec<i32> =
         rows! { c, "SELECT attempt FROM goals.acts ORDER BY act_id" => |r| r.get(0) };
     eq! { attempts, [1, 1] };
-    let todos: Vec<(String, String, Option<String>, Option<String>, bool)> = rows! { c, "SELECT coalesce(once_key, ''), state, answer, ended_by, note <> ''
+    let todos: Vec<Asked> = rows! { c, "SELECT coalesce(once_key, ''), state, answer, ended_by, note <> ''
     FROM goals.todos ORDER BY todo_id" => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get::<_, Option<bool>>(4).unwrap_or(false)) };
     let todo = |key: &str, state: &str, answer: Option<&str>, by: Option<&str>, note: bool| {
         (
