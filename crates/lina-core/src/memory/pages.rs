@@ -176,19 +176,8 @@ pub async fn forget_page(
     }
     paths.push(format!("Refinements/{page_id}.md"));
     if include_history {
-        let new_head = forge.purge_path(BRAIN, &paths).await?;
-        if let Some(head) = new_head {
-            store
-                .shared(async |tx| {
-                    tx.execute(
-                        "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('index', '*', $1)
-                         ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark",
-                        &[&head],
-                    )
-                    .await?;
-                    Ok(())
-                })
-                .await?;
+        if let Some(head) = forge.purge_path(BRAIN, &paths).await? {
+            index(store, forge, &head).await?;
         }
     } else {
         let mut to_remove = Vec::new();
@@ -208,17 +197,7 @@ pub async fn forget_page(
                     "Forget page from Brain",
                 )
                 .await?;
-            store
-                .shared(async |tx| {
-                    tx.execute(
-                        "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('index', '*', $1)
-                         ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark",
-                        &[&head],
-                    )
-                    .await?;
-                    Ok(())
-                })
-                .await?;
+            index(store, forge, &head).await?;
         }
     }
     Ok(())
@@ -257,16 +236,6 @@ pub async fn forget_in_file_line(
             "Forget line from Brain page",
         )
         .await?;
-    store
-        .shared(async |tx| {
-            tx.execute(
-                "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ('index', '*', $1)
-                 ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark",
-                &[&head],
-            )
-            .await?;
-            Ok(())
-        })
-        .await?;
+    index(store, forge, &head).await?;
     Ok(())
 }

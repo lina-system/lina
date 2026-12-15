@@ -22,6 +22,7 @@ CREATE TABLE memory.forgotten (
     kind text NOT NULL CHECK (kind IN ('msg', 'line', 'source', 'span', 'page', 'page_history', 'rule', 'chan')),
     target_key text NOT NULL,
     source_message_id bigint,
+    page_slug text,
     content_sha256 text,
     agent_id text NOT NULL,
     person_ref text NOT NULL,
@@ -276,6 +277,7 @@ BEGIN
             SELECT 1 FROM memory.forgotten AS fg
             WHERE fg.kind = 'line'
                 AND fg.source_message_id IS NULL
+                AND fg.page_slug = f.slug
                 AND fg.content_sha256 = encode(sha256(convert_to(memory.fold(l.line->>'text'), 'UTF8')), 'hex')
         )
         ORDER BY f.slug, l.line->>'text', l.n
@@ -449,13 +451,13 @@ BEGIN
 
     FOR src_id IN SELECT DISTINCT s.message_id FROM memory.line_sources AS s WHERE s.line_id = row_line.line_id LOOP
         had_source := true;
-        INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
-        VALUES ('line', 'line:' || row_line.line_id, src_id, text_hash, row_line.agent_id, actor_person, order_message)
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_slug, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES ('line', 'line:' || row_line.line_id, src_id, row_line.page_slug, text_hash, row_line.agent_id, actor_person, order_message)
         ON CONFLICT DO NOTHING;
     END LOOP;
     IF NOT had_source THEN
-        INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
-        VALUES ('line', 'line:' || row_line.line_id, NULL, text_hash, row_line.agent_id, actor_person, order_message)
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_slug, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES ('line', 'line:' || row_line.line_id, NULL, row_line.page_slug, text_hash, row_line.agent_id, actor_person, order_message)
         ON CONFLICT DO NOTHING;
     END IF;
 

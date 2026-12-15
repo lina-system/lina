@@ -576,7 +576,7 @@ impl Git {
             &dir,
             &[
                 "for-each-ref",
-                "--format=%(refname) %(objectname)",
+                "--format=%(refname) %(objecttype) %(objectname) %(*objectname)",
                 "refs/heads",
                 "refs/tags",
             ],
@@ -584,10 +584,35 @@ impl Git {
         .await?;
         let mut push_specs: Vec<String> = Vec::new();
         for entry in String::from_utf8_lossy(&refs_out).lines() {
-            let Some((refname, old_oid)) = entry.split_once(' ') else {
+            let mut fields = entry.split(' ');
+            let (Some(refname), Some(objtype), Some(old_oid)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
                 continue;
             };
-            if let Some(new_oid) = map.get(old_oid)
+            let peeled = fields.next().unwrap_or("");
+            if objtype == "tag" {
+                let target = if peeled.is_empty() { old_oid } else { peeled };
+                let Some(new_target) = map.get(target) else {
+                    continue;
+                };
+                if new_target == target {
+                    continue;
+                }
+                let raw_tag = git(&dir, &["cat-file", "tag", old_oid]).await?;
+                let rewritten = rewrite_tag_object(&raw_tag, target, new_target);
+                let new_tag_oid = trim_lossy(
+                    &git_in(
+                        &dir,
+                        &["hash-object", "-t", "tag", "-w", "--stdin"],
+                        Some(&rewritten),
+                        &[],
+                    )
+                    .await?,
+                );
+                git(&dir, &["update-ref", refname, &new_tag_oid]).await?;
+                push_specs.push(format!("+{refname}:{refname}"));
+            } else if let Some(new_oid) = map.get(old_oid)
                 && new_oid != old_oid
             {
                 git(&dir, &["update-ref", refname, new_oid]).await?;
@@ -917,6 +942,32 @@ async fn git_idx(dir: &Path, index: &Path, args: &[&str]) -> Result<Vec<u8>, For
 
 fn trim_lossy(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
+}
+
+fn rewrite_tag_object(raw: &[u8], old_target: &str, new_target: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(raw);
+    let (header, body) = match text.split_once("\n\n") {
+        Some((h, b)) => (h, Some(b)),
+        None => (text.as_ref(), None),
+    };
+    let old_line = format!("object {old_target}");
+    let new_line = format!("object {new_target}");
+    let rewritten_header = header
+        .lines()
+        .map(|l| if l == old_line { new_line.as_str() } else { l })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut out = rewritten_header.into_bytes();
+    if let Some(body) = body {
+        let stripped = body
+            .find("\n-----BEGIN ")
+            .map(|idx| &body[..=idx])
+            .or_else(|| body.starts_with("-----BEGIN ").then_some(""))
+            .unwrap_or(body);
+        out.extend_from_slice(b"\n\n");
+        out.extend_from_slice(stripped.as_bytes());
+    }
+    out
 }
 
 async fn git_in(

@@ -956,3 +956,281 @@ async fn forget_in_file_line_matches_complete_timeline_entries_including_multili
     ok!(after_multi.contains("- 2026-11-02 | Keeps bees. Also keeps hens."));
     ok!(after_multi.contains("- 2026-11-04 | Likes tea."));
 }
+
+#[tokio::test]
+async fn forget_in_file_line_suppression_is_scoped_to_originating_page() {
+    let db = db_init("forget_in_file_scoped", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_in_file_scoped");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let page_a = b"---\ntype: person\ntitle: Page A\nperson: owner\n---\n\nNotes A.\n\n---\n\n## Timeline\n- 2026-11-01 | Keeps bees.\n".to_vec();
+    let page_b = b"---\ntype: person\ntitle: Page B\nperson: owner\n---\n\nNotes B.\n\n---\n\n## Timeline\n- 2026-11-01 | Keeps bees.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/page-a.md".into(), page_a.clone()),
+                ("people/page-b.md".into(), page_b),
+            ]),
+            &Author::core(),
+            "Seed two pages with identical unsourced bullet",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    let line_a: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'page-a' AND text = 'Keeps bees.'"
+    );
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:scoped-1",
+        Some("person:owner"),
+        &format!("Forget line:{line_a}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Line(line_a)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    // Re-adding the forgotten bullet to page-a must stay suppressed on page-a,
+    // while page-b's independent identical bullet survives pages::sync untouched.
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/page-a.md".into(), page_a)]),
+            &Author::core(),
+            "Re-add forgotten bullet to page-a",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'page-a' AND text = 'Keeps bees.'"
+        ),
+        0,
+        "forgotten bullet must stay suppressed on its originating page"
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'page-b' AND text = 'Keeps bees.'"
+        ),
+        1,
+        "unrelated page with identical bullet text must survive sync untouched"
+    );
+}
+
+#[tokio::test]
+async fn forget_page_history_rewrites_annotated_tags() {
+    let db = db_init("forget_annotated_tag", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_annotated_tag");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let keep = b"---\ntype: person\ntitle: Keep\nperson: owner\n---\n\nKeep me.\n\n---\n\n## Timeline\n- 2026-11-01 | Safe fact.\n".to_vec();
+    let secret = b"---\ntype: person\ntitle: Tagged Secret\nperson: owner\n---\n\nRemove me.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret tagged fact.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/keep.md".into(), keep),
+                ("people/tagged-secret.md".into(), secret),
+            ]),
+            &Author::core(),
+            "Seed tagged secret page",
+        )
+        .await
+        .unwrap();
+
+    git_cfg(
+        &root,
+        &[
+            ("GIT_COMMITTER_NAME", "Owner"),
+            ("GIT_COMMITTER_EMAIL", "owner@localhost"),
+        ],
+        &[
+            "--git-dir=brain.git",
+            "tag",
+            "-a",
+            "v1",
+            "-m",
+            "release v1",
+            "HEAD",
+        ],
+    );
+    let old_tag_commit = git_cfg(
+        &root,
+        &[],
+        &["--git-dir=brain.git", "rev-parse", "v1^{commit}"],
+    );
+
+    pages::sync(&s, &forge).await.unwrap();
+
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:tag-1",
+        Some("person:owner"),
+        "Delete page:tagged-secret and all its history.",
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Page("tagged-secret".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+
+    let log_secret = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/tagged-secret.md",
+        ],
+    );
+    eq!(
+        log_secret,
+        "",
+        "purged page must not remain reachable via annotated tags or branches"
+    );
+
+    let tag_type = git_cfg(&root, &[], &["--git-dir=brain.git", "cat-file", "-t", "v1"]);
+    eq!(
+        tag_type,
+        "tag",
+        "annotated tag must remain an annotated tag"
+    );
+
+    let new_tag_commit = git_cfg(
+        &root,
+        &[],
+        &["--git-dir=brain.git", "rev-parse", "v1^{commit}"],
+    );
+    ok!(
+        new_tag_commit != old_tag_commit,
+        "annotated tag must point at the rewritten commit"
+    );
+    let tree_files = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "v1^{commit}",
+        ],
+    );
+    ok!(tree_files.contains("people/keep.md"));
+    ok!(!tree_files.contains("people/tagged-secret.md"));
+}
+
+#[tokio::test]
+async fn forget_indexes_unindexed_edits_on_other_pages_before_advancing_mark() {
+    let db = db_init("forget_index_mark", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_index_mark");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let page_one = b"---\ntype: person\ntitle: Page One\nperson: owner\n---\n\nOne.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret one.\n".to_vec();
+    let page_two_v1 = b"---\ntype: person\ntitle: Page Two\nperson: owner\n---\n\nTwo.\n\n---\n\n## Timeline\n- 2026-11-01 | Original two.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/page-one.md".into(), page_one),
+                ("people/page-two.md".into(), page_two_v1),
+            ]),
+            &Author::core(),
+            "Seed page-one and page-two",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    // Commit an unrelated edit to page-two directly in Brain without running pages::sync yet.
+    let page_two_v2 = b"---\ntype: person\ntitle: Page Two\nperson: owner\n---\n\nTwo.\n\n---\n\n## Timeline\n- 2026-11-01 | Original two.\n- 2026-11-02 | Fresh edit two.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/page-two.md".into(), page_two_v2)]),
+            &Author::core(),
+            "Owner edits page-two before forget",
+        )
+        .await
+        .unwrap();
+
+    let line_one: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'page-one' AND text = 'Secret one.'"
+    );
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:mark-1",
+        Some("person:owner"),
+        &format!("Forget line:{line_one}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Line(line_one)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'page-one' AND text = 'Secret one.'"
+        ),
+        0
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'page-two' AND text = 'Fresh edit two.'"
+        ),
+        1,
+        "unrelated Brain edits committed before forget must be indexed, not skipped by mark"
+    );
+}
