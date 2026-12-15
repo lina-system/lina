@@ -613,7 +613,11 @@ async fn a_report_and_a_cancel_that_contend_leave_one_row_whichever_wins() {
             assert_eq!(status, StatusCode::CONFLICT);
             answered(id, None)
         };
-        assert_eq!(settled(&t, 1).await, [want.clone()], "{report_wins}");
+        assert_eq!(
+            settled(&t, 1).await,
+            std::slice::from_ref(&want),
+            "{report_wins}"
+        );
         assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
         // Two more passes of the settling find nothing to write.
         tokio::time::sleep(Duration::from_secs(21)).await;

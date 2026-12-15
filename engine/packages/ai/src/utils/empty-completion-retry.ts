@@ -14,13 +14,7 @@
  * classifier and are separately bounded by the caller's policy.
  */
 import * as AIError from "../error";
-import type {
-	AssistantMessage,
-	AssistantMessageEvent,
-	Context,
-	DiscardedAttemptReason,
-	PriorRequest,
-} from "../types";
+import type { AssistantMessage, AssistantMessageEvent, Context, DiscardedAttemptReason, PriorRequest } from "../types";
 import { AssistantMessageEventStream } from "./event-stream";
 import { waitForRetry } from "./retry-wait";
 

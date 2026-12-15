@@ -1250,9 +1250,9 @@ async fn the_attempt_migration_keeps_every_call_and_only_a_failed_run_request_ta
         VALUES ('worker', 'test-model', now(), 10, $1, $2, $3, $4, $5, $6)";
     let run = Some(Uuid::new_v4());
     let none: Option<Uuid> = None;
-    let good: [(bool, Option<&str>, Option<&str>, Option<i16>); 3] = [
+    let good = [
         (false, Some("test-model-2026"), None, None),
-        (true, None, Some("transient"), Some(529)),
+        (true, None, Some("transient"), Some(529_i16)),
         (true, None, Some("unknown"), None),
     ];
     for (failed, model, kind, status) in good {
