@@ -163,6 +163,19 @@ impl Input {
         texts.join("\n\n")
     }
 
+    /// True when the message holds plain owner text only, with no images, files, expanded
+    /// references, forwarded blocks, pasted blocks, or desk source that text-only intake would drop.
+    pub fn is_plain_text(&self) -> bool {
+        self.images.is_empty()
+            && self.forwarded.is_empty()
+            && self.pasted.is_empty()
+            && !self.stored
+            && self.source.is_none()
+            && !self.parts.is_empty()
+            && self.parts.iter().all(|part| part["type"] == "text")
+            && self.words == self.typed()
+    }
+
     pub(super) fn view_reply(&self) -> Option<String> {
         self.parts
             .iter()

@@ -66,6 +66,8 @@ mod forget;
 mod images;
 #[path = "talk/input.rs"]
 mod input;
+#[path = "talk/intake.rs"]
+mod intake;
 #[path = "talk/kept.rs"]
 mod kept;
 #[path = "talk/marked_file.rs"]

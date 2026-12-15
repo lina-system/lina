@@ -27,6 +27,7 @@ use super::{
 use crate::goals;
 use crate::nodes::{self, Ask, Asked};
 use crate::permissions::{self, PairingId};
+use crate::push;
 use crate::store::AgentId;
 
 const SERVICES: [&str; 2] = ["worker", "proxy"];
@@ -335,23 +336,42 @@ async fn pairings(State(app): AppState, headers: HeaderMap) -> Res {
     Ok(tagged_stamped(&headers, json!({"pairings": pairings})))
 }
 
-/// Non-UUIDs name no row, removing nothing idempotently.
+/// Non-UUIDs name no row, removing nothing idempotently. Removal runs detached so a client that
+/// disconnects mid-request cannot stop the revocation signal after the row commits.
 async fn pair_remove(State(app): AppState, _d: Device, Path(id): Path<String>) -> JsonRes {
     let removed = match Uuid::parse_str(&id) {
-        Ok(id) => {
-            let id = PairingId(id);
-            let removed = app
-                .shared(async |tx| permissions::pairing_remove(tx, id).await)
-                .await?;
-            if removed {
-                app.tickets.revoke(id).await;
-                app.previews.revoke(id);
-            }
-            removed
-        }
+        Ok(id) => remove_pairing(&app, PairingId(id)).await?,
         Err(_) => false,
     };
     Ok(Json(json!({"ok": true, "removed": removed})))
+}
+
+async fn remove_pairing(app: &Arc<App>, id: PairingId) -> Result<bool, Refusal> {
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let removed = app
+            .shared(async |tx| {
+                let removed = permissions::pairing_remove(tx, id).await?;
+                push::push_remove_pairing(tx, id).await?;
+                Ok(removed)
+            })
+            .await?;
+        app.revoked.send_modify(|set| {
+            set.insert(id);
+        });
+        app.tickets.revoke(id).await;
+        app.previews.revoke(id);
+        Ok(removed)
+    })
+    .await
+    .map_err(|error| {
+        eprintln!("lina-core: pairing removal failed: {error}");
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pairing_removal_failed",
+            "pairing removal failed",
+        )
+    })?
 }
 
 /// Rows of the vault the core started with: ignores items from earlier starts with another vault.

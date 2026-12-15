@@ -24,8 +24,8 @@ pub(crate) struct Said<'a> {
 }
 
 /// Opens the goal that follows a done goal when the person's message on its own item, in its conversation, corrects
-/// its result. A question, a message on one of its to-dos or in another conversation, and an agent the core no longer
-/// serves open none.
+/// its result. A question, thanks, a message on one of its to-dos or in another conversation, and an agent the core no
+/// longer serves open none.
 pub(crate) async fn on_correction(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -67,10 +67,435 @@ pub(crate) async fn on_correction(
     Ok(Some(goal))
 }
 
-/// Words that end in a question mark ask about the result; any other words say what is still wanted of it.
-fn corrects(words: &str) -> bool {
-    let words = words.trim_end();
-    !words.is_empty() && !words.ends_with(['?', '？', '؟'])
+/// What one sentence of the person's message does with a done goal's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Says {
+    /// Thanks for it or accepts it.
+    Thanks,
+    /// Asks about it, or asks to be told something about it.
+    Asks,
+    /// Says what is still wanted of it: a statement, an instruction, or a request asked as a question.
+    Wants,
+}
+
+const QUESTION: [char; 3] = ['?', '？', '؟'];
+const ENDS: [char; 8] = ['?', '？', '؟', '.', '!', '。', '！', '\n'];
+
+/// Every word of a sentence that only thanks or accepts.
+const THANKS: &str = "thanks thank you thx ty tysm so very much a lot ok okay k great perfect nice cool awesome amazing \
+    excellent wonderful brilliant good fine looks look got it all sounds job work well done this that that's it's is lgtm \
+    yes yep yeah sure noted understood love cheers \
+    고마워 고마워요 고맙습니다 감사 감사해 감사해요 감사합니다 감사드립니다 땡큐 좋아 좋아요 좋네 좋네요 좋습니다 오케이 ㅇㅋ \
+    알겠어 알겠어요 알겠습니다 알았어 알았어요 확인했어 확인했어요 확인했습니다 넵 네 예 응 굿 완벽해 완벽해요 최고 최고야 \
+    최고예요 수고했어 수고했어요 수고하셨습니다 잘했어 잘했어요 훌륭해 훌륭해요 멋져 멋져요 정말 진짜 너무 아주 완전 really";
+/// Words before what a sentence asks or says, which change neither.
+const SOFT: &str = "please pls kindly just also so and but then ok okay hey oh actually now mind possibly perhaps maybe really still already ever";
+/// Modals that, with `you` or `we` after them, may ask for something to be done.
+const MODALS: &str = "could can would will couldn't can't wouldn't won't";
+/// Verbs that, after `could you` or `can we`, ask what is or was rather than for something to be done
+/// (`Can we trust these numbers?`, `Could you have used an outdated source?`, `Would you recommend April?`).
+const STATES: &str = "know see remember recall think believe trust rely expect assume guess \
+    understand mean agree recommend suggest prefer like want need confirm verify";
+/// After `could you be`, what a guess about the result names: being wrong or sure of it. Any other complement asks for
+/// the result written another way (`Could you be more concise?`).
+const DOUBTS: &str =
+    "wrong mistaken sure certain confident aware right correct accurate outdated stale off";
+/// Past forms that do not end in `-ed`: after `could you have` they guess at what was done, and after `and` they go on
+/// telling what was done rather than start an instruction.
+const PAST_FORMS: &str = "was were had did been done chose chosen took taken made got gotten gave given saw seen went \
+    gone came found left sent wrote written kept built ran told said thought knew known meant held brought bought caught \
+    taught heard felt paid sold spoke spoken broke broken drove driven fell fallen flew flown grew grown threw thrown drew \
+    drawn wore worn won lost spent lent bent met sat stood understood forgot forgotten began begun drank drunk swam swum";
+/// Past participles spelled as their plain form: past only after `have` (`could you have read`), plain after `and`
+/// (`and set the title to April`).
+const SAME_FORMS: &str = "read put set run cut hit let quit spread";
+/// Verbs whose plain form ends in `-ed`, `-ing` or `-s` as an inflected form would.
+const PLAIN_FORMS: &str = "embed need feed seed speed shred proceed succeed exceed bleed breed heed shed wed bring ring sing \
+    ping string swing fling cling";
+/// Verbs that ask to be told something rather than for the result to change.
+const TELLS: &str = "tell explain describe clarify remind say";
+/// Verbs that make an output: they ask to be told something only about what the result is or rests on
+/// (`show me which source you used`), and otherwise for the result made another way (`list the rows in descending order`).
+const SHOWS: &str = "show list summarize summarise share";
+/// Words that open what a request to show asks to be told (`which source you used`, `whether it is final`).
+const ASKS_WHAT: &str = "what which who whom whose where when why how whether if";
+/// What the result rests on: showing it tells, it does not change the result.
+const GROUNDS: &str =
+    "source sources reference references citation citations evidence reasoning link links";
+/// Words that open no instruction: they start a noun phrase, a question or a clause of telling
+/// (`Tell me the sources and the dates`, `Explain why you chose March and how you calculated it`).
+const OPENS_NO_INSTRUCTION: &str = "the a an this that these those my your our its their his her it them all both each \
+    every in on of for to with from by about as at not no more less other another some any i you we they he she me us is are \
+    am was were has had does did can could would will should shall may might must";
+/// Words that, second after a verb, show it acts on something (`and update the chart`). None of them can follow a noun
+/// joined by `and` (`March and April instead of May`, `March and April to compute it`).
+const ACTS_ON: &str = "the a an it them this that these those my your our its their all";
+/// Verbs that, before `to`, ask for the result moved to something else (`and switch to the April report`).
+const TO_VERBS: &str = "switch change revert move go stick point convert default";
+/// Auxiliaries that open a question by themselves. `do`, `have`, `don't` and `haven't` open one only before who does
+/// it, since they also open an instruction (`Don't include cancelled orders`).
+const AUXILIARIES: &str = "did does is are was were has had am can could would will should shall may might didn't \
+    doesn't isn't aren't wasn't weren't hasn't can't couldn't wouldn't won't shouldn't";
+const WH: &str = "what which who whom whose where when why how";
+const WHO: &str = "you i we they it he she this that these those";
+/// Endings, written without spaces, that ask someone to do what comes before them.
+const KO_ASKS_FOR: &str = "줘 줘요 줘라 주라 주세요 주십시오 줄래 줄래요 주실래요 주시겠어요 주시겠습니까 줄수있어 줄수있어요 \
+    줄수있나요 줄수있을까 줄수있을까요 주실수있나요 주실수있을까요 면안돼 면안돼요 면안될까 면안될까요 면안되나요";
+/// Verb stems that ask to be told something rather than for the result to change.
+const KO_TELLS: &str = "알려 설명해 말해 얘기해 이야기해 가르쳐";
+/// Verb stems that make an output, read as `SHOWS` is.
+const KO_SHOWS: &str = "보여 공유해 정리해";
+/// What the result rests on, read as `GROUNDS` is.
+const KO_GROUNDS: &str = "출처 근거 참고 링크";
+/// Question words, which may carry a particle (`뭐가`, `어디서`).
+const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 어떻게";
+/// Endings, written without spaces, of a question.
+const KO_QUESTION_ENDS: &str =
+    "나요 니 냐 까 까요 가요 는지 는지요 습니까 궁금해 궁금해요 궁금합니다";
+
+fn listed(list: &str, word: &str) -> bool {
+    list.split_whitespace().any(|w| w == word)
+}
+
+/// A message corrects the result when one of its sentences says what is still wanted of it. Thanks and questions,
+/// with a question mark or without one, leave it as it is; a request to change it does not, however it is asked.
+fn corrects(typed: &str) -> bool {
+    sentences(typed)
+        .into_iter()
+        .any(|(sentence, asked)| says(sentence, asked) == Says::Wants)
+}
+
+/// Each sentence, and whether it ends in a question mark. A full-width mark ends a sentence where it stands. Any other
+/// mark ends one only before a space, another mark or the end, so `docs.python.org` and `1.2` stay inside their
+/// sentence. A line break ends one only before a blank line or after a line of thanks, so a question written across
+/// lines stays one question.
+fn sentences(text: &str) -> Vec<(&str, bool)> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for (at, c) in text.char_indices() {
+        let after = at + c.len_utf8();
+        let next = text[after..].chars().next();
+        let ends = match c {
+            '。' | '！' | '？' => true,
+            '.' if is_number(text[start..at].trim()) => false,
+            '?' | '!' | '.' | '؟' => next.is_none_or(|n| n.is_whitespace() || ENDS.contains(&n)),
+            '\n' => {
+                text[after..]
+                    .trim_start_matches([' ', '\t', '\r'])
+                    .starts_with('\n')
+                    || thanks(&words(&text[start..at]))
+            }
+            _ => false,
+        };
+        if ends {
+            found.extend(sentence(&text[start..after]));
+            start = after;
+        }
+    }
+    found.extend(sentence(&text[start..]));
+    found
+}
+
+fn sentence(piece: &str) -> Option<(&str, bool)> {
+    let asked = piece.trim_end().ends_with(QUESTION);
+    let sentence = piece.trim_matches(|c: char| c.is_whitespace() || ENDS.contains(&c));
+    (!sentence.is_empty()).then_some((sentence, asked))
+}
+
+fn words(sentence: &str) -> Vec<String> {
+    sentence
+        .split(|c: char| !(c.is_alphanumeric() || c == '\'' || c == '’'))
+        .map(|w| w.replace('’', "'").trim_matches('\'').to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// Words that only thank or accept, or none at all.
+fn thanks(words: &[String]) -> bool {
+    let laughs = |w: &str| w.chars().all(|c| matches!(c, 'ㅋ' | 'ㅎ'));
+    words
+        .iter()
+        .all(|w| listed(THANKS, w) || laughs(w.as_str()))
+}
+
+fn says(sentence: &str, asked: bool) -> Says {
+    let words = words(past_thanks(past_number(sentence)));
+    if thanks(&words) {
+        return Says::Thanks;
+    }
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let compact = words.concat();
+    if let Some(says) = request(&words).or_else(|| request_ko(&compact)) {
+        return says;
+    }
+    if asked || question(&words) || question_ko(&words, &compact) {
+        Says::Asks
+    } else {
+        Says::Wants
+    }
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_digit())
+}
+
+/// The sentence after the number that marks it as an item of a list: `1. `, `2) `, `(3) `.
+fn past_number(sentence: &str) -> &str {
+    let after = match sentence.strip_prefix('(') {
+        Some(rest) => past_digits(rest).and_then(|rest| rest.strip_prefix(')')),
+        None => past_digits(sentence).and_then(|rest| rest.strip_prefix(['.', ')'])),
+    };
+    after
+        .filter(|rest| rest.starts_with(char::is_whitespace))
+        .unwrap_or(sentence)
+}
+
+fn past_digits(text: &str) -> Option<&str> {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == text.len() {
+        None
+    } else {
+        Some(rest)
+    }
+}
+
+/// The sentence after the clauses before it that only thank or accept (`Thanks, could you ...`, `고마워, ...`).
+fn past_thanks(sentence: &str) -> &str {
+    let mut rest = sentence;
+    while let Some((clause, after)) = rest.split_once([',', '，', '、', ';', ':'])
+        && thanks(&words(clause))
+    {
+        rest = after;
+    }
+    rest
+}
+
+fn skip_soft<'a, 'w>(words: &'a [&'w str]) -> &'a [&'w str] {
+    let soft = words.iter().take_while(|w| listed(SOFT, w)).count();
+    &words[soft..]
+}
+
+/// A request, read by its first clause, unless a later clause asks for a change (`Please explain why you chose March and
+/// update the chart`).
+fn request(words: &[&str]) -> Option<Says> {
+    let says = first_request(words);
+    if says == Some(Says::Asks) && then_instructs(words) {
+        return Some(Says::Wants);
+    }
+    says
+}
+
+/// Whether a clause after `and` or `but` tells the agent to change something (`... and update the chart to April`).
+fn then_instructs(words: &[&str]) -> bool {
+    words
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| matches!(**w, "and" | "but"))
+        .any(|(at, _)| instructs(skip_soft(&words[at + 1..])))
+}
+
+fn instructs(clause: &[&str]) -> bool {
+    if request(clause) == Some(Says::Wants) {
+        return true;
+    }
+    match clause {
+        ["don't", next, ..] | ["do", "not", next, ..] => !listed(WHO, next),
+        [first, ..]
+            if listed(ASKS_WHAT, first)
+                || verb_in(TELLS, first)
+                || verb_in(SHOWS, first)
+                || listed(GROUNDS, first)
+                || listed(OPENS_NO_INSTRUCTION, first)
+                || inflected(first) =>
+        {
+            false
+        }
+        [verb, "to", ..] => verb_in(TO_VERBS, verb),
+        [_, second, ..] => listed(ACTS_ON, second),
+        _ => false,
+    }
+}
+
+/// `could you ...`, `can we ...`, and an instruction to tell or show. Asking to be told something, or what is or was, asks;
+/// asking `you` or `we` to do anything else wants it. A modal before any other subject asks (`Can it handle April?`).
+fn first_request(words: &[&str]) -> Option<Says> {
+    let (modal, verb) = match skip_soft(words) {
+        [modal, "you" | "we", rest @ ..] if listed(MODALS, modal) => (true, skip_soft(rest)),
+        rest => (false, rest),
+    };
+    match verb {
+        ["let", "me", "know", ..] => Some(Says::Asks),
+        [verb, ..] if verb_in(TELLS, verb) => Some(Says::Asks),
+        [verb, shown @ ..] if verb_in(SHOWS, verb) => Some(if about_the_result(shown) {
+            Says::Asks
+        } else {
+            Says::Wants
+        }),
+        ["be" | "been", rest @ ..] if modal => Some(if guesses(skip_soft(rest)) {
+            Says::Asks
+        } else {
+            Says::Wants
+        }),
+        ["have" | "has" | "had", rest @ ..] if modal => {
+            let rest = skip_soft(rest);
+            Some(if perfect(rest) || about_the_result(rest) {
+                Says::Asks
+            } else {
+                Says::Wants
+            })
+        }
+        [verb, ..] if modal && verb_in(STATES, verb) => Some(Says::Asks),
+        _ if modal => Some(Says::Wants),
+        _ => None,
+    }
+}
+
+/// `be using`, `be wrong`: a guess at the result, not a way to write it.
+fn guesses(complement: &[&str]) -> bool {
+    match complement {
+        [] => true,
+        [first, ..] => first.ends_with("ing") || listed(DOUBTS, first),
+    }
+}
+
+/// `have used`, `have to`: a guess at what was done, not a result to have (`have the chart regenerated`).
+/// A past form: `used`, `chose`, but not `embed`.
+fn past(word: &str) -> bool {
+    listed(PAST_FORMS, word) || (word.ends_with("ed") && !listed(PLAIN_FORMS, word))
+}
+
+/// A verb form no instruction starts with, so a clause it opens goes on telling what was or is done
+/// (`... and used the old source`, `... and includes it`, `... and keeping it`).
+fn inflected(word: &str) -> bool {
+    let plain = listed(PLAIN_FORMS, word);
+    let third_person = word.ends_with('s')
+        && !["ss", "us", "as", "is"]
+            .iter()
+            .any(|end| word.ends_with(end));
+    past(word) || (!plain && (word.ends_with("ing") || third_person))
+}
+
+fn perfect(rest: &[&str]) -> bool {
+    match rest {
+        [] | ["to", ..] => true,
+        [first, ..] => past(first) || listed(SAME_FORMS, first),
+    }
+}
+
+/// Whether what a request to show names is a question about the result or what it rests on.
+fn about_the_result(shown: &[&str]) -> bool {
+    let shown = match shown {
+        ["me" | "us", rest @ ..] => rest,
+        rest => rest,
+    };
+    let object = shown
+        .iter()
+        .find(|w| !matches!(**w, "the" | "your" | "all" | "of" | "those" | "these"));
+    match shown.first() {
+        Some(first) if listed(ASKS_WHAT, first) => true,
+        _ => object.is_some_and(|w| listed(GROUNDS, w)),
+    }
+}
+
+/// A verb of `list`, also in its `-ing` form: `telling` reads as `tell`, `having` as `have`.
+fn verb_in(list: &str, verb: &str) -> bool {
+    listed(list, verb)
+        || verb
+            .strip_suffix("ing")
+            .is_some_and(|stem| listed(list, stem) || listed(list, &format!("{stem}e")))
+}
+
+/// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something, or to be shown what the result is or rests
+/// on, asks; asking for anything else wants it.
+fn request_ko(compact: &str) -> Option<Says> {
+    let rest = KO_ASKS_FOR
+        .split_whitespace()
+        .find_map(|end| compact.strip_suffix(end))?;
+    let verb = rest
+        .strip_suffix("주시")
+        .or_else(|| rest.strip_suffix('주'))
+        .unwrap_or(rest);
+    let tells = KO_TELLS.split_whitespace().any(|t| verb.ends_with(t));
+    let shown = KO_SHOWS
+        .split_whitespace()
+        .find_map(|show| verb.strip_suffix(show));
+    let about_the_result = shown.is_some_and(|shown| {
+        shown.ends_with('지')
+            || KO_WH.split_whitespace().any(|q| shown.contains(q))
+            || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
+    });
+    Some(if tells || about_the_result {
+        Says::Asks
+    } else {
+        Says::Wants
+    })
+}
+
+/// A question without a question mark: an auxiliary first, or a question word with a verb straight after it or its noun.
+fn question(words: &[&str]) -> bool {
+    match skip_soft(words) {
+        ["do" | "have" | "don't" | "haven't", who, ..] => listed(WHO, who),
+        [first, ..] if listed(AUXILIARIES, first) => true,
+        [first, ..] if first.strip_suffix("'s").is_some_and(|wh| listed(WH, wh)) => true,
+        [first, rest @ ..] if listed(WH, first) => wh_question(first, rest),
+        _ => false,
+    }
+}
+
+/// A question word asks when a verb comes straight after it or after its noun (`why is it blue`, `which source did you
+/// use`, `who approved this`). A subject straight after it opens a clause instead (`when you regenerate the chart, use
+/// April`, `what I need is the totals`), and so does a verb a later `is` answers (`what changed is the title`).
+fn wh_question(wh: &str, rest: &[&str]) -> bool {
+    let leads =
+        |w: &str| listed(AUXILIARIES, w) || matches!(w, "do" | "have" | "don't" | "haven't");
+    match rest {
+        [] | ["not" | "about", ..] => true,
+        [next, ..] if leads(next) => true,
+        [next, ..] if listed(WHO, next) => false,
+        [next, after @ ..] if matches!(wh, "who" | "what") && inflected(next) => !after
+            .iter()
+            .any(|w| matches!(*w, "is" | "are" | "was" | "were")),
+        _ if matches!(wh, "which" | "what" | "whose" | "how") => {
+            let noun = rest
+                .iter()
+                .take_while(|&&w| !leads(w) && !listed(WHO, w))
+                .count();
+            (1..=3).contains(&noun) && rest.get(noun).is_some_and(|&w| leads(w))
+        }
+        _ => false,
+    }
+}
+
+/// A question word asks only in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the last
+/// word belongs to what the sentence names (`누가 승인했는지 열을 추가해`).
+fn question_ko(words: &[&str], compact: &str) -> bool {
+    let wh = |w: &str| !w.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| w.starts_with(q));
+    let inner = &words[..words.len().saturating_sub(1)];
+    let asks = words.iter().enumerate().any(|(at, &w)| {
+        wh(w)
+            && !inner
+                .get(at..)
+                .is_some_and(|rest| rest.iter().any(|w| closes(w)))
+    });
+    asks || KO_QUESTION_ENDS
+        .split_whitespace()
+        .any(|end| compact.ends_with(end))
+}
+
+/// A word that ends a clause naming a question: `승인했는지`, `할지`, `무엇인지를`.
+fn closes(word: &str) -> bool {
+    let word = ["를", "가", "도", "는"]
+        .iter()
+        .find_map(|particle| word.strip_suffix(particle))
+        .unwrap_or(word);
+    let Some(stem) = word.strip_suffix('지') else {
+        return false;
+    };
+    // A Hangul syllable's final consonant is its offset from 가 modulo 28: 4 is ㄴ, 8 is ㄹ.
+    stem.chars()
+        .next_back()
+        .and_then(|last| u32::from(last).checked_sub(0xAC00))
+        .is_some_and(|at| at < 11172 && matches!(at % 28, 4 | 8))
 }
 
 #[cfg(test)]
@@ -78,22 +503,180 @@ mod tests {
     use super::corrects;
 
     #[test]
-    fn a_question_corrects_nothing_and_other_words_correct() {
-        for question in [
+    fn questions_and_thanks_correct_nothing() {
+        for said in [
             "Which paint did you use?",
+            "Which source did you use",
+            "why is it blue",
+            "Did you check the April numbers",
+            "Is this the final version",
+            "Do you have the sources",
+            "Can I see the sources?",
+            "Could you tell me which source you used?",
+            "Please explain why you picked blue",
+            "Let me know where the file is",
+            "Would you mind showing me the sources",
+            "Thanks!",
+            "Thank you so much, looks great.",
+            "ok",
+            "LGTM 👍",
+            "🙏",
+            "Thanks! Which source did you use?",
+            "Can we trust these numbers?",
+            "Could you have used an outdated source?",
+            "Could you be wrong about the date",
+            "Did you use docs.python.org?",
+            "Did you use version 1.2 or 1.3?",
+            "Did you read report.final.pdf",
+            "Did you use\nMarch or April\nfor these numbers?",
+            "Thanks\nWhich source did you use",
+            "Could you possibly have used an older release?",
+            "Would you recommend April instead?",
+            "Can it handle the April numbers?",
+            "Could you show me which source you used?",
+            "Could you list what sources you used",
+            "Could you summarize why you picked April?",
+            "Explain why you used April instead of March",
+            "어떤 출처를 썼는지 보여줘",
+            "근거를 알려줄래?",
+            "Don't you think April is better?",
+            "Don't they match?",
+            "Thanks, why did you use March?",
+            "Thanks, could you tell me which source you used?",
+            "Thanks, but why did you pick March?",
+            "누가 승인했는지",
+            "누가 승인했는지 알 수 있나요",
+            "누가 승인했는지 궁금해",
+            "누가 승인했는지 왜 빠졌어",
+            "왜 3월 숫자를 썼지",
+            "Could you be using an outdated source?",
+            "Could you be wrong about April?",
+            "Could you still be missing April",
+            "Could you have missed April?",
+            "Could you have already checked the totals",
+            "1. Which source did you use?",
+            "1. Which source did you use",
+            "1. Which source did you use?\n2. Did you check April?",
+            "(1) Did you check April?",
+            "1. 어떤 출처를 썼어?",
+            "Explain March and April",
+            "Tell me the sources and dates",
+            "Tell me the sources and the dates",
+            "Explain the pros and cons of April",
+            "Explain why you chose March and how you calculated the total",
+            "Explain why you chose March and tell me the sources",
+            "Explain why you chose March and show me the sources",
+            "왜 3월을 썼는지 설명하고 출처도 알려줘",
+            "Could you explain why you chose March and used the old source?",
+            "Could you tell me whether you checked the totals and included the cancelled orders?",
+            "Could you explain why you picked March and skipped the April numbers?",
+            "Could you explain why it uses March and includes the old source?",
+            "Could you explain why you are using March and keeping the old source?",
+            "Could you explain why you used March and April instead of May?",
+            "Could you explain why you used March and April to compute the total?",
+            "When did you run it",
+            "Where are the sources",
+            "How did you calculate the total",
+            "How many rows did you include",
+            "What is the source",
+            "What's the source",
+            "Who approved this",
+            "What happened",
+            "Whose numbers are these",
             "어떤 페인트 썼어? ",
+            "어떤 자료 썼어",
+            "출처가 뭐야",
+            "왜 파란색으로 했어",
+            "이거 다 끝났나요",
+            "어디서 찾았는지 알려줘",
+            "출처 설명해 줄래?",
+            "고마워요",
+            "완벽해요 감사합니다!",
+            "오케이 ㅋㅋ",
             "どの色？",
             "ما اللون؟",
             "  ",
         ] {
-            assert!(!corrects(question), "{question:?}");
+            assert!(!corrects(said), "{said:?}");
         }
-        for correction in [
+    }
+
+    #[test]
+    fn what_is_still_wanted_corrects_even_asked_as_a_question() {
+        for said in [
+            "Could you change the title to April?",
+            "Could you change the title to April",
+            "can you please use the April numbers instead?",
+            "Would you mind making the door face north?",
+            "Can we make it green?",
+            "Please change the title to April.",
+            "Change the title to April",
             "The shed should be green.",
-            "문은 북쪽으로",
             "Why? It should be green",
+            "Thanks, but the title should say April.",
+            "Which paint did you use? The trim should be white.",
+            "Could you switch to version 1.3?",
+            "Can we use docs.python.org instead?",
+            "Would you mind updating the chart?",
+            "Did you use docs.python.org? Use the April release notes instead.",
+            "Could you regenerate the chart with April data instead of March?",
+            "Could you regenerate the chart with April data instead of March",
+            "Could you possibly reformat the table",
+            "Thanks\nCould you change the title to April",
+            "Which source did you use?\nIt should be the April report.",
+            "Which paint did you use\n\nThe trim should be white",
+            "Could you list the rows in descending order instead of ascending order?",
+            "Please list the rows in descending order instead of ascending order",
+            "Could you show the totals in KRW instead of USD?",
+            "내림차순으로 보여줄래?",
+            "표로 보여줘",
+            "Don't include cancelled orders in the totals",
+            "Please don't use the March numbers",
+            "Thanks, could you change the title to April?",
+            "Thank you so much, can you use the April numbers?",
+            "Got it, could you make the header bold?",
+            "Looks good, but could you change the title to April?",
+            "Thanks, but could you change the title to April?",
+            "고마워, 제목을 4월로 바꿔줄래?",
+            "누가 승인했는지 열을 추가해",
+            "언제 수정됐는지 날짜 열을 넣어",
+            "어디서 가져왔는지 출처를 표시해",
+            "누가 승인했는지 열을 추가해 줘",
+            "Could you be more concise in the summary?",
+            "Could you be more concise in the summary",
+            "Could you be briefer?",
+            "Could you have the chart regenerated with April data?",
+            "Could you have the chart regenerated with April data",
+            "Can we have it sorted by date?",
+            "1. Could you change the title to April?",
+            "2) Please update the title to April",
+            "(1) Could you update April?",
+            "Change it to 1.",
+            "1. Which source did you use?\n2. Change the title to April.",
+            "Please explain why you chose March and update the chart to use April instead",
+            "Could you explain why you chose March and update the chart to use April instead?",
+            "Tell me which source you used and then switch to the April report",
+            "Explain why you chose March and don't include cancelled orders",
+            "왜 3월을 썼는지 설명하고 차트를 4월로 바꿔줘",
+            "왜 3월을 썼는지 설명하고 차트를 4월로 바꿔",
+            "Please explain why you chose March and embed the April chart",
+            "Please explain why you chose March and process the April data",
+            "Please explain why you chose March and bring the April totals",
+            "Please explain why you chose March and then switch to the April report",
+            "When you regenerate the chart, use April instead of March.",
+            "What I need is the totals grouped by month.",
+            "Where you wrote March, put April.",
+            "What you wrote is wrong",
+            "How you grouped it is wrong",
+            "What changed is the title",
+            "제목을 4월로 바꿔 줄래?",
+            "제목 4월로 바꿔줄 수 있어?",
+            "초록색으로 해 주세요",
+            "4월로 하면 안 돼?",
+            "문은 북쪽으로",
+            "왜 파란색이야? 초록색이어야 해",
         ] {
-            assert!(corrects(correction), "{correction:?}");
+            assert!(corrects(said), "{said:?}");
         }
     }
 }

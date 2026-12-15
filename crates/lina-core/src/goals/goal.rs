@@ -1,5 +1,6 @@
 //! Goals, their lines, and their decisions.
 
+use serde::Serialize;
 use uuid::Uuid;
 
 use super::{
@@ -100,6 +101,27 @@ const DECISION_HELD: &str = "SELECT EXISTS (SELECT FROM goals.decisions
 const WORK_PLAN: &str = "UPDATE goals.goals
     SET work_kit = $2, work_size = $3, placement = $4, pinned_node_id = $5
     WHERE goal_id = $1";
+const STANDALONE_SHELL_RUN: &str = "SELECT g.goal_id, t.task_id, g.agent, g.title,
+        g.state AS goal_state, g.state_why AS goal_state_why, t.state AS task_state,
+        r.run_id, r.attempt, r.state AS run_state, nullif(r.cause, '') AS cause,
+        r.exit_code, r.result,
+        coalesce(ARRAY(
+            SELECT a.name FROM goals.artifacts a
+            WHERE a.run_id = r.run_id AND a.name <> 'RESULT.md'
+            ORDER BY a.name
+        ), '{}') AS artifacts
+    FROM goals.goals g
+    JOIN goals.tasks t ON t.goal_id = g.goal_id AND t.state <> 'dropped'
+    LEFT JOIN LATERAL (
+        SELECT run_id, attempt, state, cause, exit_code, result
+        FROM goals.runs
+        WHERE task_id = t.task_id
+        ORDER BY attempt DESC LIMIT 1
+    ) r ON true
+    WHERE g.goal_id = $1
+      AND t.tool = 'shell'
+      AND t.needs -> 'no_wake' = 'true'::jsonb
+    ORDER BY t.n LIMIT 1";
 
 pub async fn goal_set_work_plan(
     tx: &Transaction<'_>,
@@ -555,6 +577,71 @@ pub struct GoalFolder {
     pub area: Option<String>,
     pub started_at: i64,
     pub done: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StandaloneShellRunAttempt {
+    pub run_id: Uuid,
+    pub attempt: i32,
+    pub state: String,
+    pub cause: Option<String>,
+    pub exit_code: Option<i32>,
+    pub result: Option<String>,
+    pub artifacts: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StandaloneShellRun {
+    pub goal_id: Uuid,
+    pub task_id: Uuid,
+    pub agent: String,
+    pub title: String,
+    pub goal_state: String,
+    pub goal_state_why: String,
+    pub task_state: String,
+    pub verified: bool,
+    pub run: Option<StandaloneShellRunAttempt>,
+}
+
+/// Reads the current status, latest run outcome, exit code, raw `RESULT.md`, and uploaded artifact
+/// names for a standalone no-wake shell goal. `verified` is true only when the goal and task are
+/// `done` and the latest run was core-verified as `proven`.
+pub async fn standalone_shell_run(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+) -> Result<Option<StandaloneShellRun>, StoreError> {
+    let Some(row) = tx.query_opt(STANDALONE_SHELL_RUN, &[&goal.0]).await? else {
+        return Ok(None);
+    };
+    let goal_state: String = row.get("goal_state");
+    let task_state: String = row.get("task_state");
+    let run = row
+        .get::<_, Option<Uuid>>("run_id")
+        .map(|run_id| StandaloneShellRunAttempt {
+            run_id,
+            attempt: row.get("attempt"),
+            state: row.get("run_state"),
+            cause: row.get("cause"),
+            exit_code: row.get("exit_code"),
+            result: row.get("result"),
+            artifacts: row.get("artifacts"),
+        });
+    let verified = goal_state == "done"
+        && task_state == "done"
+        && run
+            .as_ref()
+            .is_some_and(|attempt| attempt.state == "proven");
+    Ok(Some(StandaloneShellRun {
+        goal_id: row.get("goal_id"),
+        task_id: row.get("task_id"),
+        agent: row.get("agent"),
+        title: row.get("title"),
+        goal_state,
+        goal_state_why: row.get("goal_state_why"),
+        task_state,
+        verified,
+        run,
+    }))
 }
 
 pub async fn goal_folders(tx: &Transaction<'_>) -> Result<Vec<GoalFolder>, StoreError> {

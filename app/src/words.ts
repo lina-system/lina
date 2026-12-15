@@ -60,6 +60,7 @@ export const W = {
   branchUnconfirmed: (commit: string) => `보고 안 된 커밋 ${commit} · origin에 있으면 시작 명령이 거기서 시작`, handBackCommit: "올린 커밋 ID", handingBack: "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치",
   approvalReject: "거절", approvalApprove: "승인", approvalAsked: "승인",
   restorable: "복원 가능",
+  environment: "내 환경", chooseGoal: "목표 지정", waitingFor: (count: number) => `기다리는 것 ${count}`,
   talk: "대화", talkField: "메시지", talkStop: "중단", afterThis: "이 다음에", replying: "답하는 중",
   toLatest: (unseen: number) => (unseen ? `맨 아래로 ${unseen}` : "맨 아래로"),
   talkDate: (month: number, date: number, year: number | null) => (year ? `${year}년 ${month}월 ${date}일` : `${month}월 ${date}일`),

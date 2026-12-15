@@ -415,6 +415,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         json!({"parts": [{"type": "text", "text": "Hi."}]}),
     );
     let (tue, area) = (json!({"text": "Tuesday"}), json!({"area": "album"}));
+    let shell_body = json!({"agent": "alpha", "title": "Run shell check", "done_when": "notes.md exists and is not empty", "script": "true"});
+    let shell_bad = json!({"agent": "nobody", "title": "Run shell check", "done_when": "notes.md exists and is not empty", "script": "true"});
+    let shell_seeded = send(
+        with("/goals/shell-runs", shell_body.clone())
+            .req(&core, "POST")
+            .header("x-lina-token", TOKEN),
+    )
+    .await
+    .json();
+    let shell_goal = shell_seeded["goal_id"].as_str().unwrap();
 
     let rows = ops! {
         "world" "GET /agents" => to("/agents");
@@ -441,6 +451,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "GET /agents/{agent}/notebook/{id}" => to(format!("/agents/alpha/notebook/{note}")), to(format!("/agents/alpha/notebook/{foreign_note}"));
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "goals" "POST /goals/search" => with("/goals/search", json!({"query": "milk"})), with("/goals/search", json!({"query": " "}));
+        "goals" "POST /goals/shell-runs" => with("/goals/shell-runs", shell_body), with("/goals/shell-runs", shell_bad);
+        "goals" "GET /goals/shell-runs/{id}" => to(format!("/goals/shell-runs/{shell_goal}")), to(format!("/goals/shell-runs/{z}"));
         "goals" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
         "goals" "GET /goals/items/{id}/sources" => to(format!("/goals/items/{g}/sources")), to(format!("/goals/items/{z}/sources"));
         "goals" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));

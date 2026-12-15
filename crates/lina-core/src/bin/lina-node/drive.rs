@@ -31,6 +31,7 @@ use tokio::time::{self, Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::answers::{self, Answers};
+use crate::build_cache::{BuildCacheConfig, PreparedBuildCache};
 use crate::fetch::FetchServer;
 use crate::folder::{Checkout, Folder, LOG, SetUp, note};
 use crate::mac_slot::{AccountSpec, MacAccountConfig, MacAccountSlot, append_git_safe_directories};
@@ -427,6 +428,7 @@ struct Process {
     read: Arc<Mutex<Vec<Uuid>>>,
     slot: Option<SlotContainer>,
     mac_slot: Option<MacAccountSlot>,
+    build_cache: Option<PreparedBuildCache>,
 }
 
 impl Process {
@@ -444,6 +446,9 @@ impl Process {
         if let Some(copy) = self.copy.take() {
             // A descendant that left the process group may keep the pipe open forever.
             let _ = time::timeout(GRACE, copy).await;
+        }
+        if let Some(cache) = self.build_cache.take() {
+            cache.cleanup();
         }
     }
 }
@@ -797,6 +802,7 @@ struct RunDirs<'a> {
     owner: &'a Owner,
     container: Option<&'a ContainerConfig>,
     mac_account: Option<&'a MacAccountConfig>,
+    build_cache: Option<&'a BuildCacheConfig>,
 }
 
 async fn start(
@@ -837,6 +843,13 @@ async fn start(
         Brief::After(_) => Stdio::null(),
     };
     let [tasks, files] = folder.shared();
+    let build_cache = if tool.name == SHELL
+        && let Some(cfg) = dirs.build_cache
+    {
+        Some(PreparedBuildCache::prepare(cfg, &run_temp.tmp)?)
+    } else {
+        None
+    };
     let allowed = given.write.as_deref().map(Path::new);
     if let Some(path) = allowed
         && mode == Mode::Confined
@@ -905,12 +918,21 @@ async fn start(
             mounts.push(m);
         }
         mounts.push(answers::mount(&run_temp.root));
+        if let Some(cache) = &build_cache {
+            mounts.push(cache.container_mount());
+        }
         let mut container_env = vec![
             ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
             ("TMPDIR".to_owned(), run_tmp.to_string_lossy().into_owned()),
             ("TEMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
             ("TMP".to_owned(), run_tmp.to_string_lossy().into_owned()),
         ];
+        if let Some(cache) = &build_cache {
+            container_env.extend(cache.env_vars());
+            if let Some(path) = cache.container_path() {
+                container_env.push(("PATH".to_owned(), path));
+            }
+        }
         let container_gpu = ties.gpu.and_then(AssignedGpu::container_slot_gpu);
         container_env.extend(slot::container_gpu_env(container_gpu.as_ref()));
         for (k, v) in preview::variables(port, given.run) {
@@ -984,6 +1006,9 @@ async fn start(
         let allowed_for_grant = allowed_real.clone();
         let answers_for_grant = answers::dir(&run_temp.root);
         let ca_for_grant = dirs.outbound.ca_path().to_path_buf();
+        let build_cache_for_grant = build_cache
+            .as_ref()
+            .map(|cache| cache.shared_root().to_path_buf());
         let mac_slot = tokio::task::spawn_blocking(move || -> Result<MacAccountSlot, io::Error> {
             let slot =
                 MacAccountSlot::create(&node_root, &cfg, &owner).map_err(io::Error::other)?;
@@ -996,6 +1021,10 @@ async fn start(
             slot.grant_read(&answers_for_grant)
                 .map_err(io::Error::other)?;
             slot.grant_read(&ca_for_grant).map_err(io::Error::other)?;
+            if let Some(ref cache_root) = build_cache_for_grant {
+                slot.grant_read_persistent(cache_root)
+                    .map_err(io::Error::other)?;
+            }
             Ok(slot)
         })
         .await
@@ -1007,6 +1036,12 @@ async fn start(
         }
         let mut account_env =
             mac_account_env(&run_home, &run_tmp, given.gpu, port, given.run, &safe_dirs);
+        if let Some(cache) = &build_cache {
+            account_env.extend(cache.env_vars());
+            if let Some(path) = cache.merged_path(env::var_os("PATH").as_deref(), false) {
+                account_env.push(("PATH".to_owned(), path.to_string_lossy().into_owned()));
+            }
+        }
         for (k, v) in dirs.outbound.host_env() {
             account_env.push((k.to_owned(), v));
         }
@@ -1079,12 +1114,22 @@ async fn start(
             allowed,
             &[outbound_port, dirs.ledger.port()],
         )?;
-        if run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())? {
+        let oci_shims = run_temp.install_oci_shims(&dirs.ledger.endpoint(), dirs.ledger.token())?;
+        let base_path = if oci_shims {
             let mut paths = vec![run_temp.bin.clone()];
             paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-            if let Ok(joined) = env::join_paths(paths) {
+            env::join_paths(paths).ok()
+        } else {
+            None
+        };
+        if let Some(cache) = &build_cache {
+            let effective_base = base_path.or_else(|| env::var_os("PATH"));
+            if let Some(joined) = cache.merged_path(effective_base.as_deref(), true) {
                 command.env("PATH", joined);
             }
+            command.envs(cache.env_vars());
+        } else if let Some(joined) = base_path {
+            command.env("PATH", joined);
         }
         command
             .args(tool.args(mode, &prepared.brief, prepared.continued))
@@ -1149,6 +1194,7 @@ async fn start(
             read,
             slot,
             mac_slot,
+            build_cache,
         })),
         prepared.checkout,
     ))
@@ -1285,6 +1331,7 @@ pub struct Ties<'a> {
     pub gpu: Option<AssignedGpu>,
     pub container: Option<&'a ContainerConfig>,
     pub mac_account: Option<&'a MacAccountConfig>,
+    pub build_cache: Option<&'a BuildCacheConfig>,
 }
 
 pub async fn drive(
@@ -1298,6 +1345,7 @@ pub async fn drive(
 ) -> Option<Report> {
     let container = ties.container;
     let mac_account = ties.mac_account;
+    let build_cache = ties.build_cache;
     let node_root = folder.to_owned();
     let (root, task) = (folder.to_owned(), given.task);
     let opened = tokio::task::spawn_blocking(move || Folder::open(&root, task))
@@ -1455,6 +1503,7 @@ pub async fn drive(
                 owner: &owner,
                 container,
                 mac_account,
+                build_cache,
             },
             &mut given,
             tool,
@@ -1668,6 +1717,7 @@ mod tests {
                 read: Arc::default(),
                 slot: None,
                 mac_slot: None,
+                build_cache: None,
             };
             let report = ended(&folder, tool, Ending::Exit(Some(1)), &[]).await.unwrap();
             assert_eq!(
@@ -1797,6 +1847,7 @@ mod tests {
                     read: Arc::default(),
                     slot: None,
                     mac_slot: None,
+                    build_cache: None,
                 };
                 let mut report = ended(&folder, process, Ending::Exit(code), &[])
                     .await
@@ -1836,5 +1887,159 @@ mod tests {
         assert_eq!(report_b.result.as_deref(), Some("slot-b\n"));
         assert_eq!(fs::read_to_string(folder_a.work.join("marker.txt")).unwrap(), "slot-a\n");
         assert_eq!(fs::read_to_string(folder_b.work.join("marker.txt")).unwrap(), "slot-b\n");
+    }
+
+    #[tokio::test]
+    async fn shell_build_cache_enforces_readonly_shared_cache_and_cleans_up() {
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        if cfg!(target_os = "macos") && !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return;
+        }
+        struct PathGuard(PathBuf);
+        impl Drop for PathGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = PathBuf::from(format!("/var/tmp/lina-node-cache-test-{}-{}", std::process::id(), Uuid::new_v4()));
+        fs::create_dir_all(&base).unwrap();
+        let _guard = PathGuard(base.clone());
+
+        let shared = base.join("shared-cache");
+        crate::test_support::write(&shared.join("cargo/registry/cache/index.crates.io-1/demo-0.1.0.crate"), b"crate-data");
+        crate::test_support::write(&shared.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs"), b"pub fn demo() {}");
+        let shared_index_file = shared.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo");
+        crate::test_support::write(&shared_index_file, b"old-index");
+        crate::test_support::write(&shared.join("cargo/git/db/repo-1/HEAD"), b"ref: refs/heads/main");
+        crate::test_support::write(&shared.join("cargo/git/db/repo-1/objects/info/packs"), b"");
+        crate::test_support::write(&shared.join("cargo/git/checkouts/repo-1/rev-1/Cargo.toml"), b"[package]\n");
+        crate::test_support::write(&shared.join("bun/install/cache/pkg@1.0.0@@@1/package.json"), b"{\"name\":\"pkg\"}");
+        crate::test_support::write(&shared.join("rustup/settings.toml"), b"version = \"12\"\n");
+        let fake_cargo = shared.join("cargo/bin/fake-cargo");
+        let fake_bun = shared.join("bun/bin/fake-bun");
+        crate::test_support::write(&fake_cargo, b"#!/bin/sh\necho fake-cargo-ok\n");
+        crate::test_support::write(&fake_bun, b"#!/bin/sh\necho fake-bun-ok\n");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&shared_index_file, fs::Permissions::from_mode(0o444)).unwrap();
+            fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&fake_bun, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let node_root = base.join("node");
+        let folder = Folder::open(&node_root, Uuid::new_v4()).unwrap();
+        fs::create_dir_all(&folder.work).unwrap();
+        let owner = Owner::for_run(Uuid::new_v4(), Some(Uuid::new_v4()), Duration::from_secs(600)).unwrap();
+        let run_temp = prepare_run_temp(&node_root, &owner).unwrap();
+        let cache_cfg = BuildCacheConfig::new(shared.clone());
+        let prepared_cache = PreparedBuildCache::prepare(&cache_cfg, &run_temp.tmp).unwrap();
+        let cache_run_root = prepared_cache.run_root().to_path_buf();
+        let shared_canonical = prepared_cache.shared_root().to_path_buf();
+
+        let shell_tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+        let script = format!(
+            "set -eu\n\
+             [ -n \"$CARGO_HOME\" ] && [ -n \"$CARGO_TARGET_DIR\" ] && [ -n \"$BUN_INSTALL_CACHE_DIR\" ] && [ -n \"$RUSTUP_HOME\" ]\n\
+             [ \"$(fake-cargo)\" = \"fake-cargo-ok\" ]\n\
+             [ \"$(fake-bun)\" = \"fake-bun-ok\" ]\n\
+             grep -q 'pub fn demo' \"$CARGO_HOME/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs\"\n\
+             grep -q 'pkg' \"$BUN_INSTALL_CACHE_DIR/pkg@1.0.0@@@1/package.json\"\n\
+             printf 'lock' > \"$CARGO_HOME/.package-cache\"\n\
+             printf 'obj' > \"$CARGO_TARGET_DIR/out.o\"\n\
+             printf 'new' > \"$BUN_INSTALL_CACHE_DIR/new-pkg\"\n\
+             grep -q 'refs/heads/main' \"$CARGO_HOME/git/db/repo-1/HEAD\"\n\
+             grep -q 'old-index' \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/de/mo/demo\"\n\
+             printf 'updated-index' > \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/de/mo/demo\"\n\
+             mkdir -p \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/ne/w_\"\n\
+             printf 'new-index' > \"$CARGO_HOME/registry/index/index.crates.io-1/.cache/ne/w_/new_crate\"\n\
+             mkdir -p \"$CARGO_HOME/git/db/repo-1/objects/pack\" \"$CARGO_HOME/git/db/repo-1/refs/heads\"\n\
+             printf 'pack-bytes' > \"$CARGO_HOME/git/db/repo-1/objects/pack/pack-new.pack\"\n\
+             printf '0123456789abcdef\\n' > \"$CARGO_HOME/git/db/repo-1/refs/heads/fetched\"\n\
+             printf 'ref: refs/heads/fetched' > \"$CARGO_HOME/git/db/repo-1/HEAD\"\n\
+             mkdir -p \"$CARGO_HOME/git/checkouts/repo-1/rev-2\"\n\
+             printf '[package]\\n' > \"$CARGO_HOME/git/checkouts/repo-1/rev-2/Cargo.toml\"\n\
+             if printf 'bad' > '{shared}/cargo/poison' 2>/dev/null; then exit 21; fi\n\
+             if printf 'bad' > '{shared}/cargo/git/db/repo-1/poison' 2>/dev/null; then exit 23; fi\n\
+             if printf 'bad' > '{shared}/cargo/registry/index/index.crates.io-1/poison' 2>/dev/null; then exit 24; fi\n\
+             if printf 'bad' >> \"$CARGO_HOME/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs\" 2>/dev/null; then exit 22; fi\n\
+             printf 'ok\\n' > RESULT.md\n",
+            shared = shared_canonical.display(),
+        );
+        let brief_path = folder.root.join("brief.md");
+        fs::write(&brief_path, &script).unwrap();
+        let log_from = folder.log.metadata().unwrap().len();
+
+        let mut cmd = held_command(
+            Path::new("/bin/sh"),
+            shell_tool,
+            Mode::Confined,
+            &[&folder.work, &run_temp.tmp],
+            None,
+            &[],
+        )
+        .unwrap();
+        if let Some(joined) = prepared_cache.merged_path(env::var_os("PATH").as_deref(), false) {
+            cmd.env("PATH", joined);
+        }
+        cmd.envs(prepared_cache.env_vars())
+            .args(shell_tool.args(Mode::Confined, &script, false))
+            .current_dir(&folder.work)
+            .env("TMPDIR", &run_temp.tmp)
+            .env("TEMP", &run_temp.tmp)
+            .env("TMP", &run_temp.tmp)
+            .process_group(0)
+            .stdin(Stdio::from(File::open(&brief_path).unwrap()));
+
+        let (mut child, copy) = spawn_piped(cmd, &[], &folder.log, None).unwrap();
+        let group = child_group(&child);
+        let code = child.wait().await.ok().and_then(|s| s.code());
+        let process = Process {
+            child,
+            group,
+            log_from,
+            copy: Some(copy),
+            events: false,
+            read: Arc::default(),
+            slot: None,
+            mac_slot: None,
+            build_cache: Some(prepared_cache),
+        };
+        let mut report = ended(&folder, process, Ending::Exit(code), &[]).await.unwrap();
+        report.result = match run_result(&folder, &[]) {
+            Ok(result) => result,
+            Err(leak) => panic!("unexpected leak: {} in {}", leak.item, leak.file),
+        };
+
+        let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+        assert_eq!(report.exit_code, Some(0), "log: {log}");
+        assert_eq!(report.result.as_deref(), Some("ok\n"));
+        assert!(!cache_run_root.exists(), "per-run cache directory must be removed on exit");
+        assert!(!shared_canonical.join("cargo/poison").exists());
+        assert_eq!(
+            fs::read_to_string(shared_canonical.join("cargo/registry/src/index.crates.io-1/demo-0.1.0/src/lib.rs")).unwrap(),
+            "pub fn demo() {}"
+        );
+        assert_eq!(
+            fs::read_to_string(shared_canonical.join("cargo/registry/index/index.crates.io-1/.cache/de/mo/demo")).unwrap(),
+            "old-index"
+        );
+        assert!(!shared_canonical.join("cargo/registry/index/index.crates.io-1/.cache/ne/w_/new_crate").exists());
+        assert!(!shared_canonical.join("cargo/registry/index/index.crates.io-1/poison").exists());
+        assert_eq!(
+            fs::read_to_string(shared_canonical.join("cargo/git/db/repo-1/HEAD")).unwrap(),
+            "ref: refs/heads/main"
+        );
+        assert!(!shared_canonical.join("cargo/git/db/repo-1/refs/heads/fetched").exists());
+        assert!(!shared_canonical.join("cargo/git/db/repo-1/poison").exists());
+        assert!(!shared_canonical.join("cargo/git/checkouts/repo-1/rev-2").exists());
+
+        let sweep = slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
+        assert!(sweep.errors.is_empty(), "{:?}", sweep.errors);
+        assert!(!run_temp.root.exists(), "whole-device sweep must remove runs/<run_id>");
     }
 }

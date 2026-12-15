@@ -34,11 +34,11 @@ interface FieldProps {
   readonly attached: Attached; readonly onAttached: (next: Attached) => void; readonly onRefuse: (line: string) => void;
   readonly posting: boolean; readonly streaming: boolean; readonly open: boolean; readonly afterThis: boolean;
   readonly onAfterThis: () => void; readonly onSend: () => void; readonly onStop: () => void; readonly quote?: QuoteControl; readonly children?: ComponentChildren;
-  /** The card the chat was opened at: the field is ready to write again each time it opens at another (lina#33). */
+  readonly goalPicker?: ComponentChildren;
   readonly card?: string;
 }
 
-export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card }: FieldProps) {
+export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker }: FieldProps) {
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
   // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
@@ -53,17 +53,21 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
 
   const again = openedAgain();
   useEffect(() => { if (form.current && !coarsePointer() && focusFree(form.current)) focusField(); }, [card, again]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = form.current, host = el?.closest<HTMLElement>(".agent-talk"), turns = host?.querySelector<HTMLElement>(".agent-talk-turns");
     if (!el || !host || !turns || typeof ResizeObserver === "undefined") return;
+    const layout = host.closest<HTMLElement>(".stack") ?? host;
     const read = () => {
-      host.style.setProperty("--composer-h", `${el.offsetHeight}px`);
+      layout.style.setProperty("--composer-h", `${el.offsetHeight}px`);
       host.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
     };
     read();
     const observer = new ResizeObserver(read);
     observer.observe(el); observer.observe(turns);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      layout.style.removeProperty("--composer-h");
+    };
   }, []);
   useLayoutEffect(() => {
     const area = form.current?.querySelector("textarea");
@@ -137,11 +141,12 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
       onDragOver={(event) => { if (hasFiles(event.dataTransfer)) { event.preventDefault(); setDropping(true); } }}
       onDragLeave={(event) => { if (!form.current?.contains(event.relatedTarget as Node | null)) setDropping(false); }}
       onDrop={(event) => { if (!hasFiles(event.dataTransfer)) return; event.preventDefault(); setDropping(false); void take(Array.from(event.dataTransfer?.files ?? [])); }}>
+      <KoreanInput label={quote?.chosen ? W.talkQuoteQuestion : W.talkField} value={text} onValue={onText} onEnter={() => sendOnce(onEnter)} inline multiline />
       <button type="button" class="talk-attach" aria-label={W.talkAttachPicture} data-testid="talk-attach" onClick={() => picker.current?.click()}><PictureGlyph /></button>
       {quote ? <QuoteSlot key={agent} agent={agent} control={quote} reading={reading > 0} onChosen={focusField} /> : null}
       <input ref={picker} type="file" accept="image/*" multiple hidden tabIndex={-1} data-testid="talk-picker"
         onChange={(event) => { const input = event.currentTarget, files = Array.from(input.files ?? []); input.value = ""; void take(files); }} />
-      <KoreanInput label={quote?.chosen ? W.talkQuoteQuestion : W.talkField} value={text} onValue={onText} onEnter={() => sendOnce(onEnter)} inline multiline />
+      {goalPicker}
       {streaming && !posting && !quote?.chosen && canSend ? <button type="button" class="talk-after" aria-pressed={afterThis} data-testid="after-this" onClick={onAfterThis}>{W.afterThis}</button> : null}
       {open ? <button type="button" class="talk-stop" aria-label={W.talkStop} data-testid="talk-stop" onClick={onStop}><TalkSvg rect /></button> : null}
       <button type="button" class="talk-send" aria-label={W.send} disabled={posting || !(canSend || reading > 0)} onClick={() => { sendOnce(onSend); focusField(); }}><TalkSvg d="M12 19V5M5 12l7-7 7 7" /></button>

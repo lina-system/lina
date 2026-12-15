@@ -61,9 +61,6 @@ button:disabled { cursor: default; }
 .stack .wordmark { padding: 4px calc(var(--inset) + 12px) 14px; }
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .sidebar-foot { flex: none; padding-top: 8px; border-top: var(--line) solid var(--separator); }
-.sidebar-foot > .nav-group { margin-bottom: 0; }
-/* A short window keeps its height for the rows: the footer's links share one line. */
-@media (max-height: 420px) { .sidebar-foot > .nav-group { grid-auto-flow: column; justify-content: space-between; } .sidebar-foot > .nav-group a { gap: 4px; padding: 0 4px; } .sidebar-foot > .nav-group .nav-row + .nav-row .nav-label::before { content: none; } }
 .person-face { display: flex; align-items: center; gap: 8px; min-height: var(--row-dense); padding: 0 10px; }
 .stack .person-face { padding: 0 calc(var(--inset) + 12px); }
 .mark { width: 20px; height: 20px; border-radius: var(--r-round); background: var(--dot); color: var(--on-accent); font-size: 11px; font-weight: 600; line-height: 1; }
@@ -246,16 +243,17 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 /* A push or pop moves only sideways (lina#665): the whole phone screen, its bar included, is the one moving box, so the list
    and the chat have the same box, and the group runs no animation of its own that could move it down. */
 .stack { view-transition-name: phone-screen; }
+.stack.swipe-preview { position: fixed; inset: 0; width: 100%; view-transition-name: none; pointer-events: none; }
 ::view-transition-group(phone-screen) { animation: none; }
-::view-transition-old(phone-screen), ::view-transition-new(phone-screen) { animation-duration: 350ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); animation-fill-mode: both; mix-blend-mode: normal; }
+::view-transition-old(phone-screen), ::view-transition-new(phone-screen) { animation-duration: 260ms; animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1); animation-fill-mode: both; mix-blend-mode: normal; }
 html[data-nav="push"]::view-transition-old(phone-screen) { animation-name: stack-under; }
 html[data-nav="push"]::view-transition-new(phone-screen) { animation-name: stack-in; }
 html[data-nav="pop"]::view-transition-old(phone-screen) { z-index: 1; animation-name: stack-out; }
 html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-back; }
 @keyframes stack-in { from { transform: translateX(100%); } }
-@keyframes stack-out { to { transform: translateX(100%); } }
+@keyframes stack-out { from { transform: translateX(var(--pop-from, 0%)); } to { transform: translateX(100%); } }
 @keyframes stack-under { to { transform: translateX(-30%); } }
-@keyframes stack-back { from { transform: translateX(-30%); } }
+@keyframes stack-back { from { transform: translateX(var(--pop-under, -30%)); } }
 .settings-group + .settings-group, .settings-warnings + .settings-group, .settings-note + .settings-group { margin-top: 22px; }
 .split .settings .rows { border: var(--line) solid var(--separator); }
 .settings .rows .row > :is(a, .row-body, .row-button) { min-height: var(--row); padding-left: 12px; padding-right: 12px; }
@@ -567,10 +565,15 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-box); outli
 .side-agent > .mark { width: 56px; height: 56px; font-size: 22px; }
 .side-agent > h2 { margin: 0; min-width: 0; font-size: 20px; font-weight: 650; }
 .side-turn { margin: 0; padding: 12px var(--inset) 4px; color: var(--label-2); font-size: var(--text-small); }
-.side-sheet { z-index: 19; display: flex; flex-direction: column; height: 50dvh; padding-bottom: var(--phone-end); background: var(--bg-2); transition: height var(--stack-motion), transform var(--stack-motion); }
+.side-sheet { z-index: 19; display: flex; flex-direction: column; height: var(--half-sheet, 50dvh); padding-bottom: var(--phone-end); background: var(--bg-2); transition: height var(--stack-motion), transform var(--stack-motion); }
 .side-sheet[data-height="full"] { height: calc(100dvh - var(--safe-top) - 12px); }
 .split > .side-sheet { left: var(--sidebar-width); }
 .side-grab { flex: none; display: flex; justify-content: center; padding: 8px 0 4px; cursor: grab; touch-action: none; }
-.stack[data-side="half"] > .phone-main { margin-bottom: 50dvh; }
+.stack { --chat-controls: calc(var(--composer-h, 60px) + var(--chat-docked, 0px) + var(--phone-end) + 16px); }
+.stack[data-side="half"]:has(.talk-dock) {
+  --chat-headroom: calc(var(--safe-top) + var(--navbar) + 2 * var(--touch-min) + 16px);
+  --half-sheet: clamp(41dvh, 100dvh - var(--chat-headroom) - var(--chat-controls), 50dvh);
+}
+.stack[data-side="half"] > .phone-main { margin-bottom: var(--half-sheet, 50dvh); }
 @media (hover: hover) { .row > .row-button:hover, .todo-line > .row-button:hover, .item-card-row:hover { background: var(--fill); } .choice:hover:not(:disabled):not([aria-pressed="true"]) { background: color-mix(in srgb, var(--accent) 16%, transparent); } .choice.is-filled:hover:not(:disabled) { background: var(--accent-fill); } }
 @media (prefers-reduced-motion: reduce) { .talk-typing > span { animation: none; opacity: 0.6; } .talk-running { animation: none; } }

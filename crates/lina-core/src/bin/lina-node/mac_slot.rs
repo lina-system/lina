@@ -154,6 +154,8 @@ pub struct AccountRecord {
     pub owner: Owner,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub granted_dirs: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub granted_read_dirs: Vec<PathBuf>,
 }
 
 /// Command specification executed inside one run's macOS account slot.
@@ -350,6 +352,15 @@ pub fn chmod_revoke_acl_args(account: &str, dir: &Path) -> Vec<OsString> {
     ]
 }
 
+pub fn chmod_revoke_read_acl_args(account: &str, dir: &Path) -> Vec<OsString> {
+    vec![
+        "-R".into(),
+        "-a".into(),
+        format!("{account} allow {MAC_READ_ACL_PERMS}").into(),
+        dir.as_os_str().to_owned(),
+    ]
+}
+
 fn lexical_abs_path(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
@@ -507,6 +518,7 @@ pub struct MacAccountSlot {
     owner: Owner,
     record_path: PathBuf,
     granted_dirs: Mutex<Vec<PathBuf>>,
+    granted_read_dirs: Mutex<Vec<PathBuf>>,
     backend: AccountBackend,
     removed: AtomicBool,
 }
@@ -547,6 +559,7 @@ impl MacAccountSlot {
             home: home.clone(),
             owner: owned.clone(),
             granted_dirs: Vec::new(),
+            granted_read_dirs: Vec::new(),
         };
         write_account_record(&record_path, &record)?;
 
@@ -558,9 +571,36 @@ impl MacAccountSlot {
             owner: owned,
             record_path,
             granted_dirs: Mutex::new(Vec::new()),
+            granted_read_dirs: Mutex::new(Vec::new()),
             backend,
             removed: AtomicBool::new(false),
         })
+    }
+
+    fn snapshot_granted(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let granted_dirs = self
+            .granted_dirs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let granted_read_dirs = self
+            .granted_read_dirs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        (granted_dirs, granted_read_dirs)
+    }
+
+    fn persist_record(&self) -> Result<(), MacSlotError> {
+        let (granted_dirs, granted_read_dirs) = self.snapshot_granted();
+        let record = AccountRecord {
+            account: self.account.clone(),
+            home: self.home.clone(),
+            owner: self.owner.clone(),
+            granted_dirs,
+            granted_read_dirs,
+        };
+        write_account_record(&self.record_path, &record)
     }
 
     /// Grants the run account read/write/traverse access to `dirs` (such as `folder.work` and
@@ -575,7 +615,7 @@ impl MacAccountSlot {
         if normalized.is_empty() {
             return Ok(());
         }
-        let snapshot = {
+        {
             let mut guard = self
                 .granted_dirs
                 .lock()
@@ -585,25 +625,46 @@ impl MacAccountSlot {
                     guard.push(dir.clone());
                 }
             }
-            guard.clone()
-        };
-        let record = AccountRecord {
-            account: self.account.clone(),
-            home: self.home.clone(),
-            owner: self.owner.clone(),
-            granted_dirs: snapshot,
-        };
-        write_account_record(&self.record_path, &record)?;
+        }
+        self.persist_record()?;
         for dir in &normalized {
             grant_dir_access(&self.backend, &self.account, dir)?;
         }
         Ok(())
     }
 
-    /// Lets the run account, and no other, read `dir`: a folder of the node's user with mode 0700 that the account
-    /// cannot write, such as the run's answers (lina#573). The run's folder goes with the sweep, so nothing revokes it.
+    /// Lets the run account, and no other, read `dir`: a folder of the node's user with mode 0700
+    /// that the account cannot write, such as the run's answers (lina#573). The run's folder goes
+    /// with the sweep, so nothing revokes it.
     pub fn grant_read(&self, dir: &Path) -> Result<(), MacSlotError> {
         let dir = absolute_mount_path(dir);
+        self.apply_read_acl(&dir)
+    }
+
+    /// Lets the run account read a persistent host directory (such as a shared build cache) and
+    /// records `dir` in the account record so teardown and crash sweep revoke the read ACL.
+    pub fn grant_read_persistent(&self, dir: &Path) -> Result<(), MacSlotError> {
+        let dir = absolute_mount_path(dir);
+        if !is_valid_account_name(&self.account) {
+            return Err(MacSlotError::Config(format!(
+                "refusing invalid account name: {}",
+                self.account
+            )));
+        }
+        {
+            let mut guard = self
+                .granted_read_dirs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.contains(&dir) {
+                guard.push(dir.clone());
+            }
+        }
+        self.persist_record()?;
+        self.apply_read_acl(&dir)
+    }
+
+    fn apply_read_acl(&self, dir: &Path) -> Result<(), MacSlotError> {
         if !is_valid_account_name(&self.account) {
             return Err(MacSlotError::Config(format!(
                 "refusing invalid account name: {}",
@@ -613,14 +674,14 @@ impl MacAccountSlot {
         let granted = match &self.backend {
             // The node's user owns the folder, so it sets the entry without privilege.
             AccountBackend::NativeMacos => run_checked(
-                Command::new("chmod").args(chmod_read_acl_args(&self.account, &dir)),
+                Command::new("chmod").args(chmod_read_acl_args(&self.account, dir)),
                 "chmod_read_acl",
             ),
             AccountBackend::Helper(helper) => run_checked(
                 Command::new(helper)
                     .arg("grant-read")
                     .arg(&self.account)
-                    .arg(&dir),
+                    .arg(dir),
                 "helper_grant_read",
             ),
         };
@@ -671,12 +732,14 @@ impl MacAccountSlot {
         if self.removed.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let granted = self
-            .granted_dirs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        teardown_account(&self.backend, &self.account, &self.home, &granted)?;
+        let (granted, granted_read) = self.snapshot_granted();
+        teardown_account(
+            &self.backend,
+            &self.account,
+            &self.home,
+            &granted,
+            &granted_read,
+        )?;
         self.removed.store(true, Ordering::SeqCst);
         Ok(())
     }
@@ -688,13 +751,9 @@ impl MacAccountSlot {
         let backend = self.backend.clone();
         let account = self.account.clone();
         let home = self.home.clone();
-        let granted = self
-            .granted_dirs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let (granted, granted_read) = self.snapshot_granted();
         let res = tokio::task::spawn_blocking(move || {
-            teardown_account(&backend, &account, &home, &granted)
+            teardown_account(&backend, &account, &home, &granted, &granted_read)
         })
         .await;
         if let Ok(Ok(())) = res {
@@ -706,12 +765,14 @@ impl MacAccountSlot {
 impl Drop for MacAccountSlot {
     fn drop(&mut self) {
         if !self.removed.load(Ordering::SeqCst) {
-            let granted = self
-                .granted_dirs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let _ = teardown_account(&self.backend, &self.account, &self.home, &granted);
+            let (granted, granted_read) = self.snapshot_granted();
+            let _ = teardown_account(
+                &self.backend,
+                &self.account,
+                &self.home,
+                &granted,
+                &granted_read,
+            );
             self.removed.store(true, Ordering::SeqCst);
         }
     }
@@ -816,12 +877,21 @@ where
     let prefix = node_prefix(&node_id);
     let home_root = absolute_mount_path(&config.effective_home_root());
 
+    #[derive(Clone)]
+    struct SweepAccount {
+        home: PathBuf,
+        run: Uuid,
+        expires: i64,
+        granted_dirs: Vec<PathBuf>,
+        granted_read_dirs: Vec<PathBuf>,
+    }
+
     // All known node accounts (including active runs) from write-ahead ledger and per-run records,
     // used to recover real run identity when a live account is still being created before dscl
     // writes its Comment attribute.
-    let mut known_accounts: HashMap<String, (PathBuf, Uuid, i64, Vec<PathBuf>)> = HashMap::new();
-    // Reclaim candidates: account -> (home, run, expires, granted_dirs)
-    let mut accounts: BTreeMap<String, (PathBuf, Uuid, i64, Vec<PathBuf>)> = BTreeMap::new();
+    let mut known_accounts: HashMap<String, SweepAccount> = HashMap::new();
+    // Reclaim candidates: account -> SweepAccount
+    let mut accounts: BTreeMap<String, SweepAccount> = BTreeMap::new();
     let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64)> = BTreeMap::new();
 
     match ledger.read_all() {
@@ -832,20 +902,16 @@ where
                     && entry.id.starts_with(&prefix)
                 {
                     let home = home_root.join(&entry.id);
-                    known_accounts.insert(
-                        entry.id.clone(),
-                        (
-                            home.clone(),
-                            entry.owner.run,
-                            entry.owner.expires,
-                            Vec::new(),
-                        ),
-                    );
+                    let candidate = SweepAccount {
+                        home,
+                        run: entry.owner.run,
+                        expires: entry.owner.expires,
+                        granted_dirs: Vec::new(),
+                        granted_read_dirs: Vec::new(),
+                    };
+                    known_accounts.insert(entry.id.clone(), candidate.clone());
                     if should_reclaim_with(entry.owner.run, entry.owner.expires, is_active, now) {
-                        accounts.insert(
-                            entry.id,
-                            (home, entry.owner.run, entry.owner.expires, Vec::new()),
-                        );
+                        accounts.insert(entry.id, candidate);
                     }
                     continue;
                 }
@@ -877,20 +943,16 @@ where
                 && is_valid_account_name(&rec.account)
                 && rec.account.starts_with(&prefix)
             {
-                known_accounts.insert(
-                    rec.account.clone(),
-                    (
-                        rec.home.clone(),
-                        rec.owner.run,
-                        rec.owner.expires,
-                        rec.granted_dirs.clone(),
-                    ),
-                );
-                if should_reclaim_with(rec.owner.run, rec.owner.expires, is_active, now) {
-                    accounts.insert(
-                        rec.account,
-                        (rec.home, rec.owner.run, rec.owner.expires, rec.granted_dirs),
-                    );
+                let candidate = SweepAccount {
+                    home: rec.home,
+                    run: rec.owner.run,
+                    expires: rec.owner.expires,
+                    granted_dirs: rec.granted_dirs,
+                    granted_read_dirs: rec.granted_read_dirs,
+                };
+                known_accounts.insert(rec.account.clone(), candidate.clone());
+                if should_reclaim_with(candidate.run, candidate.expires, is_active, now) {
+                    accounts.insert(rec.account, candidate);
                 }
             }
             let meta = match RunTemp::read_owner(&path) {
@@ -912,21 +974,30 @@ where
     match list_node_accounts(&backend, &node_id, &prefix, &home_root) {
         Ok(live) => {
             for (account, home, mut run, mut expires) in live {
-                let mut granted = Vec::new();
-                if let Some((_, known_run, known_expires, known_granted)) =
-                    known_accounts.get(&account)
-                {
+                let mut granted_dirs = Vec::new();
+                let mut granted_read_dirs = Vec::new();
+                if let Some(known) = known_accounts.get(&account) {
                     if run.is_nil() {
-                        run = *known_run;
-                        expires = *known_expires;
+                        run = known.run;
+                        expires = known.expires;
                     }
-                    granted = known_granted.clone();
+                    granted_dirs = known.granted_dirs.clone();
+                    granted_read_dirs = known.granted_read_dirs.clone();
                 }
                 if run.is_nil() && is_active_account(&account) {
                     continue;
                 }
                 if should_reclaim_with(run, expires, is_active, now) {
-                    accounts.insert(account, (home, run, expires, granted));
+                    accounts.insert(
+                        account,
+                        SweepAccount {
+                            home,
+                            run,
+                            expires,
+                            granted_dirs,
+                            granted_read_dirs,
+                        },
+                    );
                 }
             }
         }
@@ -937,19 +1008,25 @@ where
 
     let mut reclaimed_keys: HashSet<(ObjectKind, String)> = HashSet::new();
 
-    for (account, (home, run, expires, granted_dirs)) in accounts {
-        if (run.is_nil() && is_active_account(&account))
-            || !should_reclaim_with(run, expires, is_active, now)
+    for (account, candidate) in accounts {
+        if (candidate.run.is_nil() && is_active_account(&account))
+            || !should_reclaim_with(candidate.run, candidate.expires, is_active, now)
         {
             continue;
         }
-        let home_existed = home.exists();
-        match teardown_account(&backend, &account, &home, &granted_dirs) {
+        let home_existed = candidate.home.exists();
+        match teardown_account(
+            &backend,
+            &account,
+            &candidate.home,
+            &candidate.granted_dirs,
+            &candidate.granted_read_dirs,
+        ) {
             Ok(()) => {
                 reclaimed_keys.insert((ObjectKind::Account, account.clone()));
                 report.removed_accounts.push(account);
                 if home_existed {
-                    report.removed_homes.push(home);
+                    report.removed_homes.push(candidate.home);
                 }
             }
             Err(err) => {
@@ -1112,8 +1189,13 @@ fn grant_dir_access(
     }
 }
 
-fn revoke_dirs_access(backend: &AccountBackend, account: &str, dirs: &[PathBuf]) {
-    if dirs.is_empty() || !is_valid_account_name(account) {
+fn revoke_dirs_access(
+    backend: &AccountBackend,
+    account: &str,
+    dirs: &[PathBuf],
+    read_dirs: &[PathBuf],
+) {
+    if (dirs.is_empty() && read_dirs.is_empty()) || !is_valid_account_name(account) {
         return;
     }
     for dir in dirs {
@@ -1137,6 +1219,27 @@ fn revoke_dirs_access(backend: &AccountBackend, account: &str, dirs: &[PathBuf])
             }
         }
     }
+    for dir in read_dirs {
+        if !dir.exists() {
+            continue;
+        }
+        match backend {
+            AccountBackend::NativeMacos => {
+                let _ = privileged_cmd("chmod")
+                    .args(chmod_revoke_read_acl_args(account, dir))
+                    .stdin(Stdio::null())
+                    .output();
+            }
+            AccountBackend::Helper(helper) => {
+                let _ = Command::new(helper)
+                    .arg("revoke")
+                    .arg(account)
+                    .arg(dir)
+                    .stdin(Stdio::null())
+                    .output();
+            }
+        }
+    }
 }
 
 fn teardown_account(
@@ -1144,6 +1247,7 @@ fn teardown_account(
     account: &str,
     home: &Path,
     granted_dirs: &[PathBuf],
+    granted_read_dirs: &[PathBuf],
 ) -> Result<(), MacSlotError> {
     if !is_valid_account_name(account) {
         return Err(MacSlotError::Config(format!(
@@ -1151,7 +1255,7 @@ fn teardown_account(
         )));
     }
     kill_account_processes(backend, account)?;
-    revoke_dirs_access(backend, account, granted_dirs);
+    revoke_dirs_access(backend, account, granted_dirs, granted_read_dirs);
     delete_account_and_home(backend, account, home)?;
     Ok(())
 }
@@ -1473,7 +1577,7 @@ case "$cmd" in
     rm -f "$STATE/$account.acct" "$STATE/$account.pids"
     rm -rf "$home"
     ;;
-  grant|revoke)
+  grant|grant-read|revoke)
     exit 0
     ;;
   list)
@@ -1902,6 +2006,15 @@ esac
         }
         assert!(perms.split(',').any(|p| p == "read"), "{perms}");
         assert_eq!(revoke[3], "/tmp/lina-task/work");
+
+        let revoke_read: Vec<String> = chmod_revoke_read_acl_args(acct, dir)
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(revoke_read[0], "-R");
+        assert_eq!(revoke_read[1], "-a");
+        assert_eq!(revoke_read[2], read[2]);
+        assert_eq!(revoke_read[3], "/tmp/lina-task/work");
     }
 
     #[test]
@@ -1962,6 +2075,104 @@ esac
         assert!(
             log_text.contains(&format!("revoke {acct} {}", abs_tmp.display())),
             "missing tmp revoke in log:\n{log_text}"
+        );
+    }
+
+    #[test]
+    fn grant_read_persists_paths_and_revokes_on_teardown_and_sweep() {
+        let dir = TestDir::new("grant_read");
+        let node = dir.path().join("node");
+        let homes = dir.path().join("homes");
+        let state = dir.path().join("helper_state");
+        let log = dir.path().join("helper.log");
+        let work = dir.path().join("work");
+        let answers = dir.path().join("answers");
+        let shared_cache = dir.path().join("shared_cache");
+        for d in [&node, &homes, &work, &answers, &shared_cache] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        let helper = fake_mac_helper(dir.path(), &state, &log);
+        let config = MacAccountConfig {
+            helper: Some(helper),
+            home_root: Some(homes),
+        };
+        let abs_work = absolute_mount_path(&work);
+        let abs_answers = absolute_mount_path(&answers);
+        let abs_cache = absolute_mount_path(&shared_cache);
+
+        // Normal teardown path: persistent read grants are revoked, ephemeral grants are not.
+        let run1 = Uuid::new_v4();
+        let owner1 = Owner::for_run(run1, Some(Uuid::new_v4()), Duration::from_secs(300))
+            .unwrap()
+            .with_node(node_id_for_folder(&node));
+        prepare_run_temp(&node, &owner1).unwrap();
+        let slot1 = MacAccountSlot::create(&node, &config, &owner1).unwrap();
+        let acct1 = slot1.account().to_owned();
+        slot1.grant_dirs(&[work.as_path()]).unwrap();
+        slot1.grant_read(&answers).unwrap();
+        slot1.grant_read_persistent(&shared_cache).unwrap();
+
+        let rec1: AccountRecord = serde_json::from_slice(
+            &fs::read(
+                node.join(RUNS_DIR)
+                    .join(run1.to_string())
+                    .join(MAC_ACCOUNT_FILE),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(rec1.granted_dirs.contains(&abs_work));
+        assert!(rec1.granted_read_dirs.contains(&abs_cache));
+        assert!(!rec1.granted_read_dirs.contains(&abs_answers));
+
+        slot1.remove().unwrap();
+
+        let log_text = fs::read_to_string(&log).unwrap();
+        assert!(
+            log_text.contains(&format!("grant-read {acct1} {}", abs_answers.display())),
+            "missing answers grant-read in log:\n{log_text}"
+        );
+        assert!(
+            !log_text.contains(&format!("revoke {acct1} {}", abs_answers.display())),
+            "ephemeral answers grant-read must not be revoked:\n{log_text}"
+        );
+        assert!(
+            log_text.contains(&format!("grant-read {acct1} {}", abs_cache.display())),
+            "missing cache grant-read in log:\n{log_text}"
+        );
+        assert!(
+            log_text.contains(&format!("revoke {acct1} {}", abs_cache.display())),
+            "missing cache revoke on teardown in log:\n{log_text}"
+        );
+
+        // Crash recovery sweep path (slot dropped without running Drop).
+        let run2 = Uuid::new_v4();
+        let owner2 = Owner::for_run(run2, Some(Uuid::new_v4()), Duration::from_secs(300))
+            .unwrap()
+            .with_node(node_id_for_folder(&node));
+        prepare_run_temp(&node, &owner2).unwrap();
+        let slot2 = MacAccountSlot::create(&node, &config, &owner2).unwrap();
+        let acct2 = slot2.account().to_owned();
+        slot2.grant_read_persistent(&shared_cache).unwrap();
+        std::mem::forget(slot2);
+
+        let report = sweep_once_with_active(&node, &config, &|_| false, &|_| false, i64::MAX);
+        assert!(
+            report.errors.is_empty(),
+            "unexpected sweep errors: {:?}",
+            report.errors
+        );
+        assert!(report.removed_accounts.contains(&acct2));
+
+        let log_after_sweep = fs::read_to_string(&log).unwrap();
+        assert!(
+            log_after_sweep.contains(&format!("grant-read {acct2} {}", abs_cache.display())),
+            "missing cache grant-read for crashed slot in log:\n{log_after_sweep}"
+        );
+        assert!(
+            log_after_sweep.contains(&format!("revoke {acct2} {}", abs_cache.display())),
+            "missing cache revoke on crash sweep in log:\n{log_after_sweep}"
         );
     }
 

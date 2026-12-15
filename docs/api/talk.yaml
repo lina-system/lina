@@ -151,7 +151,7 @@ components:
     AgentTalkStartedEvent:
       type: object
       required: [event, data]
-      properties: {event: {type: string, enum: [talk.started]}, data: {type: object, required: [agent, session_id], additionalProperties: false, properties: {agent: {type: string}, session_id: {type: string}, message_id: {$ref: '#/components/schemas/SentMessageId'}, delivery: {type: string, enum: [steered, queued, duplicate]}}}}
+      properties: {event: {type: string, enum: [talk.started]}, data: {type: object, required: [agent, session_id], additionalProperties: false, properties: {agent: {type: string}, session_id: {type: string}, message_id: {$ref: '#/components/schemas/SentMessageId'}, delivery: {type: string, enum: [steered, queued, duplicate, routed]}}}}
     TalkSearch:
       type: object
       required: [matches]

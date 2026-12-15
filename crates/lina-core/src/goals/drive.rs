@@ -44,6 +44,46 @@ macro_rules! no_wake_shell {
 pub(super) use no_wake_shell;
 
 const NO_WAKE_SHELL: &str = concat!("SELECT ", no_wake_shell!("$1"));
+const NO_WAKE_SETTLE: &str = "SELECT
+        EXISTS (
+            SELECT 1 FROM goals.runs r JOIN goals.tasks t USING (task_id)
+            WHERE t.goal_id = $1 AND r.state IN ('queued', 'running', 'checking')
+        ) AS active,
+        (
+            EXISTS (SELECT 1 FROM goals.tasks t WHERE t.goal_id = $1 AND t.state <> 'dropped')
+            AND NOT EXISTS (
+                SELECT 1 FROM goals.tasks t
+                WHERE t.goal_id = $1 AND t.state <> 'dropped'
+                  AND (
+                      t.state <> 'done'
+                      OR NOT EXISTS (
+                          SELECT 1 FROM goals.runs r
+                          WHERE r.task_id = t.task_id AND r.state = 'proven'
+                      )
+                  )
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                WHERE t.goal_id = $1
+                  AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
+            )
+        ) AS all_proven,
+        (
+            SELECT r.state FROM goals.tasks t
+            JOIN LATERAL (
+                SELECT state FROM goals.runs
+                WHERE task_id = t.task_id
+                ORDER BY attempt DESC LIMIT 1
+            ) r ON true
+            WHERE t.goal_id = $1 AND t.state = 'planned'
+              AND r.state IN ('unverified', 'rejected', 'cancelled')
+            ORDER BY t.n LIMIT 1
+        ) AS failed_state,
+        (
+            SELECT nullif(r.line, '') FROM goals.runs r JOIN goals.tasks t USING (task_id)
+            WHERE t.goal_id = $1 AND r.state = 'proven'
+            ORDER BY r.state_at DESC, r.attempt DESC LIMIT 1
+        ) AS proven_line";
 
 /// The open and stopped goals, each with the task it was opened for when it was handed to its agent.
 const GOALS: &str = "SELECT goal_id, agent, conversation_id, title, state, task_id FROM goals.goals
@@ -566,10 +606,11 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         }
         slots = LIMITS.runs - runs;
     }
-    if !pending && !no_wake_shell {
+    if !pending {
         let wake = if session::untold(tx, goal).await? {
             Some(SAID)
-        } else if goal.state == "open"
+        } else if !no_wake_shell
+            && goal.state == "open"
             && tx
                 .query_one(HELD, &[&goal.id.0, &last_turn])
                 .await?
@@ -584,7 +625,8 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
                 session::admit_wake(tx, goal, &row, why).await?,
             ));
         }
-        if goal.state == "open"
+        if !no_wake_shell
+            && goal.state == "open"
             && let Some(why) = goals::stall::wake(tx, goal.id, last_turn).await?
         {
             return Ok(Driven::Turn(
@@ -639,6 +681,9 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         live += i64::from(queue(tx, goal, &r, r.get(1), StartedBy::Plan, None, home).await?);
     }
     if no_wake_shell {
+        if live == 0 {
+            settle_no_wake_shell(tx, goal.id).await?;
+        }
         return Ok(Driven::None);
     }
     let stand = goals::stand(tx, goal.id)
@@ -654,6 +699,25 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             .map_or(Driven::None, Driven::Say)),
         _ => Ok(Driven::None),
     }
+}
+
+/// Settles a standalone `no_wake` shell goal once no run is queued, running, or checking:
+/// marks it `done` only when every non-dropped task is `done` with a `proven` run, and stops it
+/// when a planned task ended `unverified`, `rejected` (retries exhausted), or `cancelled`.
+async fn settle_no_wake_shell(tx: &Transaction<'_>, goal: GoalId) -> Result<(), StoreError> {
+    let row = tx.query_one(NO_WAKE_SETTLE, &[&goal.0]).await?;
+    if row.get::<_, bool>("active") {
+        return Ok(());
+    }
+    if row.get::<_, bool>("all_proven") {
+        let line: Option<String> = row.get("proven_line");
+        goals::goal_done(tx, goal, line.as_deref(), &[], &[]).await?;
+        return Ok(());
+    }
+    if let Some(reason) = row.get::<_, Option<String>>("failed_state") {
+        goals::goal_stop(tx, goal, &reason).await?;
+    }
+    Ok(())
 }
 
 /// Whether the task waits on the to-dos in its `held_by` (lina#572). Every run is queued through
