@@ -438,6 +438,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_approved_executable_survives_a_name_change_only_for_this_launch() {
+        let home = Home::new();
+        let folder = home.0.join(FOLDER);
+        home.script("check", "echo original");
+        let mut command = approved(&home.0, "check", Uuid::new_v4()).unwrap();
+        fs::remove_file(folder.join("check")).unwrap();
+        home.script("check", SKIP);
+        let output = command.output().await.unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"original\n");
+        drop(command);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert!(home.run("check").await);
+        fs::set_permissions(folder.join("check"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!home.run("check").await);
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
     async fn nothing_outside_the_approved_folder_runs() {
         let home = Home::new();
         let outside = Home::new();
