@@ -27,6 +27,21 @@ paths:
       operationId: runAutomation
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /channels/coverage:
+    get:
+      operationId: getChannelCoverage
+      description: An owner device can check the enabled mail reader without starting a read. An empty pass cannot establish that a period contained no messages.
+      responses:
+        '200':
+          description: Current reader status and any verified progress.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChannelCoverage'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /channels/intake:
     post:
       operationId: ingestChannelPass
@@ -714,6 +729,46 @@ components:
       # for a to-do's or a goal's card in its agent's chat, `#/talk/<agent>/reports/<id>` for a report, and
       # `#/todos?at=first`, the first row of what waits on the person, for a push with no item of its own.
     CloseMessage: {type: object, additionalProperties: false, required: [v, type, tag], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [close]}, tag: {type: string}}}
+    ChannelCoverage:
+      type: object
+      additionalProperties: false
+      required: [channels]
+      properties:
+        channels:
+          type: object
+          additionalProperties: false
+          properties:
+            mail:
+              oneOf:
+                - {$ref: '#/components/schemas/UnverifiedChannel'}
+                - {$ref: '#/components/schemas/MailCoverage'}
+    UnverifiedChannel:
+      description: No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds.
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [uncollected, unknown, failed]}
+    MailCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, last_success, last_pass_items, completed_through, in_progress, last_gap]
+      properties:
+        status: {type: string, enum: [read]}
+        last_success: {type: string, format: date-time}
+        last_pass_items: {type: integer, minimum: 0, description: Items passed to intake on the last successful pass.}
+        completed_through: {type: integer, nullable: true, description: Upper bound of the last completed mailbox scan in Unix seconds.}
+        in_progress: {type: boolean}
+        last_gap:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, after, before, count]
+          properties:
+            kind: {type: string, enum: [unavailable]}
+            after: {type: integer, nullable: true}
+            before: {type: integer}
+            count: {type: integer, minimum: 1}
     ChannelAttachment:
       type: object
       additionalProperties: false
