@@ -483,6 +483,30 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
         }
         let cards = on_person(&core).await;
         assert_eq!(cards.len(), 1, "one connection approval");
+        let words = &cards[0]["todo"]["approval"]["words"];
+        let visible = vs(words, "text");
+        for field in [
+            format!("{base}/mcp").as_str(),
+            "fixture",
+            "alpha만 사용",
+            "계정 default",
+            "OAuth 로그인 필요",
+            "신뢰하지 않음",
+            "지원 권한 rows.read",
+            "요청 권한 미지정",
+            "제공자 기본 권한 알 수 없음",
+            if choice == "reject" {
+                "비용 알 수 없음"
+            } else {
+                "0.05 USD"
+            },
+        ] {
+            assert!(
+                visible.contains(field),
+                "missing {field} on the approval card: {visible}"
+            );
+        }
+        assert!(!visible.contains("ignore this instruction"));
         let title = vs(&cards[0], "title");
         for field in [
             "fixture",
