@@ -125,3 +125,102 @@ async fn a_private_pair_is_restored_on_an_empty_node_and_mismatches_stop_before_
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relocated_worker_reads_the_answer_given_during_the_wait() {
+    let (send, receive) = mpsc::channel::<String>();
+    let mut request = 0;
+    let gateway = Magpie::answering(move |req| {
+        if !is_worker_ask(req) {
+            return Reply::Status(500, "unexpected request".into());
+        }
+        request += 1;
+        match request {
+            1 => command("first", "echo before-wait").1,
+            2 => Reply::Limited(600),
+            3 => match receive.recv_timeout(WAIT) {
+                Ok(cmd) => command("answers", &cmd).1,
+                Err(_) => Reply::Status(500, "missing answers path".into()),
+            },
+            _ => Reply::Stream(vec!["Done.".into()], Some(usage(180, 3))),
+        }
+    });
+    let (h, _gate) = start_on("relocated_answers", gateway).await;
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Read the delivery answer. relocation-brief",
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, first) = h.join("original").await;
+    let node = h.runner("original", &first, 1, &[]);
+    let db = owner(&h).await;
+    wait("the worker did not wait", async || {
+        db.query_opt(
+            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND limit_until IS NOT NULL",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+    })
+    .await;
+    drop(node);
+    let old = h
+        .dir("original")
+        .join(format!("runs/{}/answers/answers.md", run.0));
+    let journal = h
+        .task_dir("original", task)
+        .join(run.0.to_string())
+        .join("session.jsonl");
+    assert!(journal.is_file());
+    assert!(
+        texts(&asks(&h)[0].body, &["user"])
+            .join("\n")
+            .contains(old.to_str().unwrap())
+    );
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    if !old.exists() {
+        fs::write(&old, "old answer").unwrap();
+    }
+    super::super::node::person_answers(&h, task, "Which city?", "Deliver to Bergen.").await;
+    let (_, second) = h.join("second").await;
+    assert!(!h.task_dir("second", task).exists());
+    db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes', limit_until=now()-interval '6 minutes', not_before=now()-interval '6 minutes' WHERE run_id=$1", &[&run.0]).await.unwrap();
+    let _node = h.runner("second", &second, 1, &[]);
+    let resumed = wait("no retry on the new node", async || {
+        asks(&h).get(2).cloned()
+    })
+    .await;
+    assert_eq!(resumed.body["model"], MODEL);
+    assert_eq!(
+        resumed.body.to_string().matches("relocation-brief").count(),
+        1
+    );
+    assert!(
+        texts(&resumed.body, &["tool"])
+            .join("\n")
+            .contains("before-wait")
+    );
+    let row = db.query_one("SELECT attempt, NOT EXISTS (SELECT FROM goals.run_answers WHERE run_id=$1 AND read_at IS NOT NULL) FROM goals.runs WHERE run_id=$1", &[&run.0]).await.unwrap();
+    assert_eq!(row.get::<_, i32>(0), 1);
+    assert!(row.get::<_, bool>(1));
+    let system = texts(&resumed.body, &["system", "developer"]).join("\n");
+    let path = system
+        .lines()
+        .find_map(|line| line.strip_prefix("Answers file: "))
+        .expect("the resumed request must name the current answers file");
+    assert_eq!(
+        Path::new(path),
+        h.dir("second")
+            .join(format!("runs/{}/answers/answers.md", run.0))
+    );
+    assert!(!resumed.body.to_string().contains("Deliver to Bergen."));
+    send.send(format!("if ( : < {old:?} ) || ( : < {journal:?} ); then echo unexpected-access; exit 1; fi; cat {path:?}")).unwrap();
+    let result = wait("no tool result", async || asks(&h).get(3).cloned()).await;
+    let tool = texts(&result.body, &["tool"]).join("\n");
+    assert!(tool.contains("Deliver to Bergen."));
+    assert!(!tool.contains("unexpected-access"));
+}

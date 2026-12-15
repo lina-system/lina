@@ -151,12 +151,16 @@ impl Session {
                 .root
                 .join(format!("{}{}", skills::KIT, package.kit.version))
         });
+        let mut system_prompt =
+            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?;
+        if config.resume {
+            system_prompt.push_str(&format!(
+                "\n\nRead the current answers file before continuing. This path replaces the one in the original brief.\nAnswers file: {}",
+                prepared.answers_path.display()
+            ));
+        }
         let open = Open {
-            system_prompt: skills::worker_prompt(
-                &folder.work,
-                prepared.checkout.is_some(),
-                &package,
-            )?,
+            system_prompt,
             tools: package.tools,
             agents: package.agents,
             // A run is one long turn, which the core cannot compact between turns (docs/core/engine.md#compaction).

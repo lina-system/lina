@@ -577,7 +577,7 @@ async fn a_note_to_a_running_run_reaches_its_tool_without_stopping_it() {
 }
 
 /// The person answers a to-do of `task` while its run runs.
-async fn person_answers(h: &Harness, task: TaskId, what: &str, answer: &str) {
+pub(super) async fn person_answers(h: &Harness, task: TaskId, what: &str, answer: &str) {
     h.shared(async |tx| {
         let goal = "SELECT goal_id FROM goals.tasks WHERE task_id = $1";
         let goal: Uuid = tx.query_one(goal, &[&task.0]).await?.get(0);

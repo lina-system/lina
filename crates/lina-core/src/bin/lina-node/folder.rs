@@ -185,6 +185,7 @@ pub struct Prepared {
     pub continued: bool,
     pub checkout: Option<Checkout>,
     pub brief: String,
+    pub answers_path: PathBuf,
 }
 
 pub fn note(mut log: &File, line: impl Display) {
@@ -555,6 +556,7 @@ impl Folder {
             continued,
             checkout,
             brief,
+            answers_path: answers.path(),
         })
     }
 }
