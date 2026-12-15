@@ -167,6 +167,34 @@ async fn check(model: &Magpie, mut input: String) {
     assert out.count("loop: fn check:") == 3
 
 
+def test_generic_iterator_types_end_before_the_repeated_body(tmp_path: Path) -> None:
+    source = """
+async fn check(model: &Magpie, mut input: String) {
+    for _ in stream(model.complete(seed()).await) as Box<dyn Iterator<Item = Vec<u8>>> {
+        input = model.complete(request(&input)).await.unwrap().text;
+    }
+    { model.complete(final_request()).await; }
+}
+"""
+    code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+    assert code == 1 and f"{SRC}/judge.rs:4: loop: fn check:" in out
+    assert out.count("loop: fn check:") == 1
+
+
+def test_comparisons_can_take_a_block_operand_before_the_loop_body(tmp_path: Path) -> None:
+    source = """
+async fn check(model: &Magpie, mut input: String) {
+    while low < high && count > { minimum() } {
+        input = model.complete(request(&input)).await.unwrap().text;
+    }
+    model.complete(final_request()).await;
+}
+"""
+    code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+    assert code == 1 and f"{SRC}/judge.rs:4: loop: fn check:" in out
+    assert out.count("loop: fn check:") == 1
+
+
 def test_a_review_retry_cannot_feed_back_the_answer(tmp_path: Path) -> None:
     review = """
 async fn review(model: &Magpie, mut text: String) {

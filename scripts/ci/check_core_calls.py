@@ -28,7 +28,7 @@ TOOL_LITERALS = {"tools", "tool_choice", "functions", "function_call", "parallel
 GATE = re.compile(r"(?P<chat>\.\s*complete\s*\()|\bMagpie\s*::\s*complete\s*\(|"
                   r"\brefine\s*::\s*ask(?:_night)?\s*\(|(?<!fn )\bask_night\s*\(")
 LOOP = re.compile(r"\b(?:loop|while|for)\b")
-HEADER_TOKEN = re.compile(r"\w+|\S")
+HEADER_TOKEN = re.compile(r"\w+|::|->|\S")
 CLOSURE_LOOP = re.compile(r"\.\s*(?:map|for_each|then|filter_map|flat_map|fold|try_for_each|try_fold)\s*\(")
 FN = re.compile(r"\bfn\s+(\w+)")
 REVIEWERS = {(f"{SRC}/voice.rs", "ask"), (f"{SRC}/grade.rs", "review")}
@@ -104,18 +104,29 @@ def loop_body(code: str, loop: re.Match[str]) -> int:
     pattern_end = "in" if loop.group() == "for" else None
     needs_value = loop.group() == "while"
     pending_blocks = 0
+    type_depth = 0
+    in_cast = False
+    previous = ""
     pos = loop.end()
     while token := HEADER_TOKEN.search(code, pos):
         part = token.group()
         pos = token.end()
         if part in ";})]":
             break
-        if part == "{" and pattern_end is None and not needs_value:
+        if part == "<" and (type_depth or in_cast or previous == "::"):
+            type_depth += 1
+        in_cast = part == "as" or (in_cast and (part.isidentifier() or part in ("::", "&", "*", "'")))
+        previous = part
+        if part == "{" and not type_depth and pattern_end is None and not needs_value:
             if not pending_blocks:
                 return token.start()
             pending_blocks -= 1
         if part in "([{":
             pos = closing(code, token.start()) + 1
+            needs_value = False
+        elif type_depth:
+            if part == ">":
+                type_depth -= 1
             needs_value = False
         elif pattern_end:
             if part == pattern_end:
