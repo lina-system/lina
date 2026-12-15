@@ -325,6 +325,20 @@ async fn answer_unknown(h: &Harness, task: TaskId, option: &str) {
     assert!(matches!(ended, goals::Answered::Ended(_)), "{ended:?}");
 }
 
+/// The person reopens the to-do about the task's act whose outcome was unknown.
+async fn reopen_unknown(h: &Harness, task: TaskId) {
+    let old =
+        "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON w.once_key = 'act:' || a.act_id
+        WHERE a.task_id = $1";
+    let old: Uuid = h
+        .shared(async |tx| Ok(tx.query_one(old, &[&task.0]).await?.get(0)))
+        .await;
+    let reopened = h
+        .shared(async |tx| goals::todo_reopen(tx, TodoId(old)).await)
+        .await;
+    assert_eq!(reopened, goals::Reopened::Open);
+}
+
 /// The card a `begin` waits on, and why it says it is asked.
 async fn waits_with(h: &Harness, node: &ScriptedRunner, run: &Taken) -> (Value, String) {
     let (_, waits) = act(node, run, message()).await;
@@ -351,6 +365,9 @@ async fn a_retry_the_person_asked_for_on_an_unknown_outcome_never_reads_as_not_d
     goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
     answer_unknown(&h, task, AGAIN).await;
     assert_eq!(acts(&h, task).await[0].0, "failed");
+    // Before any retry begins, the person reopens that to-do and answers it again: the earlier answer still holds.
+    reopen_unknown(&h, task).await;
+    answer_unknown(&h, task, AGAIN).await;
 
     later(&h, task).await;
     let (_, other_token) = h.join("second").await;
@@ -381,16 +398,7 @@ async fn a_retry_the_person_asked_for_on_an_unknown_outcome_never_reads_as_not_d
     assert!(!why.contains(TWICE), "{why}");
 
     // The person reopens the old to-do and answers it again: that answer did not write the act's state.
-    let old =
-        "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON w.once_key = 'act:' || a.act_id
-        WHERE a.task_id = $1";
-    let old: Uuid = h
-        .shared(async |tx| Ok(tx.query_one(old, &[&task.0]).await?.get(0)))
-        .await;
-    let reopened = h
-        .shared(async |tx| goals::todo_reopen(tx, TodoId(old)).await)
-        .await;
-    assert_eq!(reopened, goals::Reopened::Open);
+    reopen_unknown(&h, task).await;
     answer_unknown(&h, task, AGAIN).await;
     killed(&h, three.run).await;
     later(&h, task).await;

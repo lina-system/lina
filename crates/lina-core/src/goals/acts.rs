@@ -19,16 +19,16 @@ pub const AGAIN: &str = "do it again";
 
 /// Whether the act `a` is `failed` only because the person answered [`AGAIN`] on its to-do while its outcome was
 /// unknown, and has not begun since: its earlier attempt may have gone out, so the state alone does not say that nothing
-/// did. The answer that wrote the row's state closed the to-do in the same transaction, so both carry its time: an
-/// answer given later on a reopened to-do, which changes no row that is not unknown, has another time and does not
-/// count. `$n` is the parameter that holds [`AGAIN`].
+/// did. The mark is the row's own, which only that answer writes: the core asks the person only about an unknown
+/// outcome it already read (`read_at`), and every other way to `failed` leaves `read_at` empty (a new attempt clears
+/// it, and a reading settles only an unread row). A new attempt clears both, and nothing done later to the to-do, such
+/// as reopening and answering it again, changes them. `$n` is the parameter that holds [`BY_PERSON_AGAIN`].
 macro_rules! retried {
-    ($again:literal) => {
+    ($by_person_again:literal) => {
         concat!(
-            "(a.state = 'failed' AND EXISTS (SELECT FROM goals.todos w WHERE w.once_key = 'act:' || a.act_id",
-            " AND w.state = 'done' AND w.answer = ",
-            $again,
-            " AND w.state_at = a.state_at))"
+            "(a.state = 'failed' AND a.read_at IS NOT NULL AND a.result = ",
+            $by_person_again,
+            ")"
         )
     };
 }
@@ -41,7 +41,7 @@ const RETRIED: &str = concat!(
 );
 
 const BY_PERSON_DONE: &str = "the person said it was done";
-const BY_PERSON_AGAIN: &str = "the person said to do it again";
+pub(super) const BY_PERSON_AGAIN: &str = "the person said to do it again";
 
 const HOLDER: &str =
     "SELECT task_id FROM goals.runs WHERE run_id = $1 AND claim = $2 AND state = 'running'";
@@ -209,9 +209,11 @@ pub(super) async fn asked_again(
     task: TaskId,
     key: &str,
 ) -> Result<bool, StoreError> {
-    Ok(query_opt_col(tx, RETRIED, &[&task.0, &key, &AGAIN])
-        .await?
-        .unwrap_or(false))
+    Ok(
+        query_opt_col(tx, RETRIED, &[&task.0, &key, &BY_PERSON_AGAIN])
+            .await?
+            .unwrap_or(false),
+    )
 }
 
 pub(super) async fn started_to_unknown(tx: &Transaction<'_>, run: RunId) -> Result<(), StoreError> {

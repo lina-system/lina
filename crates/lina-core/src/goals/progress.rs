@@ -3,7 +3,7 @@
 //! later run of the task, on any node and with or without the earlier run's session, starts from that text and from
 //! the core's record of the task's outward acts, which the file may predate.
 
-use super::acts::{AGAIN, retried};
+use super::acts::{BY_PERSON_AGAIN, retried};
 use super::{RunId, TaskId, exists, query_map, query_opt_col};
 use crate::store::{StoreError, Transaction};
 
@@ -58,7 +58,7 @@ pub(crate) async fn resume_note(
     task: TaskId,
     run: RunId,
 ) -> Result<Option<String>, StoreError> {
-    let acts = query_map(tx, ACTS, &[&task.0, &AGAIN], |row| {
+    let acts = query_map(tx, ACTS, &[&task.0, &BY_PERSON_AGAIN], |row| {
         let result: Option<String> = row.get(3);
         let kind: String = row.get(0);
         let summary: String = row.get(1);
