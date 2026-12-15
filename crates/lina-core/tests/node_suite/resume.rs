@@ -482,6 +482,14 @@ async fn large_recovery_rejects_untrusted_links_and_records_the_cause() {
 }
 
 #[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn continued_workspaces_recover_only_evicted_cache_entries() {
+    for case in ["evicted", "redirected", "unavailable"] {
+        fetch_case(case).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
 async fn fetch_case(case: &str) {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let fake = support::s3::Fake::start().await;
@@ -596,15 +604,27 @@ async fn fetch_case(case: &str) {
         return;
     }
     assert_eq!(row.get::<_, String>(0), "queued");
-    let (_, other) = h.join("second").await;
-    let cache = h.dir("second").join("files");
-    assert!(!cache.exists());
+    let (dest, other) = if matches!(case, "evicted" | "redirected" | "unavailable") {
+        fs::remove_file(h.dir("first").join("files").join(&digest)).unwrap();
+        assert!(link.is_symlink() && !link.exists());
+        if case == "redirected" {
+            fs::remove_file(&link).unwrap();
+            symlink("../ready", &link).unwrap();
+        }
+        ("first", key)
+    } else {
+        ("second", h.join("second").await.1)
+    };
+    let cache = h.dir(dest).join("files");
+    if dest == "second" {
+        assert!(!cache.exists());
+    }
     if case == "existing" {
         let dir = h.task_dir("second", task).join("work/large");
         fs::create_dir_all(&dir).unwrap();
         symlink("../ready", dir.join("plain")).unwrap();
     }
-    if case == "missing" {
+    if matches!(case, "missing" | "unavailable") {
         fake.objects.lock().unwrap().clear();
     }
     if case == "download" {
@@ -621,14 +641,24 @@ async fn fetch_case(case: &str) {
         }
     }
     db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
-    let _second = h.runner("second", &other, 1, &[]);
+    let _resumed = h.runner(dest, &other, 1, &[]);
     let final_row=wait("large resume",async || db.query_opt("SELECT state,cause FROM goals.runs WHERE run_id=$1 AND state NOT IN ('queued','running','checking')",&[&run.0]).await.unwrap()).await;
     if matches!(
         case,
-        "download" | "replaced" | "target_link" | "existing" | "missing"
+        "download"
+            | "replaced"
+            | "target_link"
+            | "existing"
+            | "missing"
+            | "redirected"
+            | "unavailable"
     ) {
         let cause = final_row.get::<_, String>(1);
-        if case == "missing" {
+        if case == "redirected" {
+            assert!(!cache.join(&digest).exists());
+            assert_eq!(fs::read_link(&link).unwrap(), Path::new("../ready"));
+        }
+        if matches!(case, "missing" | "unavailable") {
             assert_eq!(cause, "resume: could not retrieve the large file");
         } else if case != "existing" {
             assert_eq!(cause, "resume: large file failed integrity verification");
@@ -646,23 +676,25 @@ async fn fetch_case(case: &str) {
     );
     let read = texts(&asks(&h)[4].body, &["tool"]).pop().unwrap();
     assert!(read.contains(&digest), "{read}");
-    let restored = h.task_dir("second", task).join("work/large").join(under);
+    let restored = h.task_dir(dest, task).join("work/large").join(under);
     assert_eq!(
         fs::read_link(&restored).unwrap(),
-        h.dir("second")
+        h.dir(dest)
             .canonicalize()
             .unwrap()
             .join("files")
             .join(&digest)
     );
     assert_eq!(fs::read(&restored).unwrap(), data);
-    if case == "shared" {
+    if matches!(case, "shared" | "evicted") {
         let after: i32 = db
             .query_one("SELECT attempt FROM goals.runs WHERE run_id=$1", &[&run.0])
             .await
             .unwrap()
             .get(0);
         assert_eq!(attempt, after);
+    }
+    if case == "shared" {
         for dest in ["first", "second"] {
             let root = h.task_dir(dest, task).join("work/large");
             assert_eq!(

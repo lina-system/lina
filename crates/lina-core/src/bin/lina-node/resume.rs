@@ -105,26 +105,34 @@ fn checked_pointer(folder: &Folder, name: &str, given: &Given) -> Result<String,
     String::from_utf8(Pointer { sha256, size }.bytes()).map_err(|_| bad)
 }
 
-async fn restore_large(folder: &Folder, pair: &Pair, disk: u64) -> Result<(), Failure> {
+async fn restore_large(
+    folder: &Folder,
+    pair: &Pair,
+    disk: u64,
+    continued: bool,
+) -> Result<(), Failure> {
     let bad = Failure::LargeFileMismatch;
     let cache = &folder.shared()[1];
     let work = Dir::open(&folder.work, "").map_err(|_| bad)?;
     for (name, text) in &pair.large {
         let pointer = Pointer::parse(text.as_bytes()).ok_or(bad)?;
         let path = Path::new(name);
-        let parent = work.at(path.parent().ok_or(bad)?).map_err(|_| bad)?;
+        let target = cache.join(pointer.sha256.to_string());
+        if continued && fs::read_link(folder.work.join(path)).map_err(|_| bad)? != target {
+            return Err(bad);
+        }
         crate::fetch::restore_cache(cache.parent().ok_or(bad)?, pointer, disk)
             .await
             .map_err(|error| match error {
                 crate::fetch::FetchError::Differs => bad,
                 _ => Failure::LargeFileUnavailable,
             })?;
-        parent
-            .symlink(
-                &cache.join(pointer.sha256.to_string()),
-                path.file_name().ok_or(bad)?,
-            )
-            .map_err(|_| bad)?;
+        if !continued {
+            work.at(path.parent().ok_or(bad)?)
+                .map_err(|_| bad)?
+                .symlink(&target, path.file_name().ok_or(bad)?)
+                .map_err(|_| bad)?;
+        }
     }
     Ok(())
 }
@@ -401,9 +409,7 @@ pub(super) async fn prepare(
     if journal(folder, given, &mut budget)? != p.journal {
         return Err(Failure::Journal);
     }
-    if !continued {
-        restore_large(folder, p, disk).await?;
-    }
+    restore_large(folder, p, disk, continued).await?;
     let mut large = BTreeMap::new();
     if files(folder, given, &mut budget, &mut large)? != p.files || large != p.large {
         return Err(Failure::Workspace);
