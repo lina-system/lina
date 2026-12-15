@@ -221,7 +221,8 @@ function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
 }
 
 function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
-  const { model, wide } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
+  const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
+  const box = agent && !inPage ? outbox(store.source, agent) : null;
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
@@ -257,10 +258,15 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     const scrolled = (event: Event) => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
-      moved(scroller);
+      // A delayed restore event can arrive after reflow but before the new layout mounts.
+      if (scroller.scrollTop !== lastTop.current) moved(scroller);
     };
     document.addEventListener("scroll", scrolled, true);
-    return () => document.removeEventListener("scroll", scrolled, true);
+    return () => {
+      document.removeEventListener("scroll", scrolled, true);
+      const top = topMessage.current, key = top?.element.getAttribute("data-thread-key");
+      if (box && seen.current.lines.length) box.reading = !atEnd.current && top && key ? { key, gap: top.gap } : undefined;
+    };
   }, []);
   useResize(() => {
     const scroller = list.current && scrollerOf(list.current);
@@ -285,7 +291,16 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     const before = seen.current;
     seen.current = { lines, lastMine };
     if (!lines.length) return;
-    if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
+    const reading = !before.lines.length && !mark && !message ? box?.reading : undefined;
+    const row = reading && list.current && [...list.current.children].find((el) => el.getAttribute("data-thread-key") === reading.key);
+    if (reading && row) {
+      const scroller = scrollerOf(row);
+      scroller.scrollTop += row.getBoundingClientRect().top - scrollerEdge(scroller) - reading.gap;
+      lastTop.current = scroller.scrollTop;
+      atEnd.current = atBottom(scroller);
+      setAway(!atEnd.current);
+    }
+    else if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
     else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
       springing.current = true; setUnseen(0);
       void Promise.resolve(follow.scrollToBottom("smooth")).finally(() => { springing.current = false; });
@@ -319,15 +334,15 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     <>
       <ol class="talk" aria-label={W.talk} ref={list}>
         {parts.map((part) => {
-          if (part.kind === "day") return <li key={part.key} class="talk-day" data-testid="talk-day"><span>{part.label}</span></li>;
+          if (part.kind === "day") return <li key={part.key} data-thread-key={part.key} class="talk-day" data-testid="talk-day"><span>{part.label}</span></li>;
           if (part.kind === "card" && part.line.ref.kind === "item" && part.line.ref.id === docked) return null;
           if (part.kind !== "group") {
             const arrived = part.kind !== "asked" && fresh(part.line) ? " is-arrived" : "";
             const body = part.kind === "asked" ? <AskedCard asked={part.asked} /> : part.kind === "draft" ? <DraftReportCard title={part.draft.title} line={part.draft.line} agent={part.line.agent ?? agent ?? undefined} /> : part.line.ref.kind === "item" ? <ItemCard id={part.line.ref.id} {...(quote ? { quote: quoteOf(quote, part.line.ref.id) } : {})} /> : part.line.ref.kind === "view" ? <ViewCard id={part.line.ref.id} title={part.line.ref.title} line={part.line.text} /> : <ReportCard id={part.line.ref.id} action={part.line.text} />;
-            return <li key={part.key} class={`talk-card${arrived}`}>{part.line.label ? <KindLabel text={part.line.label} /> : null}{body}</li>;
+            return <li key={part.key} data-thread-key={part.line.id ?? part.key} class={`talk-card${arrived}`}>{part.line.label ? <KindLabel text={part.line.label} /> : null}{body}</li>;
           }
           return (
-            <li key={part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
+            <li key={part.key} data-thread-key={part.lines[0].id ?? part.key} class={`talk-group ${part.mine ? "is-mine" : "is-agent"}`} data-testid="talk-group">
               {!part.mine && <AgentMark id={part.agent ?? agent} />}
               <div class="talk-lines">
                 {!part.mine && <span class="talk-name" data-testid="talk-name">{part.agent ? agentName(model, part.agent) : name}</span>}
@@ -539,7 +554,7 @@ export interface Sent {
 }
 interface Refusal { readonly question?: string; readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly overPrior?: true; readonly goal?: TalkTarget; }
 interface TalkWindow { closed(question: string): void; redraw(): void; failed(line?: string): void; reread(): void; refused(refusal: Refusal): void; }
-interface Outbox { draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
+interface Outbox { reading?: { key: string; gap: number }; draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 
