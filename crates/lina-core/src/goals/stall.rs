@@ -24,25 +24,37 @@ pub const STALL: Stall = Stall {
     stop: Duration::from_secs(40 * 60),
 };
 
-/// A step the run started and has not ended holds the clock this long after it started: the worker engine gives a
-/// command at most an hour.
-const STEP_MOST: Duration = Duration::from_secs(60 * 60);
+/// The latest a declared command holds the clock, from the claim that declared it: the node's default wall time, and
+/// the cap on how long the core waits for a claim it lost.
+const RUN_MOST: Duration = Duration::from_secs(12 * 60 * 60);
 const LINES: i64 = 5;
 const LINE_CHARS: usize = 300;
 
 /// Running runs whose node keeps the lease and that wait on nothing, with the time they went quiet. A run waiting for
 /// a usage limit to reset is `queued`, and its next claim moves `state_at`. A run waiting on the person has an open
 /// to-do on its task, and its clock starts again when that to-do moves. A tool that writes no activity is not read.
+///
+/// A long command holds the clock only as the core recorded it for the current claim (lina#1350): a `bash` start with
+/// null `intent` and `failed`, a `command_until` after its own time and `claim_at_us` equal to the claim's start. It
+/// holds until its end in the same claim, its `command_until`, or the claim's start plus [`RUN_MOST`], whichever comes
+/// first, and the quiet time starts again there. Every bound is a stored time, so a renewed lease, a poll or a replayed
+/// row moves none of them. Any other unfinished step holds nothing.
 const QUIET: &str = "SELECT r.run_id, r.claim, t.goal_id, r.task_id,
         floor(extract(epoch FROM $1::timestamptz - q.since))::bigint AS quiet,
         (extract(epoch FROM q.since) * 1000000)::bigint AS since
     FROM goals.runs r JOIN goals.tasks t USING (task_id),
     LATERAL (SELECT greatest(r.activity_at, r.state_at,
         (SELECT max(w.state_at) FROM goals.todos w WHERE w.task_id = r.task_id),
-        (SELECT max(s.at) + make_interval(secs => $3) FROM goals.run_activity s
-            WHERE s.run_id = r.run_id AND s.kind = 'step' AND s.data->>'phase' = 'start'
+        (SELECT max(least(to_timestamp((s.data->>'command_until')::bigint), r.state_at + make_interval(secs => $3)))
+            FROM goals.run_activity s
+            WHERE s.run_id = r.run_id AND s.kind = 'step' AND s.data->>'name' = 'bash' AND s.data->>'phase' = 'start'
+              AND jsonb_typeof(s.data->'intent') = 'null' AND jsonb_typeof(s.data->'failed') = 'null'
+              AND jsonb_typeof(s.data->'command_until') = 'number'
+              AND (s.data->>'command_until')::bigint > extract(epoch FROM s.at)
+              AND (s.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
               AND NOT EXISTS (SELECT FROM goals.run_activity e WHERE e.run_id = s.run_id AND e.seq > s.seq
-                  AND e.kind = 'step' AND e.data->>'phase' = 'end' AND e.data->>'id' = s.data->>'id'))) AS since) q
+                  AND e.kind = 'step' AND e.data->>'phase' = 'end' AND e.data->>'id' = s.data->>'id'
+                  AND e.data->>'claim_at_us' = s.data->>'claim_at_us'))) AS since) q
     WHERE r.state = 'running' AND r.lease_until > $1
       AND (r.activity_at IS NOT NULL OR r.tool = 'lina-engine')
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
@@ -60,8 +72,8 @@ pub async fn runs_stall(
     stall: Stall,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
-    let (wake, step) = (stall.wake.as_secs_f64(), STEP_MOST.as_secs_f64());
-    for row in tx.query(QUIET, &[&now, &wake, &step]).await? {
+    let (wake, most) = (stall.wake.as_secs_f64(), RUN_MOST.as_secs_f64());
+    for row in tx.query(QUIET, &[&now, &wake, &most]).await? {
         let quiet: i64 = row.get("quiet");
         if quiet >= i64::try_from(stall.stop.as_secs()).unwrap_or(i64::MAX) {
             let cause = format!("{STALLED}: no activity for {} minutes", quiet / 60);
