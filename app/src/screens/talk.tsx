@@ -236,23 +236,35 @@ function Thread({ lines, historyPending, layout, jumpSlot, agent, after, mark, m
     follow.scrollRef(scrollerOf(list.current)); follow.contentRef(list.current);
     return () => { follow.stopScroll(); follow.scrollRef(null); follow.contentRef(null); };
   }, []);
-  const toEnd = () => { const scroller = list.current && scrollerOf(list.current); springing.current = false; if (scroller) pin(scroller); atEnd.current = true; setAway(false); setUnseen(0); };
+  const toEnd = () => {
+    const scroller = list.current && scrollerOf(list.current);
+    if (box) box.reading = undefined;
+    springing.current = false; if (scroller) pin(scroller); atEnd.current = true; setAway(false); setUnseen(0);
+  };
   const noteTop = () => {
     const scroller = list.current && scrollerOf(list.current);
     if (!scroller || !list.current) return;
     const edge = scrollerEdge(scroller), el = [...list.current.children].find((child) => child.getBoundingClientRect().bottom > edge + 1);
     topMessage.current = el ? { element: el, gap: el.getBoundingClientRect().top - edge } : null;
   };
+  const readingPosition = () => {
+    const top = topMessage.current, key = top?.element.getAttribute("data-thread-key");
+    return top && key ? { key, gap: top.gap } : undefined;
+  };
   // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
   // that moved it, and must not take the old place for the owner's (lina#745).
   const moved = (scroller: HTMLElement) => {
     // A delayed restore event can arrive after reflow but before the new layout mounts.
-    if (!topMessage.current || scroller.scrollTop !== lastTop.current) noteTop();
+    const changed = scroller.scrollTop !== lastTop.current;
+    const pending = box?.reading && !seen.current.lines.length;
+    if (pending && !changed) return;
+    if (!topMessage.current || changed) noteTop();
     const end = atBottom(scroller);
+    if (pending) box.reading = end ? undefined : readingPosition();
     const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
     if (up) { follow.stopScroll(); springing.current = false; }
-    if (!end && !up) return;
+    if (!end && !up && !pending) return;
     atEnd.current = end; setAway(!end); if (end) setUnseen(0);
   };
   useLayoutEffect(() => {
@@ -264,8 +276,7 @@ function Thread({ lines, historyPending, layout, jumpSlot, agent, after, mark, m
     document.addEventListener("scroll", scrolled, true);
     return () => {
       document.removeEventListener("scroll", scrolled, true);
-      const top = topMessage.current, key = top?.element.getAttribute("data-thread-key");
-      if (box && seen.current.lines.length) box.reading = !atEnd.current && top && key ? { key, gap: top.gap } : undefined;
+      if (box && seen.current.lines.length) box.reading = atEnd.current ? undefined : readingPosition();
     };
   }, []);
   useResize(() => {
@@ -292,8 +303,8 @@ function Thread({ lines, historyPending, layout, jumpSlot, agent, after, mark, m
     const before = seen.current;
     if (!lines.length) return;
     const reading = !before.lines.length && !mark && !message ? box?.reading : undefined;
+    if (reading && historyPending) return;
     const row = reading && list.current && [...list.current.children].find((el) => el.getAttribute("data-thread-key") === reading.key);
-    if (reading && !row && historyPending) return;
     seen.current = { lines, lastMine };
     if (reading && row) {
       const scroller = scrollerOf(row);

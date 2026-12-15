@@ -321,6 +321,65 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     send.open();
   });
 
+  test.each([0, 120])("phone keeps a local reply in place when history arrives after another %i px of scrolling", async (extra) => {
+    const history = openGate(), finish = openGate(), source = new SyntheticSource();
+    const reply = "진행 상황을 정리하고 있어요. ".repeat(80).trim();
+    vi.spyOn(source, "agentTalk").mockImplementation(async (agent, body) => ({
+      ok: true,
+      events: (async function* () {
+        for (const frame of syntheticAgentTalkFrames(agent, talkText(body), nowSeconds())) {
+          if (frame.event === "assistant.delta") continue;
+          if (frame.event === "assistant.completed") {
+            yield { ...frame, data: { ...frame.data, content: reply } };
+            await finish.promise;
+          } else yield frame;
+        }
+      })(),
+    }));
+    const view = await openApp("#/talk/ag-1", { source, wide: false });
+    const chat = () => within(view.getByTestId("agent-talk"));
+    const original = (await chat().findByTestId("talk-mine")).textContent!;
+    const pane = () => view.getByTestId("agent-talk").closest<HTMLElement>(".phone-main")!;
+    const historyHeight = 1000, replyTop = 200, replyHeight = 1800;
+    const box = scrollBox(pane(), historyHeight + replyTop + replyHeight, 500);
+    const field = chat().getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    typeText(field, "진행 상황을 알려 주세요");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await chat().findByText(reply, {}, { timeout: 8000 });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (!this.matches("ol.talk > li")) return new DOMRect();
+      const top = pane().scrollTop;
+      if (this.textContent?.includes(original)) return new DOMRect(0, -top, 300, historyHeight);
+      if (this.textContent?.includes(reply)) {
+        const above = chat().queryByText(original) ? historyHeight : 0;
+        return new DOMRect(0, above + replyTop - top, 300, replyHeight);
+      }
+      return new DOMRect();
+    });
+    const offset = () => chat().getByText(reply).closest("li")!.getBoundingClientRect().top;
+    box.to(historyHeight + replyTop + 400);
+    await chat().findByTestId("talk-jump");
+    const before = offset();
+    await act(async () => navigate("#/talk/ag-2"));
+    const read = source.agentTalkHistory.bind(source);
+    vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+      if (agent === "ag-1") await history.promise;
+      return read(agent);
+    });
+    const local = scrollBox(pane(), replyTop + replyHeight, 500);
+    await act(async () => navigate("#/talk/ag-1"));
+    await chat().findByText(reply);
+    expect(chat().queryByText(original)).toBeNull();
+    if (extra) local.to(replyTop - before + extra);
+    const expected = extra ? offset() : before;
+    local.grow(historyHeight);
+    history.open();
+    await chat().findByText(original);
+    expect(offset()).toBe(expected);
+    await chat().findByTestId("talk-jump");
+    finish.open();
+  });
+
   test("scroll-up jump button counts new replies without pulling, and bottom stays pinned as lines grow", async () => {
     const g1 = openGate();
     let reads = 0;
