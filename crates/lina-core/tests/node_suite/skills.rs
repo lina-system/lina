@@ -397,6 +397,79 @@ async fn a_run_that_names_skills_waits_while_the_skills_folder_cannot_be_read() 
     c.reaches(run, "running").await;
 }
 
+async fn poll_worker(holder: &ScriptedRunner) -> Value {
+    holder
+        .client
+        .post(format!("{}/poll", holder.base))
+        .bearer_auth(&holder.token)
+        .json(&json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":facts()}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn worker_opens_only_retained_passages_with_their_text_and_grade() {
+    let c = SkillCtx::new("worker_spans", None).await;
+    let (owner, connection) = tokio_postgres::connect(&c._db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner.batch_execute("SET lina.agent_id = 'alpha';
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'app', 'Sample');
+        INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+            VALUES ('00000000-0000-0000-0000-0000000000d1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'complete', 'test', 'medium');
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, scope, content, content_sha256, ts) VALUES
+            ('first', 'agent', 'alpha', 'user', 'owner', 'agent', 'Count: apples.', 'x', now()),
+            ('second', 'agent', 'alpha', 'user', 'owner', 'agent', 'Count: plums.', 'y', now());
+        INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+            SELECT 'alpha', '00000000-0000-0000-0000-0000000000d1', message_id, 'file', uid,
+                encode(sha256(convert_to(content, 'UTF8')), 'hex'), octet_length(content), content
+            FROM talk.messages WHERE uid IN ('first', 'second')").await.unwrap();
+    let spans = owner
+        .query(
+            "SELECT memory.add_span(source_id, 7, length(body) - 1)
+             FROM memory.sources WHERE origin IN ('first', 'second') ORDER BY origin",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (_, run) = c.queue(SkillCtx::other(), &[]).await;
+    let holder = c.scripted(&c.join("holder").await);
+    let given = &poll_worker(&holder).await["run"];
+    assert_eq!(given["run"], json!(run.0));
+    let open = async |id: i64| {
+        holder.client
+            .post(format!("{}/runs/{}/read", holder.base, run.0))
+            .bearer_auth(&holder.token)
+            .json(&json!({"claim":given["claim"],"name":"lina_open","args":{"ref":format!("span:{id}")}}))
+            .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+    };
+    let first = spans[0].get(0);
+    let opened = open(first).await;
+    assert_eq!(opened["text"], "apples");
+    assert_eq!(opened["grade"], "external");
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'first'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let denied = open(first).await;
+    assert_eq!(denied["error"], format!("span:{first} is not readable."));
+    assert!(!denied.to_string().contains("apples"));
+    let retained = open(spans[1].get(0)).await;
+    assert_eq!(retained["text"], "plums");
+    assert_eq!(retained["grade"], "external");
+}
+
 #[tokio::test]
 async fn worker_package_and_reads_belong_to_the_current_node_and_goal() {
     let c = SkillCtx::new("worker_reads", None).await;
@@ -441,19 +514,7 @@ async fn worker_package_and_reads_belong_to_the_current_node_and_goal() {
     .await;
     let holder = ScriptedRunner::of(&c.core, c.join("holder").await);
     let peer = ScriptedRunner::of(&c.core, c.join("peer").await);
-    let response = holder
-        .client
-        .post(format!("{}/poll", holder.base))
-        .bearer_auth(&holder.token)
-        .json(&json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":facts()}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap();
+    let response = poll_worker(&holder).await;
     let given = &response["run"];
     assert_eq!(given["run"], json!(run.0));
     let worker = &given["worker"];
