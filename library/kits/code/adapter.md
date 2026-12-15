@@ -39,7 +39,7 @@ result: done
 title: Retry the upload on a timeout
 stands: The upload retries twice on a timeout, and the new test passes.
 next: Push the branch and open a pull request.
-proof 1: cargo test -p uploader retry: 4 passed, 0 failed.
+proof 1: passed 4, failed 0, by cargo test -p uploader retry
 proof 2: read 2026-12-12, at https://example.org/uploader/retry-policy notes.md
 proof 3: not run: the end-to-end upload test needs network access this run does not have.
 artifacts: notes.md
