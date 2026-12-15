@@ -328,7 +328,7 @@ export interface HostedSubagents {
 		signal?: AbortSignal,
 	): Promise<AgentPreModelCallStop | undefined> | AgentPreModelCallStop | undefined;
 	/** Each session builds its own catalog from the tools it received. */
-	toolCatalog?(tools: readonly Pick<CustomTool, "name" | "loadMode">[]):
+	toolCatalog?(tools: readonly Pick<CustomTool, "name" | "loadMode" | "mcpServerName">[]):
 		| {
 				search: CustomTool;
 				toolsForRequest(tools: Tool[]): Tool[];

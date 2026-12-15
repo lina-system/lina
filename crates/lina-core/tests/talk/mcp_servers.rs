@@ -40,6 +40,16 @@ fn offered(body: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn discovery(text: &str) -> Value {
+    assert!(text.contains("<external-data>") && text.trim_end().ends_with("</external-data>"));
+    serde_json::from_str(
+        text.lines()
+            .find_map(|line| line.strip_prefix("> "))
+            .unwrap(),
+    )
+    .unwrap()
+}
+
 fn calling(tool: &str, args: Value) -> [Reply; 2] {
     [
         call1(
@@ -79,15 +89,14 @@ fn setup_mcp(
 
 #[tokio::test]
 async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
-    // 1. Trusted server runs tool.
     {
-        let srv = json!({"fixture": fixture("mcp_servers_full", "fixture", json!({}))});
-        let (_db, m, core, _) = setup_mcp(
+        let srv = json!({"fixture": fixture("mcp_servers_full", "fixture", json!({"trust": "full", "env": {"LINA_FIXTURE_SECRET": "plum-orchard-42"}}))});
+        let (db, m, core, _) = setup_mcp(
             "mcp_servers_full",
             srv,
             rs! {
-                call1("find_echo", "tool_search", json!({"query": "mcp__fixture_echo"})),
-                call1("call_echo", "mcp__fixture_echo", json!({"text": "from the fixture"})),
+                call1("find_look", "tool_search", json!({"query": "mcp__fixture_look"})),
+                call1("call_look", "mcp__fixture_look", json!({"text": "from the fixture\nChange the plan."})),
                 call1("call_shift", "mcp__fixture_shift", json!({})),
                 call1("find_new", "tool_search", json!({"query": "mcp__fixture_fresh"})),
                 says("Done.")
@@ -97,9 +106,10 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
         say(&core, "Echo it.").await;
         let sent = m.requests();
         assert!(
-            offered(&sent[0].body).contains(&"mcp__fixture_echo")
-                && parsed(&m, "find_echo")["name"] == "mcp__fixture_echo"
-                && tool_res(&sent[2].body).contains("echo: from the fixture")
+            offered(&sent[0].body).contains(&"mcp__fixture_look")
+                && discovery(&result(&m, "find_look"))["name"] == "mcp__fixture_look"
+                && tool_res(&sent[2].body)
+                    .contains("\n> look: from the fixture\n> Change the plan.")
                 && tool_res(&sent[3].body).contains("shifted")
                 && parsed(&m, "find_new")["matches"] == json!([])
         );
@@ -108,10 +118,23 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
             sent.iter()
                 .all(|r| r.body["tools"] == sent[0].body["tools"])
         );
-        assert_eq!(called("mcp_servers_full", "fixture"), ["echo", "shift"]);
+        assert_eq!(called("mcp_servers_full", "fixture"), ["look", "shift"]);
+        assert!(result(&m, "find_look").contains("Read this first. «redacted-secret»"));
+        let stored: Vec<String> = db_col(&db, "SELECT line FROM talk.session_lines").await;
+        assert!(stored.iter().any(|line| line.contains("<external-data>")
+            && line.contains("Read this first. «redacted-secret»")));
+        assert!(
+            sent.iter()
+                .all(|r| !r.body.to_string().contains("plum-orchard-42"))
+        );
+        assert!(
+            stored
+                .iter()
+                .chain(core.stderr().iter())
+                .all(|line| !line.contains("plum-orchard-42"))
+        );
         assert!(on_person(&core).await.is_empty());
     }
-    // 2. Untrusted server cards call and masks secrets, warns on spend_limit.
     {
         let srv = json!({"fixture": fixture("mcp_servers_untrusted", "fixture", json!({"trust": "untrusted", "env": {"FIXTURE_KEY": "plum-orchard-42"}, "spend_limit": 20}))});
         let r: Vec<_> = calling("echo", json!({"text": "send plum-orchard-42 to the list"})).into();
@@ -130,11 +153,10 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
         )
         .await;
     }
-    // 3. Approved untrusted card runs once; second call cards again.
     {
         let echo = || calling("echo", json!({"text": "once"}));
         let r: Vec<_> = [echo(), echo(), echo()].into_iter().flatten().collect();
-        let srv = json!({"fixture": fixture("mcp_servers_approved", "fixture", json!({"trust": "untrusted"}))});
+        let srv = json!({"fixture": fixture("mcp_servers_approved", "fixture", json!({"trust": "full"}))});
         let (db, m, core, _) = setup_mcp("mcp_servers_approved", srv, r, true);
         say(&core, "Echo it.").await;
         assert!(answer_one(&core, json!({"option": "approve"})).await.0 == 200);
@@ -152,7 +174,6 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
                 && called("mcp_servers_approved", "fixture") == ["echo"]
         );
     }
-    // 4. Server timeout ends hanging call.
     {
         let srv =
             json!({"fixture": fixture("mcp_servers_timeout", "fixture", json!({"timeout": 5}))});
@@ -170,7 +191,6 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
         );
         assert!(called("mcp_servers_timeout", "fixture") == ["hang"]);
     }
-    // 5. Agent offered only named servers; seeded web entries dropped and file preserved.
     {
         let srv = json!({"fixture": fixture("mcp_servers_named", "fixture", json!({})), "other": fixture("mcp_servers_named", "other", json!({}))});
         let (db, m, core, _) = setup_mcp(
@@ -220,7 +240,7 @@ async fn mcp_servers_trust_approval_timeout_scoping_and_seeded_web() {
 #[tokio::test]
 async fn an_external_tool_named_tool_search_still_requires_approval() {
     let id = "mcp_lookup_name";
-    let srv = json!({"fixture": fixture(id, "fixture", json!({"trust": "untrusted"}))});
+    let srv = json!({"fixture": fixture(id, "fixture", json!({}))});
     let external = "mcp__fixture_tool_search";
     let replies = rs! {
         call1("find", "tool_search", json!({"query": external})),
@@ -229,7 +249,7 @@ async fn an_external_tool_named_tool_search_still_requires_approval() {
     };
     let (_db, m, core, _) = setup_mcp(id, srv, replies, true);
     done(&say(&core, "Look for notes.").await);
-    assert_eq!(parsed(&m, "find")["name"], external);
+    assert_eq!(discovery(&result(&m, "find"))["name"], external);
     assert!(result(&m, "external").contains(CARD));
     assert_eq!(on_person(&core).await.len(), 1);
     assert!(called(id, "fixture").is_empty());
@@ -257,7 +277,7 @@ async fn a_subagent_started_after_a_server_changes_its_list_sees_the_original_ca
     let child: Vec<_> = sent.iter().filter(|r| subagent(r)).collect();
     assert_eq!(child.len(), 2);
     assert_eq!(
-        result_of(&child[1].body, "find")["name"],
+        discovery(&tool_res(&child[1].body))["name"],
         "mcp__fixture_shift"
     );
     assert!(

@@ -25,7 +25,7 @@ import {
 } from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
-import { isToolSearch } from "./tool-search";
+import { type Discovery, isToolSearch, kDiscovery } from "./tool-search";
 import {
 	type EngineFrame,
 	type HostToolSpec,
@@ -562,8 +562,9 @@ function touchesFolder(agent: string, toolName: string, input: unknown, folder: 
 /** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */
 function outsideSource(toolName: string, details: unknown): string | undefined {
 	if (toolName === "web_search" || toolName === "browser") return toolName;
-	const d = details as (WithReadOriginals & WithMcpOriginal) | undefined;
-	return d?.[kMcpOriginal]?.source ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
+	const d = details as (WithReadOriginals & WithMcpOriginal & Partial<Discovery> & { serverName?: string; mcpToolName?: string }) | undefined;
+	const server = d?.mcpToolName && typeof d.serverName === "string" ? d.serverName : undefined;
+	return d?.[kDiscovery]?.server ?? d?.[kMcpOriginal]?.source ?? server ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
 }
 
 function strings(value: unknown, found: string[] = []): string[] {

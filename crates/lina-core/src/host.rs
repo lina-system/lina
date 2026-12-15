@@ -319,8 +319,6 @@ impl Host<'_> {
         }
     }
 
-    /// The verdict on a call of the engine's own tools, by the rule table (crate::permissions::policy::rule), or on a call of an MCP
-    /// server's tool, by the server's trust (crate::permissions::policy::served).
     pub async fn ask(&self, ask: &Ask) -> Verdict {
         // Only a command over `ssh` (lina#614) or a copy with `scp` or `rsync` (lina#574) needs the person's own machines.
         let over_ssh = (ask.server.is_none() && ask.tool == "bash")
