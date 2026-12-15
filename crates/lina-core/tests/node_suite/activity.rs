@@ -327,6 +327,57 @@ async fn a_quiet_command_shows_only_the_current_wait() {
     assert_eq!(line().await, "Working.");
 }
 
+#[tokio::test]
+async fn a_command_deadline_refreshes_an_open_task_without_more_activity() {
+    use std::time::Duration;
+
+    let h = Harness::new("activity_deadline").await;
+    let (_, task, run) = h.queue_one("Build", Default::default()).await;
+    let node = h.scripted(&h.join("builder").await.1);
+    let given = node.poll(1, &[]).await;
+    let claim = given["run"]["claim"].as_str().unwrap();
+    let line = async || {
+        let item = h
+            .shared(async |tx| super::goals::item(tx, task.0, Duration::ZERO).await)
+            .await;
+        serde_json::to_value(item).unwrap()["task"]["runs"][0]["line"].take()
+    };
+    let before = h.store.last_event().await.unwrap();
+    let at: i64 = h
+        .shared(async |tx| {
+            Ok(tx
+                .query_one("SELECT floor(extract(epoch FROM now()))::bigint", &[])
+                .await?
+                .get(0))
+        })
+        .await;
+    let start = json!([{"seq":1,"at":at,"kind":"step","data":{"id":"build","name":"bash","phase":"start","intent":null,"failed":null,"command_until":at+6}}]);
+    assert_eq!(
+        append(&node, run.0, claim, &start).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let first = next_event(&h, before, run.0).await;
+    assert_eq!(line().await, "Waiting for a long command to finish.");
+    let activity_at = async || {
+        h.shared(async |tx| {
+            Ok(tx
+                .query_one(
+                    "SELECT activity_at FROM goals.runs WHERE run_id = $1",
+                    &[&run.0],
+                )
+                .await?
+                .get::<_, std::time::SystemTime>(0))
+        })
+        .await
+    };
+    let last = activity_at().await;
+    tokio::time::timeout(Duration::from_secs(20), next_event(&h, first.seq, run.0))
+        .await
+        .expect("expiry alone must refresh the task");
+    assert_eq!(line().await, "Working.");
+    assert_eq!(activity_at().await, last);
+}
+
 async fn next_event(h: &Harness, after: i64, run: Uuid) -> lina_core::store::EventRow {
     super::eventually("run activity did not reach the app", async || {
         h.store

@@ -278,7 +278,17 @@ pub(crate) async fn after(
     .await
 }
 
-pub(super) const RUN_LINE: &str = "CASE
+macro_rules! open_commands {
+    () => {
+        " FROM goals.run_activity s WHERE s.run_id = r.run_id AND s.kind = 'step'
+            AND s.data->>'phase' = 'start' AND s.data->>'name' = 'bash'
+            AND (s.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
+            AND NOT EXISTS (SELECT FROM goals.run_activity e WHERE e.run_id = s.run_id AND e.seq > s.seq
+                AND e.kind = 'step' AND e.data->>'phase' = 'end' AND e.data->>'id' = s.data->>'id')"
+    };
+}
+
+pub(super) const RUN_LINE: &str = concat!("CASE
     WHEN r.state = 'queued' AND r.limit_until > now() THEN 'Waiting for the usage limit to reset.'
     WHEN r.state <> 'running' THEN r.line
     WHEN EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
@@ -290,21 +300,22 @@ pub(super) const RUN_LINE: &str = "CASE
             CASE WHEN bool_or((s.data->>'command_until')::bigint > extract(epoch FROM now()))
                     THEN 'Waiting for a long command to finish.'
                 WHEN bool_or(NOT (s.data ? 'command_until')) THEN 'Running a command.'
-                ELSE coalesce(nullif(r.line, 'No activity for five minutes.'), 'Working.') END AS summary
-            FROM goals.run_activity s WHERE s.run_id = r.run_id AND s.kind = 'step'
-                AND s.data->>'phase' = 'start' AND s.data->>'name' = 'bash'
-                AND (s.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
-                AND NOT EXISTS (SELECT FROM goals.run_activity e WHERE e.run_id = s.run_id AND e.seq > s.seq
-                    AND e.kind = 'step' AND e.data->>'phase' = 'end' AND e.data->>'id' = s.data->>'id')) progress)
-    END";
+                ELSE coalesce(nullif(r.line, 'No activity for five minutes.'), 'Working.') END AS summary",
+    open_commands!(),
+    ") progress) END"
+);
 
-const PENDING: &str = "UPDATE goals.runs SET activity_notified_at = clock_timestamp()
+const PENDING: &str = concat!("UPDATE goals.runs r SET activity_notified_at = now()
     WHERE state = 'running' AND (activity_notified_at IS NULL OR activity_notified_at <= now() - interval '1 second')
       AND (activity_at > coalesce(activity_notified_at, '-infinity') OR
         ((activity_at IS NOT NULL OR tool = 'lina-engine') AND greatest(activity_at, state_at) <= now() - interval '5 minutes'
          AND (activity_notified_at IS NULL OR floor(extract(epoch FROM now() - greatest(activity_at, state_at)) / 60)
-             > floor(extract(epoch FROM activity_notified_at - greatest(activity_at, state_at)) / 60))))
-    RETURNING run_id";
+             > floor(extract(epoch FROM activity_notified_at - greatest(activity_at, state_at)) / 60)))
+        OR EXISTS (SELECT", open_commands!(), "
+            AND (s.data->>'command_until')::bigint > extract(epoch FROM r.activity_notified_at)
+            AND (s.data->>'command_until')::bigint <= extract(epoch FROM now())))
+    RETURNING run_id"
+);
 
 pub(crate) async fn notifications(store: Store, changed: std::sync::Arc<tokio::sync::Notify>) {
     use std::time::Duration;
