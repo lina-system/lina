@@ -164,6 +164,12 @@ const KO_GROUNDS: &str = "출처 근거 참고 링크";
 const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 얼마나 어떻게";
 /// Endings that make a question word mean any or every (`누구나`, `어디서나`, `뭐든`, `언제라도`).
 const KO_ANY: &str = "나 든 든지 라도";
+/// First syllables of what may join a question word in one word: a particle (`누가`, `어디서`, `무엇을`, `누구한테`) or a
+/// copula or verb ending (`뭐였나`, `무엇인지`, `얼마예요`, `왜요`). Any other syllable makes another word that only
+/// starts like one (`왜곡`, `어느새`).
+const KO_WH_JOINS: &str = "가 이 을 를 은 는 에 로 으 와 과 도 만 까 부 서 랑 하 한 께 의 야 요 지 냐 니 였 인 일 예 든 나 라 쯤 처";
+/// The question word a counter joins (`몇개`, `몇번`), so any syllable may follow it.
+const KO_COUNTED: &str = "몇";
 /// Doubled question words that mean some rather than ask. Other doubled ones ask for a list (`뭐뭐`, `어디어디`).
 const KO_SOME: &str = "몇몇";
 /// Particles that may stand between a question word and a `KO_ANY` ending (`무엇이든`, `어디서나`, `누구한테나`). A
@@ -518,6 +524,16 @@ fn question_word(word: &str) -> bool {
         return false;
     };
     let rest = &word[wh.len()..];
+    let joined = rest.is_empty()
+        || rest.starts_with(wh)
+        || listed(KO_COUNTED, wh)
+        || rest
+            .chars()
+            .next()
+            .is_some_and(|c| listed(KO_WH_JOINS, c.encode_utf8(&mut [0; 4])));
+    if !joined {
+        return false;
+    }
     let any = KO_ANY.split_whitespace().any(|end| {
         rest.strip_suffix(end)
             .is_some_and(|between| between.is_empty() || listed(KO_ANY_PARTICLES, between))
