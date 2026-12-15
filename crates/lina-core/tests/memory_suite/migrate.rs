@@ -926,7 +926,9 @@ async fn the_runtime_migration_preserves_existing_runs_without_inventing_version
                 CASE n WHEN 1 THEN 'usage limit' WHEN 2 THEN 'secrets: away' ELSE '' END, now() + interval '1 hour',
                 CASE WHEN n = 3 THEN node_id END, CASE WHEN n = 3 THEN gen_random_uuid() END,
                 CASE WHEN n = 3 THEN now() + interval '90 seconds' END
-            FROM goals.tasks CROSS JOIN public.nodes" };
+            FROM goals.tasks CROSS JOIN public.nodes;
+        UPDATE goals.runs SET limit_waited=interval '1 hour', limit_until=not_before, pin=(SELECT node_id FROM public.nodes)
+        WHERE cause='usage limit'" };
     let sql = "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id";
     let before: Vec<Value> = rows! {c,sql};
     eq! {before.len(),3};
@@ -944,6 +946,23 @@ async fn the_runtime_migration_preserves_existing_runs_without_inventing_version
             eq! {new.get("start_accepted"),Some(&Value::Bool(false))};
         }
     }
+    let app = Store::connect(&store.app_dsn("lina"), 1).await.unwrap();
+    let node = lina_core::nodes::MachineId(q1! {c,"SELECT node_id FROM public.nodes"});
+    let run =
+        goals::RunId(q1! {c,"SELECT run_id FROM goals.runs WHERE limit_waited > interval '0'"});
+    let claim = async || sh! { &app, |tx| goals::run_claim(tx,node,&["claude".to_owned()],&[],Duration::from_secs(90)).await };
+    assert!(claim().await.is_none());
+    let waiting: String = q1! {c,"SELECT state FROM goals.runs WHERE run_id=$1", run.0};
+    assert_eq!(waiting, "queued");
+    ex! {c,"UPDATE goals.runs SET not_before=now()-interval '1 minute', limit_until=now()-interval '1 minute' WHERE run_id=$1",run.0};
+    assert!(claim().await.is_none());
+    let row = c.query_one("SELECT state,cause,started_runtime IS NULL AND claim IS NULL AND NOT start_accepted AND limit_waited=interval '1 hour' FROM goals.runs WHERE run_id=$1", &[&run.0]).await.unwrap();
+    assert_eq!(row.get::<_, String>(0), "unverified");
+    assert!(row.get::<_, String>(1).contains("original runtime"));
+    assert!(row.get::<_, bool>(2));
+    assert!(
+        sh! { &app, |tx| goals::run_verdict(tx,run,&AgentId::new("alpha"),goals::Verdict::Rejected,"reviewed before retry").await }
+    );
 }
 
 #[tokio::test]

@@ -102,13 +102,14 @@ fn claim_sql() -> &'static str {
 /// Queued runs, oldest first. The claim statement checks the machine; `task_held` decides which one starts, so a
 /// held task does not hide a later run.
 fn claim_candidates_sql() -> &'static str {
-    "SELECT q.run_id, t.task_id
+    "SELECT q.run_id, t.task_id,
+            q.started_runtime IS NULL AND q.limit_waited > interval '0' AS legacy_wait
         FROM goals.runs q JOIN goals.tasks t USING (task_id)
         WHERE q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
           AND ($1::uuid IS NULL OR q.run_id = $1)
           AND ($2 OR cardinality(t.skills) = 0)
-          AND (q.started_runtime->>'node' = $3 OR (q.started_runtime IS NULL AND q.limit_waited=interval '0' AND $4))
+          AND (q.started_runtime->>'node' = $3 OR (q.started_runtime IS NULL AND $4))
         ORDER BY q.state_at"
 }
 
@@ -904,6 +905,10 @@ pub(crate) async fn claim_queued(
         .await?;
     for candidate in candidates {
         let run: Uuid = candidate.get(0);
+        if candidate.get("legacy_wait") {
+            run_unjoined(tx, RunId(run), "The original runtime was not recorded before the upgrade. Review the previous work before retrying.").await?;
+            continue;
+        }
         let task = TaskId(candidate.get(1));
         if super::drive::task_held(tx, task).await? {
             continue;
