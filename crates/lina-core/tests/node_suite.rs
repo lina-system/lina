@@ -54,6 +54,8 @@ mod run_checks;
 mod secrets;
 #[path = "node_suite/sends.rs"]
 mod sends;
+#[path = "node_suite/sizing.rs"]
+mod sizing;
 #[path = "node_suite/skills.rs"]
 mod skills;
 #[path = "node_suite/staging.rs"]
