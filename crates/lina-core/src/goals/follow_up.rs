@@ -238,7 +238,7 @@ fn says(sentence: &str, asked: bool) -> Says {
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let compact = words.concat();
-    if let Some(says) = request(&words).or_else(|| request_ko(&compact)) {
+    if let Some(says) = request(&words).or_else(|| request_ko(&words, &compact)) {
         return says;
     }
     if asked || question(&words) || question_ko(&words, &compact) {
@@ -422,7 +422,7 @@ fn verb_in(list: &str, verb: &str) -> bool {
 
 /// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something, or to be shown what the result is or rests
 /// on, asks; asking for anything else wants it.
-fn request_ko(compact: &str) -> Option<Says> {
+fn request_ko(words: &[&str], compact: &str) -> Option<Says> {
     let rest = asked_for(compact)?;
     let verb = rest
         .strip_suffix("주시")
@@ -437,7 +437,7 @@ fn request_ko(compact: &str) -> Option<Says> {
             || KO_WH.split_whitespace().any(|q| shown.contains(q))
             || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
     });
-    Some(if tells || about_the_result {
+    Some(if tells || about_the_result || asks_ko(words) {
         Says::Asks
     } else {
         Says::Wants
@@ -479,8 +479,20 @@ fn wh_question(wh: &str, rest: &[&str]) -> bool {
     }
 }
 
-/// A question word asks only in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the last
-/// word belongs to what the sentence names (`누가 승인했는지 열을 추가해`).
+/// Whether a question word stands in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the
+/// last word belongs to what the sentence names (`누가 승인했는지 열을 추가해`). A request that keeps one asks what can
+/// be done rather than asks for it (`이 코드가 어떤 오류를 잡아 줄 수 있습니까?`).
+fn asks_ko(words: &[&str]) -> bool {
+    let wh = |w: &str| !w.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| w.starts_with(q));
+    let inner = &words[..words.len().saturating_sub(1)];
+    words.iter().enumerate().any(|(at, &w)| {
+        wh(w)
+            && !inner
+                .get(at..)
+                .is_some_and(|rest| rest.iter().any(|w| closes(w)))
+    })
+}
+
 /// What comes before an ending that asks someone to do it for the person, or before `줄 수 있` and a short ending.
 fn asked_for(compact: &str) -> Option<&str> {
     let ends = KO_ASKS_FOR
@@ -504,15 +516,8 @@ fn confirms(words: &[&str]) -> bool {
 }
 
 fn question_ko(words: &[&str], compact: &str) -> bool {
-    let wh = |w: &str| !w.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| w.starts_with(q));
-    let inner = &words[..words.len().saturating_sub(1)];
-    let asks = words.iter().enumerate().any(|(at, &w)| {
-        wh(w)
-            && !inner
-                .get(at..)
-                .is_some_and(|rest| rest.iter().any(|w| closes(w)))
-    });
-    asks || confirms(words)
+    asks_ko(words)
+        || confirms(words)
         || KO_QUESTION_ENDS
             .split_whitespace()
             .any(|end| compact.ends_with(end))
