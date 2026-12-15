@@ -55,7 +55,7 @@ Each reader is built in its own module with a closed `Call` enum and HTTP `GET` 
 - **Mail (`readers/mail.rs`):** account read-only OAuth token (`Authorization: Bearer`), inbox and sent with `nextPageToken` pagination, skipping `shared_mailboxes`, keeping attachments as `{name, kind}` only. Allowed calls: `GET /gmail/v1/users/me/profile`, `GET /gmail/v1/users/me/messages`, `GET /gmail/v1/users/me/messages/{id}`.
 - **Slack (`readers/slack.rs`):** user token with read grants (`Authorization: Bearer`), channels the user is in and direct messages, draining `conversations.history` pagination before advancing the room watermark. Allowed calls: `GET /auth.test`, `GET /users.conversations`, `GET /conversations.history`.
 
-### Mail read failures and gaps
+### Mail read failures and gaps (lina#1369)
 
 A mail list response must contain a message array, a zero `resultSizeEstimate`, or a nonempty `nextPageToken`. A profile alone fails the list read. The failed pass leaves `memory.channel_passes.good_at` and the saved cursor unchanged. The next pass resumes from that cursor. A successful pass can still have pages or messages left to fetch.
 
