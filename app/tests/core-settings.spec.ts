@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { coreEnv, coreShot, findClippedText, withToken } from "./helpers";
+import { coreEnv, coreShot, findClippedText, runSql, withToken } from "./helpers";
 import type { DndState, DndStatus, ModelUsesView, Routes } from "../src/api/client";
 
 const { token, store } = coreEnv();
@@ -118,12 +118,21 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   await goal.getByRole("button", { name: "저장" }).click();
   expect((await patched).status()).toBe(200);
   expect((await read<ModelUsesView>(`${api}/models/uses`)).uses.goal?.model ?? "").toBe(selected);
+  const usagePath = "/api/lina/usage/agents";
+  const before = await read<Routes["agentUsage"]>(usagePath);
+  await expect(page.getByTestId("usage-total")).toBeVisible();
   await page.goto("/app/#/talk");
+  await expect(page.getByTestId("usage-total")).toHaveCount(0);
+  const charged = runSql(store!, `INSERT INTO public.model_calls (agent_id, purpose, model, usage, started_at, duration_ms, failed, texts)
+    SELECT agent_id, 'search', 'fixture', '{"total_tokens":137}', now(), 10, false, 1 FROM world.agents ORDER BY agent_id LIMIT 1
+    RETURNING agent_id`);
   await page.getByTestId("nav-settings").getByRole("link").click();
   await expect(model).toHaveValue(selected);
   await expect(start).toHaveValue("22:15");
   await capture("settings");
-  const usage = await read<Routes["agentUsage"]>("/api/lina/usage/agents");
+  const usage = await read<Routes["agentUsage"]>(usagePath);
+  expect(usage.total.today).toBe(before.total.today + 137);
+  expect(usage.agents.find((a) => a.agent === charged)?.today).toBe((before.agents.find((a) => a.agent === charged)?.today ?? 0) + 137);
   const connections = await read<Routes["connections"]>("/api/lina/connections");
   const agents = page.getByTestId("usage-agent");
   await expect(agents).toHaveCount(usage.agents.length);

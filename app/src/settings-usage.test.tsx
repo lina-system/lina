@@ -1,10 +1,11 @@
-import { cleanup, render, within } from "@testing-library/preact";
+import { cleanup, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test } from "vitest";
 import type { RouteName, Routes } from "./api/client";
 import { App } from "./app";
 import type { ReadResult } from "./data/source";
 import { Store } from "./data/store";
 import { SyntheticSource } from "./data/synthetic-source";
+import { navigate } from "./router";
 import { setWide } from "./test/helpers";
 import { W } from "./words";
 
@@ -22,7 +23,8 @@ class UsageSource extends SyntheticSource {
 function settings(source: SyntheticSource) {
   setWide(false);
   window.history.replaceState(null, "", "/app/#/settings");
-  return render(<App store={new Store(source)} />);
+  const store = new Store(source);
+  return { ...render(<App store={store} />), store };
 }
 
 afterEach(cleanup);
@@ -58,6 +60,28 @@ test("settings shows reported period totals, named agents, unattributed tokens a
   for (const text of [first.name, "오늘 0", "이번 주 0", "이번 달 0"]) expect(rows[1].textContent).toContain(text);
   expect(view.getByTestId("usage-unassigned").textContent).toContain("오늘 5");
   await within(view.getByTestId("settings-connections")).findByText(W.empty);
+});
+
+test("returning to settings refreshes period totals and the agent that used tokens", async () => {
+  const source = new UsageSource();
+  const agent = source.scene.agents.agents[0].id;
+  const zero = { today: 0, week: 0, month: 0 };
+  const sums = { ...zero, unmeasured: zero, failed: zero };
+  const usage = { at: source.scene.now, zone: "UTC", version: 1, refinersIncluded: true, purposes: [], noAgent: sums };
+  source.responses.agentUsage = { ...usage, total: sums, agents: [{ agent, ...sums }] };
+  const view = settings(source);
+  await view.findByTestId("usage-agent");
+  await waitFor(() => expect(view.store.refreshes).toBeGreaterThan(1));
+  expect(view.store.live).toBe("open");
+  navigate({ name: "talks" });
+  await waitFor(() => expect(view.queryByTestId("usage-total")).toBeNull());
+  const updated = { ...sums, today: 37, week: 85, month: 109 };
+  source.responses.agentUsage = { ...usage, total: updated, agents: [{ agent, ...updated }] };
+  navigate({ name: "settings" });
+  for (const id of ["usage-total", "usage-agent"]) {
+    const row = within(await view.findByTestId(id));
+    for (const value of ["37", "85", "109"]) await row.findByText(value);
+  }
 });
 
 test("connection rows expose only names and status and neither group offers actions", async () => {

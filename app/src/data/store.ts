@@ -229,7 +229,8 @@ export class Store {
   want(routes: Want): void {
     const previous = this.wanted;
     this.wanted = distinct(allowed(routes));
-    const entering = this.wanted.filter((route) => agentList(route) && !hasRoute(previous, route));
+    const entering = this.wanted.filter((route) =>
+      (agentList(route) || (route[0] === "agentUsage" && this.entries.has("agentUsage"))) && !hasRoute(previous, route));
     this.loadMissing(this.wanted.filter((route) => !agentList(route)), false);
     if (entering.length) void this.queue(async () => { await this.fetchRoutes(entering); });
   }
