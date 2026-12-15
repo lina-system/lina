@@ -187,12 +187,12 @@ pub async fn cache_break_alert(tx: &Transaction<'_>) -> Result<CacheBreakAlert, 
 
 pub async fn channel_readers(
     tx: &Transaction<'_>,
-) -> Result<(BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {
+) -> Result<(i32, BTreeMap<String, bool>, ChannelReadersConfig), StoreError> {
     let current = newest(tx).await?;
     let channels = serde_json::from_value(current.settings["channels"].clone()).unwrap_or_default();
     let readers =
         serde_json::from_value(current.settings["channel_readers"].clone()).unwrap_or_default();
-    Ok((channels, readers))
+    Ok((current.rev, channels, readers))
 }
 
 pub async fn intake_config(

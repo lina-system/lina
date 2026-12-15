@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 #[allow(dead_code)]
 mod opening;
+mod runner;
 #[allow(dead_code)]
 mod server;
 #[allow(dead_code)]
@@ -322,6 +323,7 @@ async fn serve_core(
         store,
         preview_life: Duration::from_secs(1800),
         ticket_life: Duration::from_secs(30),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
         tool_limit: Duration::from_secs(60),
         token: TOKEN.into(),
     };
@@ -1185,9 +1187,7 @@ async fn poll_offering(core: &str, token: &str, tools: &[&str]) -> Value {
     let body = json!({"room": 1, "tools": tools, "claims": [], "facts": facts});
     let u = format!("{core}/api/lina/node/poll");
     let r = client().post(u).bearer_auth(token);
-    let r = r.json(&body).send().await.unwrap();
-    assert!(r.status() == 200);
-    r.json::<Value>().await.unwrap()["run"].take()
+    runner::poll_and_start(r, body).await["run"].take()
 }
 async fn uses(s: &Store) -> Vec<UseRow> {
     let sql = "SELECT action, title, item, field, vault, run_id FROM permissions.secret_uses ORDER BY use_id";
@@ -1527,7 +1527,15 @@ fn held<'a>(g: Option<GoalId>, what: &'a str, opts: &'a [String]) -> NewTodo<'a>
 async fn a_held_judgement_can_go_ahead_before_it_is_shown() {
     let (_db, s) = store("todo_shown_after_default").await;
     shared(&s, async |tx| {
-        push::push_subscribe(tx, "https://push.example/phone", &[4; 65], &[7; 16], None).await
+        push::push_subscribe(
+            tx,
+            "https://push.example/phone",
+            &[4; 65],
+            &[7; 16],
+            None,
+            None,
+        )
+        .await
     })
     .await;
     let (goal, _, _) = desk(&s, &[]).await;
@@ -1630,7 +1638,7 @@ async fn judgements_of_a_goal_session_reach_the_person_at_set_times_two_a_day_in
     setup_beta_person(&db, &s, ZONE, 2).await;
     let u = "https://push.example/phone";
     let sub = shared(&s, async |tx| {
-        push::push_subscribe(tx, u, &[4; 65], &[7; 16], None).await
+        push::push_subscribe(tx, u, &[4; 65], &[7; 16], None, None).await
     });
     sub.await;
     desk(&s, &[]).await;
@@ -2351,7 +2359,15 @@ async fn a_question_nobody_answers_goes_ahead_once_on_its_recommendation_and_the
 async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_answer_corrects_it() {
     let (db, s) = store("todo_default_goal").await;
     let sub = shared(&s, async |tx| {
-        push::push_subscribe(tx, "https://push.example/phone", &[4; 65], &[7; 16], None).await
+        push::push_subscribe(
+            tx,
+            "https://push.example/phone",
+            &[4; 65],
+            &[7; 16],
+            None,
+            None,
+        )
+        .await
     });
     sub.await;
     let (_goal, _, _) = desk(&s, &[]).await;
@@ -2991,7 +3007,15 @@ async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_
 async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is_taken_back() {
     let (_db, s) = store("todo_default_not_waiting").await;
     let sub = shared(&s, async |tx| {
-        push::push_subscribe(tx, "https://push.example/phone", &[4; 65], &[7; 16], None).await
+        push::push_subscribe(
+            tx,
+            "https://push.example/phone",
+            &[4; 65],
+            &[7; 16],
+            None,
+            None,
+        )
+        .await
     });
     sub.await;
     // What the sender does with each owed message: the device has it, or has closed it.

@@ -61,6 +61,7 @@ fn engine() -> Session {
         agents: vec![],
         compaction: false,
         worker_activity: false,
+        worker_commands: false,
     };
     let (mut session, _) = Session::start(open, vec![]);
     session.frame(FromEngine::Hello { version: VERSION });
@@ -159,6 +160,133 @@ fn stored_frames_become_typed_rows_in_order() {
     );
     assert_eq!(rows[9]["data"], json!({"model": "m1", "tokens": 15}));
     assert_eq!(rows[2]["data"]["failed"], false);
+}
+
+#[test]
+fn a_tool_request_alone_never_announces_a_live_command() {
+    for arguments in [
+        json!({"command":"build"}),
+        json!({"command":"build","timeout":301}),
+        json!({"command":"build","timeout":0}),
+    ] {
+        let (mut r, mut s, base) = (reducer(), engine(), Instant::now());
+        for event in events(&mut s, &[call(1, "b", "bash", arguments)]) {
+            r.event(&event, at(base, 10));
+        }
+        let sent = r.take(at(base, 2_000), 100);
+        assert_eq!(kinds(&sent), ["text", "step"]);
+        assert_eq!(
+            rows(&sent)[1]["data"],
+            json!({"id":"b","name":"bash","phase":"start","intent":null,"failed":null})
+        );
+    }
+}
+
+#[test]
+fn a_failed_launch_cannot_leave_a_running_command() {
+    let base = Instant::now();
+    let id = uuid::Uuid::new_v4();
+    let given: Given = serde_json::from_value(
+        json!({"run":id,"claim":id,"task":id,"brief":"check","supports_command_until":true}),
+    )
+    .unwrap();
+    for (failed, details, expected) in [
+        (true, json!({}), None),
+        (false, json!({"jobId":"job"}), Some(Value::Null)),
+        (false, json!({}), Some(json!(0))),
+        (true, json!({"exitCode":7}), Some(json!(7))),
+    ] {
+        let mut r = Reducer::for_run(&given, base + Duration::from_secs(30));
+        let mut s = engine();
+        let frames = [
+            call(1, "b", "bash", json!({"command":"build"})),
+            result(
+                "b",
+                "bash",
+                failed,
+                if failed { "rejected" } else { "" },
+                details,
+            ),
+            json!({"type":"command_started","call":"b","until":null}),
+        ];
+        for event in events(&mut s, &frames) {
+            r.event(&event, at(base, 0));
+        }
+        let sent = rows(&r.take(at(base, 1000), 100));
+        let commands: Vec<_> = sent
+            .iter()
+            .filter(|row| row["kind"] == "command")
+            .map(|row| row["data"]["exit_code"].clone())
+            .collect();
+        assert_eq!(commands, expected.into_iter().collect::<Vec<_>>());
+        let steps: Vec<_> = sent.iter().filter(|row| row["kind"] == "step").collect();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["data"]["phase"], "end");
+        assert_eq!(steps[0]["data"]["failed"], failed);
+    }
+}
+
+#[test]
+fn a_live_declared_command_gets_one_negotiated_deadline_before_its_result() {
+    let base = Instant::now();
+    let start = at(base, 0).unix;
+    let id = uuid::Uuid::new_v4();
+    for (support, timeout, until, expected) in [
+        (None, 0, Some(9), None),
+        (Some(false), 0, Some(9), None),
+        (Some(true), 301, Some(9), None),
+        (Some(true), 0, Some(9), Some(9)),
+        (Some(true), 0, Some(90), Some(30)),
+        (Some(true), 0, None, Some(30)),
+        (Some(true), 0, Some(1), None),
+    ] {
+        let mut assignment = json!({"run":id,"claim":id,"task":id,"brief":"check"});
+        if let Some(flag) = support {
+            assignment["supports_command_until"] = json!(flag);
+        }
+        let given: Given = serde_json::from_value(assignment).unwrap();
+        let mut r = Reducer::for_run(&given, base + Duration::from_secs(30));
+        let mut s = engine();
+        let request = call(
+            1,
+            "b",
+            "bash",
+            json!({"command":"make -s", "timeout":timeout}),
+        );
+        let live = json!({"type":"command_started","call":"b","until":until.map(|n|start+n)});
+        for event in events(&mut s, &[request]) {
+            r.event(&event, at(base, 0));
+        }
+        let mut sent = r.take(at(base, 1000), 100);
+        if support == Some(true) {
+            assert_eq!(kinds(&sent), ["text"]);
+        }
+        for event in events(&mut s, &[live.clone(), live.clone()]) {
+            r.event(&event, at(base, 2000));
+        }
+        sent.extend(r.take(at(base, 3000), 100));
+        if until == Some(1) {
+            assert_eq!(kinds(&sent), ["text"]);
+        } else {
+            assert_eq!(kinds(&sent), ["text", "step"]);
+            let step = &rows(&sent)[1]["data"];
+            assert_eq!(
+                step.get("command_until"),
+                expected.map(|n| json!(start + n)).as_ref()
+            );
+        }
+        assert!(!wire(&sent).contains("make -s"));
+        for event in events(
+            &mut s,
+            &[result("b", "bash", false, "", json!({"exitCode":0})), live],
+        ) {
+            r.event(&event, at(base, 4000));
+        }
+        let end = r.take(at(base, 5000), 100);
+        assert_eq!(kinds(&end), ["step", "command"]);
+        assert_eq!(rows(&end)[0]["data"]["phase"], "end");
+        assert!(!wire(&end).contains("command_until"));
+    }
 }
 
 #[test]
@@ -558,9 +686,9 @@ async fn a_post_retries_the_same_masked_rows_until_accepted() {
     )
     .unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let given: Given = serde_json::from_value(json!({"run":held.run,"claim":held.claim,"task":Uuid::new_v4(),"brief":"check","activity_after":9})).unwrap();
-    let mut r = Reducer::for_run(&given);
+    let given: Given = serde_json::from_value(json!({"run":held.run,"claim":held.claim,"task":Uuid::new_v4(),"brief":"check","activity_after":9,"supports_command_until":true})).unwrap();
     let now = at(Instant::now(), 0);
+    let mut r = Reducer::for_run(&given, now.at + Duration::from_secs(90));
     let mut s = engine();
     for event in events(
         &mut s,
@@ -568,7 +696,9 @@ async fn a_post_retries_the_same_masked_rows_until_accepted() {
             part("part1", "start", "first", 0),
             moved("part1", "first", "second", "unavailable"),
             part("part1", "end", "second", 123),
-            call(1, "c", "bash", json!({"command":"check"})),
+            json!({"type":"command_declared", "call":"c"}),
+            call(1, "c", "bash", json!({"command":"check", "timeout":60})),
+            json!({"type":"command_started", "call":"c", "until":now.unix+60}),
             result(
                 "c",
                 "bash",
@@ -598,6 +728,7 @@ async fn a_post_retries_the_same_masked_rows_until_accepted() {
         json!({"id":"part1","from":"first","to":"second","reason":"unavailable"})
     );
     assert_eq!(payload["lines"][2]["data"]["tokens"], 123);
+    assert_eq!(payload["lines"][4]["data"]["command_until"], now.unix + 60);
     assert!(!payload.to_string().contains("948215"));
     assert!(payload.to_string().contains("3 checks complete"));
     server.abort();
@@ -637,7 +768,7 @@ fn resume_keeps_usage_and_counts_each_normalized_token_once() {
     .unwrap();
     let base = Instant::now();
     for (input, cache_read, cache_write) in [(128, 8192, 0), (128, 0, 8192), (8320, 0, 0)] {
-        let mut r = Reducer::for_run(&given);
+        let mut r = Reducer::for_run(&given, base);
         assert_eq!(r.due(), None);
         assert!(r.take(at(base, 300), 100).is_empty());
         for (model, input, output, cache_read, cache_write) in

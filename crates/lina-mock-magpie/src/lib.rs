@@ -1,5 +1,7 @@
 //! Local HTTP mock for Magpie chat completions, `/models`, and `/embeddings`.
 
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};

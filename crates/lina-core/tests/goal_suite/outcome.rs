@@ -9,6 +9,28 @@ const LINE: &str = "The work stands.";
 const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
+/// Client ids for messages after the first two, one per message.
+const MORE: [&str; 19] = [
+    "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
+    "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
+    "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
+    "3f6c8ba7-5c9d-4adf-8176-cdac9b8a7f65",
+    "4a7d9cb8-6dae-4bf0-9287-debdac9b8a76",
+    "5b8eadc9-7ebf-4c01-a398-efcebdac9b87",
+    "6c9fbeda-8fc0-4d12-b4a9-f0dfcebdac98",
+    "7da0cfeb-90d1-4e23-85ba-01e0dfcebda9",
+    "8eb1d0fc-a1e2-4f34-96cb-12f1e0dfcebe",
+    "9fc2e10d-b2f3-4a45-87dc-23a2f1e0dfcf",
+    "a0d3f21e-c3a4-4b56-98ed-34b3a2f1e0da",
+    "b1e4a32f-d4b5-4c67-89fe-45c4b3a2f1eb",
+    "c2f5b430-e5c6-4d78-9a0f-56d5c4b3a2fc",
+    "d3a6c541-f6d7-4e89-8b10-67e6d5c4b3ad",
+    "e4b7d652-a7e8-4f9a-9c21-78f7e6d5c4be",
+    "f5c8e763-b8f9-4a0b-8d32-89a8f7e6d5cf",
+    "06d9f874-c9a0-4b1c-9e43-9ab9a8f7e6d0",
+    "17eaa985-dab1-4c2d-8f54-abcab9a8f7e1",
+    "28fbba96-ebc2-4d3e-9065-bcdbcab9a8f2",
+];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
 /// A 1x1 PNG the engine decodes: a picture it cannot decode is left out of the request.
@@ -49,7 +71,7 @@ async fn closed(name: &str) -> (Database, Store, Magpie, Core, GoalId) {
     })
     .await;
     assert!(ended);
-    let replies = (0..12).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
+    let replies = (0..24).flat_map(|_| [("app", text("Noted.")), ("goal", text("Noted."))]);
     let m = keyed(replies.collect());
     let core = driver(&db, &m);
     until("the end was not told", async || {
@@ -138,13 +160,163 @@ async fn a_closed_goal_delivers_its_result_once_with_its_finish() {
 }
 
 #[tokio::test]
-async fn a_question_on_a_closed_goal_opens_no_goal() {
+async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
     let (_db, s, _m, core, goal) = closed("outcome_question").await;
     let before = goal_count(&s).await;
-    correct(&core, goal, FIRST, "Which paint did you use?").await;
-    settle(&s, goal).await;
-    assert_eq!(followed_by(&core, goal).await, Vec::<Value>::new());
+    let said = [
+        "Which source did you use?",
+        "Which source did you use",
+        "Thanks!",
+        "어떤 자료 썼어",
+        "고마워요",
+        "Can we trust these numbers?",
+        "Could you have used an outdated source?",
+        "Did you use docs.python.org?",
+        "Did you use version 1.2 or 1.3?",
+        "Did you use\nMarch or April\nfor these numbers?",
+        "Could you show me which source you used?",
+        "Thanks, why did you use March?",
+        "누가 승인했는지 궁금해",
+        "Could you be using an outdated source?",
+        "1. Which source did you use?\n2. Did you check April?",
+        "Explain why you chose March and how you calculated the total",
+        "Could you explain why you chose March and used the old source?",
+        "Could you explain why you used March and April instead of May?",
+        "How many rows did you include",
+        "이거 맞아",
+        "이거 맞아?",
+    ];
+    let ids = [FIRST, SECOND].into_iter().chain(MORE);
+    for (id, words) in ids.zip(said) {
+        correct(&core, goal, id, words).await;
+        settle(&s, goal).await;
+        assert_eq!(
+            followed_by(&core, goal).await,
+            Vec::<Value>::new(),
+            "{words}"
+        );
+    }
     assert_eq!(goal_count(&s).await, before);
+    assert_eq!(goal_state(&s, goal).await, "done");
+}
+
+#[tokio::test]
+async fn a_polite_korean_title_change_opens_one_linked_goal_on_a_fresh_item() {
+    let asks = [
+        (
+            "outcome_ko_polite_eoyo",
+            "제목을 4월로 바꿔 주실 수 있어요?",
+        ),
+        (
+            "outcome_ko_polite_nayo",
+            "제목을 4월로 바꿔 주실 수 있나요?",
+        ),
+    ];
+    for (name, words) in asks {
+        let (_db, s, _m, core, goal) = closed(name).await;
+        let before = goal_count(&s).await;
+        correct(&core, goal, FIRST, words).await;
+        settle(&s, goal).await;
+        let first = followed_by(&core, goal).await;
+        assert_eq!(first.len(), 1, "{words}: {first:?}");
+        correct(&core, goal, FIRST, words).await;
+        settle(&s, goal).await;
+        assert_eq!(followed_by(&core, goal).await, first, "{words}");
+        let next = next_goal(&core, &first[0]).await;
+        assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
+        assert!(
+            next["direction"].as_str().unwrap().contains(words),
+            "{next}"
+        );
+        assert_eq!(goal_count(&s).await, before + 1, "{words}");
+        assert_eq!(goal_state(&s, goal).await, "done", "{words}");
+    }
+}
+
+#[tokio::test]
+async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
+    let (_db, s, _m, core, goal) = closed("outcome_asked").await;
+    let before = goal_count(&s).await;
+    let april = "Could you change the title to April?";
+    for _ in 0..2 {
+        correct(&core, goal, FIRST, april).await;
+        settle(&s, goal).await;
+    }
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1, "{after:?}");
+    let next = next_goal(&core, &after[0]).await;
+    assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
+    assert!(
+        next["direction"].as_str().unwrap().contains(april),
+        "{next}"
+    );
+    assert_eq!(goal_count(&s).await, before + 1);
+    assert_eq!(goal_state(&s, goal).await, "done");
+
+    correct(&core, goal, SECOND, "제목을 4월로 바꿔 줄래?").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 2);
+
+    correct(&core, goal, MORE[0], "Could you switch to version 1.3?").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 3);
+
+    let regenerate = "Could you regenerate the chart with April data instead of March";
+    correct(&core, goal, MORE[1], regenerate).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 4);
+
+    let descending = "Please list the rows in descending order instead of ascending order";
+    correct(&core, goal, MORE[2], descending).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 5);
+
+    let thanked = "Thanks, could you change the title to April?";
+    correct(&core, goal, MORE[3], thanked).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 6);
+
+    let cancelled = "Don't include cancelled orders in the totals";
+    correct(&core, goal, MORE[4], cancelled).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 7);
+
+    correct(&core, goal, MORE[5], "누가 승인했는지 열을 추가해").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 8);
+
+    let concise = "Could you be more concise in the summary?";
+    correct(&core, goal, MORE[6], concise).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 9);
+
+    let regenerated = "Could you have the chart regenerated with April data?";
+    correct(&core, goal, MORE[7], regenerated).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 10);
+
+    correct(&core, goal, MORE[8], "2) Please update the title to April").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 11);
+
+    let both = "Please explain why you chose March and update the chart to use April instead";
+    correct(&core, goal, MORE[9], both).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 12);
+
+    let need = "What I need is the totals grouped by month.";
+    correct(&core, goal, MORE[10], need).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 13);
+
+    let regenerate = "When you regenerate the chart, use April instead of March.";
+    correct(&core, goal, MORE[11], regenerate).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 14);
+    assert_eq!(goal_state(&s, goal).await, "done");
+    assert_eq!(goal_state(&s, goal).await, "done");
+    assert_eq!(goal_state(&s, goal).await, "done");
+    assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
 }
 

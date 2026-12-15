@@ -21,7 +21,7 @@
  * declared here.
  */
 import { type } from "@lina-engine/schema";
-import { stableStringifyJson } from "@lina-engine/utils";
+import { stableStringifyJson, stringifyJsonLine } from "@lina-engine/utils";
 
 export interface UnitPolicy {
 	hold: "leases" | "persist" | "detached";
@@ -363,7 +363,7 @@ export function decodeHostError(error: JsonRpcError): MCPTransportError | undefi
 
 /** One JSON-RPC message as a tunnel or stdio line. */
 export function encodeJsonLine(message: unknown): string {
-	return `${JSON.stringify(message)}\n`;
+	return `${stringifyJsonLine(message)}\n`;
 }
 
 /** Incremental decoder of newline-delimited JSON bytes: tunnels and subprocess pipes. */

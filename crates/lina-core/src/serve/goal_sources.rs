@@ -141,15 +141,15 @@ pub(super) async fn handoff(
     run: Uuid,
     claim: Uuid,
     brief: &mut String,
-) -> Result<(), Refusal> {
+) -> Result<Option<(i64, String)>, Refusal> {
     if app.services.forge.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     let Some(task) = app
         .shared(async |tx| Ok(tx.query_opt(WORK, &[&run, &claim]).await?))
         .await?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let agent = AgentId::new(task.get::<_, String>(0));
     let worker: String = task.get(1);
@@ -163,11 +163,11 @@ pub(super) async fn handoff(
         })
         .await?
     else {
-        return Ok(());
+        return Ok(None);
     };
     let id: i64 = row.get(0);
     let Ok(source) = serde_json::from_value::<DeskSource>(row.get(1)) else {
-        return Ok(());
+        return Ok(None);
     };
     // A usage limit can queue the same run for another worker. Replace or clear its previous receipt.
     let words = source.read(app, agent.as_str(), Some(&worker)).await;
@@ -190,8 +190,9 @@ pub(super) async fn handoff(
             text: &words,
         }]);
         brief.push_str(&format!("\nIf this source informed a file, add a line `source {receipt} <exact artifact name>` in the body of RESULT.md for that file. Keep private material out of shared files.\n{data}\n"));
+        return Ok(Some((id, crate::goals::resume::hash(words.as_bytes()))));
     }
-    Ok(())
+    Ok(None)
 }
 
 const LINKS: &str = "SELECT m.turn_id, m.native -> 'desk_source', t.task_id, r.run_id, a.repo, a.name, a.commit,

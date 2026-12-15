@@ -72,6 +72,8 @@ pub enum Delivery {
     Queued,
     /// The core already took this message; the request posted nothing.
     Duplicate,
+    /// Unified intake routed this message outside the main chat session.
+    Routed,
 }
 
 pub enum Frame {
@@ -136,6 +138,7 @@ impl Frame {
                     Delivery::Steered => "steered",
                     Delivery::Queued => "queued",
                     Delivery::Duplicate => "duplicate",
+                    Delivery::Routed => "routed",
                 });
                 opt(&mut d, "message_id", message_id);
                 opt(&mut d, "delivery", del);

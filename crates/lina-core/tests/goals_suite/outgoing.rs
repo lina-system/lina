@@ -705,6 +705,150 @@ async fn todos_times_silent_digest_and_drop_on_view_or_close() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn dnd_release_cannot_skip_the_next_daily_start() {
+    let db = db_init("outgoing_dnd_release", &["alpha"]);
+    let s = store(&db, 2).await;
+    let noon = utc("2026-12-15T12:00:00+09:00");
+    let start = utc("2026-12-15T22:00:00+09:00");
+    let end = utc("2026-12-16T07:00:00+09:00");
+    let timed = DndState {
+        enabled: true,
+        until: Some("2026-12-16T10:00:00+09:00".to_owned()),
+        daily_start: Some("22:00".to_owned()),
+        daily_end: Some("07:00".to_owned()),
+        ..Default::default()
+    };
+    let release = DndState {
+        enabled: false,
+        override_until_next_window: timed.status(noon, "Asia/Seoul").ends_at,
+        until: None,
+        ..timed
+    };
+    let saved = sh!(&s, |tx| {
+        Ok(
+            outgoing::write_dnd(tx, &release, &json!({"kind": "app"}), noon, "Asia/Seoul")
+                .await
+                .unwrap(),
+        )
+    });
+    eq!(
+        saved.status.override_until_next_window,
+        Some(outgoing::dnd::format_rfc3339(start))
+    );
+    for (at, active) in [
+        (start - TimeDelta::seconds(1), false),
+        (start, true),
+        (end - TimeDelta::seconds(1), true),
+        (end, false),
+    ] {
+        let read = sh!(&s, |tx| outgoing::read_dnd(tx, at, "Asia/Seoul").await);
+        eq!(read.active, active);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dnd_release_uses_the_next_instant_of_a_repeated_start() {
+    let db = db_init("outgoing_dnd_repeated_start", &["alpha"]);
+    let s = store(&db, 2).await;
+    let first = utc("2026-11-01T01:30:00-04:00");
+    let second = utc("2026-11-01T01:30:00-05:00");
+    let tomorrow = utc("2026-11-02T01:30:00-05:00");
+    let release = DndState {
+        daily_start: Some("01:30".to_owned()),
+        daily_end: Some("02:30".to_owned()),
+        zone: Some("America/New_York".to_owned()),
+        override_until_next_window: Some("2026-11-02T10:00:00-05:00".to_owned()),
+        ..Default::default()
+    };
+    let one_second = TimeDelta::seconds(1);
+    for (at, next) in [
+        (first - one_second, first),
+        (first, second),
+        (utc("2026-11-01T01:45:00-04:00"), second),
+        (second - one_second, second),
+        (second, tomorrow),
+        (second + one_second, tomorrow),
+    ] {
+        sh!(&s, |tx| {
+            outgoing::write_dnd(tx, &release, &json!({"kind": "app"}), at, "UTC")
+                .await
+                .unwrap();
+            Ok(())
+        });
+        let saved = sh!(&s, |tx| outgoing::read_dnd(tx, at, "UTC").await);
+        ok!(!saved.active);
+        eq!(
+            saved.override_until_next_window,
+            Some(outgoing::dnd::format_rfc3339(next))
+        );
+        let resumed = sh!(&s, |tx| outgoing::read_dnd(tx, next, "UTC").await);
+        ok!(resumed.active);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replaying_an_answer_from_another_client_keeps_the_other_held_card_open() {
+    let db = db_init("outgoing_held_replay", &["alpha"]);
+    let s = store(&db, 2).await;
+    let now = outgoing::now_utc();
+    let until = now + TimeDelta::hours(1);
+    let dnd = DndState {
+        enabled: true,
+        until: Some(outgoing::dnd::format_rfc3339(until)),
+        ..Default::default()
+    };
+    sh!(&s, |tx| {
+        outgoing::write_dnd(tx, &dnd, &json!({"kind": "app"}), now, "UTC")
+            .await
+            .unwrap();
+        Ok(())
+    });
+    let options = ["Blue".to_owned(), "Green".to_owned()];
+    let card = |what| NewTodo {
+        options: &options,
+        recommend: "Blue",
+        opened_by: OpenedBy::Agent,
+        ..crate::new_todo(None, None, what)
+    };
+    let a = open_todo(&s, "alpha", card("Cover color")).await.unwrap();
+    let b = open_todo(&s, "alpha", card("Spine color")).await.unwrap();
+    let during = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC", None).await);
+    eq!(during.held.len(), 2);
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+    let path = format!("/goals/items/{}/answer", a.0);
+    let answer = json!({"option": "Green"});
+    let first = crate::api_req(Method::POST, &core, &path, Some(crate::server::TOKEN), None)
+        .header("X-Lina-Client", "mobile")
+        .json(&answer)
+        .send()
+        .await
+        .unwrap();
+    eq!(first.status().as_u16(), 200);
+    let (status, _) = api_json(&core, Method::POST, &path, None, Some(&answer)).await;
+    eq!(status, 409);
+
+    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, until, "UTC", None)
+        .await);
+    let [Released::DndSummary { titles, .. }] = after.released.as_slice() else {
+        panic!("expected one summary, got {:?}", after.released);
+    };
+    eq!(titles.as_slice(), ["Spine color"]);
+    let (status, item) = api_json(
+        &core,
+        Method::GET,
+        &format!("/goals/items/{}", b.0),
+        None,
+        None,
+    )
+    .await;
+    eq!(status, 200);
+    eq!(item["state"], "waiting");
+    eq!(item["todo"]["answer"], serde_json::Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn held_row_promoted_to_due_today_is_reevaluated_and_released_during_active_dnd() {
     let db = db_init("outgoing_held_reeval_dnd", &["alpha"]);
     let s = store(&db, 2).await;
@@ -876,6 +1020,7 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
             &[4u8; 65],
             &[1u8; 16],
             None,
+            None,
         )
         .await?;
         Ok(())
@@ -913,7 +1058,9 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
             material: "",
             once_key: None,
             options: &["Room A".to_owned(), "Room B".to_owned()],
-            due: Some(chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
+            // Far-future due day: the live Core started below would otherwise promote and resend
+            // this todo on the wall-clock due day.
+            due: Some(chrono::NaiveDate::from_ymd_opt(2099, 12, 20).unwrap()),
             judgement: true,
             held: false,
             opened_by: OpenedBy::Agent,
@@ -1057,6 +1204,7 @@ async fn badge_count_change_does_not_resend_shown_push_and_approval_keeps_wordin
             &[4u8; 65],
             &[1u8; 16],
             None,
+            None,
         )
         .await?;
         Ok(())
@@ -1198,10 +1346,12 @@ async fn delivered_later_digest_promotes_to_now_on_due_day_and_sends_single_once
 
     revise_settings(&s, &json!({"todos": {"times": ["09:00", "18:00"]}})).await;
 
-    let day1 = utc("2026-12-14T01:00:00Z"); // 10:00 KST Dec 14
-    let day1_slot = utc("2026-12-14T09:00:00Z"); // 18:00 KST Dec 14
-    let day2_due = utc("2026-12-15T14:59:59Z"); // 23:59:59 KST Dec 15
-    let day2_morning = utc("2026-12-15T00:30:00Z"); // 09:30 KST Dec 15
+    // Far-future days: the live Core started below runs its own dispatcher on the wall clock,
+    // which would promote this row first once the real date reaches the due day.
+    let day1 = utc("2099-12-14T01:00:00Z"); // 10:00 KST Dec 14
+    let day1_slot = utc("2099-12-14T09:00:00Z"); // 18:00 KST Dec 14
+    let day2_due = utc("2099-12-15T14:59:59Z"); // 23:59:59 KST Dec 15
+    let day2_morning = utc("2099-12-15T00:30:00Z"); // 09:30 KST Dec 15
 
     let id = sh!(&s, |tx| {
         Ok(outgoing::record(
@@ -1496,6 +1646,7 @@ async fn digest_and_dnd_summary_push_resolve_display_name_and_mark_worded() {
             "https://fcm.googleapis.com/fcm/send/test-digest-name",
             &[4u8; 65],
             &[1u8; 16],
+            None,
             None,
         )
         .await?;

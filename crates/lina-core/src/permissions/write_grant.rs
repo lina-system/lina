@@ -2,9 +2,8 @@
 //! text: one target on one node, for the next run of one task (`permissions.write_grants`).
 //!
 //! The row opens with the card ([`ask`]). Only the person's own approve on that card grants it ([`card_ended`]), in
-//! the transaction that records the answer; nothing reads the answer afterwards. The first run of the task claimed
-//! after that takes it ([`take`]), and the node holds the run to its folders and that one target. A run claimed on
-//! another node, a later run, and a run queued again after a lost one get no write.
+//! the transaction that records the answer. Only the named node can claim the task until that claim commits.
+//! A later run, including one queued again after a lost claim, gets no write.
 
 use std::path::{Component, Path};
 
@@ -27,11 +26,18 @@ const REOPEN_HELD: &str = "SELECT EXISTS (SELECT FROM permissions.write_grants w
         AND other.run_id IS NULL AND (other.ended_at IS NULL OR other.granted_at IS NOT NULL))";
 const REOPENED: &str = "UPDATE permissions.write_grants SET ended_at = NULL, granted_at = NULL
     WHERE todo_id = $1 AND run_id IS NULL";
-const TAKE: &str = "WITH taken AS (
-        UPDATE permissions.write_grants SET run_id = $2, taken_at = now()
-        WHERE task_id = $1 AND granted_at IS NOT NULL AND run_id IS NULL
-        RETURNING node_id, target)
-    SELECT target FROM taken WHERE node_id = $3";
+const TAKE: &str = "UPDATE permissions.write_grants SET run_id = $2, taken_at = now()
+    WHERE task_id = $1 AND node_id = $3 AND granted_at IS NOT NULL AND run_id IS NULL
+    RETURNING target";
+
+pub(crate) fn allows_claim_sql(task: &str, node: &str, run: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT FROM permissions.write_grants w
+            WHERE w.task_id = {task} AND w.granted_at IS NOT NULL
+              AND (w.run_id IS NULL OR (w.run_id = {run}.run_id AND {run}.started_runtime IS NULL))
+              AND w.node_id <> {node})"
+    )
+}
 
 /// A write a card asks for: the node it is on and the path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,19 +106,35 @@ pub async fn reopened(tx: &Transaction<'_>, todo: Uuid) -> Result<(), StoreError
     Ok(())
 }
 
-/// Spends the task's granted write on `run`, the run just claimed, and gives the target when `node` is the one the
-/// person allowed. A grant spent on a run of another node is gone all the same.
+pub(crate) async fn granted_target(
+    tx: &Transaction<'_>,
+    task: Uuid,
+    run: Uuid,
+    node: Uuid,
+    target: Option<&str>,
+) -> Result<Option<String>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT target FROM permissions.write_grants
+         WHERE task_id=$1 AND run_id=$2 AND node_id=$3 AND granted_at IS NOT NULL
+           AND ($4::text IS NULL OR target=$4) LIMIT 1",
+            &[&task, &run, &node, &target],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
+/// Called in the claim transaction so a rollback leaves the write available.
 pub async fn take(
     tx: &Transaction<'_>,
     task: Uuid,
     run: Uuid,
     node: Uuid,
 ) -> Result<Option<String>, StoreError> {
-    let rows = tx.query(TAKE, &[&task, &run, &node]).await?;
-    Ok(match rows.as_slice() {
-        [row] => Some(row.get(0)),
-        _ => None,
-    })
+    Ok(tx
+        .query_opt(TAKE, &[&task, &run, &node])
+        .await?
+        .map(|row| row.get(0)))
 }
 
 #[cfg(test)]

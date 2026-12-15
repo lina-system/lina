@@ -121,7 +121,12 @@ async fn marked(name: &str, replace: bool) -> (Database, Magpie, Turns, Core) {
     page(&db, SHARED, None, "owner", "").await;
     page(&db, FERN, None, "Fern Ashby", "").await;
     let fern_old = line(&db, FERN, FERN_OLD).await;
-    let fern_new = line(&db, FERN, FERN_NEW).await;
+    let fern_new = line(
+        &db,
+        FERN,
+        &format!("{FERN_NEW} Rent 82000 won. password=\"orchidDemo\""),
+    )
+    .await;
     db_exec(
         &db,
         "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1",
@@ -217,7 +222,8 @@ async fn marked_file_holds_the_compiled_truth_and_replaced_lines_stay_out() {
         let [fern] = &asked[..] else {
             panic!("one compiled truth asked for, Fern's: {asked:?}")
         };
-        has! { fern; FERN_NEW };
+        has! { fern; FERN_NEW, "Rent 82000 won" };
+        lacks! { fern; "orchidDemo" };
         assert!(compiled(&db, SHARED).await.is_empty());
         assert_eq!(compiled(&db, FERN).await, WRITTEN);
 

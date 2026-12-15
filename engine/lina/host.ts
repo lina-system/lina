@@ -22,6 +22,7 @@ import { SessionManager } from "../packages/coding-agent/src/session/session-man
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
 import { cfgImagesBlockImages } from "../packages/coding-agent/src/session/settings";
 import { loadBundledAgents } from "../packages/coding-agent/src/task/agents";
+import { cfgTaskMaxRuntimeMs } from "../packages/coding-agent/src/task/settings";
 import {
 	TASK_SUBAGENT_EVENT_CHANNEL,
 	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
@@ -262,6 +263,7 @@ export class Engine {
 			writeLock: fn => guard.withWrite(fn),
 		});
 		if (stored.length > 0) {
+			if (open.worker_activity) sessionManager.setCwdWithoutRelocation(cwd);
 			const branch = sessionManager.getBranch();
 			const abort = createInterruptedTurnAbortMessage(
 				branch,
@@ -288,6 +290,8 @@ export class Engine {
 						open.subagents.models,
 						selector,
 						open.worker_activity ? sendFrame : undefined,
+						// The engine's own per-subagent cap, which `open` does not set: 0, so a part has no time budget here.
+						{ budget: cfgTaskMaxRuntimeMs.get(settings) },
 					)
 				: undefined;
 		const browserTools = open.browser ? [createBrowserTool(open.browser)] : [];
@@ -314,6 +318,9 @@ export class Engine {
 		};
 		try {
 			({ session } = await createAgentSession({
+				onCommandStarted: open.worker_commands
+					? (call, until) => sendFrame({ type: "command_started", call, until })
+					: undefined,
 				cwd,
 				agentDir,
 				settings,
@@ -332,7 +339,7 @@ export class Engine {
 					createAskExtension(hostToolNames, verdicts, gate),
 					createDepthExtension(open.subagents.depth),
 					createScratchNoteExtension(open.write),
-					createToolLimitExtension(open.tool_limit),
+					createToolLimitExtension(open.tool_limit, open.worker_commands),
 					createMaskExtension(hostToolNames, masks, searched, kept, guard),
 				],
 				sessionManager,

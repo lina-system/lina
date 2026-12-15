@@ -4,6 +4,7 @@ use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod lina_node;
 mod opening;
+mod runner;
 mod server;
 mod support;
 
@@ -13,6 +14,8 @@ mod acts;
 mod answer_retry;
 #[path = "goal_suite/common.rs"]
 mod common;
+#[path = "goal_suite/driver.rs"]
+mod driver;
 #[path = "goal_suite/goal.rs"]
 mod goal;
 #[path = "goal_suite/goal_area.rs"]

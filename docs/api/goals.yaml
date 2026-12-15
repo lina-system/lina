@@ -8,6 +8,18 @@ paths:
       description: Search visible work by literal substring. Exact titles come first, then prefixes, other titles and related text. Ties show the newest first.
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [query], properties: {query: {type: string, minLength: 1, maxLength: 256}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/WorkSearch'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/shell-runs:
+    post:
+      operationId: addShellRun
+      description: Owner device only. Start a standalone model-free shell run on a joined node without waking any goal or app agent session.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewShellRun'}}}}
+      responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/StandaloneShellRun'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/shell-runs/{id}:
+    get:
+      operationId: getShellRun
+      description: Read the current status, verification flag, latest run exit code, raw RESULT.md, and uploaded artifact names for a standalone model-free shell run.
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/StandaloneShellRun'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items:
     get:
       operationId: listItems
@@ -519,7 +531,7 @@ components:
     ActivityAt: {type: integer, format: int64, description: Unix seconds.}
     ActivityCount: {type: integer, format: int64, minimum: 0}
     ActivityPhase: {type: string, enum: [start, end]}
-    ActivityStep: {type: object, additionalProperties: false, required: [id, name, phase, intent, failed], properties: {id: {type: string}, name: {type: string}, phase: {$ref: '#/components/schemas/ActivityPhase'}, intent: {type: string, nullable: true}, failed: {type: boolean, nullable: true, description: 'Null until the step ends.'}}}
+    ActivityStep: {type: object, additionalProperties: false, required: [id, name, phase, intent, failed], properties: {id: {type: string}, name: {type: string}, phase: {$ref: '#/components/schemas/ActivityPhase'}, command_until: {type: integer, format: int64, minimum: 1, maximum: 253402300799, description: 'Only on the start of an explicitly declared long bash command with null intent and failed fields. Exclusive Unix time in seconds, bounded by the run deadline. Omit unless the core supports this field.'}, intent: {type: string, nullable: true}, failed: {type: boolean, nullable: true, description: 'Null until the step ends.'}}}
     ActivityFile: {type: object, additionalProperties: false, required: [path, added, removed], properties: {path: {type: string}, added: {$ref: '#/components/schemas/ActivityCount'}, removed: {$ref: '#/components/schemas/ActivityCount'}}}
     ActivityCommand: {type: object, additionalProperties: false, required: [command, exit_code, tail], properties: {command: {type: string}, exit_code: {type: integer, format: int32, nullable: true, description: 'Null while the command still runs.'}, tail: {type: array, items: {type: string}, description: 'The last lines the command printed.'}}}
     ActivityTest: {type: object, additionalProperties: false, required: [passed, failed], properties: {passed: {$ref: '#/components/schemas/ActivityCount'}, failed: {$ref: '#/components/schemas/ActivityCount'}}}
@@ -558,6 +570,59 @@ components:
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     Items: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Item'}}}}
     NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}}}
+    NewShellRun:
+      type: object
+      additionalProperties: false
+      required: [title, done_when, script]
+      properties:
+        agent: {type: string}
+        title: {type: string}
+        purpose: {type: string}
+        direction: {type: string}
+        done_when: {type: string}
+        script: {type: string}
+        area: {type: string}
+        needs: {$ref: '#/components/schemas/ShellRunNeeds'}
+    ShellRunNeeds:
+      type: object
+      additionalProperties: false
+      properties:
+        os: {type: string, enum: [linux, macos]}
+        memory: {type: integer}
+        gpu_memory: {type: integer}
+        gpu_vendor: {type: string, enum: [nvidia, amd, apple]}
+        permissions: {type: array, items: {type: string, enum: [screen_recording, accessibility]}}
+        steady: {type: boolean}
+        fast_link: {type: boolean}
+        preview: {type: boolean}
+    StandaloneShellRun:
+      type: object
+      additionalProperties: false
+      required: [goal_id, task_id, agent, title, goal_state, goal_state_why, task_state, verified, run]
+      properties:
+        goal_id: {type: string, format: uuid}
+        task_id: {type: string, format: uuid}
+        agent: {type: string}
+        title: {type: string}
+        goal_state: {type: string, enum: [open, stopped, done]}
+        goal_state_why: {type: string}
+        task_state: {type: string, enum: [planned, done, dropped]}
+        verified: {type: boolean}
+        run:
+          nullable: true
+          oneOf: [{$ref: '#/components/schemas/StandaloneShellRunAttempt'}, {enum: [null]}]
+    StandaloneShellRunAttempt:
+      type: object
+      additionalProperties: false
+      required: [run_id, attempt, state, cause, exit_code, result, artifacts]
+      properties:
+        run_id: {type: string, format: uuid}
+        attempt: {type: integer}
+        state: {type: string, enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]}
+        cause: {type: string, nullable: true}
+        exit_code: {type: integer, nullable: true}
+        result: {type: string, nullable: true}
+        artifacts: {type: array, items: {type: string}}
     NewTitle: {type: object, additionalProperties: false, required: [title], properties: {title: {type: string}}}
     NewArea: {type: object, additionalProperties: false, required: [area], properties: {area: {type: string}}}
     Answer:
@@ -806,6 +871,18 @@ components:
     # An approval in the owner's words (lina#323), made in one place in the core: the push, the item detail, the glasses,
     # the list of what waits on the owner and the chat show it alike. `text` is all of it on one line.
     ApprovalWords: {type: object, additionalProperties: false, required: [action, command, beside, text], properties: {action: {type: string}, about: {type: string}, command: {type: boolean}, beside: {type: array, items: {type: string}}, text: {type: string}}}
+    StartedRuntime:
+      type: object
+      additionalProperties: false
+      required: [node, setup]
+      properties:
+        node: {type: string}
+        engine: {type: string, nullable: true}
+        protocol: {type: integer, minimum: 0, nullable: true}
+        kit: {type: string, nullable: true}
+        checkout: {type: string, nullable: true}
+        setup: {type: string}
+        image: {type: string, nullable: true}
     Run:
       type: object
       additionalProperties: false
@@ -816,6 +893,9 @@ components:
         state: {type: string, enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]}
         no_node: {type: boolean}
         silent_since: {type: integer, nullable: true}
+        started_runtime:
+          description: Versions recorded at the first accepted start, or null if unavailable.
+          oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]
         line: {type: string, nullable: true}
         node: {type: string, nullable: true}
         at: {type: integer}

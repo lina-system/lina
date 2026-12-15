@@ -7,7 +7,10 @@
 //! One sweep (`sweep_once`) removes all containers, volumes, networks, and temp folders left by
 //! runs that ended normally, were stopped, or survived a node kill.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "Linux container slot implementation also exercised by integration tests on non-Linux hosts"
+)]
 
 use std::collections::{BTreeMap, HashSet};
 use std::env;

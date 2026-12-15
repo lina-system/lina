@@ -50,6 +50,8 @@ mod cors;
 mod decisions;
 #[path = "goals_suite/desk.rs"]
 mod desk;
+#[path = "goals_suite/device_sign_in.rs"]
+mod device_sign_in;
 #[path = "goals_suite/devices.rs"]
 mod devices;
 #[path = "goals_suite/evidence.rs"]
@@ -68,6 +70,8 @@ mod home;
 mod image_kit;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
+#[path = "goals_suite/mcp_oauth.rs"]
+mod mcp_oauth;
 #[path = "goals_suite/node_failing.rs"]
 mod node_failing;
 #[path = "goals_suite/node_invite.rs"]

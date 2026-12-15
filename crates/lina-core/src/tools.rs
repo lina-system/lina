@@ -25,6 +25,7 @@ mod clarify;
 mod goal_open;
 mod goal_set;
 mod goal_tell;
+mod mcp;
 mod notebook;
 mod notice;
 mod open;
@@ -343,6 +344,9 @@ impl Tools {
                     routine_outcome::register(&mut t, needs);
                 }
                 if app == AppTools::All {
+                    if !needs.turn.routine {
+                        mcp::register(&mut t, needs);
+                    }
                     reg!(t, needs; cache_breaks, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
@@ -380,7 +384,10 @@ impl Tools {
         self.entries.insert(name.into(), entry);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "forwards tool metadata, preview, context, and async handler into Entry::plain"
+    )]
     pub(super) fn add<C, F, Fut>(
         &mut self,
         name: &str,
@@ -542,7 +549,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, model: m(),
+            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
         };

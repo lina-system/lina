@@ -11,6 +11,7 @@ pub mod protocol;
 #[path = "../src/bin/lina-node/slot.rs"]
 pub mod slot;
 use lina_mock_magpie as magpie;
+mod runner;
 #[allow(dead_code)]
 mod server;
 mod support;
@@ -54,6 +55,8 @@ mod run_checks;
 mod secrets;
 #[path = "node_suite/sends.rs"]
 mod sends;
+#[path = "node_suite/sizing.rs"]
+mod sizing;
 #[path = "node_suite/skills.rs"]
 mod skills;
 #[path = "node_suite/staging.rs"]
@@ -67,9 +70,10 @@ mod verify_code;
 #[path = "node_suite/worker_model.rs"]
 mod worker_model;
 
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env as std_env, fs};
 
@@ -87,6 +91,21 @@ use serde_json::{Value, json};
 use server::Core;
 use support::Database;
 use uuid::Uuid;
+
+// A concurrent fork in this test process could inherit a writable script and block exec on Linux.
+fn write_executable(path: &Path, body: &str) {
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", r#"cat > "$1""#, "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    input.write_all(body.as_bytes()).unwrap();
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
 
 #[allow(dead_code)]
 const LEASE: &str = "2";
@@ -369,16 +388,15 @@ impl ScriptedRunner {
             .iter()
             .map(|(r, c)| json!({"run": r, "claim": c}))
             .collect();
-        let resp = self
+        self.poll_and_start(json!({"room":room,"tools":["claude"],"claims":claims,"facts":facts}))
+            .await
+    }
+    async fn poll_and_start(&self, request: Value) -> Value {
+        let poll = self
             .client
             .post(format!("{}/poll", self.base))
-            .bearer_auth(&self.token)
-            .json(&json!({"room": room, "tools": ["claude"], "claims": claims, "facts": facts}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        resp.json().await.unwrap()
+            .bearer_auth(&self.token);
+        runner::poll_and_start(poll, request).await
     }
 
     async fn poll(&self, room: u32, claims: &[(&str, &str)]) -> Value {
@@ -761,7 +779,10 @@ struct Researched {
 }
 
 async fn researched(name: &str) -> Researched {
-    let h = Harness::new(name).await;
+    research_with(Harness::new(name).await, None).await
+}
+
+async fn research_with(h: Harness, report_tool: Option<&str>) -> Researched {
     let goal = h.goal("report").await;
     let tasks = h
         .shared(async |tx| {
@@ -784,7 +805,10 @@ async fn researched(name: &str) -> Researched {
                 goal,
                 &[
                     mk("Research Lund", RESEARCH, "lund.md", vec![]),
-                    mk("Write the report", REPORT, "report.md", vec![1]),
+                    NewTask {
+                        tool: report_tool.map(str::to_owned),
+                        ..mk("Write the report", REPORT, "report.md", vec![1])
+                    },
                 ],
                 &[],
             )

@@ -26,8 +26,11 @@ use super::{
 };
 use crate::{
     goals::{
-        self, Answer, Answered, AreaSet, Filter, GoalId, Item, Marked, Moved, NewTodo, OpenedBy,
-        Renamed, Reopened, RunId, TaskId, TodoId, TodosChecked, drive,
+        self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, Item, Marked, Moved, Needs,
+        NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId, TaskKind,
+        TaskNeeds, TodoId, TodosChecked, drive,
+        handoff::{self, Handed},
+        node_tools,
     },
     permissions::ask::{
         grant,
@@ -94,6 +97,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents", get(agents))
         .route("/goals/items", get(list).post(add))
+        .route("/goals/shell-runs", post(add_shell_run))
+        .route("/goals/shell-runs/{id}", get(shell_run))
         .route("/goals/items/check", post(check))
         .route("/goals/items/{id}", get(one))
         .route("/goals/items/{id}/budget", post(budget))
@@ -144,6 +149,7 @@ fn refused(answered: Answered) -> Refusal {
             Refusal::bad_request("judgement", "a judgement takes the person's own answer")
         }
         Answered::NotEndable => Refusal::bad_request("not_endable", "this to-do needs an answer"),
+        Answered::Refused(reason) => Refusal::conflict("answer_refused", reason),
         Answered::Ended(_) => unreachable!("an answer that ended to-dos is not refused"),
     }
 }
@@ -290,6 +296,20 @@ struct NewItem {
     due: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewShellRun {
+    agent: Option<String>,
+    title: String,
+    purpose: Option<String>,
+    direction: Option<String>,
+    done_when: String,
+    script: String,
+    area: Option<String>,
+    #[serde(default)]
+    needs: Needs,
+}
+
 /// Exactly one of `option`, `text`, or `rest: as_recommended`, rejecting nulls and stray fields.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -384,6 +404,122 @@ async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
     Ok((StatusCode::CREATED, Json(item)).into_response())
 }
 
+async fn add_shell_run(State(app): AppState, _device: Device, body: Bytes) -> Res {
+    let new: NewShellRun = serde_json::from_slice(&body).map_err(|_| {
+        Refusal::bad_request(
+            "invalid_shell_run",
+            "Supply title, done_when, and script for the standalone shell run.",
+        )
+    })?;
+    let title = new.title.trim();
+    if title.is_empty() {
+        return Err(Refusal::bad_request("empty_title", "the title is empty"));
+    }
+    let goal_title = GoalTitle::parse(title)
+        .map_err(|bucket| Refusal::bad_request("invalid_title", bucket.to_string()))?;
+    let done_when = new.done_when.trim();
+    if done_when.is_empty() {
+        return Err(Refusal::bad_request(
+            "empty_done_when",
+            "done_when is empty",
+        ));
+    }
+    if new.script.trim().is_empty() {
+        return Err(Refusal::bad_request("empty_script", "script is empty"));
+    }
+    let area = match new.area.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(name)
+            if name == crate::forge::INBOX
+                || name == crate::forge::BRAIN
+                || !goals::valid_area(name) =>
+        {
+            return Err(Refusal::bad_request(
+                "invalid_area",
+                "area must be a valid non-reserved area name",
+            ));
+        }
+        Some(name) => Some(name),
+    };
+    let purpose = new
+        .purpose
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title);
+    let direction = new
+        .direction
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(title);
+    let task_needs = TaskNeeds::standalone_shell(new.needs)
+        .map_err(|msg| Refusal::bad_request("invalid_needs", msg))?;
+    let agent = match new
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => AgentId::new(id),
+        None => {
+            app.shared(async |tx| {
+                Ok(goals::person(tx)
+                    .await?
+                    .lina_agent
+                    .map(AgentId::new)
+                    .ok_or_else(|| {
+                        Refusal::bad_request("no_agent", "name an agent, or set lina_agent")
+                    }))
+            })
+            .await??
+        }
+    };
+    let task = NewTask {
+        title: title.to_owned(),
+        purpose: purpose.to_owned(),
+        done_when: done_when.to_owned(),
+        kind: TaskKind::Other { doer: None },
+        brief: new.script,
+        skills: Vec::new(),
+        tool: Some(node_tools::SHELL.to_owned()),
+        after: Vec::new(),
+        needs: task_needs,
+        secrets: Vec::new(),
+        proof: Vec::new(),
+        outward: Vec::new(),
+    };
+    let created = app
+        .scoped(&agent, async |tx| {
+            let Some(taker) = handoff::taker(tx, &agent).await? else {
+                return Ok(Err(Refusal::unknown_agent(&agent)));
+            };
+            let handed = Handed {
+                title: goal_title,
+                direction,
+                purpose: Some(purpose),
+                area,
+            };
+            let goal = handoff::hand(tx, &taker, handed).await?;
+            goals::plan_change(tx, goal, &[task], &[]).await?;
+            let run = goals::standalone_shell_run(tx, goal)
+                .await?
+                .expect("a newly created standalone shell run exists");
+            Ok(Ok(run))
+        })
+        .await??;
+    Ok((StatusCode::CREATED, Json(created)).into_response())
+}
+
+async fn shell_run(State(app): AppState, Path(id): Path<String>) -> JsonRes<StandaloneShellRun> {
+    let id = parse_uuid(&id, unknown_item)?;
+    let run = app
+        .shared(async |tx| goals::standalone_shell_run(tx, GoalId(id)).await)
+        .await?
+        .ok_or_else(unknown_item)?;
+    Ok(Json(run))
+}
+
 async fn budget(
     State(app): AppState,
     _device: Device,
@@ -465,7 +601,7 @@ async fn answer(
         ));
     }
     if let Some(keeper) = keeper.filter(|_| !spend) {
-        return answer_todo(&app, todo, given, &keeper, client).await;
+        return answer_todo(&app, todo, given, &keeper, client, device).await;
     }
     let items = app
         .shared(async |tx| {
@@ -719,6 +855,32 @@ async fn cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn queue_answer(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    input: &Input,
+    native: Option<Value>,
+) -> Result<chat::Turn, StoreError> {
+    let id = Uuid::new_v4();
+    match crate::goals::session::of_conversation(tx, conversation).await? {
+        Some(goal) => crate::goals::session::admit_words(tx, &goal, row, id, input, native).await,
+        None => {
+            chat::queue(
+                tx,
+                keeper,
+                row,
+                conversation,
+                id,
+                Said::Owner(input),
+                native,
+            )
+            .await
+        }
+    }
+}
+
 /// Answers a to-do in its keeper's scope; ended questions, decisions, or keeper-opened to-dos get a follow-up turn
 /// (`keep` on a decision and empty text on an outside-goal to-do start no turn).
 async fn answer_todo(
@@ -727,15 +889,25 @@ async fn answer_todo(
     given: Given<'_>,
     keeper: &AgentId,
     client: Client,
+    device: Option<Device>,
 ) -> JsonRes {
     let Given {
         kept: answer,
         typed,
     } = given;
     let mut waiting = app.waiting.lock().await;
-    let (items, turns, settings) = app
+    let (items, mut turns, settings, registration) = app
         .scoped(keeper, async |tx| {
             let row = crate::talk::agent(tx, keeper).await?;
+            let proposal = tx.query_opt(
+                "SELECT approval->'data' FROM goals.todos
+                 WHERE todo_id=$1 AND keeper=$2 AND approval->>'code'='mcp_connect'",
+                &[&todo.0, &keeper.as_str()],
+            ).await?;
+            if proposal.is_some() && device.is_none() {
+                return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
+            }
+            let mut registration = None;
             if let Answer::Text(_) = answer
                 && let Some(told) = goals::todo_told(tx, todo).await?
                 && let Some(once_key) = told.once_key.as_deref()
@@ -768,12 +940,21 @@ async fn answer_todo(
                 {
                     continue;
                 }
+                let native = Some(json!({"answers": ended.0}));
                 if let (
                     true,
                     Some(Key::Question { kind: Kind::Approval, conversation, content_version, .. }),
                     Answer::Option(APPROVE),
                 ) = (ended == todo, &key, answer)
                 {
+                    if let Some(p) = &proposal {
+                        let data: Value = p.get(0);
+                        if *content_version != crate::permissions::ask::todo::content_version("mcp_connection", &data) {
+                            return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
+                        }
+                        registration = Some((data, *conversation, native, told.answer));
+                        continue;
+                    }
                     grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
                 }
                 // A yes to a question that named an act grants that act once (lina#610).
@@ -807,25 +988,49 @@ async fn answer_todo(
                     "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
                     told.what
                 );
+                let words = if ended == todo && proposal.is_some() {
+                    format!("My answer to the MCP connection request: {said}.")
+                } else { words };
                 let input = Input::from_words(client, &words);
-                let native = Some(json!({"answers": ended.0}));
-                // Goal sessions start with no stored lines, so goal turns carry the goal digest.
-                let turn = match crate::goals::session::of_conversation(tx, conversation).await? {
-                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), &input, native).await?,
-                    None => chat::queue(tx, keeper, row, conversation, Uuid::new_v4(), Said::Owner(&input), native).await?,
-                };
-                turns.push(turn);
+                turns.push(queue_answer(tx, keeper, row, conversation, &input, native).await?);
             }
             let items = load_items(tx, &todos, app.hold).await?;
-            Ok(Ok((items, turns, settings)))
+            Ok(Ok((items, turns, settings, registration)))
         })
         .await??;
+    let installed = if let Some((data, conversation, native, said)) = registration {
+        let result = super::oauth::install(app, keeper, todo.0, data).await;
+        let status = if result.is_ok() {
+            "The MCP registration was saved. The owner still needs to sign in."
+        } else {
+            "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying."
+        };
+        let words = format!("My answer to the MCP connection request: {said}.\n\n{status}");
+        let input = Input::from_words(client, &words);
+        if let Some(turn) = app
+            .scoped(keeper, async |tx| {
+                let Some(row) = chat::agent(tx, keeper).await? else {
+                    return Ok(None);
+                };
+                queue_answer(tx, keeper, &row, conversation, &input, native)
+                    .await
+                    .map(Some)
+            })
+            .await?
+        {
+            turns.push(turn);
+        }
+        result
+    } else {
+        Ok(())
+    };
     for setting in settings {
         setting.set(&app.services.shells);
     }
     for turn in turns {
         talk::push_quiet(app, &mut waiting, turn);
     }
+    installed?;
     Ok(Json(json!({"items": items})))
 }
 

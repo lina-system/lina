@@ -1,6 +1,8 @@
 //! Thin Telegram test client for the talk route (lina#1128): long-polls the test bot, posts
 //! owner messages to `POST /api/lina/agents/{agent}/talk`, and sends replies back to the chat.
 
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::fs::File;

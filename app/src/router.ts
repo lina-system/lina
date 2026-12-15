@@ -148,7 +148,6 @@ let motion: Motion = instant;
 export const onStackMotion = (next: Motion | null) => { motion = next ?? instant; };
 const listeners = new Set<(direction?: Direction) => void>();
 
-// How many times a notice asked to open the address already shown (lina#33): the screen goes to its target again.
 let opensAgain = 0;
 export const openedAgain = () => opensAgain;
 
@@ -156,7 +155,7 @@ export const openedAgain = () => opensAgain;
 export function navigate(to: Route | string, options: { replace?: boolean; direction?: Direction; again?: boolean } = {}): void {
   const hash = typeof to === "string" ? to : href(to), current = readState();
   window.history.replaceState({ ...current, scroll: readScroll() }, "");
-  if (hash === currentHash() && !options.replace) {
+  if (hash === currentHash() && (!options.replace || options.again)) {
     if (options.again) opensAgain += 1;
     if (options.again || (typeof to !== "string" && to.name === "talk" && to.message)) for (const listener of listeners) listener("none");
     return;

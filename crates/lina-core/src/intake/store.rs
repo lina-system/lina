@@ -468,6 +468,71 @@ pub(crate) async fn insert_idea(
     Ok(row.get(0))
 }
 
+pub(crate) struct StoredRoutineProposal {
+    pub agent: AgentId,
+    pub body: String,
+    pub state: String,
+    pub approval: Option<serde_json::Value>,
+}
+
+pub(crate) async fn find_open_todo_by_once_key(
+    tx: &Transaction<'_>,
+    once_key: &str,
+) -> Result<Option<Uuid>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open'",
+            &[&once_key],
+        )
+        .await?;
+    Ok(row.map(|r| r.get(0)))
+}
+
+pub(crate) async fn load_routine_proposal_for_answer(
+    tx: &Transaction<'_>,
+    idea_id: Uuid,
+    todo_id: Uuid,
+) -> Result<Option<StoredRoutineProposal>, StoreError> {
+    let Some(idea) = tx
+        .query_opt(
+            "SELECT agent, body, state FROM public.intake_ideas
+             WHERE idea_id = $1 AND kind = 'routine_proposal' FOR UPDATE",
+            &[&idea_id],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    let approval = tx
+        .query_opt(
+            "SELECT approval FROM goals.todos WHERE todo_id = $1",
+            &[&todo_id],
+        )
+        .await?
+        .and_then(|r| r.get::<_, Option<serde_json::Value>>(0));
+    Ok(Some(StoredRoutineProposal {
+        agent: AgentId::new(idea.get::<_, String>(0)),
+        body: idea.get(1),
+        state: idea.get(2),
+        approval,
+    }))
+}
+
+pub(crate) async fn set_routine_proposal_state(
+    tx: &Transaction<'_>,
+    idea_id: Uuid,
+    state: &str,
+) -> Result<bool, StoreError> {
+    let updated = tx
+        .execute(
+            "UPDATE public.intake_ideas SET state = $2
+             WHERE idea_id = $1 AND kind = 'routine_proposal' AND state = 'open'",
+            &[&idea_id, &state],
+        )
+        .await?;
+    Ok(updated > 0)
+}
+
 pub(crate) async fn todo_goal(
     tx: &Transaction<'_>,
     todo_id: Uuid,

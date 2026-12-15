@@ -1,5 +1,5 @@
 import { NOTEBOOK } from "../fixtures/notebook";
-import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
+import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../api/client";
 import type { Lookup } from "./desk-versions";
 import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
@@ -9,7 +9,7 @@ import { latestRun } from "../model/items";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
-import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
+import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult, type OAuth } from "./source";
 import type { AccessCan } from "../views/access-model";
 import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../views/view-model";
 import { SyntheticAccess } from "./synthetic-access";
@@ -56,7 +56,8 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
         id: "00000000-0000-4000-8000-0000000a0002", kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
         fires: [
           { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
-          { ...fired(next - 2 * DAY_S, 3), outcome: "quiet" },
+          { at: next - 2 * DAY_S, missed: 0, slot: next - 2 * DAY_S, outcome: "skipped_by_check" },
+          { ...fired(next - 3 * DAY_S, 3), outcome: "quiet" },
         ],
       },
     ] : [];
@@ -81,6 +82,13 @@ function noticePage(notices: readonly Notice[], id?: string): { notices: Notice[
   return cursor ? { notices: ordered.filter((n) => olderThan(n, cursor)).slice(0, NOTICE_PAGE), unread } : undefined;
 }
 
+function syntheticDnd(state: DndState): DndStatus {
+  const { until, daily_start, daily_end, zone, override_until_next_window } = state;
+  const enabled = until ? Date.parse(until) > Date.now() : Boolean(state.enabled);
+  return { enabled, active: enabled, daily_start: daily_start ?? undefined, daily_end: daily_end ?? undefined, zone: zone ?? undefined,
+    until: enabled && until || undefined, ends_at: enabled && until || undefined, override_until_next_window: override_until_next_window ?? undefined };
+}
+
 function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
   const sec = Math.floor(nowSeconds());
   switch (name) {
@@ -90,8 +98,19 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "settings": return settingsView(scene.settings, sec);
     case "settingsHistory": return historyView(scene.settings, Number(id ?? SETTINGS_HISTORY.recent), sec);
     case "settingsModels": return modelsView(scene.settings, sec);
+    case "dnd": return syntheticDnd(currentSettings(scene.settings).dnd ?? {});
+    case "modelUses": {
+      const choices = currentSettings(scene.settings).model_uses;
+      return { version: 1, at: sec, writable: scene.settings.writable, uses: { goal: choices?.goal ?? null, subagent: choices?.subagent ?? {}, embedding: { model: scene.settings.models[0]?.id ?? "model-a" } } } satisfies Routes["modelUses"];
+    }
+    case "agentUsage": {
+      const counts = { today: 0, week: 0, month: 0 };
+      const total = { ...counts, failed: counts, unmeasured: counts };
+      return { version: 1, at: sec, zone: "UTC", refinersIncluded: false, agents: [], purposes: [], noAgent: total, total } satisfies Routes["agentUsage"];
+    }
+    case "connections": return { connections: [] };
     case "devices": return scene.devices;
-    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, checks: [] };
+    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, engines: { running: 0, waiting: 0 }, checks: [] };
     case "report": { const [report, version] = (id ?? "").split("@"), found = scene.reports[report]; return found ? reportOf(found, version ? Number(version) : undefined) : undefined; }
     case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
     case "desk": return DESK;
@@ -895,12 +914,60 @@ export class SyntheticSource implements Source {
   }
   removePushSubscription = async (body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> => ({ ok: true, data: { ok: true, removed: (this.push.removes += 1, this.push.subscriptions.delete(body.endpoint)) } });
 
+  private oauthFlow?: OAuth["OAuthStatus"];
+  async oauthStatus(id: string): Promise<ReadResult<OAuth["OAuthStatus"]>> {
+    const at = nowSeconds();
+    return this.oauthFlow?.flow_id === id ? { kind: "data", data: this.oauthFlow, at } : { kind: "missing", at };
+  }
+  async startOAuth(input: OAuth["OAuthStart"]): Promise<WriteResult<OAuth["OAuthStarted"]>> {
+    const redirect_candidates = ["http://127.0.0.1:43123/callback", "http://localhost:43123/callback", "lina://oauth/callback"];
+    const redirect_mode = input.redirect_mode ?? "loopback_ip";
+    const redirect_uri = redirect_candidates[redirect_mode === "deep_link" ? 2 : redirect_mode === "loopback_localhost" ? 1 : 0];
+    this.oauthFlow = { flow_id: "demo", grant_id: "demo", status: "pending", expires_at: nowSeconds() + 600, agent: input.agent, route: input.route, account: input.account ?? "default" };
+    return { ok: true, data: { flow_id: "demo", grant_id: "demo", state: "demo", authorize_url: "https://example.invalid/?state=demo", status: "pending", expires_at: nowSeconds() + 600, redirect_candidates, redirect_mode, redirect_uri } };
+  }
+  async completeOAuth(id: string, query: string) {
+    const accepted = new URLSearchParams(query).get("state") === "demo" && this.oauthFlow?.flow_id === id && this.oauthFlow.status === "pending";
+    if (accepted && this.oauthFlow) this.oauthFlow.status = "completed";
+    return accepted ? { ok: true, data: { flow_id: id, status: "completed", grant_id: id, generation: 1 } } as const : { ok: false, status: 400, detail: "Invalid state" } as const;
+  }
+  async cancelOAuth(id: string) {
+    if (this.oauthFlow?.flow_id === id) this.oauthFlow.status = "cancelled";
+    return { ok: true, data: { flow_id: id, status: "cancelled" } } as const; }
+  async revokeOAuth(id: string) { return { ok: true, data: { grant_id: id, revoked: true } } as const; }
+  async startCodexDevice(name: string): Promise<WriteResult<CodexDeviceRequest>> {
+    const result = await this.signInDevice(name, "codex");
+    if (!result.ok) return result;
+    const ask = this.scene.devices.nodes.find(node => node.name === name)?.tools.find(tool => tool.name === "codex")?.signInRequest;
+    return ask ? okData({ ask }) : fail(409, "no pending request");
+  }
+
+  async codexPrompt(name: string, ask: string): Promise<ReadResult<CodexDevicePrompt>> {
+    const pending = this.scene.devices.nodes.find(node => node.name === name)?.tools.some(tool => tool.signInRequest === ask && tool.signingIn);
+    return pending ? { kind: "data", data: { code: "TEST-ONLY" }, at: nowSeconds() } : { kind: "missing", at: nowSeconds() };
+  }
+
   async signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>> {
     const machine = this.scene.devices.nodes.find((e) => e.name === name), found = machine?.tools.find((e) => e.name === tool);
     if (!machine) return fail(404, "no work machine has this name");
     if (!found) return fail(404, "the machine reports no tool of this name");
-    found.signingIn = true; this.changed(work("machine", name));
+    if (found.signingIn) return fail(409, "a sign-in of this tool on this machine is already running");
+    found.signingIn = true;
+    found.signInRequest = crypto.randomUUID();
+    delete found.signInChecked;
+    this.changed(work("machine", name));
     return okData({ ok: true, device: name, action: "sign-in", state: "started" });
+  }
+
+  async cancelDeviceSignIn(name: string, ask: string): Promise<WriteResult<null>> {
+    const machine = this.scene.devices.nodes.find(node => node.name === name);
+    const tool = machine?.tools.find(row => row.signingIn && row.signInRequest === ask);
+    if (!tool) return fail(409, "this sign-in is no longer pending", "stale_sign_in");
+    tool.signingIn = false;
+    tool.signIn = "cancelled";
+    delete tool.signInRequest;
+    this.changed(work("machine", name));
+    return okData(null);
   }
 
   async inviteNode(name: string): Promise<WriteResult<NodeInvite>> {
@@ -978,6 +1045,11 @@ export class SyntheticSource implements Source {
     return { ok: true, data: card };
   }
 
+  async putDnd(state: DndState): Promise<WriteResult<DndStatus>> {
+    const saved = this.settingsPatchedElsewhere({ dnd: { enabled: false, until: null, daily_start: null, daily_end: null, zone: null, override_until_next_window: null, ...state } });
+    return saved.ok ? { ok: true, data: syntheticDnd(state) } : fail(422, saved.detail);
+  }
+  patchModelUses(patch: ModelUsesPatch, revision: string) { return this.patchSettings({ model_uses: patch }, revision); }
   async patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
     if (this.settingsRead !== null && this.settingsRead !== revision) return NOT_THE_READ;
     return this.writeSettings("patch", () => mergePatch(currentSettings(this.scene.settings), patch), { kind: "app", principal: SETTINGS_WRITER.principal, device: SETTINGS_WRITER.device });

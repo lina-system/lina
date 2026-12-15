@@ -27,6 +27,7 @@ use super::{
 use crate::goals;
 use crate::nodes::{self, Ask, Asked};
 use crate::permissions::{self, PairingId};
+use crate::push;
 use crate::store::AgentId;
 
 const SERVICES: [&str; 2] = ["worker", "proxy"];
@@ -58,6 +59,12 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/nodes/{name}/probe", post(node_probe))
         .route("/nodes/{name}/restart", post(restart))
         .route("/nodes/{name}/sign-in", post(sign_in))
+        .route("/nodes/{name}/codex-device-sign-in", post(start_device))
+        .route(
+            "/nodes/{name}/sign-in/{ask}/prompt",
+            get(super::device_sign_in::read),
+        )
+        .route("/nodes/{name}/sign-in/{ask}/cancel", post(cancel_sign_in))
         .route("/pairings", get(pairings).post(pair_start))
         .route("/pairings/{id}/remove", post(pair_remove))
         .route("/connections", get(connections))
@@ -208,7 +215,49 @@ async fn restart(
         .ok_or_else(|| {
             Refusal::bad_request("invalid_service", "service must be worker or proxy")
         })?;
-    ask(&app, name, Ask::Restart { service: &service }).await
+    ask(&app, &name, Ask::Restart { service: &service }).await
+}
+
+pub(super) async fn expire_sign_ins(app: Arc<App>) {
+    let mut timer = tokio::time::interval(Duration::from_secs(5));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        app.prompts.expire();
+        if app
+            .shared(async |tx| nodes::expire_sign_ins(tx, None).await)
+            .await
+            .is_err()
+        {
+            eprintln!("lina-core: could not expire node sign-ins");
+        }
+    }
+}
+
+async fn cancel_sign_in(
+    State(app): AppState,
+    _d: Device,
+    Path((name, ask)): Path<(String, Uuid)>,
+) -> Res<StatusCode> {
+    if app
+        .shared(async |tx| nodes::cancel_sign_in(tx, &name, ask).await)
+        .await?
+    {
+        app.prompts.remove(ask);
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Refusal::conflict(
+            "stale_sign_in",
+            "this sign-in is no longer pending",
+        ))
+    }
+}
+
+async fn start_device(State(app): AppState, device: Device, Path(name): Path<String>) -> Res {
+    let id = Uuid::new_v4();
+    let response = ask(&app, &name, Ask::CodexDevice(id)).await?;
+    app.prompts.start(id, name, device.owner_identity());
+    Ok(response)
 }
 
 async fn sign_in(
@@ -229,17 +278,13 @@ async fn sign_in(
         .get("tool")
         .and_then(Value::as_str)
         .ok_or_else(|| Refusal::bad_request("invalid_tool", "tool must be the name of a tool"))?;
-    ask(&app, name, Ask::SignIn { tool }).await
+    ask(&app, &name, Ask::SignIn { tool }).await
 }
 
-async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
+async fn ask(app: &App, name: &str, ask: Ask<'_>) -> Res {
     let asked = app
-        .shared(async |tx| nodes::machine_ask(tx, &name, ask).await)
+        .shared(async |tx| nodes::machine_ask(tx, name, ask).await)
         .await?;
-    let (status, action) = match ask {
-        Ask::Restart { .. } => (StatusCode::OK, "restart"),
-        Ask::SignIn { .. } => (StatusCode::ACCEPTED, "sign-in"),
-    };
     match asked {
         Asked::Started => {}
         // A restart asked again is idempotent; a second sign-in of one coding tool would race the first.
@@ -269,6 +314,13 @@ async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
             ));
         }
     }
+    let (status, action) = match ask {
+        Ask::Restart { .. } => (StatusCode::OK, "restart"),
+        Ask::SignIn { .. } => (StatusCode::ACCEPTED, "sign-in"),
+        Ask::CodexDevice(id) => {
+            return Ok((StatusCode::ACCEPTED, Json(json!({"ask":id}))).into_response());
+        }
+    };
     Ok((
         status,
         Json(json!({"ok": true, "device": name, "action": action, "state": "started"})),
@@ -335,23 +387,42 @@ async fn pairings(State(app): AppState, headers: HeaderMap) -> Res {
     Ok(tagged_stamped(&headers, json!({"pairings": pairings})))
 }
 
-/// Non-UUIDs name no row, removing nothing idempotently.
+/// Non-UUIDs name no row, removing nothing idempotently. Removal runs detached so a client that
+/// disconnects mid-request cannot stop the revocation signal after the row commits.
 async fn pair_remove(State(app): AppState, _d: Device, Path(id): Path<String>) -> JsonRes {
     let removed = match Uuid::parse_str(&id) {
-        Ok(id) => {
-            let id = PairingId(id);
-            let removed = app
-                .shared(async |tx| permissions::pairing_remove(tx, id).await)
-                .await?;
-            if removed {
-                app.tickets.revoke(id).await;
-                app.previews.revoke(id);
-            }
-            removed
-        }
+        Ok(id) => remove_pairing(&app, PairingId(id)).await?,
         Err(_) => false,
     };
     Ok(Json(json!({"ok": true, "removed": removed})))
+}
+
+async fn remove_pairing(app: &Arc<App>, id: PairingId) -> Result<bool, Refusal> {
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let removed = app
+            .shared(async |tx| {
+                let removed = permissions::pairing_remove(tx, id).await?;
+                push::push_remove_pairing(tx, id).await?;
+                Ok(removed)
+            })
+            .await?;
+        app.revoked.send_modify(|set| {
+            set.insert(id);
+        });
+        app.tickets.revoke(id).await;
+        app.previews.revoke(id);
+        Ok(removed)
+    })
+    .await
+    .map_err(|error| {
+        eprintln!("lina-core: pairing removal failed: {error}");
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "pairing_removal_failed",
+            "pairing removal failed",
+        )
+    })?
 }
 
 /// Rows of the vault the core started with: ignores items from earlier starts with another vault.
@@ -370,7 +441,7 @@ async fn status_checks(State(app): AppState, headers: HeaderMap) -> axum::respon
         .unwrap_or_default();
     tagged_stamped(
         &headers,
-        json!({"core_version": crate::VERSION, "checks": checks}),
+        json!({"core_version": crate::VERSION, "checks": checks, "engines": app.engine.engines.counts()}),
     )
 }
 

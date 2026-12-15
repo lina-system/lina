@@ -12,13 +12,15 @@ test("an open monitor keeps its outcomes when another device runs it", async () 
     const rows = () => history.getAllByRole("listitem").map((row) => row.textContent);
     expect(rows()[0]).toContain("실패");
     expect(rows()[0]).toContain("Inventory unavailable");
-    expect(rows()[1]).toContain("변경 없음");
+    expect(rows()[1]).toContain("사전 확인으로 건너뜀");
+    expect(rows()[1]).not.toContain("Inventory unavailable");
+    expect(rows()[2]).toContain("변경 없음");
     const before = rows();
     const other = new SyntheticSource({ scene: view.source.scene });
     const id = decodeURIComponent(location.hash.split("/").pop()!);
     expect(await other.changeAutomation("ag-1", id, "run")).toMatchObject({ ok: true });
     await waitFor(() => expect(rows().slice(1)).toEqual(before), { timeout: 3000 });
-    expect(rows()[0]).not.toMatch(/실패|변경 없음|Inventory unavailable/);
+    expect(rows()[0]).not.toMatch(/실패|변경 없음|사전 확인으로 건너뜀|Inventory unavailable/);
   } finally {
     view.unmount();
   }

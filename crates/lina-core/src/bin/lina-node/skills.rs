@@ -133,7 +133,7 @@ pub fn render(work: &Path, tool: &Tool, skills: &Skills, checkout: bool) -> io::
     ))
 }
 
-const KIT: &str = "skills-";
+pub(super) const KIT: &str = "skills-";
 
 fn safe_name(name: &str) -> bool {
     artifacts::valid(name) && !name.contains('/')

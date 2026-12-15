@@ -1,0 +1,155 @@
+use std::{sync::Arc, time::Duration};
+
+use axum::{
+    Json, Router,
+    extract::{Path, State, rejection::JsonRejection},
+    response::IntoResponse,
+    routing::get,
+};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+use super::{App, AppState, JsonRes, Refusal, Res, gate::Device};
+use crate::memory::readers::{mail, read_secret};
+
+pub(super) fn routes() -> Router<Arc<App>> {
+    Router::new().route("/notices/{id}/mail-recovery", get(question).post(answer))
+}
+
+pub(super) struct Hold {
+    at: String,
+    account: mail::MailAccount,
+    base: String,
+    attempt: Option<Attempt>,
+}
+
+impl Hold {
+    pub(super) fn new(now: DateTime<Utc>, account: mail::MailAccount, base: &str) -> Self {
+        Self {
+            at: now.to_rfc3339(),
+            account,
+            base: base.to_owned(),
+            attempt: None,
+        }
+    }
+}
+
+struct Attempt {
+    id: Uuid,
+    notice: Uuid,
+    device: String,
+    expires: Instant,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    attempt: Uuid,
+    retry: bool,
+}
+
+fn unavailable() -> Refusal {
+    Refusal::conflict(
+        "mail_recovery_unavailable",
+        "Mail remains on hold or this request is no longer current.",
+    )
+}
+
+const UNCHANGED_MAIL_HOLD: &str = "SELECT s.settings #> '{channel_readers,mail}' FROM memory.channel_passes p
+    JOIN talk.notices n ON n.notice_id=$1 AND n.kind='channel_failing' AND n.at >= p.held_at
+        AND n.data->>'channel'=p.channel AND n.data->>'machine'=p.node
+        AND n.data->>'code'=p.failed_code AND n.data->'held'='true'::jsonb
+    CROSS JOIN LATERAL (SELECT settings, rev FROM public.settings WHERE at <= p.held_at ORDER BY rev DESC LIMIT 1) s
+    WHERE p.channel='mail' AND p.node='core' AND p.held_at=$2::text::timestamptz
+        AND p.told AND s.settings #> '{channels,mail}'='true'::jsonb
+        AND NOT EXISTS (SELECT FROM public.settings later WHERE later.rev > s.rev
+            AND (later.settings #> '{channels,mail}' IS DISTINCT FROM 'true'::jsonb
+                OR later.settings #> '{channel_readers,mail}' IS DISTINCT FROM s.settings #> '{channel_readers,mail}'))";
+
+async fn question(State(app): AppState, device: Device, Path(id): Path<String>) -> Res {
+    let notice = Uuid::parse_str(&id).map_err(|_| unavailable())?;
+    let mut pending = app.mail_recovery.lock().await;
+    let hold = pending.as_mut().ok_or_else(unavailable)?;
+    let client = app.owner_store.client().await.map_err(Refusal::store)?;
+    client
+        .query_opt(UNCHANGED_MAIL_HOLD, &[&notice, &hold.at])
+        .await
+        .map_err(|e| Refusal::store(e.into()))?
+        .ok_or_else(unavailable)?;
+    let now = Instant::now();
+    if hold.attempt.as_ref().is_some_and(|a| a.expires <= now) {
+        hold.attempt = None;
+    }
+    let device = device.owner_identity();
+    let attempt = hold.attempt.get_or_insert_with(|| Attempt {
+        id: Uuid::new_v4(),
+        notice,
+        device: device.clone(),
+        expires: now + Duration::from_secs(300),
+    });
+    if attempt.device != device || attempt.notice != notice {
+        return Err(unavailable());
+    }
+    let reply = json!({
+        "question": "Check whether this mail account can read messages again?",
+        "attempt": attempt.id
+    });
+    Ok(([("cache-control", "no-store")], Json(reply)).into_response())
+}
+
+async fn answer(
+    State(app): AppState,
+    device: Device,
+    Path(id): Path<String>,
+    body: Result<Json<Answer>, JsonRejection>,
+) -> JsonRes {
+    let Json(answer) = body.map_err(|_| {
+        Refusal::bad_request("invalid_mail_answer", "Expected a mail recovery answer.")
+    })?;
+    let notice = Uuid::parse_str(&id).map_err(|_| unavailable())?;
+    let mut pending = app.mail_recovery.lock().await;
+    let hold = pending.as_mut().ok_or_else(unavailable)?;
+    let attempt = hold.attempt.as_ref().ok_or_else(unavailable)?;
+    if !answer.retry
+        || attempt.id != answer.attempt
+        || attempt.notice != notice
+        || attempt.device != device.owner_identity()
+        || attempt.expires <= Instant::now()
+    {
+        return Err(unavailable());
+    }
+    hold.attempt = None;
+    let client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let row = client
+        .query_opt(UNCHANGED_MAIL_HOLD, &[&notice, &hold.at])
+        .await
+        .map_err(|e| Refusal::store(e.into()))?
+        .ok_or_else(unavailable)?;
+    let config = serde_json::from_value(row.get::<_, Option<Value>>(0).ok_or_else(unavailable)?)
+        .map_err(|_| unavailable())?;
+    let token = read_secret(app.services.secrets.as_deref(), &config)
+        .await
+        .map_err(|_| unavailable())?;
+    mail::recheck(&hold.base, &token, hold.account)
+        .await
+        .map_err(|_| unavailable())?;
+    let update = format!(
+        "UPDATE memory.channel_passes SET held_at = NULL, good_at = clock_timestamp(),
+            good_messages = 0, told = false, lifted = false
+         WHERE channel = 'mail' AND node = 'core' AND held_at = $2::text::timestamptz
+            AND EXISTS ({UNCHANGED_MAIL_HOLD})"
+    );
+    if client
+        .execute(&update, &[&notice, &hold.at])
+        .await
+        .map_err(|e| Refusal::store(e.into()))?
+        != 1
+    {
+        return Err(unavailable());
+    }
+    *pending = None;
+    Ok(Json(json!({"recovered":true})))
+}

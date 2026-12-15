@@ -294,3 +294,41 @@ fn the_half_step_applies_to_the_exact_result_before_display_rounding() {
         );
     }
 }
+
+#[test]
+fn currency_codes_normalize_case_insensitively_across_evaluation_and_comparison() {
+    use Comparison::*;
+    let (exact_eur, eur_unit) = evaluate(
+        Sum,
+        &[input("10", "eur", "2024"), input("5", "eur", "2024")],
+    )
+    .unwrap();
+    assert_eq!(eur_unit, "EUR");
+    assert_eq!(
+        exact_eur.compare_printed(&eur_unit, &parse_quantity("15 eur", "").unwrap()),
+        Some(Matched)
+    );
+    assert_eq!(
+        exact_eur.compare_printed(&eur_unit, &parse_quantity("15 EUR", "").unwrap()),
+        Some(Matched)
+    );
+    assert_eq!(
+        exact_eur.compare_printed(&eur_unit, &parse_quantity("15 usd", "").unwrap()),
+        Some(DifferentUnit)
+    );
+
+    let (exact_jpy, jpy_unit) = evaluate(
+        Sum,
+        &[input("60", "jpy", "2024"), input("40", "jpy", "2024")],
+    )
+    .unwrap();
+    assert_eq!(jpy_unit, "JPY");
+    assert_eq!(
+        exact_jpy.compare_printed(&jpy_unit, &parse_quantity("100 jpy", "").unwrap()),
+        Some(Matched)
+    );
+    assert_eq!(
+        exact_jpy.compare_printed(&jpy_unit, &parse_quantity("100 JPY", "").unwrap()),
+        Some(Matched)
+    );
+}

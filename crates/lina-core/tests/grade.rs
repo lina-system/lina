@@ -1,5 +1,8 @@
 //! `lina-core goals grade` on invented runs: the real checks, the blind review and the table (docs/core/grade.md).
 
+#[allow(dead_code)]
+mod support;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -21,6 +24,7 @@ const HOURS: &str = "<html><body><h1>Reading room</h1><p>Open from 9:00&nbsp;to 
 const SHORT: &str = "PARTIAL";
 
 struct Env {
+    db: support::Database,
     dir: PathBuf,
     runs: PathBuf,
     out: PathBuf,
@@ -38,7 +42,12 @@ impl Env {
         let _ = fs::remove_dir_all(&dir);
         let (runs, out) = (dir.join("runs"), dir.join("out"));
         fs::create_dir_all(&runs).unwrap();
-        Self { dir, runs, out }
+        Self {
+            db: support::database(name),
+            dir,
+            runs,
+            out,
+        }
     }
 
     /// Writes one run's folder: its `run.json`, its RESULT.md and its other files.
@@ -60,6 +69,7 @@ impl Env {
             .args(["goals", "grade"])
             .arg(fixture())
             .args([&self.runs, &self.out])
+            .env("LINA_STORE_DSN", self.db.app_dsn())
             .env("MAGPIE_API_KEY", KEY)
             .env("MAGPIE_BASE_URL", reviewer.base_url())
             .output()
@@ -693,6 +703,136 @@ fn the_reviewer_sees_only_the_done_when_and_the_results_and_each_grade_returns_t
         "all checks pass but an item is not met"
     );
     assert_eq!(run_of(&graded, "site", "plain-run")["review"]["grade"], 4);
+}
+
+#[tokio::test]
+async fn a_review_leaves_one_comparison_row_when_grade_exits() {
+    check_review_rows("review_once", 1, false).await;
+}
+
+#[tokio::test]
+async fn a_retried_review_leaves_two_comparison_rows_when_grade_exits() {
+    check_review_rows("review_retry", 2, false).await;
+}
+
+async fn owner(env: &Env) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(&env.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+async fn reject_writes(client: &tokio_postgres::Client, recover: bool) {
+    // Sequence advances survive rollback, so every other insert can succeed after a rejection.
+    let reject = if recover { "% 2 = 1" } else { "> 0" };
+    client
+        .batch_execute(&format!(
+            "CREATE SEQUENCE public.writes;
+         GRANT USAGE ON SEQUENCE public.writes TO lina_app;
+         CREATE FUNCTION public.reject_write() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF nextval('public.writes') {reject} THEN RAISE EXCEPTION 'write refused'; END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER reject_write BEFORE INSERT ON public.model_calls FOR EACH ROW
+             WHEN (NEW.purpose = 'comparison') EXECUTE FUNCTION public.reject_write()"
+        ))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_missing_comparison_row_stops_publication() {
+    let env = Env::new("review_refused");
+    let client = owner(&env).await;
+    reject_writes(&client, false).await;
+    site_run(
+        &env,
+        "kept",
+        lina("off", "follow"),
+        &["out/page.html", "out/page.png"],
+        "7",
+        "<p>7</p>",
+        PNG,
+    );
+    let gateway = reviewer(Arc::default());
+    let output = env.grade(&gateway);
+    assert_eq!(gateway.requests().len(), 1);
+    let row = client
+        .query_one(
+            "SELECT is_called, (SELECT count(*) FROM public.model_calls) FROM public.writes",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(row.get::<_, bool>(0));
+    assert_eq!(row.get::<_, i64>(1), 0);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not record review usage"));
+    assert!(!env.out.join("grades.json").exists());
+    assert!(!env.out.join("table.md").exists());
+}
+
+#[tokio::test]
+async fn recovering_a_comparison_write_never_repeats_the_review() {
+    check_review_rows("recover_once", 1, true).await;
+    check_review_rows("recover_retry", 2, true).await;
+}
+
+async fn check_review_rows(name: &str, attempts: usize, recover: bool) {
+    let mark = json!({"met": true, "where": "first line"});
+    let valid = json!({"a": {"items": [mark, mark], "grade": 4, "reason": "Read."}});
+    let usage = json!({"prompt_tokens": 17, "completion_tokens": 5});
+    let env = Env::new(name);
+    let both = ["out/page.html", "out/page.png"];
+    site_run(
+        &env,
+        "kept",
+        lina("off", "follow"),
+        &both,
+        "7",
+        "<p>7</p>",
+        PNG,
+    );
+    let mut replies = Vec::new();
+    if attempts == 2 {
+        replies.push(Reply::Stream(vec!["invalid".into()], None));
+    }
+    replies.push(Reply::Stream(vec![valid.to_string()], Some(usage.clone())));
+    let gateway = Magpie::start(replies);
+    let client = owner(&env).await;
+    if recover {
+        reject_writes(&client, true).await;
+    }
+    let graded = env.graded(&gateway);
+    assert_eq!(run_of(&graded, "site", "kept")["review"]["grade"], 4);
+    let sent = gateway.requests();
+    assert_eq!(sent.len(), attempts);
+    assert!(sent.iter().all(|r| r.body == sent[0].body));
+
+    let sql = "SELECT purpose, model, usage, failed,
+                      num_nonnulls(agent_id, turn_id, run_id, request_id)
+               FROM public.model_calls ORDER BY call_id";
+    let rows = client.query(sql, &[]).await.unwrap();
+    assert_eq!(rows.len(), sent.len(), "{name}");
+    if recover {
+        let writes = client
+            .query_one("SELECT last_value FROM public.writes", &[])
+            .await
+            .unwrap();
+        assert_eq!(writes.get::<_, i64>(0), 2 * attempts as i64);
+    }
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.get::<_, &str>(0), "comparison");
+        assert_eq!(row.get::<_, &str>(1), sent[i].body["model"]);
+        assert_eq!(
+            row.get::<_, Option<Value>>(2).as_ref(),
+            (i + 1 == attempts).then_some(&usage)
+        );
+        assert!(!row.get::<_, bool>(3));
+        assert_eq!(row.get::<_, i32>(4), 0);
+    }
 }
 
 #[test]

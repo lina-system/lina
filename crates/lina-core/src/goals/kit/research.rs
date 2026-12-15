@@ -136,15 +136,7 @@ pub async fn rerun(
 
 /// The kit's rerun proof, a script's path in the folder of one of its skills: `sourcechk/scripts/check.mjs`.
 pub fn checker() -> &'static str {
-    kit()
-        .checks
-        .proof
-        .iter()
-        .find_map(|proof| match proof {
-            kits::Proof::Rerun(script) => Some(script.as_str()),
-            _ => None,
-        })
-        .expect("library/kits/research names its rerun, as the kit tests check")
+    check().script()
 }
 
 /// How many sources and claims a run's `sources.json` lists. The check refuses a file it cannot parse or that uses

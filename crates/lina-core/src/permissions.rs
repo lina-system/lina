@@ -5,6 +5,7 @@ pub mod decision;
 pub mod desk;
 pub mod floor;
 pub mod keep;
+pub mod mcp_oauth;
 pub mod outward;
 mod pairing;
 pub(crate) mod policy;
@@ -16,6 +17,7 @@ pub mod words;
 pub mod write_grant;
 
 pub use pairing::{
-    Pairing, PairingId, pairing_by_token, pairing_redeem, pairing_remove, pairing_start, pairings,
+    Pairing, PairingId, pairing_active, pairing_by_token, pairing_redeem, pairing_remove,
+    pairing_start, pairings,
 };
 pub use secrets::{SecretAction, SecretBy, SecretUse, connection_read, secret_use};

@@ -945,58 +945,84 @@ async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_mod
     let m = Magpie::start(Vec::new());
     let (db, s) = store("brief_shell_no_wake").await;
     let (_, tok) = invite_join(&s, "box").await;
-    let spec = NewTask {
-        done_when: NOTES_CONDITION.into(),
-        brief: SCRIPT.into(),
-        tool: Some("shell".into()),
-        needs: goals::TaskNeeds {
-            no_wake: true,
-            ..goals::TaskNeeds::default()
-        },
-        ..new_task("Run standalone shell script", other())
-    };
-    let (goal, _, tasks) =
-        open_goal(&s, "alpha", "Standalone shell task", "run script", &[spec]).await;
-    let core = driver(&db, &m);
+    let core = owner_core(&db, &m, "brief_shell_no_wake", true);
     let runner = Runner::shell(&core, &tok);
 
-    let given = runner.take().await;
-    assert_eq!(given.brief, SCRIPT);
-    runner.upload(&given, "notes.md", b"shell artifact\n").await;
     let before_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
     let before_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+
+    let body = json!({
+        "agent": "alpha",
+        "title": "Standalone shell task",
+        "purpose": "Run a standalone shell check",
+        "direction": "run script",
+        "done_when": NOTES_CONDITION,
+        "script": SCRIPT,
+    });
+    let (denied_status, denied) = post_json(&core, "/goals/shell-runs", Some(&body), false).await;
+    assert_eq!(denied_status, 403, "{denied}");
+    assert_eq!(denied["error"]["code"], "not_owner_device");
+
+    let (status, created) = post_json(&core, "/goals/shell-runs", Some(&body), true).await;
+    assert_eq!(status, 201, "{created}");
+    let goal = GoalId(created["goal_id"].as_str().unwrap().parse().unwrap());
+    let task = TaskId(created["task_id"].as_str().unwrap().parse().unwrap());
+    assert_eq!(created["goal_state"], "open");
+    assert_eq!(created["task_state"], "planned");
+    assert_eq!(created["verified"], false);
+    assert!(created["run"].is_null());
+
+    let given = runner.take().await;
+    assert_eq!(given.task, task);
+    assert_eq!(given.brief, SCRIPT);
+    runner.upload(&given, "notes.md", b"shell artifact\n").await;
     runner.exit(&given, REPORT).await;
 
-    reaches(&s, tasks[0], given.run, "proven").await;
-    assert_eq!(task_state(&s, tasks[0]).await, "done");
-    let exit_code: Option<i32> = q1(
-        &s,
-        "SELECT exit_code FROM goals.runs WHERE run_id = $1",
-        &[&given.run.0],
-    )
-    .await;
-    assert_eq!(exit_code, Some(0));
-    let stored_result: String = q1(
-        &s,
-        "SELECT result FROM goals.runs WHERE run_id = $1",
-        &[&given.run.0],
-    )
-    .await;
-    assert_eq!(stored_result, REPORT);
-    let artifact_bytes: i64 = q1(
-        &s,
-        "SELECT bytes FROM goals.artifacts WHERE run_id = $1 AND name = 'notes.md'",
-        &[&given.run.0],
-    )
-    .await;
-    assert_eq!(artifact_bytes, 15);
-
-    let closed = shared(&s, async |tx| {
-        goals::goal_done(tx, goal, Some("Standalone shell done."), &[], &[]).await
+    let status_path = format!("/goals/shell-runs/{}", goal.0);
+    let mut settled = Value::Null;
+    until("standalone shell run did not settle", async || {
+        settled = get_json(&core, &status_path).await;
+        settled["goal_state"].as_str() != Some("open")
     })
     .await;
-    assert!(closed);
-    assert_eq!(goal_state(&s, goal).await, "done");
+
+    assert_eq!(settled["goal_state"], "done", "{settled}");
+    assert_eq!(settled["task_state"], "done", "{settled}");
+    assert_eq!(settled["verified"], true, "{settled}");
+    assert_eq!(settled["run"]["run_id"], given.run.0.to_string());
+    assert_eq!(settled["run"]["state"], "proven");
+    assert_eq!(settled["run"]["exit_code"], 0);
+    assert_eq!(settled["run"]["result"], REPORT);
+    assert_eq!(settled["run"]["artifacts"], json!(["notes.md"]));
+
+    let artifact_url = format!("{}/runs/{}/artifacts/notes.md", api(&core), given.run.0);
+    let artifact_res = http()
+        .get(artifact_url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(artifact_res.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        artifact_res.bytes().await.unwrap().as_ref(),
+        b"shell artifact\n"
+    );
+
+    let board_item = item(&core, goal.0).await;
+    assert_eq!(board_item["state"], "done", "{board_item}");
+    assert_eq!(
+        board_item["goal"]["finish"]["proven"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{board_item}"
+    );
+    let verified_in_store = shared(&s, async |tx| {
+        goals::goal_done_and_verified(tx, goal.0).await
+    })
+    .await;
+    assert!(verified_in_store);
 
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     assert_eq!(m.requests().len(), 0);
@@ -1004,14 +1030,14 @@ async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_mod
     assert_eq!(after_all - before_all, 0);
     let after_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
     assert_eq!(after_alpha - before_alpha, 0);
-    let agent_calls: i64 = sq1(
+    let null_run_calls: i64 = sq1(
         &s,
         "alpha",
-        "SELECT count(*) FROM public.model_calls WHERE purpose IN ('turn', 'goal_turn', 'sentence', 'worker')",
+        "SELECT count(*) FROM public.model_calls WHERE run_id IS NULL",
         &[],
     )
     .await;
-    assert_eq!(agent_calls, 0);
+    assert_eq!(null_run_calls, 0);
     let turns: i64 = sq1(&s, "alpha", "SELECT count(*) FROM talk.turns", &[]).await;
     assert_eq!(turns, 0);
     let wakes: i32 = q1(
@@ -1021,6 +1047,112 @@ async fn standalone_no_wake_shell_run_stores_results_without_waking_agent_or_mod
     )
     .await;
     assert_eq!(wakes, 0);
+}
+
+#[tokio::test]
+async fn standalone_shell_run_failed_or_unverified_never_appears_verified() {
+    const SCRIPT: &str = "exit 1";
+    const REPORT: &str = "result: done\nstands: Failed.\nnext: Inspect.\nartifacts: notes.md";
+
+    let m = Magpie::start(Vec::new());
+    let (db, s) = store("brief_shell_no_wake_failed").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let core = owner_core(&db, &m, "brief_shell_no_wake_failed", true);
+    let runner = Runner::shell(&core, &tok);
+
+    let before_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
+    let before_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+
+    let fail_body = json!({
+        "agent": "alpha",
+        "title": "Failing standalone shell",
+        "done_when": NOTES_CONDITION,
+        "script": SCRIPT,
+    });
+    let (status, created) = post_json(&core, "/goals/shell-runs", Some(&fail_body), true).await;
+    assert_eq!(status, 201, "{created}");
+    let fail_goal = GoalId(created["goal_id"].as_str().unwrap().parse().unwrap());
+
+    let given = runner.take().await;
+    let end_status = runner
+        .end(
+            &given,
+            json!({"cause": "exit", "exit_code": 1, "result": REPORT, "head": null}),
+        )
+        .await;
+    assert_eq!(end_status, reqwest::StatusCode::NO_CONTENT);
+
+    let fail_path = format!("/goals/shell-runs/{}", fail_goal.0);
+    let mut settled = Value::Null;
+    until("failed standalone shell run did not settle", async || {
+        settled = get_json(&core, &fail_path).await;
+        settled["goal_state"].as_str() != Some("open")
+    })
+    .await;
+    assert_eq!(settled["goal_state"], "stopped", "{settled}");
+    assert_eq!(settled["goal_state_why"], "unverified", "{settled}");
+    assert_eq!(settled["task_state"], "planned", "{settled}");
+    assert_eq!(settled["verified"], false, "{settled}");
+    assert_eq!(settled["run"]["state"], "unverified", "{settled}");
+    assert_eq!(settled["run"]["exit_code"], 1, "{settled}");
+    assert_eq!(settled["run"]["result"], REPORT, "{settled}");
+    assert!(
+        !shared(&s, async |tx| {
+            goals::goal_done_and_verified(tx, fail_goal.0).await
+        })
+        .await
+    );
+    let fail_item = item(&core, fail_goal.0).await;
+    assert_eq!(fail_item["state"], "stopped", "{fail_item}");
+    assert!(fail_item["goal"]["finish"].is_null(), "{fail_item}");
+
+    let reject_body = json!({
+        "agent": "alpha",
+        "title": "Rejected standalone shell",
+        "done_when": NOTES_CONDITION,
+        "script": "true",
+    });
+    let (status, created) = post_json(&core, "/goals/shell-runs", Some(&reject_body), true).await;
+    assert_eq!(status, 201, "{created}");
+    let reject_goal = GoalId(created["goal_id"].as_str().unwrap().parse().unwrap());
+
+    let first = runner.take().await;
+    runner.exit(&first, REPORT).await;
+    let second = runner.take().await;
+    assert_ne!(second.run, first.run);
+    runner.exit(&second, REPORT).await;
+
+    let reject_path = format!("/goals/shell-runs/{}", reject_goal.0);
+    let mut rejected = Value::Null;
+    until("rejected standalone shell run did not settle", async || {
+        rejected = get_json(&core, &reject_path).await;
+        rejected["goal_state"].as_str() != Some("open")
+    })
+    .await;
+    assert_eq!(rejected["goal_state"], "stopped", "{rejected}");
+    assert_eq!(rejected["goal_state_why"], "rejected", "{rejected}");
+    assert_eq!(rejected["task_state"], "planned", "{rejected}");
+    assert_eq!(rejected["verified"], false, "{rejected}");
+    assert_eq!(rejected["run"]["state"], "rejected", "{rejected}");
+    assert_eq!(rejected["run"]["attempt"], 2, "{rejected}");
+    assert!(
+        !shared(&s, async |tx| {
+            goals::goal_done_and_verified(tx, reject_goal.0).await
+        })
+        .await
+    );
+    let reject_item = item(&core, reject_goal.0).await;
+    assert_eq!(reject_item["state"], "stopped", "{reject_item}");
+    assert!(reject_item["goal"]["finish"].is_null(), "{reject_item}");
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(m.requests().len(), 0);
+    let after_all: i64 = q1(&s, "SELECT count(*) FROM public.model_calls", &[]).await;
+    assert_eq!(after_all - before_all, 0);
+    let after_alpha: i64 = sq1(&s, "alpha", "SELECT count(*) FROM public.model_calls", &[]).await;
+    assert_eq!(after_alpha - before_alpha, 0);
+    let turns: i64 = sq1(&s, "alpha", "SELECT count(*) FROM talk.turns", &[]).await;
+    assert_eq!(turns, 0);
 }
 
 #[tokio::test]
@@ -1072,4 +1204,477 @@ async fn normal_shell_goal_wakes_agent_and_announces_goal_end() {
     )
     .await;
     assert_eq!(worker_calls, 0);
+}
+
+#[tokio::test]
+async fn no_wake_shell_goal_delivers_owner_correction_once_and_reflects_it() {
+    const INITIAL_SCRIPT: &str = "printf '{\"mode\":\"draft\"}\\n' > config.json && printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+    const CORRECTED_SCRIPT: &str = "printf '{\"mode\":\"strict\"}\\n' > config.json && printf 'result: done\\nstands: Strict.\\nnext: Read it.\\n' > RESULT.md";
+    const INITIAL_CONDITION: &str = r#"{"nonempty_files":["config.json"]}"#;
+    const REPORT: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: config.json";
+    // The follow-up task names config.json as its proof, so its report gives it.
+    const PROVED: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: config.json\nproof 1: config.json";
+    const CORRECTION: &str = "Update config.json so mode is strict instead of draft.";
+
+    let (db, s) = store("brief_shell_no_wake_correction").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: INITIAL_CONDITION.into(),
+        brief: INITIAL_SCRIPT.into(),
+        tool: Some("shell".into()),
+        needs: goals::TaskNeeds::standalone_shell(goals::Needs::default()).unwrap(),
+        ..new_task("Write config.json", other())
+    };
+    let (goal, conv, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Standalone shell task",
+        "write config",
+        &[spec],
+    )
+    .await;
+    let task1 = tasks[0];
+
+    let (apply_plan, release_turn) = held(
+        "plan",
+        json!({
+            "decided": [{"said": "Write mode=strict into config.json.", "tier": 2}],
+            "add": [{
+                "title": "Write strict config",
+                "purpose": "Apply the owner's strict mode change to config.json",
+                "done_when": INITIAL_CONDITION,
+                "proof": [{"kind": "file", "what": "config.json"}],
+                "kind": "other",
+                "tool": "shell",
+                "brief": CORRECTED_SCRIPT
+            }]
+        }),
+    );
+    let m = keyed(vec![
+        ("app", goal_tell(goal)),
+        ("app", text("Passed on.")),
+        ("goal", apply_plan),
+        ("goal", text("Queued the corrected config run.")),
+        ("goal", done("Updated config.json to strict mode.")),
+        ("goal", text("Finish report: config.json is now strict.")),
+        ("app", text("Updated config.json to strict mode.")),
+    ]);
+    let core = owner_core(&db, &m, "brief_shell_no_wake_correction", true);
+    let runner = Runner::shell(&core, &tok);
+
+    let given1 = runner.take().await;
+    assert_eq!(given1.task, task1);
+    assert_eq!(
+        scol1::<String>(
+            &s,
+            "alpha",
+            "SELECT state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+            &[&conv],
+        )
+        .await,
+        Vec::<String>::new()
+    );
+
+    // Owner sends correction through chat; driver wakes the goal session and we hold Turn 1 open.
+    talk(&core, CORRECTION).await;
+    wait_asked(&m, "goal", 1).await;
+    assert_eq!(
+        scol1::<String>(
+            &s,
+            "alpha",
+            "SELECT state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+            &[&conv],
+        )
+        .await,
+        vec!["running"]
+    );
+
+    // Original run finishes proven with the stale draft file while the correction turn is still open.
+    runner
+        .upload(&given1, "config.json", b"{\"mode\":\"draft\"}\n")
+        .await;
+    runner.exit(&given1, REPORT).await;
+    reaches(&s, task1, given1.run, "proven").await;
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+
+    let status_path = format!("/goals/shell-runs/{}", goal.0);
+    let while_open = get_json(&core, &status_path).await;
+    assert_eq!(while_open["goal_state"], "open", "{while_open}");
+    assert_eq!(while_open["verified"], false, "{while_open}");
+    assert!(
+        !shared(&s, async |tx| {
+            goals::goal_done_and_verified(tx, goal.0).await
+        })
+        .await
+    );
+    assert_eq!(asked(&m, "goal").len(), 1);
+
+    // Release the correction turn so it plans the strict-mode follow-up task.
+    release_turn.send(()).unwrap();
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+
+    assert_contains_all(
+        &wake_msg(&m, 0),
+        &[
+            CORRECTION,
+            "Why you are woken: the person said something about this goal",
+        ],
+    );
+    let turns_after_first: Vec<(String, String)> = srows2(
+        &s,
+        "alpha",
+        "SELECT turn_id::text, state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+        &[&conv],
+    )
+    .await;
+    assert_eq!(turns_after_first.len(), 1, "{turns_after_first:?}");
+    assert_eq!(turns_after_first[0].1, "complete");
+    let told: Value = sq1(
+        &s,
+        "alpha",
+        "SELECT coalesce(native, '{}') FROM talk.messages WHERE role = 'user' AND speaker = 'owner' ORDER BY message_id DESC LIMIT 1",
+        &[],
+    )
+    .await;
+    assert_eq!(told["told"], json!(turns_after_first[0].0), "{told}");
+
+    let before_run2 = get_json(&core, &status_path).await;
+    assert_eq!(before_run2["goal_state"], "open", "{before_run2}");
+    assert_eq!(before_run2["verified"], false, "{before_run2}");
+
+    // The follow-up shell run produces the requested strict config and passes core verification.
+    let given2 = runner.take().await;
+    assert_ne!(given2.task, task1);
+    assert_eq!(given2.brief, CORRECTED_SCRIPT);
+    runner
+        .upload(&given2, "config.json", b"{\"mode\":\"strict\"}\n")
+        .await;
+    runner.exit(&given2, PROVED).await;
+    reaches(&s, given2.task, given2.run, "proven").await;
+
+    let mut settled = Value::Null;
+    until(
+        "corrected standalone shell goal did not close",
+        async || {
+            settled = get_json(&core, &status_path).await;
+            settled["goal_state"].as_str() == Some("done")
+        },
+    )
+    .await;
+    assert_eq!(settled["goal_state"], "done", "{settled}");
+    assert_eq!(settled["task_state"], "done", "{settled}");
+    assert_eq!(settled["verified"], true, "{settled}");
+    assert_eq!(settled["run"]["run_id"], given2.run.0.to_string());
+    assert_eq!(settled["run"]["state"], "proven");
+    assert_eq!(settled["run"]["artifacts"], json!(["config.json"]));
+    assert!(
+        shared(&s, async |tx| {
+            goals::goal_done_and_verified(tx, goal.0).await
+        })
+        .await
+    );
+
+    let artifact_url = format!("{}/runs/{}/artifacts/config.json", api(&core), given2.run.0);
+    let artifact_res = http()
+        .get(artifact_url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(artifact_res.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        artifact_res.bytes().await.unwrap().as_ref(),
+        b"{\"mode\":\"strict\"}\n"
+    );
+
+    // Owner correction was delivered only once; the closing wake is a normal post-run wake.
+    let closing_wake = wake_msg(&m, 2);
+    assert!(
+        !closing_wake.contains("Why you are woken: the person said something about this goal"),
+        "owner correction must not be re-delivered: {closing_wake}"
+    );
+    assert!(
+        !closing_wake.contains(CORRECTION),
+        "owner correction text must not be re-delivered: {closing_wake}"
+    );
+}
+
+#[tokio::test]
+async fn no_wake_shell_goal_decision_only_correction_before_run_end_keeps_goal_open() {
+    const INITIAL_SCRIPT: &str = "printf '{\"mode\":\"draft\"}\\n' > config.json && printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+    const CORRECTED_SCRIPT: &str = "printf '{\"mode\":\"strict\"}\\n' > config.json && printf 'result: done\\nstands: Strict.\\nnext: Read it.\\n' > RESULT.md";
+    const INITIAL_CONDITION: &str = r#"{"nonempty_files":["config.json"]}"#;
+    const REPORT: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: config.json";
+    // The follow-up task names config.json as its proof, so its report gives it.
+    const PROVED: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: config.json\nproof 1: config.json";
+    const CORRECTION: &str = "Update config.json so mode is strict instead of draft.";
+
+    let (db, s) = store("brief_shell_no_wake_decision_first").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let spec = NewTask {
+        done_when: INITIAL_CONDITION.into(),
+        brief: INITIAL_SCRIPT.into(),
+        tool: Some("shell".into()),
+        needs: goals::TaskNeeds::standalone_shell(goals::Needs::default()).unwrap(),
+        ..new_task("Write config.json", other())
+    };
+    let (goal, conv, tasks) = open_goal(
+        &s,
+        "alpha",
+        "Standalone shell task",
+        "write config",
+        &[spec],
+    )
+    .await;
+    let task1 = tasks[0];
+
+    let record_only = call(
+        "plan",
+        json!({"decided": [{"said": "Write mode=strict into config.json.", "tier": 2}]}),
+    );
+    let (plan_followup, release_followup) = held(
+        "plan",
+        json!({
+            "add": [{
+                "title": "Write strict config",
+                "purpose": "Rewrite config.json with strict mode",
+                "done_when": INITIAL_CONDITION,
+                "proof": [{"kind": "file", "what": "config.json"}],
+                "kind": "other",
+                "tool": "shell",
+                "brief": CORRECTED_SCRIPT
+            }]
+        }),
+    );
+    let m = keyed(vec![
+        ("app", goal_tell(goal)),
+        ("app", text("Passed on.")),
+        ("goal", record_only),
+        ("goal", text("Recorded the strict mode decision.")),
+        ("goal", plan_followup),
+        ("goal", text("Queued the strict config follow-up.")),
+        ("goal", done("Updated config.json to strict mode.")),
+        ("goal", text("Finish report: config.json is now strict.")),
+        ("app", text("Updated config.json to strict mode.")),
+    ]);
+    let core = owner_core(&db, &m, "brief_shell_no_wake_decision_first", true);
+    let runner = Runner::shell(&core, &tok);
+
+    let given1 = runner.take().await;
+    assert_eq!(given1.task, task1);
+
+    // Reverse order: correction turn finishes BEFORE Run 1 finishes, recording only a decision.
+    talk(&core, CORRECTION).await;
+    wait_asked(&m, "goal", 2).await;
+    wait_settled(&s, conv).await;
+
+    let decisions: String = q1(
+        &s,
+        "SELECT string_agg(sentence, '; ' ORDER BY decision_id) FROM goals.decisions WHERE goal_id = $1",
+        &[&goal.0],
+    )
+    .await;
+    assert!(
+        decisions.contains("Write mode=strict into config.json."),
+        "{decisions}"
+    );
+
+    // Run 1 now finishes proven with the stale draft file; the decision alone must NOT close the goal.
+    runner
+        .upload(&given1, "config.json", b"{\"mode\":\"draft\"}\n")
+        .await;
+    runner.exit(&given1, REPORT).await;
+    reaches(&s, task1, given1.run, "proven").await;
+
+    // Driver wakes the goal session for a post-run decision instead of auto-settling.
+    wait_asked(&m, "goal", 3).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let status_path = format!("/goals/shell-runs/{}", goal.0);
+    let after_stale_run = get_json(&core, &status_path).await;
+    assert_eq!(after_stale_run["goal_state"], "open", "{after_stale_run}");
+    assert_eq!(after_stale_run["verified"], false, "{after_stale_run}");
+    assert!(
+        !shared(&s, async |tx| {
+            goals::goal_done_and_verified(tx, goal.0).await
+        })
+        .await
+    );
+    let second_wake = wake_msg(&m, 2);
+    assert!(
+        !second_wake.contains("Why you are woken: the person said something about this goal"),
+        "owner correction must not be re-delivered: {second_wake}"
+    );
+    assert!(
+        !second_wake.contains(CORRECTION),
+        "owner correction text must not be re-delivered: {second_wake}"
+    );
+
+    // Release Turn 2 to add and run the corrected task, then close the goal only after strict config is proven.
+    release_followup.send(()).unwrap();
+    wait_asked(&m, "goal", 4).await;
+    wait_settled(&s, conv).await;
+
+    let given2 = runner.take().await;
+    assert_ne!(given2.task, task1);
+    assert_eq!(given2.brief, CORRECTED_SCRIPT);
+    runner
+        .upload(&given2, "config.json", b"{\"mode\":\"strict\"}\n")
+        .await;
+    runner.exit(&given2, PROVED).await;
+    reaches(&s, given2.task, given2.run, "proven").await;
+
+    let mut settled = Value::Null;
+    until(
+        "corrected standalone shell goal did not close",
+        async || {
+            settled = get_json(&core, &status_path).await;
+            settled["goal_state"].as_str() == Some("done")
+        },
+    )
+    .await;
+    assert_eq!(settled["goal_state"], "done", "{settled}");
+    assert_eq!(settled["task_state"], "done", "{settled}");
+    assert_eq!(settled["verified"], true, "{settled}");
+    assert_eq!(settled["run"]["run_id"], given2.run.0.to_string());
+    assert_eq!(settled["run"]["state"], "proven");
+
+    let artifact_url = format!("{}/runs/{}/artifacts/config.json", api(&core), given2.run.0);
+    let artifact_res = http()
+        .get(artifact_url)
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(artifact_res.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        artifact_res.bytes().await.unwrap().as_ref(),
+        b"{\"mode\":\"strict\"}\n"
+    );
+}
+
+#[tokio::test]
+async fn no_wake_shell_goal_delivers_late_todo_answer_after_default_once() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+
+    let (db, s) = store("brief_shell_no_wake_late_answer").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        needs: goals::TaskNeeds {
+            no_wake: true,
+            ..goals::TaskNeeds::default()
+        },
+        ..new_task("Run standalone shell script", other())
+    };
+    let (goal, conv, _) =
+        open_goal(&s, "alpha", "Standalone shell task", "run script", &[spec]).await;
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            why: "Pick output format",
+            recommend: "csv",
+            once_key: Some("format"),
+            ..new_todo(Some(goal), "Which format?")
+        },
+    )
+    .await;
+    let defaulted = shared(&s, async |tx| {
+        goals::todo_default(tx, todo, goals::Ending::Heard).await
+    })
+    .await;
+    assert_eq!(defaulted, Some(Some(goal)));
+
+    let m = keyed(vec![("goal", text("Switching to json."))]);
+    let core = driver(&db, &m);
+    answer_item(&core, todo.0, "json").await;
+
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+    assert_contains_all(
+        &wake_msg(&m, 0),
+        &[
+            "Which format? -> json (person)",
+            "Why you are woken: a to-do of this goal was answered",
+        ],
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(asked(&m, "goal").len(), 1);
+    assert_eq!(
+        scol1::<String>(
+            &s,
+            "alpha",
+            "SELECT state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+            &[&conv],
+        )
+        .await,
+        vec!["complete"]
+    );
+}
+
+#[tokio::test]
+async fn stopped_no_wake_shell_goal_delivers_todo_answer_once() {
+    const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
+
+    let (db, s) = store("brief_shell_no_wake_stopped_answer").await;
+    let spec = NewTask {
+        done_when: NOTES_CONDITION.into(),
+        brief: SCRIPT.into(),
+        tool: Some("shell".into()),
+        needs: goals::TaskNeeds {
+            no_wake: true,
+            ..goals::TaskNeeds::default()
+        },
+        ..new_task("Run standalone shell script", other())
+    };
+    let (goal, conv, _) =
+        open_goal(&s, "alpha", "Standalone shell task", "run script", &[spec]).await;
+    assert!(
+        shared(&s, async |tx| {
+            goals::goal_stop(tx, goal, "it used its 40 runs").await
+        })
+        .await
+    );
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            why: "it used its 40 runs",
+            recommend: "Say whether it should go on",
+            once_key: Some("limit"),
+            ..new_todo(Some(goal), "Resume standalone shell goal?")
+        },
+    )
+    .await;
+
+    let m = keyed(vec![("goal", text("Noted; staying stopped."))]);
+    let core = driver(&db, &m);
+    answer_item(&core, todo.0, "Go on.").await;
+
+    wait_asked(&m, "goal", 1).await;
+    wait_settled(&s, conv).await;
+    assert_contains_all(
+        &wake_msg(&m, 0),
+        &[
+            "-> Go on. (person)",
+            "Why you are woken: a to-do of this goal, which is stopped, was answered",
+        ],
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(asked(&m, "goal").len(), 1);
+    assert_eq!(
+        scol1::<String>(
+            &s,
+            "alpha",
+            "SELECT state FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+            &[&conv],
+        )
+        .await,
+        vec!["complete"]
+    );
 }

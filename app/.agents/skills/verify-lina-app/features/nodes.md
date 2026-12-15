@@ -11,6 +11,7 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 ## Intended behavior
 
 - The screen is `#/nodes`. It lists the work nodes, one row each: the node's name, and under it whether it is connected (`연결됨`) or not (`연결 끊김`), then each tool that fails, as the tool's name and what failed (`탐색 로그인 필요`, `글결 시간 초과`). A node that was invited and has not joined shows `참여 대기`. The screen opens no to-do and no card for a failing tool.
+- Only a checked `signed_in` reads `로그인됨`. An unchecked result reads `로그인 여부 미확인`. An active request with an ID offers `로그인 취소`. Without an ID the pending button stays disabled. Cancellation leaves the tool ready for a separate retry.
 - A node row opens `#/settings/device/<name>` in the right pane on desktop and a bottom sheet on phones. The node list stays in place. Back closes the detail.
 - One button, `노드 추가`, opens a sheet over the screen. The sheet asks for a name. `코드 받기` asks the core for a single-use code and the sheet then shows the command `lina-node join <this origin> <code>`, a copy button (`복사`) and how long the code is good for (`10분 동안 유효`). The node is listed at once as `참여 대기`.
 - When the machine runs the command, the core says so and the sheet turns to the joined state: the node's name, `참여함`, and what the node measured: the operating system, the architecture, the processors, the memory and the GPUs. The node's row now reads as a connected node. No reload is needed.
@@ -20,7 +21,7 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 - `노드 이름` `편집` opens a sheet with the name; `저장` saves the trimmed name and the address becomes `#/settings/device/<new name>`. `맡은 에이전트` `편집` lists the agents; a tap saves.
 - `토큰 교체` and `노드 제거` open a sheet that reads `<name> · 토큰 교체` or `<name> · 노드 제거` and turns its button on only when the node's name is typed. A new token turns the sheet into the join sheet with the new command; the node reads `참여 대기` until it joins again. Removal goes back to `#/nodes` without the node.
 - A refused change is shown in words in the sheet and the page stays: `이 기기에서는 보기만 가능` (403), `찾을 수 없음` (404), `이미 있는 이름` (409), `이름이 올바르지 않음` and `없는 에이전트` (400).
-- The sidebar's footer holds the nodes row between the Desk and the settings (sidebar.md). The work-only install has no nodes screen.
+- The sidebar's footer shows Nodes next to Settings above the user (sidebar.md). The work-only install has no nodes screen.
 
 ## Sub-features
 
@@ -44,6 +45,7 @@ Preconditions:
 - The page is `/app/?source=synthetic`: three work nodes, one connected with no failure, one with a tool that needs a login, one offline with a tool that timed out. The synthetic source lists an invited node at once as not joined and joins it 2.5 seconds later.
 
 - **List.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive nodes`. On `#/nodes` three `node-row` rows read, with their lines, `연결됨`, `연결됨 · 탐색 로그인 필요` and `연결 끊김 · 글결 시간 초과`.
+- **Sign in.** Open the connected node with no failing tools. Check the two login results, request `글결` sign-in, cancel it and verify `로그인 취소됨`. Press `로그인` again and check the pending state.
 - **Open.** The first row's link opens `#/settings/device/<name>`; the browser's back returns to `#/nodes`.
 - **Refused.** `노드 추가`, a name a node already has, `코드 받기`: `write-error` reads `이미 참여한 이름`, `node-sheet` keeps `data-step` `naming` and draws no `node-command`.
 - **Join.** `노드 추가`, the name `새 노드`, `코드 받기`: `node-command` reads `lina-node join http://127.0.0.1:<port> k7m2-p9x4`, `node-waiting` reads `참여 대기 · 10분 동안 유효`, and a `node-row` `새 노드` reads `참여 대기`. Within 10 seconds `node-sheet` turns to `data-step` `joined`; `node-measured` reads `리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개` and the row reads `연결됨`. `window.__linaScene.devices.nodes` holds `새 노드` with `joined` true.

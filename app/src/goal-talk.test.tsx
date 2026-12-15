@@ -349,6 +349,8 @@ describe("an ordinary chat turn around a message to a goal", () => {
     expect(withGoalSends(read, [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "g1", "c", "d"]);
     const before: ThreadLine = { key: "t0-mine", mine: true, text: "먼저 보낸 말", at: 100, state: "sending" };
     expect(withGoalSends([...earlier, before, ...local], [sent]).map((each: ThreadLine) => each.key)).toEqual(["a", "b", "t0-mine", "g1", "t1-mine", "t1"]);
+    const acknowledged: ThreadLine = { ...before, id: "m_u1", state: "done" };
+    expect(withGoalSends([...earlier, acknowledged, ...local], [sent]).map((each) => each.key)).toEqual(["a", "b", "t0-mine", "g1", "t1-mine", "t1"]);
   });
 });
 

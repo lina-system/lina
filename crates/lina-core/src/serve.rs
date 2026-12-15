@@ -6,6 +6,7 @@ mod app;
 mod channels;
 mod decisions;
 mod desk;
+mod device_sign_in;
 mod devices;
 mod forge;
 mod gate;
@@ -14,8 +15,10 @@ mod intake;
 mod items;
 mod large_files;
 mod magpie;
+mod mail_recovery;
 mod node;
 mod notebook;
+mod oauth;
 mod outgoing;
 mod preview;
 mod push;
@@ -26,7 +29,7 @@ mod views;
 mod work_search;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher as _},
     io,
     net::SocketAddr,
@@ -49,7 +52,7 @@ use serde_json::{Map, Value, json};
 use subtle::ConstantTimeEq as _;
 use tokio::{
     net::TcpListener,
-    sync::{Mutex, Notify, broadcast},
+    sync::{Mutex, Notify, broadcast, watch},
     time::Instant,
 };
 use tokio_postgres::types::ToSql;
@@ -75,6 +78,8 @@ pub use crate::wire::pump::end_engines;
 pub use gate::{HalfOwner, Origin, Owner};
 pub use receipt::goal_receipt;
 
+pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
+
 const VERSION: u32 = 1;
 type AppState = State<Arc<App>>;
 type Res<T = Response> = Result<T, Refusal>;
@@ -89,6 +94,7 @@ pub struct Core {
     /// The outside host the Forge's branches are copied to. Unset copies them nowhere.
     pub forge_sync: Option<OutsideSync>,
     pub engine: PathBuf,
+    pub engine_limit: std::num::NonZeroU16,
     /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     pub hold: Duration,
@@ -111,16 +117,20 @@ pub struct Core {
 }
 
 struct App {
+    prompts: device_sign_in::Prompts,
     engine: Engine,
     hold: Duration,
     large_files: LargeFiles,
     lease: Duration,
     activity: Arc<Notify>,
     night: Notify,
+    mail_recovery: Mutex<Option<mail_recovery::Hold>>,
     owner: Owner,
     owner_store: OwnerStore,
     previews: preview::Previews,
     push_key: Option<String>,
+    /// Pairings removed during this core process; open streams watch it and close immediately.
+    revoked: watch::Sender<HashSet<PairingId>>,
     services: Services,
     spool: Option<PathBuf>,
     stall: crate::goals::Stall,
@@ -130,7 +140,7 @@ struct App {
     stops: broadcast::Sender<AgentId>,
     tickets: Tickets,
     token: String,
-    /// Turns waiting per conversation in `seq` order; entries exist exactly while their task lives.
+    driving: Mutex<()>,
     waiting: Mutex<talk::Queues>,
 }
 
@@ -170,6 +180,18 @@ impl App {
                 .collect())
         })
         .await
+    }
+    fn revocation(&self, caller: Caller) -> Option<events::Revocation> {
+        match caller {
+            Caller::App => None,
+            Caller::Paired(id) => Some(events::Revocation::new(id, self.revoked.subscribe())),
+        }
+    }
+    fn is_revoked(&self, caller: Caller) -> bool {
+        match caller {
+            Caller::App => false,
+            Caller::Paired(id) => self.revoked.borrow().contains(&id),
+        }
     }
 }
 
@@ -224,7 +246,15 @@ impl IntoResponse for Refusal {
     }
 }
 
-pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
+pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    serve_with_readers(listener, core, crate::memory::readers::Endpoints::default()).await
+}
+
+pub async fn serve_with_readers(
+    listener: TcpListener,
+    mut core: Core,
+    endpoints: crate::memory::readers::Endpoints,
+) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
             "lina-core: moved {0}/profiles/{1} to {0}/agents/{1}",
@@ -249,8 +279,19 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
+    let mcp_oauth = Arc::new(
+        permissions::mcp_oauth::McpOAuthRuntime::serving(
+            core.home.clone(),
+            core.store.clone(),
+            core.owner_store.clone(),
+        )
+        .await?,
+    );
+    mcp_oauth.proxy.start().await?;
     let app = Arc::new(App {
+        prompts: Default::default(),
         engine: Engine {
+            engines: crate::wire::engines::Engines::new(usize::from(core.engine_limit.get())),
             program: core.engine,
             home,
         },
@@ -259,15 +300,18 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         lease: core.lease,
         activity: Arc::default(),
         night: Notify::new(),
+        mail_recovery: Mutex::default(),
         owner: core.owner,
         owner_store: core.owner_store,
         previews: preview::Previews::new(core.preview_life),
         push_key: vapid.as_ref().map(|v| v.public.clone()),
+        revoked: watch::Sender::new(HashSet::new()),
         services: Services {
             app_tools: AppTools::All,
             embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
+            mcp_oauth: Some(mcp_oauth),
             model,
             refine: Notify::new(),
             running: Running::default(),
@@ -283,11 +327,13 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: Tickets::new(core.ticket_life),
         token: core.token,
+        driving: Mutex::default(),
         waiting: Mutex::default(),
     });
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
         .merge(channels::routes())
+        .merge(mail_recovery::routes())
         .merge(decisions::routes())
         .merge(desk::routes())
         .merge(views::routes())
@@ -301,6 +347,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .route("/goals/search", post(work_search::search))
         .merge(magpie::routes())
         .merge(notebook::routes())
+        .merge(oauth::routes())
         .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())
@@ -331,6 +378,15 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));
     }
+    let pending = crate::scheduler::pending(&app.services.store)
+        .await
+        .map_err(io::Error::other)?;
+    {
+        let mut waiting = app.waiting.lock().await;
+        for turn in pending {
+            talk::push_quiet(&app, &mut waiting, turn);
+        }
+    }
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
@@ -345,13 +401,13 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
+    tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let reading = Arc::clone(&app);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let endpoints = crate::memory::readers::Endpoints::default();
         let state_path = reading.services.home.join("channel-readers-state.json");
         let mut state = crate::memory::readers::ReaderState::load(&state_path);
         loop {
@@ -367,6 +423,10 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
                 now,
             )
             .await;
+            if let Some(account) = reports.iter().find_map(|r| r.refused_mail) {
+                *reading.mail_recovery.lock().await =
+                    Some(mail_recovery::Hold::new(now, account, &endpoints.mail));
+            }
             if state != before
                 && let Err(error) = state.save(&state_path)
             {
@@ -395,7 +455,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     .await
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Caller {
     App,
     Paired(PairingId),
@@ -433,14 +493,17 @@ async fn require_token(State(app): AppState, mut request: Request, next: Next) -
         .headers()
         .get("x-lina-token")
         .map(HeaderValue::as_bytes);
-    match admits(&app, token).await {
-        Ok(Some(caller)) => {
+    let caller = match admits(&app, token).await {
+        Ok(Some(caller)) => Some(caller),
+        Ok(None) => app.tickets.redeem(ticket.as_deref()).await,
+        Err(error) => return Refusal::store(error).into_response(),
+    };
+    match caller {
+        Some(caller) if !app.is_revoked(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
         }
-        Ok(None) if app.tickets.redeem(ticket.as_deref()).await => next.run(request).await,
-        Ok(None) => Refusal::unauthorized().into_response(),
-        Err(error) => Refusal::store(error).into_response(),
+        _ => Refusal::unauthorized().into_response(),
     }
 }
 
@@ -584,9 +647,13 @@ impl Tickets {
         }
     }
 
-    async fn redeem(&self, ticket: Option<&str>) -> bool {
-        let Some(ticket) = ticket else { return false };
-        matches!(self.open.lock().await.remove(ticket), Some(entry) if Instant::now() < entry.expires)
+    async fn redeem(&self, ticket: Option<&str>) -> Option<Caller> {
+        let ticket = ticket?;
+        let entry = self.open.lock().await.remove(ticket)?;
+        (Instant::now() < entry.expires).then_some(match entry.pairing {
+            Some(id) => Caller::Paired(id),
+            None => Caller::App,
+        })
     }
 
     async fn revoke(&self, pairing: PairingId) {
@@ -608,9 +675,17 @@ async fn issue_ticket(
     Json(app.tickets.issue(pairing).await)
 }
 
-async fn changes(State(app): AppState, uri: Uri, upgrade: WebSocketUpgrade) -> Response {
+async fn changes(
+    State(app): AppState,
+    Extension(caller): Extension<Caller>,
+    uri: Uri,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     let since = query(&uri, "since");
-    upgrade.on_upgrade(async move |socket| events::stream(socket, &app.services.store, since).await)
+    let revoked = app.revocation(caller);
+    upgrade.on_upgrade(async move |socket| {
+        events::stream(socket, &app.services.store, since, revoked).await
+    })
 }
 
 #[cfg(test)]
@@ -629,9 +704,12 @@ mod tests {
             tickets.issue(None).await.ticket,
         );
         tickets.revoke(first).await;
-        assert!(!tickets.redeem(Some(&t1)).await);
-        assert!(tickets.redeem(Some(&t2)).await);
-        assert!(!tickets.redeem(Some(&t2)).await);
-        assert!(tickets.redeem(Some(&t_app)).await);
+        assert_eq!(tickets.redeem(Some(&t1)).await, None);
+        assert_eq!(
+            tickets.redeem(Some(&t2)).await,
+            Some(Caller::Paired(second))
+        );
+        assert_eq!(tickets.redeem(Some(&t2)).await, None);
+        assert_eq!(tickets.redeem(Some(&t_app)).await, Some(Caller::App));
     }
 }

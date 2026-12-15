@@ -22,12 +22,17 @@ use uuid::Uuid;
 
 use super::desk;
 use super::magpie_reads::{models, quotas, usage};
-use super::server::{self, Core, KEY, OWNER_ADDRESS, TOKEN};
+use super::server::{self, Core, KEY, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use super::store::{evidence, report, revisions};
 use super::{
     Answer, FILES, Magpie, NO_ITEM, WAIT, arr, client, contract, eq, etag_of, get, goal, mapv,
     plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
 };
+
+#[path = "channel_coverage.rs"]
+mod channel_coverage;
+#[path = "mail_recovery.rs"]
+mod mail_recovery;
 
 const NOT_YET: &[(&str, &str, u32)] = &[];
 const LENS: &str = "synthetic-token-lens";
@@ -58,6 +63,7 @@ struct Call {
     /// The Desk file whose version (its ETag) the write names; `Some("")` makes a new file.
     read: Option<String>,
     open: bool,
+    from: Option<&'static str>,
 }
 fn to(p: impl Into<String>) -> Call {
     Call {
@@ -91,11 +97,15 @@ impl Call {
     fn open(mut self) -> Self {
         seq! { self.open = true; self }
     }
+    fn other_device(mut self) -> Self {
+        self.from = Some(OTHER_ADDRESS);
+        self
+    }
     fn req(&self, core: &Core, method: &str) -> RequestBuilder {
         let m = Method::from_bytes(method.as_bytes()).unwrap();
         let r = client()
             .request(m, url(core, &self.path))
-            .header("x-forwarded-for", OWNER_ADDRESS)
+            .header("x-forwarded-for", self.from.unwrap_or(OWNER_ADDRESS))
             .header("x-lina-client", "web");
         match (&self.body, self.bytes) {
             (Some(b), _) => r.json(b),
@@ -118,6 +128,27 @@ macro_rules! ops {
     (@opt $err:expr) => { Some($err) };
 }
 
+async fn oauth_provider(home: &Path) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let provider = axum::Router::new().route(
+        "/token",
+        axum::routing::post(|| async {
+            axum::Json(json!({"access_token":"synthetic-mail-access"}))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let mail = json!({
+        "url": format!("{base}/mcp"), "auth": "oauth",
+        "oauth": {"client_id": "mail", "authorization_endpoint": "https://example.org/login", "token_endpoint": format!("{base}/token")}
+    });
+    fs::write(
+        home.join("mcp.json"),
+        json!({"mcpServers":{"mail":mail}}).to_string(),
+    )
+    .unwrap();
+}
+
 fn put_file(path: PathBuf, bytes: &[u8]) {
     seq! { fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(path, bytes).unwrap(); }
 }
@@ -136,6 +167,8 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
         seq! {
             ans.conforms(row.file, row.operation);
             let range = if ok { 200..300 } else { 400..500 }; assert!(range.contains(&ans.status), "{} {}: {} {}", row.operation, call.path, ans.status, ans.body);
+            if call.from == Some(OTHER_ADDRESS) { super::assert_err(&ans, 403, "not_owner_device"); }
+            if row.operation == "POST /oauth/grants/{grant_id}/revoke" && ok { assert_eq!(ans.json()["revoked"], true); }
             if row.operation == "GET /agents/{agent}/notebook/{id}" && !ok { super::assert_err(&ans, 404, "unknown_notebook_entry"); }
             if row.operation == "GET /goals/items" && ok { let ks: BTreeSet<_> = mapv(arr(&ans.json()["items"]), |i| i["kind"].as_str().unwrap().to_owned()).into_iter().collect(); assert_eq!(ks, BTreeSet::from(["goal", "task", "todo"].map(String::from))); }
             answers.push(ans);
@@ -214,7 +247,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         let alpha = AgentId::new("alpha");
         assert!(goals::todo_close(tx, reopen, Some(""), EndedBy::Person, None).await?);
         let notice = talk::notice_add(tx, &alpha, talk::Notice::Word("The train leaves at nine."), Some(goal.0)).await?;
-        seq! { nodes::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE public.nodes SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {}})]).await?; }
+        seq! { nodes::machine_invite(tx, "box", &alpha, "code", Duration::from_secs(60)).await?; tx.execute("UPDATE public.nodes SET tools = $1 WHERE name = 'box'", &[&json!({"claude": {},"codex":{}})]).await?; }
         let pairing = permissions::pairing_start(tx, "phone", "ABCDEFGHJK", Duration::from_secs(60)).await?;
         let silent = goals::run_queue(tx, water, NewRun { brief: "water", started_by: StartedBy::Plan, tool: None }).await?.unwrap();
         let shed = nodes::machine_invite(tx, "shed", &alpha, "shed-code", Duration::from_secs(60)).await?.unwrap();
@@ -249,6 +282,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         cron: c,
         zone: Some("UTC"),
         prompt: p,
+        check_script: None,
         condition: Some("Stock below 10"),
         on: None,
     };
@@ -265,6 +299,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         put_file(home.join("agents/alpha/assets/avatar.png"), b"\x89PNG\r\n\x1a\n a picture"); put_file(home.join("person/avatar.png"), b"\x89PNG\r\n\x1a\n a picture");
         put_file(lina_core::artifacts::blob(&home, run, &sha256), b"the notes"); put_file(home.join("status/backup.json"), st_v.to_string().as_bytes());
     }
+    database.lina_core(&["agent", "set", "beta", "--mcp-servers", "mail"]);
+    oauth_provider(&home).await;
     let work = std::env::temp_dir().join(format!("lina-contract-undo-{}", Uuid::new_v4()));
     let undone = {
         put_file(work.join("notes.txt"), b"the notes");
@@ -415,14 +451,59 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         json!({"parts": [{"type": "text", "text": "Hi."}]}),
     );
     let (tue, area) = (json!({"text": "Tuesday"}), json!({"area": "album"}));
+    let shell_body = json!({"agent": "alpha", "title": "Run shell check", "done_when": "notes.md exists and is not empty", "script": "true"});
+    let shell_bad = json!({"agent": "nobody", "title": "Run shell check", "done_when": "notes.md exists and is not empty", "script": "true"});
+    let shell_seeded = send(
+        with("/goals/shell-runs", shell_body.clone())
+            .req(&core, "POST")
+            .header("x-lina-token", TOKEN),
+    )
+    .await
+    .json();
+    let shell_goal = shell_seeded["goal_id"].as_str().unwrap();
 
+    let start = || with("/oauth/flows", json!({"agent":"beta", "route":"mail"}));
+    let begin = async || {
+        let answer = send(start().req(&core, "POST").header("x-lina-token", TOKEN)).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()
+    };
+    let flow = begin().await;
+    let second = begin().await;
+    let path = format!("/oauth/flows/{}", flow["flow_id"].as_str().unwrap());
+    let query = format!("state={}&code=sample-code", flow["state"].as_str().unwrap());
+    let complete = || with(format!("{path}/complete"), json!({"query":query}));
+    let cancel = format!(
+        "/oauth/flows/{}/cancel",
+        second["flow_id"].as_str().unwrap()
+    );
+    let revoke = format!(
+        "/oauth/grants/{}/revoke",
+        flow["grant_id"].as_str().unwrap()
+    );
+
+    let start_device = "/nodes/box/codex-device-sign-in";
+    let started = send(
+        to(start_device)
+            .req(&core, "POST")
+            .header("x-lina-token", TOKEN),
+    )
+    .await;
+    let sign_in = started.json()["ask"].as_str().unwrap().to_owned();
+    let prompt = format!("/nodes/box/sign-in/{sign_in}/prompt");
     let rows = ops! {
+        "permissions" "POST /oauth/flows" => start(), start().other_device();
+        "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
+        "permissions" "POST /oauth/flows/{flow_id}/complete" => complete(), complete().other_device();
+        "permissions" "POST /oauth/flows/{flow_id}/cancel" => to(&cancel), to(&cancel).other_device();
+        "permissions" "POST /oauth/grants/{grant_id}/revoke" => to(&revoke), to(&revoke).other_device();
         "world" "GET /agents" => to("/agents");
         "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
         "platform" "GET /usage/agents" => to("/usage/agents");
         "platform" "GET /usage/cache-breaks" => to("/usage/cache-breaks?date=2032-01-02"), to("/usage/cache-breaks?date=tomorrow");
         "platform" "GET /nodes" => to("/nodes");
+        "platform" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
         "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
@@ -441,6 +522,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "GET /agents/{agent}/notebook/{id}" => to(format!("/agents/alpha/notebook/{note}")), to(format!("/agents/alpha/notebook/{foreign_note}"));
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "goals" "POST /goals/search" => with("/goals/search", json!({"query": "milk"})), with("/goals/search", json!({"query": " "}));
+        "goals" "POST /goals/shell-runs" => with("/goals/shell-runs", shell_body), with("/goals/shell-runs", shell_bad);
+        "goals" "GET /goals/shell-runs/{id}" => to(format!("/goals/shell-runs/{shell_goal}")), to(format!("/goals/shell-runs/{z}"));
         "goals" "GET /goals/items" => to(format!("/goals/items?conversation={conv}")), to("/goals/items?conversation=not-a-uuid");
         "goals" "GET /goals/items/{id}/sources" => to(format!("/goals/items/{g}/sources")), to(format!("/goals/items/{z}/sources"));
         "goals" "GET /goals/items/{id}" => to(format!("/goals/items/{g}")), to(format!("/goals/items/{z}"));
@@ -496,6 +579,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "POST /nodes/{name}/remove" => with("/nodes/laptop/remove", json!({"renew": true})), with("/nodes/nowhere/remove", json!({}));
         "platform" "POST /nodes/{name}/restart" => with("/nodes/box/restart", json!({"service": "worker"})), with("/nodes/nowhere/restart", json!({"service": "worker"}));
         "platform" "POST /nodes/{name}/sign-in" => with("/nodes/box/sign-in", json!({"tool": "claude"})), with("/nodes/box/sign-in", json!({"tool": "nothing"}));
+        "platform" "GET /nodes/{name}/sign-in/{ask}/prompt" => to(&prompt), to(&prompt).other_device();
+        "platform" "POST /nodes/{name}/sign-in/{ask}/cancel" => to(format!("/nodes/box/sign-in/{sign_in}/cancel")), to(format!("/nodes/box/sign-in/{sign_in}/cancel")).other_device();
+        "platform" "POST /nodes/{name}/codex-device-sign-in" => to(start_device), to(start_device).other_device();
         "goals" "GET /runs/{run}/activity" => to(format!("/runs/{r}/activity")), to(format!("/runs/{z}/activity"));
         "goals" "GET /desk/tree" => to("/desk/tree");
         "goals" "GET /desk/file" => to(format!("/desk/file?repo=inbox&path={dp}&commit={f1}")), to("/desk/file?repo=inbox&path=none.md");
@@ -529,6 +615,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             .iter()
             .map(|(f, o, _)| ((*f).to_owned(), (*o).to_owned())),
     );
+    named.extend(mail_recovery::OPERATIONS.map(|(file, op)| (file.to_owned(), op.to_owned())));
     let unique: BTreeSet<_> = named.iter().cloned().collect();
     let mut answers = Vec::new();
     seq! {

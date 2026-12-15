@@ -437,3 +437,349 @@ async fn a_numbered_notice_reply_is_taken_once_even_after_the_card_closes() {
     assert_eq!(db_cnt(&db, "talk.turns").await, 2);
     assert_eq!(owner_rows(&db).await, 2);
 }
+
+pub(crate) fn engine_wrapper(name: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("steer-gate-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let real = crate::server::engine();
+    let script = dir.join("engine.sh");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\nexec '{}' \"$@\"\n", real.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    script
+}
+
+async fn assert_no_ack_yet(resp: &mut reqwest::Response, body: &mut String) {
+    let deadline = Instant::now() + Duration::from_millis(250);
+    while Instant::now() < deadline {
+        match tokio::time::timeout_at(deadline.into(), resp.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
+                body.push_str(&String::from_utf8_lossy(&chunk));
+                assert!(
+                    !body.contains("event: talk.started") && !body.contains("event: done"),
+                    "stream reported completion while storage was pending: {body:?}"
+                );
+            }
+            Ok(Ok(None)) => panic!("stream ended while storage was pending: {body:?}"),
+            Ok(Err(error)) => panic!("stream error while storage was pending: {error}"),
+            Err(_) => break,
+        }
+    }
+}
+
+fn parse_events(body: &str) -> Vec<Frame> {
+    fn field<'a>(block: &'a str, name: &str) -> &'a str {
+        block
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap_or_else(|| panic!("no {name:?} in {block:?}"))
+    }
+    body.split("\n\n")
+        .filter(|block| !block.trim().is_empty() && !block.starts_with(':'))
+        .map(|block| Frame {
+            event: field(block, "event: ").to_owned(),
+            data: serde_json::from_str(field(block, "data: ")).unwrap(),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_steered_message_and_its_retry_wait_until_storage_commits() {
+    let (db, m, core) = start_alpha(
+        "retry_steer_pending",
+        rs! { bash("call_wait", HOLD), says("Handled with steer.") },
+    );
+    let (mut first, release) = long_job(&core, typed("Start the long job.")).await;
+
+    // Hold talk.messages writes so steer::take blocks before committing the owner row.
+    let mut blocker = owner(&db).await;
+    let tx = blocker.transaction().await.unwrap();
+    tx.batch_execute("LOCK TABLE talk.messages IN SHARE ROW EXCLUSIVE MODE")
+        .await
+        .unwrap();
+
+    let body = with_id(typed("Steer me."), ID);
+    let (mut steered, mut b_steer) = (talk(&core, "alpha", body.clone()).await, String::new());
+    let (mut retry, mut b_retry) = (talk(&core, "alpha", body).await, String::new());
+
+    assert_no_ack_yet(&mut steered, &mut b_steer).await;
+    assert_no_ack_yet(&mut retry, &mut b_retry).await;
+    assert_eq!(
+        owner_rows(&db).await,
+        1,
+        "steer is not persisted while held"
+    );
+
+    tx.commit().await.unwrap();
+    read(&mut steered, &mut b_steer, None).await;
+    read(&mut retry, &mut b_retry, None).await;
+    fs::write(release, "").unwrap();
+    let mut b_first = String::new();
+    read(&mut first, &mut b_first, None).await;
+    done(&frames(&b_first));
+
+    let steered = frames(&b_steer);
+    let retry = frames(&b_retry);
+    ev_is(&steered, "talk.started done");
+    assert_eq!(steered[0].data["delivery"], "steered");
+    assert_eq!(steered[0].data["message_id"], json!(own_id()));
+    assert_duplicate(&retry, &steered[0].data["message_id"]);
+    assert_eq!(owner_rows(&db).await, 2, "opening row plus one steered row");
+    assert_eq!(turns(&db).await, ["complete"]);
+    assert_eq!(m.requests().len(), 2);
+    assert_owner_entry(&hist(&core).await);
+}
+
+#[tokio::test]
+async fn killing_core_after_steered_ack_preserves_message_and_dedupes_retry() {
+    let (db, m, core) = start_alpha(
+        "retry_steer_kill",
+        rs! { bash("call_wait", HOLD), says("Changed course.") },
+    );
+    let (_first, _release) = long_job(&core, typed("Start the long job.")).await;
+    let body = with_id(typed("Persist before ack."), ID);
+    let (mut steer, mut b_steer) = (talk(&core, "alpha", body.clone()).await, String::new());
+    read(&mut steer, &mut b_steer, Some("event: talk.started")).await;
+    let ack = parse_events(&b_steer);
+    assert_eq!(ack[0].event, "talk.started");
+    assert_eq!(ack[0].data["delivery"], "steered");
+    assert_eq!(ack[0].data["message_id"], json!(own_id()));
+
+    drop(core);
+
+    let core = Core::start(&db, &m);
+    let before_requests = m.requests().len();
+    let before_turns = db_cnt(&db, "talk.turns").await;
+
+    let retry = sent(&core, &body).await;
+    assert_duplicate(&retry, &json!(own_id()));
+    assert_eq!(db_cnt(&db, "talk.turns").await, before_turns);
+    assert_eq!(m.requests().len(), before_requests);
+    assert_eq!(owner_rows(&db).await, 2);
+
+    let history = hist(&core).await;
+    let matching: Vec<_> = said(&history)
+        .into_iter()
+        .filter(|(id, role, _)| *id == json!(own_id()) && role == "user")
+        .collect();
+    assert_eq!(matching.len(), 1);
+    assert!(
+        matching[0]
+            .2
+            .as_str()
+            .unwrap()
+            .ends_with("Persist before ack.")
+    );
+}
+
+#[tokio::test]
+async fn a_stopped_or_failed_steer_reports_no_success_and_never_runs_later() {
+    // 1. Stop before the step takes the steer.
+    {
+        let (db, m, core) = start_alpha("retry_steer_stop", rs! { says("Fresh turn.") });
+
+        // Block start() at lines::count so the first turn is active before converse() takes steers.
+        let mut blocker = owner(&db).await;
+        let tx = blocker.transaction().await.unwrap();
+        tx.batch_execute("LOCK TABLE talk.session_lines IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+
+        let (mut first, mut b_first) = (send(&core, "alpha", "First.").await, String::new());
+        read(&mut first, &mut b_first, Some("event: run.started")).await;
+
+        let body = with_id(typed("DISCARDED_STOP"), ID);
+        let (mut steered, mut b_steer) = (talk(&core, "alpha", body.clone()).await, String::new());
+        let (mut retry, mut b_retry) = (talk(&core, "alpha", body).await, String::new());
+        assert_no_ack_yet(&mut steered, &mut b_steer).await;
+        assert_no_ack_yet(&mut retry, &mut b_retry).await;
+
+        let status = client()
+            .post(format!("{}/alpha/talk/stop", core.agents))
+            .header("x-lina-token", TOKEN)
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, 204);
+        tx.commit().await.unwrap();
+
+        read(&mut steered, &mut b_steer, None).await;
+        read(&mut retry, &mut b_retry, None).await;
+        read(&mut first, &mut b_first, None).await;
+
+        for (label, raw) in [("steer", &b_steer), ("retry", &b_retry)] {
+            let evs = parse_events(raw);
+            assert!(
+                !evs.iter().any(|f| f.event == "talk.started"),
+                "{label} must not report talk.started: {evs:?}"
+            );
+            ev_is(&evs, "run.cancelled done");
+        }
+        assert_eq!(owner_rows(&db).await, 1);
+
+        let later = say(&core, "After stop.").await;
+        done(&later);
+        assert_eq!(reply_text(&later), "Fresh turn.");
+        assert!(
+            !requests(&m)
+                .iter()
+                .any(|req| json!(req).to_string().contains("DISCARDED_STOP"))
+        );
+        let discarded: i64 = db_one(
+            &db,
+            "SELECT count(*) FROM talk.messages WHERE content LIKE '%DISCARDED_STOP%'",
+        )
+        .await;
+        assert_eq!(discarded, 0);
+    }
+
+    // 2. Fail the steer insert in the store.
+    {
+        let (db, m, core) = start_alpha("retry_steer_fail_insert", rs! { says("After failure.") });
+
+        db_batch(
+            &db,
+            "CREATE FUNCTION talk.fail_steer_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.content LIKE '%DISCARDED_FAIL%' THEN
+                     RAISE EXCEPTION 'simulated steer insert failure';
+                 END IF;
+                 RETURN NEW;
+             END;
+             $$;
+             CREATE TRIGGER fail_steer_insert
+                 BEFORE INSERT ON talk.messages
+                 FOR EACH ROW EXECUTE FUNCTION talk.fail_steer_insert();",
+        )
+        .await;
+
+        let mut blocker = owner(&db).await;
+        let tx = blocker.transaction().await.unwrap();
+        tx.batch_execute("LOCK TABLE talk.session_lines IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+
+        let (mut first, mut b_first) = (send(&core, "alpha", "First.").await, String::new());
+        read(&mut first, &mut b_first, Some("event: run.started")).await;
+
+        let body = with_id(typed("DISCARDED_FAIL"), ID);
+        let (mut steered, mut b_steer) = (talk(&core, "alpha", body.clone()).await, String::new());
+        let (mut retry, mut b_retry) = (talk(&core, "alpha", body).await, String::new());
+        assert_no_ack_yet(&mut steered, &mut b_steer).await;
+        assert_no_ack_yet(&mut retry, &mut b_retry).await;
+
+        tx.commit().await.unwrap();
+        read(&mut steered, &mut b_steer, None).await;
+        read(&mut retry, &mut b_retry, None).await;
+        read(&mut first, &mut b_first, None).await;
+
+        for (label, raw) in [("steer", &b_steer), ("retry", &b_retry)] {
+            let evs = parse_events(raw);
+            assert!(
+                !evs.iter().any(|f| f.event == "talk.started"),
+                "{label} must not report talk.started: {evs:?}"
+            );
+            ev_is(&evs, "error done");
+            assert_eq!(evs[0].data["cause"], "store");
+        }
+        assert_eq!(owner_rows(&db).await, 1);
+
+        db_batch(
+            &db,
+            "DROP TRIGGER fail_steer_insert ON talk.messages;
+             DROP FUNCTION talk.fail_steer_insert();",
+        )
+        .await;
+
+        let later = say(&core, "After failure.").await;
+        done(&later);
+        assert_eq!(reply_text(&later), "After failure.");
+        assert!(
+            !requests(&m)
+                .iter()
+                .any(|req| json!(req).to_string().contains("DISCARDED_FAIL"))
+        );
+        let discarded: i64 = db_one(
+            &db,
+            "SELECT count(*) FROM talk.messages WHERE content LIKE '%DISCARDED_FAIL%'",
+        )
+        .await;
+        assert_eq!(discarded, 0);
+    }
+}
+
+#[tokio::test]
+async fn a_retry_racing_fallback_admission_commits_one_message_and_one_turn() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let db = alpha_db("retry_steer_fallback");
+    let m = Magpie::start(rs! { says("Fallback turn answer.") });
+    let script = engine_wrapper("fallback");
+    let core = Core::start_with_args(&db, &m, &["--engine", script.to_str().unwrap()]);
+
+    // Pause turn 1 in start() before launch(), then make launch() fail so turn 1 ends without taking the steer.
+    let mut start_blocker = owner(&db).await;
+    let start_tx = start_blocker.transaction().await.unwrap();
+    start_tx
+        .batch_execute("LOCK TABLE talk.session_lines IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+
+    let (mut first, mut b_first) = (send(&core, "alpha", "First.").await, String::new());
+    read(&mut first, &mut b_first, Some("event: run.started")).await;
+
+    let body = with_id(typed("Fallback opening."), ID);
+    let (mut steer, mut b_steer) = (talk(&core, "alpha", body.clone()).await, String::new());
+    assert_no_ack_yet(&mut steer, &mut b_steer).await;
+
+    // Hold talk.messages writes so fallback admission blocks mid-commit after turn 1 ends.
+    let mut admit_blocker = owner(&db).await;
+    let admit_tx = admit_blocker.transaction().await.unwrap();
+    admit_tx
+        .batch_execute("LOCK TABLE talk.messages IN SHARE ROW EXCLUSIVE MODE")
+        .await
+        .unwrap();
+
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+    start_tx.commit().await.unwrap();
+    read(&mut first, &mut b_first, Some("event: done")).await;
+    ended_turns(&db, 1).await;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Race a retry while fallback admission is in flight.
+    let (mut retry, mut b_retry) = (talk(&core, "alpha", body).await, String::new());
+    assert_no_ack_yet(&mut steer, &mut b_steer).await;
+    assert_no_ack_yet(&mut retry, &mut b_retry).await;
+
+    admit_tx.commit().await.unwrap();
+
+    read(&mut first, &mut b_first, None).await;
+    read(&mut steer, &mut b_steer, None).await;
+    read(&mut retry, &mut b_retry, None).await;
+
+    let opened = frames(&b_steer);
+    let retry = frames(&b_retry);
+    done(&opened);
+    assert!(
+        opened[0].data.get("delivery").is_none(),
+        "fallback admission opens a new turn: {:?}",
+        opened[0].data
+    );
+    assert_eq!(opened[0].data["message_id"], json!(own_id()));
+    assert_eq!(reply_text(&opened), "Fallback turn answer.");
+    assert_duplicate(&retry, &opened[0].data["message_id"]);
+    assert_eq!(
+        owner_rows(&db).await,
+        2,
+        "first turn plus one fallback opening"
+    );
+    assert_eq!(turns(&db).await, ["failed", "complete"]);
+    assert_eq!(m.requests().len(), 1);
+    assert_owner_entry(&hist(&core).await);
+}

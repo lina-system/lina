@@ -7,6 +7,60 @@ paths:
       operationId: nodeJoin
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JoinRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /kept:
+    get:
+      operationId: nodeListKeptCopies
+      description: List up to 100 unspent copies for the authenticated node, newest decision first. Read the original SHA-256 from the decision journal independently of the stored bytes.
+      parameters:
+        - {name: before, in: query, description: Return decisions older than this decision ID, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: Saved copies belonging to this node
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  type: object
+                  required: [decision, snapshot, digest, bytes]
+                  properties:
+                    decision: {type: integer, format: int64}
+                    snapshot: {type: string, format: uuid}
+                    digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+                    bytes: {type: integer, format: int64}
+        '400': {description: Invalid decision ID}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /kept/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    put:
+      operationId: nodeKeepCopy
+      description: Save one completed copy for the authenticated node. Retry with identical bytes.
+      parameters:
+        - {name: x-lina-sha256, in: header, required: true, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary, maxLength: 33554432}
+      responses:
+        '204': {description: Stored or already saved}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: This copy has changed or expired}
+        '413': {description: The copy exceeds 32 MiB}
+        '422': {description: Incomplete copy or digest mismatch}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '507': {description: The server could not save the file}
+    get:
+      operationId: nodeReadCopy
+      description: Retrieve a saved copy with the same node token authority used to upload it.
+      responses:
+        '200': {description: Verified copy, content: {application/octet-stream: {schema: {type: string, format: binary}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {description: No current copy for this node}
+        '500': {description: Storage or integrity check failed}
   /poll:
     post:
       operationId: nodePoll
@@ -78,6 +132,8 @@ paths:
       responses:
         '200': {description: Keep the task folder locked and collect the requested observation once., content: {application/json: {schema: {$ref: '#/components/schemas/CheckRequest'}}}}
         '204': {description: No node observation requested.}
+        '400': {description: Invalid run resource measurements., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: The report does not match the expected field types.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/StaleClaim'}
         '500': {$ref: '#/components/responses/StoreError'}
@@ -91,6 +147,29 @@ paths:
         '204': {description: Observation stored or already recorded.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/StaleClaim'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /sign-ins/{ask}/prompt:
+    post:
+      operationId: nodeDevicePrompt
+      parameters: [{name: ask, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [code], properties: {code: {type: string, pattern: '^[A-Za-z0-9-]{4,32}$'}}}}}}
+      responses:
+        '204': {description: Delivered}
+        '400': {description: Invalid prompt}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: Request closed, already answered or assigned to another node}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /sign-ins/{ask}/end:
+    post:
+      operationId: nodeSignInEnd
+      description: Only the receiving node can report once within ten minutes of dispatch. Verified results require a successful status check on the requested tool. Legacy signed_in is treated as unverified. Send no tool output.
+      parameters: [{name: ask, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SignInReport'}}}}
+      responses:
+        '204': {description: Recorded}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: Request closed, expired or assigned to another node}
+        '400': {description: Invalid outcome or unexpected field}
         '500': {$ref: '#/components/responses/StoreError'}
   /probes/{probe}/end:
     post:
@@ -168,13 +247,99 @@ components:
     InvalidActivity: {description: 'Code invalid_activity: the rows do not continue the seq numbers without a gap, or the batch has the wrong shape. Nothing was stored.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StaleClaim: {description: 'Code stale_claim: the claim no longer holds the run.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    ActivityReport: {type: object, additionalProperties: false, required: [claim, lines], properties: {claim: {type: string, format: uuid}, lines: {type: array, items: {$ref: 'goals.yaml#/components/schemas/ActivityLine'}}}}
+    ActivityReport:
+      type: object
+      additionalProperties: false
+      required: [claim, lines]
+      properties:
+        claim: {type: string, format: uuid}
+        lines: {type: array, items: {$ref: 'goals.yaml#/components/schemas/ActivityLine'}}
+        restored:
+          type: object
+          description: Send with empty lines after checking both objects and before starting the engine.
+          required: [revision, digest]
+          properties:
+            revision: {type: integer, format: int64}
+            digest: {type: string}
+    WorkerSave:
+      type: object
+      required: [digest, pair]
+      properties:
+        digest: {type: string, description: SHA-256 over the ordered worker snapshot.}
+        pair:
+          type: object
+          required: [run, generation, parent, files, local, deleted, journal, journal_size, journal_digest]
+          properties:
+            run: {type: string, format: uuid}
+            generation: {type: integer, format: int64}
+            parent: {type: integer, format: int64, nullable: true}
+            journal: {type: string, description: Private screened records of the same unfinished run.}
+            journal_size: {type: integer, minimum: 0}
+            journal_digest: {type: string}
+            deleted: {type: array, items: {type: string}}
+            files:
+              type: object
+              additionalProperties: {$ref: '#/components/schemas/SavedFile'}
+            large:
+              type: object
+              description: Canonical large file pointers keyed by relative paths under large/. The destination node verifies the content in its own cache.
+              additionalProperties: {type: string}
+            local:
+              type: object
+              description: Private UTF-8 files under this run's local:// root, keyed by relative path.
+              additionalProperties: {$ref: '#/components/schemas/SavedFile'}
+    SavedFile:
+      type: object
+      required: [executable, size, sha256, bytes]
+      properties:
+        executable: {type: boolean}
+        size: {type: integer, minimum: 0}
+        sha256: {type: string}
+        bytes: {type: string, format: byte}
     JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
     JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
+    StartedRuntime:
+      type: object
+      additionalProperties: false
+      required: [node, setup]
+      properties:
+        node: {type: string}
+        engine: {type: string, nullable: true}
+        protocol: {type: integer, minimum: 0, nullable: true}
+        kit: {type: string, nullable: true}
+        checkout: {type: string, nullable: true}
+        setup: {type: string}
+        image: {type: string, nullable: true}
     PollRequest:
+      oneOf:
+        - {$ref: '#/components/schemas/RegularPoll'}
+        - type: object
+          required: [start]
+          properties:
+            start:
+              type: object
+              required: [run, claim, observed]
+              properties:
+                run: {type: string, format: uuid}
+                claim: {type: string, format: uuid}
+                observed: {$ref: '#/components/schemas/StartedRuntime'}
+        - type: object
+          required: [checkout_failed]
+          description: A fresh repository checkout failed before start. Send the run for review without releasing input.
+          properties:
+            checkout_failed: {$ref: '#/components/schemas/Held'}
+        - type: object
+          required: [release]
+          properties:
+            release: {$ref: '#/components/schemas/Held'}
+            not_handed: {type: boolean, default: false, description: The approved input never reached the worker.}
+    RegularPoll:
       type: object
       required: [room, tools, claims, facts]
       properties:
+        build: {type: string, description: Node build offered for new work.}
+        accepts_device_sign_in: {type: boolean, default: false}
+        accepts_sign_in: {type: boolean, default: false}
         facts: {$ref: '#/components/schemas/Facts'}
         room: {type: integer, minimum: 0}
         free_gpus: {type: array, items: {type: integer, minimum: 0}}
@@ -200,10 +365,47 @@ components:
         hostname: {type: string, description: "The name the machine gives itself; an ssh target naming it or the node's name is one of the person's own machines."}
         os_only: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
     Held: {type: object, required: [run, claim], properties: {run: {type: string, format: uuid}, claim: {type: string, format: uuid}}}
+    SignIn:
+      type: object
+      required: [ask, tool]
+      properties: {ask: {type: string, format: uuid}, tool: {type: string}, device: {type: boolean, default: false}}
+    SignInReport:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties: {outcome: {type: string, enum: [codex_verified, claude_verified, signed_out, unverified, check_failed, signed_in, cancelled, failed]}}
+    Preparation:
+      type: object
+      description: Check the local runtime before requesting input. Release the claim if preparation fails.
+      required: [run, claim, task, goal, setup]
+      properties:
+        run: {type: string, format: uuid}
+        claim: {type: string, format: uuid}
+        task: {type: string, format: uuid}
+        goal: {type: string, format: uuid}
+        tool: {type: string, nullable: true}
+        branch: {type: string, nullable: true}
+        branch_pushed: {type: boolean}
+        branch_at: {type: string, nullable: true}
+        repo: {type: string, nullable: true}
+        base: {type: string, nullable: true}
+        gpu: {type: integer, nullable: true}
+        setup: {type: string}
+        kit: {type: string, nullable: true}
+        pinned: {oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]}
+        workspace_head: {type: string, nullable: true}
+    ProtectedVersions:
+      description: Keep all versions when unknown. Otherwise keep each version listed in complete.
+      oneOf:
+        - {enum: [unknown]}
+        - type: object
+          required: [complete]
+          properties:
+            complete: {type: array, items: {$ref: '#/components/schemas/StartedRuntime'}}
     PollAnswer:
       type: object
       required: [run, stop, notes, lease]
-      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
+      properties: {prepare: {oneOf: [{$ref: '#/components/schemas/Preparation'}, {enum: [null]}]}, protected: {$ref: '#/components/schemas/ProtectedVersions'}, active_sign_ins: {type: array, items: {type: string, format: uuid}, description: 'Dispatched requests still active on this node. When present, stop other login commands and use checked outcomes.'}, sign_in: {$ref: '#/components/schemas/SignIn'}, run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
     RunAnswer:
       type: object
       description: "One answer on a to-do of the run's task (lina#573). The node writes the answers to runs/<run>/answers/answers.md, a folder of mode 0700 the run cannot write: a container slot mounts it read-only at its own path, a macOS account slot reads it through an entry for that run's account alone, and the brief ends with the line 'Answers file: <path>'."
@@ -244,6 +446,14 @@ components:
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
+        checkpoint:
+          type: object
+          required: [generation, revision, restore]
+          properties:
+            generation: {type: integer, format: int64}
+            revision: {type: integer, format: int64, nullable: true}
+            restore: {nullable: true, allOf: [{$ref: '#/components/schemas/WorkerSave'}]}
+        supports_command_until: {type: boolean, default: false, description: 'Only true permits the node to send command_until for this claim.'}
         activity_after: {type: integer, format: int64, minimum: 0, default: 0, description: 'The seq of the last activity row the core holds for the run. A resumed run sends its next rows from the seq after it. Absent means 0.'}
         activity_usage: {type: object, additionalProperties: {type: integer, format: int64, minimum: 0}, description: Token totals by model at the last saved activity row. A new run starts at zero.}
         branch: {type: string, nullable: true, description: 'The branch a code task''s run works on and pushes to (lina#600): lina/<task id>, then lina/<task id>-<n> after the person took it over n-1 times.'}
@@ -484,13 +694,33 @@ components:
         checks: {type: boolean, default: false, description: The node can keep the folder locked to check the result. Repeating the same claim while a check is pending returns the same request.}
         claim: {type: string, format: uuid}
         cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary, not_handed, round_limit], description: 'not_handed: the run of a hand-back did not find the branch on origin at branch_at; the run is cancelled and the person keeps the branch (lina#600).'}
+        incomplete_checkout:
+          type: boolean
+          default: false
+          description: >-
+            Set to true when the node cannot verify a clean task folder at the pushed commit.
+            Send stopped as the cause and keep the actual exit code so older cores reject the run.
+            The core rejects a flagged code run even if the cause is exit and the exit code is zero.
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         head: {type: string, nullable: true}
         line: {type: string, nullable: true}
         limit_until: {type: integer, nullable: true}
+        checkpoint: {$ref: '#/components/schemas/WorkerSave'}
+        resume_error: {type: string, enum: [workspace, large_file_mismatch, large_file_unavailable, journal, missing_journal, session_files, snapshot, confirmation]}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
         read: {type: array, items: {type: string, format: uuid}, description: "The receipt (answer) of each note that was written into the tool's input before its result (lina#1058). Only a note handed under this claim counts, and only for the version of the answer it carried; the core accepts no run that ends with an answer of the person it has not read."}
+        resources:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: Optional measurements from the first accepted end of the run. Omit when unavailable.
+          required: [class_key, peak_anon_mib, cpu_secs, wall_secs]
+          properties:
+            class_key: {type: string, minLength: 1, maxLength: 256, description: Nonblank command class without arguments or secrets. At most 256 UTF-8 bytes.}
+            peak_anon_mib: {type: integer, minimum: 0, maximum: 2147483647}
+            cpu_secs: {type: number, minimum: 0}
+            wall_secs: {type: number, minimum: 0, not: {enum: [0]}}
     # One request of the owner's client for a run's preview (lina#601). `path` starts with `/` and carries the query; `body` is base64.
     PreviewAsk: {type: object, required: [ask, method, path, headers, body], properties: {ask: {type: string, format: uuid}, method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE]}, path: {type: string}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
     PreviewAnswer: {type: object, required: [status, headers, body], properties: {status: {type: integer, minimum: 200, maximum: 599}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}

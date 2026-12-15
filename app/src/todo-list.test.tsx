@@ -16,7 +16,7 @@ import { story } from "./model/story";
 import { dayLabel } from "./time";
 import { openApp, setWide, typeText } from "./test/helpers";
 import { Actions } from "./ui/actions";
-import { READING_WORD, SEP, STATE_WORD, W } from "./words";
+import { DETAIL_WORD, READING_WORD, SEP, STATE_WORD, VIEW_WORD, W, WORK_GROUP } from "./words";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -77,6 +77,40 @@ describe("todo list, grouping, quick add, finished paging and kept cards", () =>
     expect(within(list).getAllByTestId("todo-agent").map((s) => [s.getAttribute("data-agent"), [...s.querySelectorAll("[data-testid=goal-row]")].map((r) => r.getAttribute("data-id"))])).toEqual([
       ["ag-1", ["G1"]], ["ag-2", ["G2", "G5", "G12"]], ["ag-3", ["G3", "G10", "G11", "G6"]],
     ]);
+  });
+
+  test("grouping by goal keeps the same rows and lets a person answer without leaving the list", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const answer = vi.spyOn(source, "answer");
+    const view = await openApp("#/todos", { source });
+    const list = within(view.getByTestId("screen-todos"));
+    const ids = () => list.getAllByTestId("todo-row").map((row) => row.dataset.id).sort();
+    const before = ids();
+    expect(list.getByRole("heading", { name: WORK_GROUP.todo, level: 2 })).toBeTruthy();
+    fireEvent.click(list.getByRole("button", { name: W.goal }));
+    expect(ids()).toEqual(before);
+    const goal = source.scene.rows.find((item) => item.id === "G1")!;
+    const group = within(list.getByRole("list", { name: goal.title }));
+    const row = within(group.getAllByTestId("todo-row").find((item) => item.dataset.id === "T2")!);
+    fireEvent.click(row.getByRole("button", { name: DETAIL_WORD.openDecision }));
+    const card = within(row.getByTestId("item-card"));
+    const option = todoOf(source, "T2").todo.options[1];
+    fireEvent.click(card.getByRole("button", { name: option }));
+    await waitFor(() => expect(answer).toHaveBeenCalledWith("T2", { option }));
+    await waitFor(() => expect(ids()).not.toContain("T2"));
+    expect(window.location.hash).toBe("#/todos");
+  });
+
+  test("the original action opens the same to-do in the detail panel", async () => {
+    const view = await openApp("#/todos", { source: new SyntheticSource({ todoList: true }) });
+    const row = view.getAllByTestId("todo-row").find((item) => item.dataset.id === "T9")!;
+    fireEvent.click(row.querySelector(".row-button")!);
+    const actions = within(within(row).getByTestId("todo-open"));
+    expect(actions.getByTestId("todo-talk")).toBeTruthy();
+    expect(actions.queryByRole("button", { name: W.share })).toBeNull();
+    fireEvent.click(actions.getByRole("button", { name: VIEW_WORD.originals }));
+    await waitFor(() => expect(window.location.hash).toBe("#/todos?detail=T9"));
+    await waitFor(() => expect(within(view.getByTestId("todo-panel")).getByTestId("screen-item")).toBeTruthy());
   });
 
   test("panel detail shows task reports, finished item cards survive pagination & kept-copy reload, and question row opens chat card", async () => {
@@ -321,6 +355,29 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     await waitFor(() => expect(vDone.getAllByTestId("todo-row").some((e) => e.dataset.id === "T3")).toBe(true));
     expect(vDone.queryAllByTestId("finished-row").some((e) => e.dataset.id === "T3")).toBe(false);
   });
+
+  test("an open approval counts down to its request deadline and stops accepting approval", async () => {
+    const now = nowSeconds();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now * 1000);
+    const source = new SyntheticSource({ now, layout: true });
+    const row = todoOf(source, "l-waiting");
+    const approval = approvalOf("history-request");
+    row.todo.approval = { ...approval, data: { ...approval.data, valid_until: now + 30 } };
+    const v = await openApp(`#/talk/${row.agent}`, { source });
+    const card = await waitFor(() => {
+      const button = within(v.getByTestId("agent-talk")).getByRole("button", { name: "승인" });
+      expect(button.closest(".item-card")?.textContent).toContain("30초 남음");
+      return button;
+    });
+    const text = card.closest(".item-card")?.textContent;
+    expect(text).toContain("page:design, page:notes");
+    expect(text).toContain("페이지와 전체 Git 이력");
+    expect(text).toContain("실행 전 원요청, 대상, 삭제 권한 재확인");
+    expect(card.hasAttribute("disabled")).toBe(false);
+    clock.mockReturnValue((now + 30) * 1000);
+    await waitFor(() => expect(card.hasAttribute("disabled")).toBe(true), { timeout: 5000 });
+    expect(card.closest(".item-card")?.textContent).toContain("승인 기한 만료");
+  }, 8000);
 
   test("approval cards translate codes without exposing secret fields and submit approve option", async () => {
     const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";

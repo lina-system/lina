@@ -16,7 +16,12 @@ use crate::store;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/runs/{run}/end", post(end))
+        .route(
+            "/runs/{run}/end",
+            post(end).layer(axum::extract::DefaultBodyLimit::max(
+                goals::resume::REPORT_LIMIT,
+            )),
+        )
         .route("/runs/{run}/check", post(submit))
 }
 
@@ -26,9 +31,42 @@ async fn end(
     Path(run): Path<Uuid>,
     Json(report): Json<Report>,
 ) -> Res {
+    if report
+        .resources
+        .as_ref()
+        .is_some_and(|sample| !sample.valid())
+    {
+        return Err(super::Refusal::bad_request(
+            "invalid_resources",
+            "Send a nonblank class key of at most 256 bytes, nonnegative memory and CPU time, and positive wall time.",
+        ));
+    }
     let (run, claim) = (RunId(run), Claim(report.claim));
     let ended = app
         .shared(async |tx| {
+            let Some((engine, ready)) = goals::resume::end_guard(tx, run, machine.0, claim).await?
+            else {
+                return Ok(Ended::Stale);
+            };
+            if engine
+                && let Some(error) = report
+                    .resume_error
+                    .or((!ready).then_some(goals::resume::Failure::Confirmation))
+            {
+                let stopped = if matches!(
+                    error,
+                    goals::resume::Failure::Snapshot | goals::resume::Failure::Confirmation
+                ) {
+                    goals::run_unstarted(tx, run, claim, error.cause()).await?
+                } else {
+                    goals::resume::invalidate(tx, run, claim, error.cause()).await?
+                };
+                return Ok(if stopped {
+                    Ended::Skipped
+                } else {
+                    Ended::Stale
+                });
+            }
             goals::run_read(tx, run, claim, &report.read).await?;
             let skipped = if let Some(leak) = &report.leak {
                 let cause = format!(
@@ -42,7 +80,12 @@ async fn end(
                 goals::run_not_handed(tx, run, claim).await?
             } else if let Some(until) = report.limit_until.filter(|_| report.cause == Cause::Exit) {
                 let until = UNIX_EPOCH + Duration::from_secs(u64::try_from(until).unwrap_or(0));
-                goals::run_waits(tx, run, claim, until, Wait::Limit).await?
+                if engine {
+                    goals::resume::publish(tx, run, claim, until, report.checkpoint.as_ref())
+                        .await?
+                } else {
+                    goals::run_waits(tx, run, claim, until, Wait::Limit).await?
+                }
             } else {
                 let kind = tx
                     .query_opt(KIND, &[&run.0])
@@ -56,7 +99,16 @@ async fn end(
                     result: report.result.as_deref(),
                     head: report.head.as_deref(),
                 };
-                return record::end(tx, run, machine, claim, end, report.checks).await;
+                return record::end(
+                    tx,
+                    run,
+                    machine,
+                    claim,
+                    end,
+                    report.checks,
+                    report.resources.as_ref(),
+                )
+                .await;
             };
             Ok(if skipped {
                 Ended::Skipped

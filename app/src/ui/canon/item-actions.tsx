@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { useLayoutEffect, useRef } from "preact/hooks";
-import { W } from "../../words";
+import { VIEW_WORD, W } from "../../words";
 import { FileIcon } from "../icons";
 import "./canon.css";
 
@@ -48,7 +48,22 @@ export interface ItemActionsProps {
   onMore: () => void;
 }
 
-export function ItemActions({ replies = 0, reactions = 0, shares = 0, reacted = false, shareOpen = false, moreOpen = false, onReply, onReact, onShare, onMore }: ItemActionsProps) {
+interface TodoActionsProps {
+  onOriginal: () => void;
+  onReply: () => void;
+  replyLabel: string;
+}
+
+export function ItemActions(props: ItemActionsProps | TodoActionsProps) {
+  if ("onOriginal" in props) {
+    return (
+      <div class="canon-actions">
+        <button type="button" onClick={props.onOriginal}>{VIEW_WORD.originals}</button>
+        <button type="button" onClick={props.onReply} data-testid="todo-talk"><Glyph name="reply" />{props.replyLabel}</button>
+      </div>
+    );
+  }
+  const { replies = 0, reactions = 0, shares = 0, reacted = false, shareOpen = false, moreOpen = false, onReply, onReact, onShare, onMore } = props;
   return (
     <div class="canon-actions">
       <button type="button" aria-label={W.reply} onClick={onReply}><Glyph name="reply" />{replies}</button>

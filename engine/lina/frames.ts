@@ -4,6 +4,7 @@ import * as path from "node:path";
 import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
 import type { ImageContent } from "@lina-engine/ai";
 import type { TokenField } from "@lina-engine/catalog/types";
+import { stringifyJsonLine } from "@lina-engine/utils";
 
 export const PROTOCOL_VERSION = 1;
 export const TOOL_SEARCH = "tool_search";
@@ -93,6 +94,7 @@ export interface OpenFrame {
 	/** The one absolute path outside its folders the person allowed this run to write (lina#403). */
 	write?: string;
 	worker_activity: boolean;
+	worker_commands: boolean;
 	browser?: BrowserSpec;
 	/** The engine compacts the session itself; false leaves the session's length to the core. */
 	compaction: boolean;
@@ -186,7 +188,7 @@ export type ReadFrame = {
 } & ({ text: string } | { sha256: string; bytes: number });
 
 export type EngineFrame =
-	| { type: "hello"; version: number }
+	| { type: "hello"; version: number; build?: string }
 	| { type: "line"; line: string }
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown>; subagent?: true }
@@ -230,6 +232,8 @@ export type EngineFrame =
 	| { type: "subagent"; id: string; agent: string; state: "start" | "end" | "failed"; model: string; tokens: number }
 	/** Sent before the first request to `to`. */
 	| { type: "retry"; id: string; from: string; to: string; reason: RetryReason }
+	| { type: "command_declared"; call: string }
+	| { type: "command_started"; call: string; until: number | null }
 	| { type: "held" }
 	| ({ type: "settled"; says: number } & Ending)
 	| { type: "error"; name: ErrorName; message: string };
@@ -465,6 +469,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		subagents: parseSubagents(frame, models),
 		agents: parseAgents(frame, new Set(models.map(m => m.id))),
 		worker_activity: opt(frame, "worker_activity", isBool, "a boolean") ?? false,
+		worker_commands: opt(frame, "worker_commands", isBool, "a boolean") ?? false,
 		compaction: opt(frame, "compaction", isBool, "a boolean") ?? false,
 		...(round_limit !== undefined && { round_limit }),
 		...(browser && { browser }),
@@ -550,7 +555,7 @@ export function sendFramesTo(fd: number): void {
 
 /** Blocking write so `line` frames reach the pipe before execution continues. */
 export function sendFrame(frame: EngineFrame): void {
-	const bytes = Buffer.from(`${JSON.stringify(frame)}\n`, "utf8");
+	const bytes = Buffer.from(`${stringifyJsonLine(frame)}\n`, "utf8");
 	let written = 0;
 	while (written < bytes.length) {
 		try {

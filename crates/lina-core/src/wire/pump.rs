@@ -38,6 +38,56 @@ fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> i
         .chain(&launch.tmp)
         .map(PathBuf::as_path)
         .collect();
+    #[cfg(target_os = "linux")]
+    if !launch.outbound_ports.is_empty() {
+        let run = launch
+            .tmp
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("missing worker temp directory"))?;
+        let tasks = launch
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("missing task directory"))?
+            .canonicalize()?;
+        let mut read: Vec<_> = [
+            "/usr",
+            "/etc",
+            "/bin",
+            "/lib",
+            "/lib64",
+            "/sbin",
+            "/sys",
+            "/dev/urandom",
+            "/dev/random",
+            "/dev/zero",
+            "/proc/cpuinfo",
+            "/proc/meminfo",
+            "/proc/stat",
+        ]
+        .iter()
+        .map(Path::new)
+        .filter(|p| p.exists())
+        .collect();
+        read.extend([run, launch.program.as_path()]);
+        read.extend(launch.readable.iter().map(PathBuf::as_path));
+        if read
+            .iter()
+            .any(|p| p.canonicalize().is_ok_and(|root| tasks.starts_with(root)))
+        {
+            return Err(io::Error::other("worker files overlap system folders"));
+        }
+        let mut write = folders.clone();
+        write.push(Path::new("/dev/null"));
+        let private = landlock::sealed(&read, &write)?
+            .ok_or_else(|| io::Error::other("worker read isolation unavailable"))?;
+        if let Some(target) = grant {
+            private.allow_target(target)?;
+        }
+        // SAFETY: only allocation-free Landlock operations run after fork.
+        unsafe { cmd.pre_exec(move || private.restrict_with_own_proc()) };
+    }
     if !launch.outbound_ports.is_empty() && !cfg!(target_os = "macos") {
         let outer = landlock::ruleset_with_outbound(&folders, &launch.outbound_ports)?;
         if let Some(target) = grant {
@@ -111,7 +161,9 @@ pub struct Launch {
     pub dir: PathBuf,
     pub home: PathBuf,
     pub tmp: Option<PathBuf>,
+    pub(crate) place: Option<super::engines::Place>,
     worker: bool,
+    pub expected_build: Option<String>,
     /// When true, `program` is a container runtime client attaching to a pre-created container slot
     /// that already carries the worker's isolation, environment, mounts, and resource limits.
     pub contained: bool,
@@ -123,6 +175,7 @@ pub struct Launch {
     /// network connections to these loopback TCP ports (outbound gate + node ledger IPC), failing
     /// closed if the host lacks OS confinement.
     pub outbound_ports: Vec<u16>,
+    pub(super) readable: Vec<PathBuf>,
     pub start_time: Duration,
     pub stop_time: Duration,
 }
@@ -135,11 +188,14 @@ impl Launch {
             dir,
             home,
             tmp: None,
+            place: None,
             worker: false,
+            expected_build: None,
             contained: false,
             variables: Vec::new(),
             held: false,
             outbound_ports: Vec::new(),
+            readable: Vec::new(),
             start_time: HELLO_LIMIT,
             stop_time: Duration::from_secs(5),
         }
@@ -319,7 +375,10 @@ pub fn start(
         }
         (child, group.map(Listed))
     };
-    #[allow(clippy::drop_non_drop)]
+    #[allow(
+        clippy::drop_non_drop,
+        reason = "ruleset holds an OwnedFd on Linux and must stay alive across spawn"
+    )]
     drop(ruleset);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -328,14 +387,27 @@ pub fn start(
     };
     let pid = child.id();
     let tail = Arc::new(Mutex::new(Vec::new()));
-    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail)));
+    let secrets = super::servers::connector_secrets(&open.mcp_servers);
+    let mask = redact::Exact::new(secrets.iter().map(String::as_str));
+    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail), mask));
     let (writes, written) = mpsc::unbounded_channel();
     tokio::spawn(write(stdin, written));
     let (commands, rx) = mpsc::unbounded_channel();
     let (reports, heard) = mpsc::unbounded_channel();
     let times = (launch.start_time, launch.stop_time);
     tokio::spawn(run_pump(
-        child, group, stdout, errors, writes, rx, reports, open, lines, times,
+        child,
+        group,
+        launch.place,
+        launch.expected_build,
+        stdout,
+        errors,
+        writes,
+        rx,
+        reports,
+        open,
+        lines,
+        times,
     ));
     Ok((
         Handle {
@@ -441,6 +513,15 @@ fn profile(folders: &[PathBuf], granted: Option<(&Path, bool)>, outbound_ports: 
         kept.join(" ")
     );
     if !outbound_ports.is_empty() {
+        out.push_str(
+            r##"(deny file-read* (regex #"/tasks/[^/]+/[^/]+/session[.]jsonl$"))
+"##,
+        );
+        out.push_str(&format!(
+            r##"(deny file-read* (require-all (require-not (subpath {})) (regex #"/(home|engine)/sessions/[^/]+/local(/|$)")))
+"##,
+            quoted(&folders[0].to_string_lossy())
+        ));
         out.push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
         for &port in outbound_ports {
             out.push_str(&format!(
@@ -460,14 +541,22 @@ fn redacted_tail(tail: &[u8]) -> String {
     redact::file_content(&redact::cut_key_blocks(text.trim_end()), true)
 }
 
-async fn keep_tail(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {
+async fn keep_tail(
+    mut stderr: impl AsyncRead + Unpin,
+    tail: Arc<Mutex<Vec<u8>>>,
+    mut mask: redact::Exact,
+) {
     let mut chunk = [0; TAIL];
-    while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+    let append = |bytes: &[u8]| {
         let mut t = tail.lock().unwrap_or_else(PoisonError::into_inner);
-        t.extend_from_slice(&chunk[..read]);
+        t.extend_from_slice(bytes);
         let over = t.len().saturating_sub(TAIL);
         t.drain(..over);
+    };
+    while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+        append(&mask.push(&chunk[..read]));
     }
+    append(&mask.end());
 }
 
 /// Separate writer task prevents stdin backpressure from deadlocking stdout reads; drops stdin when pump drops `writes`.
@@ -511,10 +600,13 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "owns the spawned child, pipe handles, channels, and session timers for the pump task"
+)]
 #[rustfmt::skip]
 async fn run_pump(
-    child: Child, listed: Option<Listed>, stdout: ChildStdout, errors: JoinHandle<()>,
+    child: Child, listed: Option<Listed>, place: Option<super::engines::Place>, expected_build:Option<String>, stdout: ChildStdout, errors: JoinHandle<()>,
     writes: mpsc::UnboundedSender<Vec<u8>>, mut commands: mpsc::UnboundedReceiver<Order>,
     reports: mpsc::UnboundedSender<Report>, open: Open, lines: Vec<String>, (start_time, stop_time): (Duration, Duration),
 ) {
@@ -544,7 +636,12 @@ async fn run_pump(
         }
         acts = tokio::select! {
             read = async { match drained { Some(by) => time::timeout_at(by, lines.next()).await.unwrap_or(Ok(false)), None => lines.next().await } } => match read {
-                Ok(true) => match frame::decode(&lines.line) { Ok(frame) => session.frame(with_held(frame)), Err(broken) => session.broken(&broken) },
+                Ok(true) => match frame::decode(&lines.line) {
+                    Ok(FromEngine::Hello{..}) if expected_build.as_ref().is_some_and(|build| {
+                        serde_json::from_slice::<serde_json::Value>(&lines.line).ok().and_then(|v|v["build"].as_str().map(|s|s==build))!=Some(true)
+                    }) => break 'session End::Version,
+                    Ok(frame) => session.frame(with_held(frame)), Err(broken) => session.broken(&broken)
+                },
                 Ok(false) | Err(_) => session.output_closed(),
             },
             _ = exited_unreaped(group, &mut sigchld), if drained.is_none() => { drained = Some(Instant::now() + DRAIN); Vec::new() }
@@ -568,6 +665,7 @@ async fn run_pump(
         };
     };
     reap(child, listed, writes, &end, stop_time, sigchld).await;
+    drop(place);
     drain(&mut lines, &reports).await;
     let _ = time::timeout(DRAIN, errors).await;
     let _ = reports.send(Report::End(end));
@@ -680,6 +778,16 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn connector_diagnostics_mask_values_split_across_reads() {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let mut input = vec![b'.'; TAIL - 3];
+        input.extend_from_slice(b"orchard-key visible");
+        keep_tail(&input[..], Arc::clone(&tail), redact::Exact::new(["orchard-key"])).await;
+        let kept = tail.lock().unwrap();
+        assert!(kept.ends_with(format!("{} visible", redact::SECRET).as_bytes()));
+    }
+
     #[test]
     fn redacted_tail_and_line_limit() {
         let k = redact::KEY_MASK;
@@ -696,6 +804,44 @@ mod tests {
         assert!(lines.next().await.unwrap() && lines.line == b"012345678");
         assert!(lines.next().await.unwrap() && lines.line == b"ok");
         assert!(!lines.next().await.unwrap());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_approved_file_can_be_read_and_edited_without_exposing_neighbors() {
+        use std::fs;
+        if !landlock::net_available() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let task = root.join("tasks/task");
+        for path in ["work", "current/home", "current/tmp", "previous"] {
+            fs::create_dir_all(task.join(path)).unwrap();
+        }
+        let target = root.join("approved");
+        let sibling = root.join("sibling");
+        let journal = task.join("previous/session.jsonl");
+        fs::write(&target, "before\n").unwrap();
+        for path in [&sibling, &journal] {
+            fs::write(path, "private\n").unwrap();
+        }
+        let mut launch = Launch::worker("/bin/sh".into(), task.join("work"), task.join("current/home"), task.join("current/tmp"));
+        launch.outbound_ports.push(12345);
+        let mut cmd = Command::new(&launch.program);
+        cmd.args(["-c", r#"
+            for file in "$2" "$3"; do
+                (read -r value < "$file") && exit 2
+                (: > "$file") && exit 3
+            done
+            read -r value < "$1" || exit 4
+            printf '%s edited' "$value" > "$1"
+        "#, "worker"]).args([&target, &sibling, &journal]);
+        confine_engine(&mut cmd, &launch, Some(&target)).unwrap();
+        let result = cmd.output().await.unwrap();
+        let contents = [&target, &sibling, &journal].map(|p| fs::read_to_string(p).unwrap());
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.status.success(), "{:?}", result.status.code());
+        assert_eq!(contents, ["before edited", "private\n", "private\n"]);
     }
 
     #[test]
@@ -721,6 +867,8 @@ mod tests {
         assert!(!profile(&folders, None, &[]).contains("/srv"));
         assert!(!file.contains("(deny network-outbound)"));
         let gated = profile(&folders, None, &[43210, 43211]);
+        assert!(gated.contains(r#"/sessions/[^/]+/local(/|$)"#));
+        assert!(gated.contains(r#"(require-not (subpath "/h")) (regex"#));
         assert!(gated.contains("(deny network-outbound)"));
         assert!(gated.contains("(allow network-outbound (remote unix-socket))"));
         assert!(gated.contains("(allow network-outbound (remote ip \"localhost:43210\"))"));
@@ -778,7 +926,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false, worker_activity: false,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false, worker_activity: false, worker_commands: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -806,7 +954,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false, worker_activity: false,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false, worker_activity: false, worker_commands: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

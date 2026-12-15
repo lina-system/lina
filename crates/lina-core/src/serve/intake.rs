@@ -4,19 +4,91 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::Uri;
+use axum::http::{StatusCode, Uri};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{App, AppState, JsonRes, Refusal, query};
-use crate::intake::{self, IntakeDecision, IntakeError, IntakeRequest};
+use crate::intake::{self, IntakeConfig, IntakeDecision, IntakeError, IntakeRequest};
 use crate::store::AgentId;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/intake", post(submit))
         .route("/intake/decisions", get(list))
+}
+
+pub(super) fn refusal(err: IntakeError) -> Refusal {
+    match err {
+        IntakeError::Invalid(msg) => Refusal::bad_request("invalid_intake", msg),
+        IntakeError::UnknownAgent(agent) => {
+            Refusal::not_found("unknown_agent", format!("unknown agent {agent}"))
+        }
+        IntakeError::GroundsInvalid(msg) => Refusal::conflict("grounds_invalid", msg),
+        IntakeError::Store(e) => Refusal::store(e),
+    }
+}
+
+/// Runs intake classification outside `app.waiting` so slow model calls never block unrelated
+/// agents, then acquires `app.waiting` only across DB admission and `push_quiet` inside a
+/// detached task so queue order matches persisted `seq` and client disconnects cannot drop a turn.
+async fn receive_and_schedule(
+    app: &Arc<App>,
+    request: IntakeRequest,
+    config: IntakeConfig,
+    owner_turn_id: Option<Uuid>,
+) -> Result<IntakeDecision, Refusal> {
+    let app = Arc::clone(app);
+    tokio::spawn(async move {
+        let model = config.model_enabled.then_some(&app.services.model);
+        let prepared = match owner_turn_id {
+            Some(turn_id) => {
+                intake::prepare_for_owner_chat(
+                    &app.services.store,
+                    &request,
+                    &config,
+                    model,
+                    turn_id,
+                )
+                .await
+            }
+            None => intake::prepare_for_http(&app.services.store, &request, &config, model).await,
+        }
+        .map_err(refusal)?;
+        match prepared {
+            intake::PreparedIntake::Done(decision) => Ok(*decision),
+            intake::PreparedIntake::PendingCommit(pending) => {
+                let mut waiting = app.waiting.lock().await;
+                let received = intake::commit_prepared(&app.services.store, *pending)
+                    .await
+                    .map_err(refusal)?;
+                if let Some(turn) = received.queued_turn {
+                    super::talk::push_quiet(&app, &mut waiting, turn);
+                }
+                Ok(received.decision)
+            }
+        }
+    })
+    .await
+    .map_err(|error| {
+        eprintln!("lina-core: intake admission failed: {error}");
+        Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "intake_admission_failed",
+            "intake admission failed",
+        )
+    })?
+}
+
+pub(super) async fn receive_for_owner_chat(
+    app: &Arc<App>,
+    request: IntakeRequest,
+    config: IntakeConfig,
+    owner_turn_id: Uuid,
+) -> Result<IntakeDecision, Refusal> {
+    receive_and_schedule(app, request, config, Some(owner_turn_id)).await
 }
 
 async fn submit(
@@ -27,17 +99,7 @@ async fn submit(
         Refusal::bad_request("invalid_intake_body", "intake request body is invalid")
     })?;
     let config = app.shared(async |tx| intake::load_config(tx).await).await?;
-    let model = config.model_enabled.then_some(&app.services.model);
-    let decision = intake::receive_with_model(&app.services.store, &request, &config, model)
-        .await
-        .map_err(|err| match err {
-            IntakeError::Invalid(msg) => Refusal::bad_request("invalid_intake", msg),
-            IntakeError::UnknownAgent(agent) => {
-                Refusal::not_found("unknown_agent", format!("unknown agent {agent}"))
-            }
-            IntakeError::GroundsInvalid(msg) => Refusal::conflict("grounds_invalid", msg),
-            IntakeError::Store(e) => Refusal::store(e),
-        })?;
+    let decision = receive_and_schedule(&app, request, config, None).await?;
     Ok(Json(decision))
 }
 

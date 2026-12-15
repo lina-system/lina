@@ -281,7 +281,7 @@ async fn todo_close_in_chat_and_engine_todo_list() {
         let (_db, _m, core, _) = ask(
             "talk_plain_next",
             rs! { open, says("I'll remind you."), says("Noted.") },
-            "Remind me to call the plumber tomorrow.",
+            "Please note that I should call the plumber tomorrow.",
         )
         .await;
         let open = on_person(&core).await;

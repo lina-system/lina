@@ -1,5 +1,5 @@
-import { cleanup, waitFor, within } from "@testing-library/preact";
-import { afterEach, describe, expect, test } from "vitest";
+import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { AgentTalkHistory, TodoItem } from "./api/client";
 import type { Source } from "./data/source";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -7,6 +7,7 @@ import { approvalOf } from "./fixtures/approvals";
 import { Lens, type LensBridge } from "./glasses/lens";
 import { ownTitle } from "./model";
 import { openApp } from "./test/helpers";
+import { DETAIL_WORD, W } from "./words";
 
 afterEach(cleanup);
 
@@ -30,6 +31,21 @@ describe("one approval, one line on every surface", () => {
     const screen = await waitFor(() => detail.getByTestId("screen-item"));
     expect(within(screen).getByRole("heading", { level: 1 }).textContent).toBe(text);
     expect(screen.textContent).not.toContain("secret_share");
+  });
+
+  test("only the expanded approval card can reject a request in the list", async () => {
+    const source = new SyntheticSource();
+    source.scene.rows.push(row("ap-inline", null));
+    const answer = vi.spyOn(source, "answer");
+    const view = await openApp("#/todos", { source });
+    const entry = within(view.getAllByTestId("todo-row").find((r) => r.dataset.id === "ap-inline")!);
+    expect(entry.queryByRole("button", { name: W.approvalReject })).toBeNull();
+    fireEvent.click(entry.getByRole("button", { name: DETAIL_WORD.openDecision }));
+    const card = within(entry.getByTestId("item-card"));
+    expect(card.getByRole("button", { name: W.approvalApprove })).toBeTruthy();
+    expect(answer).not.toHaveBeenCalled();
+    fireEvent.click(card.getByRole("button", { name: W.approvalReject }));
+    await waitFor(() => expect(answer).toHaveBeenCalledWith("ap-inline", { option: "reject" }));
   });
 
   test("under its goal, the item detail's head names it after the goal in the same words", () => {

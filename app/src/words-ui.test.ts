@@ -10,7 +10,7 @@ import { bindKeyboardInset, type InsetHost } from "./keyboard-inset";
 import { talkError } from "./screens/talk";
 import { writeError } from "./screens/write-error";
 import { REDUCED_MOTION, slideMotion, type MotionHost } from "./stack-motion";
-import { BACK_PX, EDGE_PX, isStandalone, stackBusy, swipeBack } from "./swipe-back";
+import { isStandalone, stackBusy, swipeBack } from "./swipe-back";
 import { containsText } from "./text-match";
 import { ago, clockAt, dateClock, duration, until } from "./time";
 import * as words from "./words";
@@ -163,19 +163,19 @@ describe("time, text matching, swipe-back, motion and keyboard inset", () => {
       const onBack = vi.fn();
       const sw = swipeBack({ standalone: () => opts.standalone ?? true, atRoot: () => opts.atRoot ?? false, busy: () => opts.busy ?? false, onBack });
       const drag = (from: { x: number; y: number }, to: { x: number; y: number }) => {
-        sw.start(from);
-        for (let s = 1; s <= 5; s += 1) sw.move({ x: from.x + ((to.x - from.x) * s) / 5, y: from.y + ((to.y - from.y) * s) / 5 });
-        return sw.end(to);
+        sw.start({ clientX: from.x, clientY: from.y, timeStamp: 0 }, 390);
+        for (let s = 1; s <= 5; s += 1) sw.move({ clientX: from.x + ((to.x - from.x) * s) / 5, clientY: from.y + ((to.y - from.y) * s) / 5, timeStamp: s * 100 });
+        return sw.end({ clientX: to.x, clientY: to.y, timeStamp: 510 });
       };
       return { onBack, drag };
     };
     const rOk = rec();
-    expect(rOk.drag({ x: 4, y: 300 }, { x: 4 + BACK_PX + 10, y: 310 })).toBe(true);
+    expect(rOk.drag({ x: 4, y: 300 }, { x: 4 + 156, y: 310 })).toBe(true);
     expect(rOk.onBack).toHaveBeenCalledTimes(1);
     expect([
-      rec().drag({ x: EDGE_PX + 1, y: 300 }, { x: EDGE_PX + 200, y: 300 }),
-      rec().drag({ x: 4, y: 300 }, { x: 4 + BACK_PX - 1, y: 300 }),
-      rec().drag({ x: 4, y: 100 }, { x: 4 + BACK_PX + 20, y: 500 }),
+      rec().drag({ x: 33, y: 300 }, { x: 233, y: 300 }),
+      rec().drag({ x: 4, y: 300 }, { x: 4 + 155, y: 300 }),
+      rec().drag({ x: 4, y: 100 }, { x: 4 + 176, y: 500 }),
       rec({ standalone: false }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),
       rec({ atRoot: true }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),
       rec({ busy: true }).drag({ x: 4, y: 300 }, { x: 200, y: 300 }),

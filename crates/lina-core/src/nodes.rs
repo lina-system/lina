@@ -27,8 +27,8 @@ use crate::talk::{Notice, notice_add};
 const ASKED_OF: &str =
     "SELECT m.node_id, jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
     FROM public.nodes m WHERE m.name = $1 AND m.removed_at IS NULL";
-const ASK: &str =
-    "INSERT INTO public.node_asks (ask_id, node_id, action, target) VALUES ($1, $2, $3, $4)
+const ASK: &str = "INSERT INTO public.node_asks (ask_id, node_id, action, target, dispatched_at)
+    VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN statement_timestamp() END)
     ON CONFLICT (node_id, action, target) WHERE ended_at IS NULL DO NOTHING";
 /// Invalid states match no row instead of failing a CHECK constraint, which would log raw target/state text.
 const END: &str = "UPDATE public.node_asks a SET state = $4, ended_at = now()
@@ -186,6 +186,7 @@ impl Os {
 pub enum Ask<'a> {
     Restart { service: &'a str },
     SignIn { tool: &'a str },
+    CodexDevice(Uuid),
 }
 
 impl<'a> Ask<'a> {
@@ -193,6 +194,7 @@ impl<'a> Ask<'a> {
         match self {
             Ask::Restart { service } => ("restart", service),
             Ask::SignIn { tool } => ("sign-in", tool),
+            Ask::CodexDevice(_) => ("sign-in", "codex"),
         }
     }
 }
@@ -523,11 +525,21 @@ pub async fn machine_ask(
         .any(|(node, _)| *node == machine);
     match ask {
         Ask::Restart { .. } if running => return Ok(Asked::RunActive),
-        Ask::SignIn { .. } if !reported => return Ok(Asked::NoTool),
+        Ask::SignIn { .. } | Ask::CodexDevice(_) if !reported => return Ok(Asked::NoTool),
+        Ask::SignIn { .. } | Ask::CodexDevice(_) => {
+            expire_sign_ins(tx, Some(MachineId(machine))).await?
+        }
         _ => {}
     }
+    let (id, skip_browser_dispatch) = match ask {
+        Ask::CodexDevice(id) => (id, true),
+        _ => (Uuid::new_v4(), false),
+    };
     if !(tx
-        .execute(ASK, &[&Uuid::new_v4(), &machine, &action, &target])
+        .execute(
+            ASK,
+            &[&id, &machine, &action, &target, &skip_browser_dispatch],
+        )
         .await?
         > 0)
     {
@@ -535,6 +547,157 @@ pub async fn machine_ask(
     }
     event(tx, machine).await?;
     Ok(Asked::Started)
+}
+
+#[derive(Serialize, serde::Deserialize)]
+pub struct SignIn {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device: bool,
+    pub ask: Uuid,
+    pub tool: String,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInReport {
+    pub outcome: SignInOutcome,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInOutcome {
+    SignedIn,
+    CodexVerified,
+    ClaudeVerified,
+    SignedOut,
+    Unverified,
+    CheckFailed,
+    Cancelled,
+    Failed,
+}
+
+pub(crate) async fn expire_sign_ins(
+    tx: &Transaction<'_>,
+    machine: Option<MachineId>,
+) -> Result<(), StoreError> {
+    if machine.is_none() {
+        if tx.query_opt(
+            "SELECT 1 FROM public.node_asks WHERE action = 'sign-in' AND ended_at IS NULL
+             AND coalesce(dispatched_at, asked_at) <= statement_timestamp() - interval '10 minutes' LIMIT 1",
+            &[],
+        ).await?.is_none() {
+            return Ok(());
+        }
+        lock(tx).await?;
+    }
+    for row in tx
+        .query(
+            "UPDATE public.node_asks SET state = 'expired', ended_at = statement_timestamp()
+             WHERE ($1::uuid IS NULL OR node_id = $1) AND action = 'sign-in' AND ended_at IS NULL
+             AND coalesce(dispatched_at, asked_at) <= statement_timestamp() - interval '10 minutes'
+             RETURNING node_id",
+            &[&machine.map(|id| id.0)],
+        )
+        .await?
+    {
+        event(tx, row.get(0)).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn cancel_sign_in(
+    tx: &Transaction<'_>,
+    name: &str,
+    ask: Uuid,
+) -> Result<bool, StoreError> {
+    lock(tx).await?;
+    let changed = tx
+        .query_opt(
+            "UPDATE public.node_asks a SET state = 'cancelled', ended_at = statement_timestamp()
+         FROM public.nodes m WHERE a.node_id = m.node_id AND m.name = $1 AND m.removed_at IS NULL
+         AND a.ask_id = $2 AND a.action = 'sign-in' AND a.ended_at IS NULL
+         AND coalesce(a.dispatched_at, a.asked_at) > statement_timestamp() - interval '10 minutes'
+         RETURNING a.node_id",
+            &[&name, &ask],
+        )
+        .await?;
+    let Some(row) = changed else { return Ok(false) };
+    event(tx, row.get(0)).await?;
+    Ok(true)
+}
+
+pub(crate) async fn active_sign_ins(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<Vec<Uuid>, StoreError> {
+    Ok(tx
+        .query(
+            "SELECT ask_id FROM public.node_asks WHERE node_id = $1 AND action = 'sign-in'
+                 AND ended_at IS NULL AND dispatched_at IS NOT NULL",
+            &[&machine.0],
+        )
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
+pub(crate) async fn sign_in_give(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    accepts: bool,
+) -> Result<Option<SignIn>, StoreError> {
+    expire_sign_ins(tx, Some(machine)).await?;
+    if !accepts {
+        return Ok(None);
+    }
+    Ok(tx
+        .query_opt(
+            "UPDATE public.node_asks SET dispatched_at = statement_timestamp()
+        WHERE ask_id = (SELECT ask_id FROM public.node_asks WHERE node_id = $1
+        AND action = 'sign-in' AND ended_at IS NULL AND dispatched_at IS NULL
+        AND asked_at > statement_timestamp() - interval '10 minutes'
+        ORDER BY asked_at, ask_id LIMIT 1) AND dispatched_at IS NULL RETURNING ask_id, target",
+            &[&machine.0],
+        )
+        .await?
+        .map(|row| SignIn {
+            device: false,
+            ask: row.get(0),
+            tool: row.get(1),
+        }))
+}
+
+pub(crate) async fn sign_in_end(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    ask: Uuid,
+    outcome: SignInOutcome,
+) -> Result<bool, StoreError> {
+    let (state, tool) = match outcome {
+        SignInOutcome::CodexVerified => ("verified", Some("codex")),
+        SignInOutcome::ClaudeVerified => ("verified", Some("claude")),
+        SignInOutcome::SignedIn | SignInOutcome::Unverified => ("unverified", None),
+        SignInOutcome::SignedOut => ("signed_out", None),
+        SignInOutcome::CheckFailed => ("check_failed", None),
+        SignInOutcome::Cancelled => ("cancelled", None),
+        SignInOutcome::Failed => ("failed", None),
+    };
+    if tx
+        .execute(
+            "UPDATE public.node_asks SET state = $3, ended_at = statement_timestamp()
+        WHERE node_id = $1 AND ask_id = $2 AND action = 'sign-in' AND ended_at IS NULL
+        AND dispatched_at > statement_timestamp() - interval '10 minutes'
+        AND ($4::text IS NULL OR target = $4)",
+            &[&machine.0, &ask, &state, &tool],
+        )
+        .await?
+        == 0
+    {
+        return Ok(false);
+    }
+    event(tx, machine.0).await?;
+    Ok(true)
 }
 
 pub async fn machine_ask_end(
@@ -710,20 +873,28 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         coalesce((m.facts->>'slots')::int, 0),
         (SELECT count(*) FROM unnest($1::uuid[]) AS r(node) WHERE r.node = m.node_id),
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
-            SELECT coalesce(json_agg(json_build_object(
+            SELECT coalesce(json_agg(jsonb_build_object(
                 'name', k,
-                'state', CASE WHEN m.failing ? k THEN 'failing' ELSE 'passing' END,
+                'state', CASE WHEN m.tools ? k AND NOT m.failing ? k THEN 'passing' ELSE 'failing' END,
                 'failure', CASE WHEN m.failing ? k THEN json_build_object(
                     'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
                     'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
-                'signIn', (SELECT a.state FROM public.node_asks a
-                           WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
-                             AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1),
-                'signingIn', EXISTS (SELECT 1 FROM public.node_asks a
-                                     WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
-                                       AND a.ended_at IS NULL))
+                'signIn', CASE last_result.state WHEN 'verified' THEN 'signed_in'
+                    WHEN 'signed_in' THEN 'unverified' ELSE last_result.state END,
+                'signingIn', pending.ask_id IS NOT NULL)
+                || jsonb_strip_nulls(jsonb_build_object('signInRequest', pending.ask_id,
+                    'signInChecked', CASE WHEN last_result.state = 'verified' THEN true END,
+                    'missing', CASE WHEN NOT (m.tools ? k OR m.failing ? k) THEN true END))
                 ORDER BY k), '[]')
-            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)) AS named(k))
+            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)
+                UNION SELECT target FROM public.node_asks WHERE node_id = m.node_id
+                    AND action = 'sign-in' AND state = 'failed') AS named(k)
+            LEFT JOIN public.node_asks pending ON pending.node_id = m.node_id AND pending.action = 'sign-in'
+                AND pending.target = k AND pending.ended_at IS NULL
+            LEFT JOIN LATERAL (SELECT a.state FROM public.node_asks a
+                WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
+                AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1) AS last_result ON true
+            WHERE m.tools ? k OR m.failing ? k OR last_result.state = 'failed')
         ELSE '[]' END,
         m.facts->>'os', m.facts->>'arch', (m.facts->>'cpus')::int, (m.facts->>'memory')::bigint,
         (m.facts->>'steady')::boolean, (m.facts->>'fast_link')::boolean,
@@ -761,6 +932,7 @@ pub async fn names(
 }
 
 pub async fn machines(tx: &Transaction<'_>) -> Result<Vec<Machine>, StoreError> {
+    expire_sign_ins(tx, None).await?;
     let (nodes, gpus): (Vec<Uuid>, Vec<Option<i64>>) =
         goals::runs_running(tx).await?.into_iter().unzip();
     let rows = tx.query(MACHINES, &[&nodes, &gpus]).await?;

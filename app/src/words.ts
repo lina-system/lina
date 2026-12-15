@@ -30,6 +30,10 @@ const JUST_NOW = "방금";
 export const CRUMB = " › ";
 
 export const W = {
+  noBrowser: "브라우저 없는 기기", deviceLogin: "기기 코드로 로그인", deviceHint: "직접 요청한 코드만 auth.openai.com/codex/device에 입력 · 다른 사람과 공유 금지",
+  toolMissing: "도구 없음", cancelLogin: "로그인 취소", loginUnverified: "로그인 여부 미확인", signedOut: "로그인되지 않음", loginCheckFailed: "로그인 상태 확인 실패",
+  loginRequested: "로그인 요청됨", loginCancelled: "로그인 취소됨", loginExpired: "로그인 시간 만료", loginFailed: "로그인 실패",
+  mcpLogin: "외부 서비스 로그인", mcpDefault: "기본 계정", mcpRoute: "서버 이름", mcpAccount: "계정", callback: "콜백 URL", openLogin: "브라우저에서 로그인", badCallback: "잘못된 콜백 URL", nextLogin: "다른 방식으로 로그인", loggedIn: "로그인됨", signOutMcp: "로그아웃", finishLogin: "로그인 완료",
   appToken: "앱 토큰", appTokenUnkept: "이 브라우저에는 보관할 수 없음", appTokenRefused: "거절된 토큰",
   lensNoToken: "앱 토큰 없음", lensTokenRefused: "앱 토큰 거절됨", lensNoAgent: "에이전트 없음", enter: "들어가기",
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", forgetDevice: "이 기기에서 잊기",
@@ -48,6 +52,12 @@ export const W = {
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
   unsupportedPreview: "미리보기를 지원하지 않는 형식", missingFileUrl: "파일 주소 없음",
   fileExpired: "파일 주소 만료", fileRefused: "파일 접근 거절",
+  approvalTime: (seconds: number) => {
+    if (seconds <= 0) return "승인 기한 만료";
+    if (seconds < 60) return `${seconds}초 남음`;
+    const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
+    return hours ? `${hours}시간 ${minutes}분 남음` : `${minutes}분 남음`;
+  },
   readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),
   loading: "불러오는 중", notFound: "찾을 수 없음", empty: "없음", send: "보내기", sendWhyBusy: "보내는 중",
   justNow: JUST_NOW, writeFailed: "보내지 못함", answerField: "답 달기", answered: "답함", undo: "되돌리기", cancel: "취소", retry: "다시 시도",
@@ -60,6 +70,7 @@ export const W = {
   branchUnconfirmed: (commit: string) => `보고 안 된 커밋 ${commit} · origin에 있으면 시작 명령이 거기서 시작`, handBackCommit: "올린 커밋 ID", handingBack: "실행이 origin에서 그 커밋을 찾는 중 · 찾을 때까지 내 브랜치",
   approvalReject: "거절", approvalApprove: "승인", approvalAsked: "승인",
   restorable: "복원 가능",
+  environment: "내 환경", chooseGoal: "목표 지정", waitingFor: (count: number) => `기다리는 것 ${count}`,
   talk: "대화", talkField: "메시지", talkStop: "중단", afterThis: "이 다음에", replying: "답하는 중",
   toLatest: (unseen: number) => (unseen ? `맨 아래로 ${unseen}` : "맨 아래로"),
   talkDate: (month: number, date: number, year: number | null) => (year ? `${year}년 ${month}월 ${date}일` : `${month}월 ${date}일`),
@@ -87,6 +98,7 @@ export const W = {
   talkLimitUntil: (at: string) => `사용 한도 도달${SEP}${at}에 풀림`,
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",
   tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", close: "닫기",
+  todoDate: "날짜", noGoal: "목표 없음", agentWork: "에이전트가 하는 것",
   todoLater: "나중", kept: (name: string) => `${name} 챙김`,
   prepared: "준비", preparer: (name: string) => `${name} 맡음`, needs: (what: string) => `남은 일${SEP}${what}`,
   evidenceKind: { approval_mail: "결재 메일", sent_mail: "보낸 메일", approval_notice: "결재 알림" }, checkEvidence: (count: number) => `근거 있는 ${count}건 확인`, checkWith: (title: string) => `${title} 함께 확인`,
@@ -114,6 +126,7 @@ export const W = {
   notebookRequest: (id: string, reopen: boolean) => `실험 노트에서 이 항목을 ${reopen ? "다시 열어 줘" : "버려 줘"}. (${id})`,
   agentSettings: "에이전트 설정", agentName: "이름", faceColor: "얼굴 색", specialty: "역할", timezone: "시간대",
   tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
+  dnd: "방해 금지", dndOn: "켜짐", dndOff: "꺼짐", dndStart: "시작", dndEnd: "종료", dndClear: "시간 삭제", dndTime: (time: string) => `${time}까지`,
   settings: "설정", settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
   more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값", ownModel: "자체 모델",
   defaultRunner: "기본 모델", fallbackModel: "대체 모델", followDefault: "기본값 따름",
@@ -150,7 +163,7 @@ export const W = {
 };
 
 export const AUTOMATION = {
-  monitor: "모니터", quiet: "변경 없음", failed: "실패",
+  monitor: "모니터", quiet: "변경 없음", failed: "실패", skipped_by_check: "사전 확인으로 건너뜀",
   title: "자동화", routine: "정기 실행", on: "사용 중", off: "일시 중지됨", pause: "일시 중지", resume: "재개", run: "지금 실행",
   history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
 };
@@ -168,6 +181,7 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
 };
 
 export const FILE_WORDS = {
+  recent: "최근 파일", download: "파일 받기", columns: { name: "파일", author: "수정자", date: "수정일", size: "크기", type: "종류" },
   search: "파일 검색", brain: "기억", source: "원본 파일", run: (n: number) => `실행 ${n}`,
 } as const;
 

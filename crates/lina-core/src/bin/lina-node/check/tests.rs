@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::*;
-use crate::test_support::{TempDir, write};
+use crate::test_support::{TempDir, script, write};
 
 async fn check(work: &Path, spec: Value) -> Reading {
     check_kept(work, &[], spec).await
@@ -18,21 +18,6 @@ async fn check(work: &Path, spec: Value) -> Reading {
 async fn check_kept(work: &Path, kept: &[PathBuf], spec: Value) -> Reading {
     let condition = parse_condition(&spec.to_string()).unwrap().unwrap();
     observe(work, kept, &condition).await
-}
-
-// A writable fd opened in this multi-threaded process can be inherited by another
-// test's fork, and Linux then rejects execve of this script with ETXTBSY.
-fn script(dir: &Path, name: &str, body: &str) {
-    let path = dir.join(name);
-    let mut child = std::process::Command::new("/bin/sh")
-        .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
-        .arg(&path)
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    std::io::Write::write_all(child.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
-    drop(child.stdin.take());
-    assert!(child.wait().unwrap().success());
 }
 
 fn unsealed() -> bool {

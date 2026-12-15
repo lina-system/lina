@@ -300,7 +300,7 @@ pub(super) async fn search(
             .await
             .map_err(store_err)?;
     }
-    Ok(answer)
+    Ok(crate::permissions::redact::stored_json(&answer))
 }
 
 fn line_id(row: &Row) -> Option<i64> {
@@ -362,5 +362,5 @@ async fn search_channels(
         })
     });
     let (answer, _) = session.pack_with_refs(records, limit, None, super::RESULT_MAX);
-    Ok(answer)
+    Ok(crate::permissions::redact::stored_json(&answer))
 }

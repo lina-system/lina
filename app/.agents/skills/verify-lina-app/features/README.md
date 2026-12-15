@@ -79,6 +79,7 @@ A card's run history is `기록`, whether the card runs or stopped. A card with 
 - [보고서](./reports.md) covers a report's card in the chat, the report in the agent's sidebar and its phone sheet, reading layout, images, blocks, updates and versions.
 - [Owner actions](./actions.md) covers done, undo, done with open to-dos, answers and retry.
 - [Desk](./desk.md) covers the inbox, nested file links and preview errors.
+- [Settings](./settings.md) covers quiet hours, the moon beside the bell, model choices, token usage and connections.
 - [Nodes](./nodes.md) covers the nodes screen: the work nodes with their connection and failing tools, and the one button that joins a new node.
 - [Navigation](./phone-nav.md) covers the phone navigation stack, the wide split view and back.
 - [Install on the Home Screen](./install.md) covers the web app manifest, the icons and the service worker.

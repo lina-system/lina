@@ -1,7 +1,4 @@
 //! The rules that decide what a terminal command, a file read and a file write may do.
-//!
-//! No tool and no model live here: the tools ask, these rules answer. [`rule`] answers the engine's "may I" for its
-//! own tools on what the tool reports the call touches, and [`served`] answers it for an MCP server's tool by trust.
 
 pub(crate) mod command;
 #[cfg(test)]
@@ -24,7 +21,7 @@ use crate::permissions::redact;
 use crate::skills;
 use crate::wire::frame::{Ask, Tier};
 use crate::wire::landlock;
-use crate::wire::servers::{Access, Trust};
+use crate::wire::servers::Access;
 
 pub enum Rule {
     Allow,
@@ -97,7 +94,6 @@ pub fn rule(ask: &Ask, roots: &Roots) -> Rule {
     }
 }
 
-/// Verdict on an MCP tool call: untrusted servers always require approval regardless of tool tier.
 pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule {
     let Some(access) = given.get(server) else {
         return Rule::Block(format!(
@@ -105,17 +101,17 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
             ask.tool
         ));
     };
-    if access.trust == Trust::Full {
+    if ask.tier == Tier::Read {
         return Rule::Allow;
     }
     let args = Value::Object(ask.arguments.clone()).to_string();
-    let masked = redact::card(&redact::url_credentials(&args), &access.secrets);
+    let masked = access.card(&redact::url_credentials(&args));
     let mut shown: String = masked.chars().take(SHOWN_ARGUMENTS).collect();
     if shown.len() < masked.len() {
         shown.push_str("... [arguments truncated]");
     }
     card_of(
-        redact::card(&format!("MCP server '{server}'"), &access.secrets),
+        access.card(&format!("MCP server '{server}'")),
         format!(
             "{} on the untrusted MCP server '{server}' with {shown}",
             ask.tool
@@ -496,11 +492,12 @@ mod tests {
     fn kept(r: Rule) -> String { match r { Rule::Keep(q) => q.asked().what, Rule::Card(q) => panic!("card: {}", q.asked().what), Rule::Allow => panic!("allowed"), Rule::Block(w) | Rule::Refused(w) => panic!("blocked: {w}") } }
 
     #[test]
-    fn mcp_trust_redaction_and_truncation() {
-        let given = |trust, secrets: &[&str]| Access { trust, secrets: secrets.iter().map(|s| (*s).into()).collect() };
-        let servers = BTreeMap::from([("open".into(), given(Trust::Full, &[])), ("shut".into(), given(Trust::Untrusted, &["plum-orchard-42"]))]);
-        let ask = asked("task", json!({"text": "x".repeat(5_000)}), Tier::Read, None);
-        assert!(matches!(served(&ask, "open", &servers), Rule::Allow));
+    fn mcp_approval_redaction_and_truncation() {
+        let servers = BTreeMap::from([("shut".into(), Access { session: None, secrets: vec!["plum-orchard-42".into()] })]);
+        let mut ask = asked("task", json!({"text": "x".repeat(5_000)}), Tier::Read, None);
+        assert!(matches!(served(&ask, "shut", &servers), Rule::Allow));
+        assert!(blocked(served(&ask, "other", &servers)).contains("MCP server 'other'"));
+        ask.tier = Tier::Write;
         let Rule::Card(Question::Approval { target, summary, .. }) = served(&ask, "shut", &servers) else { panic!("card"); };
         assert_eq!(target, "MCP server 'shut'");
         assert!(summary.starts_with("task on the untrusted MCP server 'shut' with {\"text\":\"x") && summary.ends_with("x... [arguments truncated]") && summary.chars().count() < 1_300);

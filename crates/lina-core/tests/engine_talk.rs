@@ -60,10 +60,16 @@ mod engine_sources;
 mod external;
 #[path = "talk/failure.rs"]
 mod failure;
+#[path = "talk/figure_carry.rs"]
+mod figure_carry;
+#[path = "talk/figures.rs"]
+mod figures;
 #[path = "talk/images.rs"]
 mod images;
 #[path = "talk/input.rs"]
 mod input;
+#[path = "talk/intake.rs"]
+mod intake;
 #[path = "talk/kept.rs"]
 mod kept;
 #[path = "talk/marked_file.rs"]

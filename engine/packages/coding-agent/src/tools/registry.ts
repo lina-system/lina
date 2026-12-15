@@ -122,6 +122,7 @@ export interface FileChangeReport {
 
 /** Session context for tool factories */
 export interface ToolSession {
+	onCommandStarted?: ((call: string, until: number | null) => void) | undefined;
 	/** Current working directory */
 	cwd: string;
 	/** Cost gate of the session tree, forwarded to subagents. */

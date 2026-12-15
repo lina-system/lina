@@ -21,6 +21,7 @@ test("work-only home has no talk, status or agent-ops, and a hidden address open
   if (phone) await page.getByRole("button", { name: "메뉴" }).click();
   const nav = phone ? page.getByRole("dialog", { name: "메뉴" }) : page.getByTestId("sidebar");
   await expect(nav.getByTestId("nav-settings")).toHaveCount(0);
+  await expect(page.getByTestId("dnd-toggle")).toHaveCount(0);
   await expect(nav.locator("[data-testid^=nav-agent-]")).toHaveCount(0);
   await expect(nav.locator("[data-testid^=nav-talk-]")).toHaveCount(0);
   await expect(nav.getByTestId("nav-todos")).toBeVisible();

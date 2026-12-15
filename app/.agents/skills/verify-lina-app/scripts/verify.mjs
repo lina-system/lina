@@ -396,7 +396,14 @@ async function swipe(page, from, to) {
   await page.evaluate(
     ({ from, to }) => {
       const touch = (point) => new Touch({ identifier: 1, target: document.elementFromPoint(point.x, point.y) || document.body, clientX: point.x, clientY: point.y });
-      const send = (type, point, active) => document.elementFromPoint(from.x, from.y).dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: active ? [touch(point)] : [], changedTouches: [touch(point)] }));
+      const target = document.elementFromPoint(from.x, from.y);
+      let timeStamp = 0;
+      const send = (type, point, active) => {
+        const event = new TouchEvent(type, { bubbles: true, cancelable: true, touches: active ? [touch(point)] : [], changedTouches: [touch(point)] });
+        Object.defineProperty(event, "timeStamp", { value: timeStamp });
+        timeStamp += 100;
+        target.dispatchEvent(event);
+      };
       send("touchstart", from, true);
       for (let step = 1; step <= 6; step += 1) send("touchmove", { x: from.x + ((to.x - from.x) * step) / 6, y: from.y + ((to.y - from.y) * step) / 6 }, true);
       send("touchend", to, false);
@@ -982,7 +989,12 @@ const drivers = {
       await pause.waitFor();
       await side().getByTestId("side-back").click();
       await side().getByRole("button", { name: /아침 요약.*사용 중/ }).waitFor();
-      return `G1 before G4, opened G4, ran the paused routine once (${count} to ${count + 1} runs), resumed`;
+      await side().getByRole("button", { name: /Stock below 10/ }).click();
+      await fires.nth(1).getByText(/사전 확인으로 건너뜀/).waitFor();
+      const history = await fires.allTextContents();
+      check(history[0].includes("Inventory unavailable") && history[2].includes("변경 없음"), "monitor history out of order");
+      await side().getByTestId("side-back").click();
+      return `G1 before G4, opened G4, ran the paused routine once (${count} to ${count + 1} runs), resumed, saw ${history.join(", ")}`;
     });
     await step("the status line opens the activity; a goal stacks on top and back returns to the activity", async () => {
       await openChat();
@@ -1135,11 +1147,11 @@ const drivers = {
       check(!after.includes("nav-talk-2"), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("the footer holds the Desk, the nodes and the settings in that order, and the nodes row opens the nodes screen", async () => {
+    await step("Desk precedes the conversations, Settings precedes Nodes and the nodes row opens its screen", async () => {
       await openApp(page, "#/talk");
       const foot = page.getByTestId("sidebar-foot");
-      const order = await foot.locator("li").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-desk", "nav-nodes", "nav-settings"]), "the footer reads " + JSON.stringify(order));
+      const order = await page.getByTestId("sidebar").locator("li[data-testid], [data-testid=person]").evaluateAll((rows) => rows.map((row) => row.dataset.testid));
+      check(JSON.stringify(order) === JSON.stringify(["nav-todos", "nav-desk", "nav-talk-0", "nav-talk-2", "nav-talk-1", "nav-settings", "nav-nodes", "person"]), "the menu reads " + JSON.stringify(order));
       await foot.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
       check(new URL(page.url()).hash === "#/nodes", "the address is " + new URL(page.url()).hash);
@@ -1175,6 +1187,33 @@ const drivers = {
     await step("search the Desk and follow the contract through its citing page and work", () => deskContext(page));
   },
 
+  async settings(page, step) {
+    await step("change quiet mode from the conversation list", async () => {
+      await openApp(page, "#/talk");
+      const toggle = page.getByTestId("dnd-toggle");
+      for (const active of [true, false]) {
+        await toggle.click();
+        await page.locator('[data-testid="dnd-toggle"][aria-pressed="' + active + '"]').waitFor();
+        check(!await page.getByRole("dialog").count(), "the toggle opened a dialog");
+      }
+      return "on, then off";
+    });
+    await step("save the two daily times and inspect model choices and usage", async () => {
+      await page.getByTestId("nav-settings").getByRole("link").click();
+      const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
+      await times.first().fill("22:15");
+      await times.last().fill("07:10");
+      await hours.locator('button[type="submit"]').click();
+      await hours.getByRole("button", { name: "시간 삭제" }).waitFor();
+      check(await times.first().inputValue() === "22:15" && await times.last().inputValue() === "07:10", "hours changed");
+      await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
+      check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
+      await page.getByTestId("usage-total").waitFor();
+      await page.getByTestId("settings-connections").waitFor();
+      return "hours saved, model choices, totals and connections visible";
+    });
+  },
+
   async nodes(page, step) {
     const COMMAND = /^lina-node join http:\/\/127\.0\.0\.1:\d+ k7m2-p9x4$/;
     const rows = () => page.getByTestId("node-row");
@@ -1196,6 +1235,35 @@ const drivers = {
       await frame.waitFor({ state: "detached" });
       await page.getByTestId("screen-nodes").waitFor();
       return "back on #/nodes";
+    });
+    const tool = page.getByTestId("machine-tool").filter({ hasText: "글결" });
+    const captureLogin = (state) => page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `login-${state}-${page.viewportSize().width}.png`) });
+    await step("only the checked tool shows signed in", async () => {
+      await rows().filter({ has: page.getByText("연결됨", { exact: true }) }).getByRole("link").click();
+      await tool.getByText(/로그인 여부 미확인/).waitFor();
+      await page.getByTestId("machine-tool").filter({ hasText: "탐색" }).getByText(/로그인됨/).waitFor();
+      await captureLogin("results");
+      return (await page.getByTestId("machine-tool").allInnerTexts()).join(" | ");
+    });
+    const requestLogin = async () => {
+      await tool.getByRole("button", { name: "글결 로그인", exact: true }).click();
+      await tool.getByText(/로그인 요청됨/).waitFor();
+      await tool.getByRole("button", { name: "글결 로그인 취소" }).waitFor();
+      return text(tool);
+    };
+    await step("request a tool sign-in", requestLogin);
+    await step("cancellation ends the request without restarting it", async () => {
+      await tool.getByRole("button", { name: "글결 로그인 취소" }).click();
+      await tool.getByText(/로그인 취소됨/).waitFor();
+      await captureLogin("cancelled");
+      return text(tool);
+    });
+    await step("retry only on a new click", async () => {
+      const pending = await requestLogin();
+      await captureLogin("retry");
+      await page.goBack();
+      await page.getByTestId("detail-frame").waitFor({ state: "detached" });
+      return pending;
     });
     await step("a name a node already has is refused in words, and the sheet stays on the name", async () => {
       const taken = (await rows().first().locator(".title").innerText()).trim();
@@ -1454,7 +1522,7 @@ const drivers = {
         })();
         results.push(["installed, from the middle", await tryIt(app, "#/todos", { x: 120, y: 400 }, { x: 320, y: 410 }), "#/todos"]);
         results.push(["installed, mostly vertical", await tryIt(app, "#/todos", { x: 6, y: 300 }, { x: 60, y: 600 }), "#/todos"]);
-        results.push(["installed, short", await tryIt(app, "#/todos", { x: 6, y: 400 }, { x: 50, y: 400 }), "#/todos"]);
+        results.push(["installed, short and slow", await tryIt(app, "#/todos", { x: 6, y: 400 }, { x: 50, y: 400 }), "#/todos"]);
         results.push(["installed, on the first screen", await tryIt(app, "#/", { x: 6, y: 400 }, { x: 200, y: 400 }), "#/"]);
         results.push(["browser tab, edge to the right", await tryIt(tab, "#/todos", { x: 6, y: 400 }, { x: 200, y: 410 }), "#/todos"]);
         const wrong = results.filter(([, got, want]) => got !== want);

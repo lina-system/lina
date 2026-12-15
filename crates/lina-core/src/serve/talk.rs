@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::response::sse::{KeepAlive, Sse};
 use axum::routing::{delete, get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures_util::stream;
 use serde::Deserialize;
 use serde_json::json;
@@ -26,9 +26,11 @@ use uuid::Uuid;
 
 use super::gate::Device;
 use super::large_files::{self, Ask, check_or_upload, store_for};
-use super::{App, AppState, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
+use super::{App, AppState, Caller, JsonRes, Refusal, Res, etag_hash, items, query, tagged_bytes};
+use crate::events::{Revocation, wait_revoked};
 use crate::goals;
 use crate::goals::drive;
+use crate::intake::{self, IntakeRequest, Route, Source};
 use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
@@ -37,7 +39,7 @@ use crate::talk::frames::{Delivery, Envelope, Frame};
 use crate::talk::history::History;
 use crate::talk::input::{self, Client, Input, Refused, Sent};
 use crate::talk::references::{self, Scope};
-use crate::talk::steer::Steer;
+use crate::talk::steer::{Candidate, Outcome, Pending, Steer};
 use crate::talk::{self, Admission, Opener, Said, Seen, Target, Turn};
 
 /// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
@@ -186,7 +188,9 @@ async fn ask_file(State(app): AppState, Json(ask): Json<Ask>) -> Res {
 
 async fn talk(
     State(app): AppState,
+    Extension(caller): Extension<Caller>,
     client: Client,
+    device: Option<Device>,
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
@@ -198,7 +202,16 @@ async fn talk(
         item: None,
         clarification: false,
     };
-    said(&app, AgentId::new(agent), target, client, None, body).await
+    said(
+        &app,
+        caller,
+        AgentId::new(agent),
+        target,
+        client,
+        device,
+        body,
+    )
+    .await
 }
 
 async fn sources(State(app): AppState, Path(agent): Path<String>) -> Res {
@@ -212,6 +225,7 @@ async fn sources(State(app): AppState, Path(agent): Path<String>) -> Res {
 
 async fn item_talk(
     State(app): AppState,
+    Extension(caller): Extension<Caller>,
     client: Client,
     device: Option<Device>,
     Path(id): Path<String>,
@@ -226,7 +240,7 @@ async fn item_talk(
             Ok(())
         })
         .await;
-    said(&app, agent, target, client, device, body).await
+    said(&app, caller, agent, target, client, device, body).await
 }
 
 async fn item_history(State(app): AppState, Path(id): Path<String>) -> JsonRes<History> {
@@ -266,6 +280,7 @@ async fn item_place(app: &App, id: &str) -> Result<(Uuid, AgentId, Target), Refu
 
 async fn said(
     app: &Arc<App>,
+    caller: Caller,
     agent: AgentId,
     target: Target,
     client: Client,
@@ -317,21 +332,52 @@ async fn said(
         workdir,
         window,
     };
+    enum FastPath {
+        Duplicate(Uuid),
+        Pending(Uuid, Pending),
+        Fresh,
+    }
     // A message the core already took is answered before its parts are read: a file it names may have grown and a
     // page may be slow since, and neither changes what was taken. A new message is checked again under the lock.
     let taken = match request.id {
-        Some(id) if matches!(repeat(app, &agent, id).await?, Seen::Owner) => Some(id),
-        _ => None,
+        Some(id) => match repeat(app, &agent, id).await? {
+            Repeat::Owner => FastPath::Duplicate(id),
+            Repeat::Pending(pending) => FastPath::Pending(id, pending),
+            Repeat::Other => return Err(id_in_use()),
+            Repeat::Fresh
+                if target.item.is_none()
+                    && intake::has_completed_non_pass_decision(
+                        &app.services.store,
+                        &agent,
+                        &owner_chat_intake_key(&agent, id),
+                    )
+                    .await
+                    .map_err(Refusal::store)? =>
+            {
+                FastPath::Duplicate(id)
+            }
+            Repeat::Fresh => FastPath::Fresh,
+        },
+        None => FastPath::Fresh,
     };
     let (receiver, envelope) = match taken {
-        Some(id) => {
+        FastPath::Duplicate(id) => {
             let conversation = conversation(app, &agent, &target).await?;
             if request.goal_source.is_some() {
                 super::goal_sources::check_retry(app, &agent, conversation, id).await?;
             }
             duplicate(&agent, conversation, id)
         }
-        None => {
+        FastPath::Pending(id, pending) if request.goal_source.is_some() => {
+            let conversation = pending.conversation;
+            let outcome = settle_pending(pending).await;
+            if matches!(outcome, Outcome::Committed) {
+                super::goal_sources::check_retry(app, &agent, conversation, id).await?;
+            }
+            pending_frames(&agent, conversation, id, outcome)
+        }
+        FastPath::Pending(id, pending) => wait_pending(&agent, pending, id),
+        FastPath::Fresh => {
             if request.source_quote.is_some()
                 && (target.item.is_some()
                     || !request
@@ -354,19 +400,79 @@ async fn said(
             if let Some(selection) = request.goal_source {
                 input.source = Some(selection.pin(app, &agent).await?);
             }
-            let posting = Posting {
-                after_this: request.after_this || request.source_quote.is_some(),
-                source_quote: request.source_quote,
-                id: request.id,
-                retry_of: request.retry_of,
+            let intake_handled = if target.item.is_none()
+                && request.retry_of.is_none()
+                && request.source_quote.is_none()
+                && input.is_plain_text()
+            {
+                input.owner_device = device.is_some();
+                let typed = input.typed();
+                if typed.trim().is_empty() {
+                    None
+                } else {
+                    let intake_id = request.id.unwrap_or_else(Uuid::new_v4);
+                    let intake_req = IntakeRequest {
+                        request_key: owner_chat_intake_key(&agent, intake_id),
+                        agent: agent.as_str().to_owned(),
+                        source: Source::Owner,
+                        sender: "owner".to_owned(),
+                        text: typed,
+                        outside: None,
+                        reply_to: None,
+                        thread_key: None,
+                        is_bot: false,
+                        kind: None,
+                        size: None,
+                    };
+                    let config = app.shared(async |tx| intake::load_config(tx).await).await?;
+                    let decision =
+                        super::intake::receive_for_owner_chat(app, intake_req, config, intake_id)
+                            .await?;
+                    if decision.route == Route::Pass {
+                        None
+                    } else if decision.deduplicated {
+                        let conversation = conversation(app, &agent, &target).await?;
+                        Some(duplicate(&agent, conversation, intake_id))
+                    } else {
+                        let conversation = conversation(app, &agent, &target).await?;
+                        Some(routed(&agent, conversation, intake_id))
+                    }
+                }
+            } else {
+                None
             };
-            enqueue(app, agent, target, input, pin, posting, stops).await?
+            match intake_handled {
+                Some(handled) => handled,
+                None => {
+                    let posting = Posting {
+                        after_this: request.after_this || request.source_quote.is_some(),
+                        source_quote: request.source_quote,
+                        id: request.id,
+                        retry_of: request.retry_of,
+                    };
+                    enqueue(app, agent, target, input, pin, posting, stops).await?
+                }
+            }
         }
     };
-    let events = stream::unfold((receiver, envelope), |(mut rx, mut env)| async move {
-        let frame = rx.recv().await?;
-        Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env)))
-    });
+    let revoked = app.revocation(caller);
+    let events = stream::unfold(
+        (receiver, envelope, revoked),
+        |(mut rx, mut env, mut revoked)| async move {
+            if revoked.as_ref().is_some_and(Revocation::is_revoked) {
+                return None;
+            }
+            let frame = tokio::select! {
+                biased;
+                () = wait_revoked(&mut revoked) => return None,
+                frame = rx.recv() => frame?,
+            };
+            if revoked.as_ref().is_some_and(Revocation::is_revoked) {
+                return None;
+            }
+            Some((Ok::<_, Infallible>(env.seal(frame)), (rx, env, revoked)))
+        },
+    );
     let keepalive = KeepAlive::new().interval(KEEPALIVE).text("keepalive");
     Ok((
         [("x-accel-buffering", "no")],
@@ -410,14 +516,27 @@ async fn enqueue(
         if posting.id.is_some() {
             // Under the lock that orders every take, so two retries that arrive together post once.
             match repeat(&app, &agent, id).await? {
-                Seen::Fresh => {}
-                Seen::Owner => {
+                Repeat::Fresh => {}
+                Repeat::Owner => {
                     if input.source.is_some() {
                         super::goal_sources::check_retry(&app, &agent, conversation, id).await?;
                     }
                     return Ok(duplicate(&agent, conversation, id));
                 }
-                Seen::Other => return Err(id_in_use()),
+                Repeat::Pending(pending) => {
+                    drop(waiting);
+                    if input.source.is_some() {
+                        let conversation = pending.conversation;
+                        let outcome = settle_pending(pending).await;
+                        if matches!(outcome, Outcome::Committed) {
+                            super::goal_sources::check_retry(&app, &agent, conversation, id)
+                                .await?;
+                        }
+                        return Ok(pending_frames(&agent, conversation, id, outcome));
+                    }
+                    return Ok(wait_pending(&agent, pending, id));
+                }
+                Repeat::Other => return Err(id_in_use()),
             }
         }
         if let Some(reference) = &posting.source_quote {
@@ -442,18 +561,7 @@ async fn enqueue(
             && !input.holds_stored_file()
             && posting.retry_of.is_none()
         {
-            let steer = Steer {
-                agent: agent.clone(),
-                target,
-                id,
-                input,
-                frames,
-                stops,
-            };
-            talk::send(
-                &steer.frames,
-                started(Some(talk::opening(&agent, id)), Some(Delivery::Steered)),
-            );
+            let steer = Steer::new(agent, target, id, input, frames, stops);
             let envelope = Envelope::new(session_id, id.to_string());
             app.services.steers.push(conversation, steer);
             return Ok((receiver, envelope));
@@ -517,6 +625,24 @@ async fn conversation(app: &App, agent: &AgentId, target: &Target) -> Result<Uui
     }
 }
 
+fn owner_chat_intake_key(agent: &AgentId, id: Uuid) -> String {
+    format!("talk:{}:{id}", agent.as_str())
+}
+
+/// The answer to an ordinary owner chat message that intake routed to a target outside the main session.
+fn routed(agent: &AgentId, conversation: Uuid, id: Uuid) -> (UnboundedReceiver<Frame>, Envelope) {
+    let (frames, receiver) = mpsc::unbounded_channel();
+    let session_id = conversation.to_string();
+    let started = Frame::TalkStarted {
+        agent: agent.as_str().to_owned(),
+        session_id: session_id.clone(),
+        message_id: Some(talk::opening(agent, id)),
+        delivery: Some(Delivery::Routed),
+    };
+    talk::end_frames(&frames, started);
+    (receiver, Envelope::new(session_id, id.to_string()))
+}
+
 /// The answer to a repeat of a message the core already took: its message id, marked duplicate, and the end.
 fn duplicate(
     agent: &AgentId,
@@ -535,14 +661,99 @@ fn duplicate(
     (receiver, Envelope::new(session_id, id.to_string()))
 }
 
-/// Where a client-made id stands for this agent: in memory as a steer that waits, then in the store.
-async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Seen, Refusal> {
-    match app.services.steers.holder(id) {
-        Some(holder) if holder == *agent => Ok(Seen::Owner),
-        Some(_) => Ok(Seen::Other),
-        None => talk::seen(&app.services.store, agent, id)
-            .await
-            .map_err(Refusal::store),
+enum Repeat {
+    Fresh,
+    Owner,
+    Other,
+    Pending(Pending),
+}
+
+async fn settle_pending(mut pending: Pending) -> Outcome {
+    match pending
+        .outcome
+        .wait_for(|outcome| !matches!(outcome, Outcome::Pending))
+        .await
+    {
+        Ok(outcome) => outcome.clone(),
+        Err(_) => Outcome::Cancelled,
+    }
+}
+
+fn pending_frames(
+    agent: &AgentId,
+    conversation: Uuid,
+    id: Uuid,
+    outcome: Outcome,
+) -> (UnboundedReceiver<Frame>, Envelope) {
+    let (frames, receiver) = mpsc::unbounded_channel();
+    let session_id = conversation.to_string();
+    send_pending_outcome(&frames, agent, &session_id, id, outcome);
+    (receiver, Envelope::new(session_id, id.to_string()))
+}
+
+fn send_pending_outcome(
+    frames: &UnboundedSender<Frame>,
+    agent: &AgentId,
+    session_id: &str,
+    id: Uuid,
+    outcome: Outcome,
+) {
+    match outcome {
+        Outcome::Committed => {
+            let started = Frame::TalkStarted {
+                agent: agent.as_str().to_owned(),
+                session_id: session_id.to_owned(),
+                message_id: Some(talk::opening(agent, id)),
+                delivery: Some(Delivery::Duplicate),
+            };
+            talk::end_frames(frames, started);
+        }
+        Outcome::Cancelled => {
+            talk::end_frames(
+                frames,
+                Frame::RunCancelled {
+                    message_id: talk::opening(agent, id),
+                },
+            );
+        }
+        Outcome::Failed(failure) => talk::end_frames(frames, Frame::Error(failure)),
+        Outcome::Pending => unreachable!("pending outcome only sends once settled"),
+    }
+}
+
+/// Waits outside the admission lock for a pending steer to commit or end, then emits the matching frames.
+fn wait_pending(
+    agent: &AgentId,
+    pending: Pending,
+    id: Uuid,
+) -> (UnboundedReceiver<Frame>, Envelope) {
+    let (frames, receiver) = mpsc::unbounded_channel();
+    let session_id = pending.conversation.to_string();
+    let envelope = Envelope::new(session_id.clone(), id.to_string());
+    let agent = agent.clone();
+    tokio::spawn(async move {
+        let outcome = settle_pending(pending).await;
+        send_pending_outcome(&frames, &agent, &session_id, id, outcome);
+    });
+    (receiver, envelope)
+}
+
+/// Where a client-made id stands for this agent: in memory as a pending steer, then in the store.
+async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Repeat, Refusal> {
+    if let Some(pending) = app.services.steers.pending(id) {
+        return Ok(if pending.agent == *agent {
+            Repeat::Pending(pending)
+        } else {
+            Repeat::Other
+        });
+    }
+    match talk::seen(&app.services.store, agent, id)
+        .await
+        .map_err(Refusal::store)?
+    {
+        Seen::Fresh => Ok(Repeat::Fresh),
+        Seen::Owner => Ok(Repeat::Owner),
+        Seen::Other => Ok(Repeat::Other),
     }
 }
 
@@ -594,9 +805,34 @@ pub(super) async fn routines(app: Arc<App>) {
             }
         }
         let mut waiting = app.waiting.lock().await;
-        for turn in tick::tick(&app.services.store, SystemTime::now().into()).await {
+        let batch = tick::tick(&app.services.store, SystemTime::now().into()).await;
+        for turn in batch.turns {
             push_quiet(&app, &mut waiting, turn);
         }
+        drop(waiting);
+        for check in batch.checks {
+            tokio::spawn(run_check(Arc::clone(&app), check));
+        }
+    }
+}
+
+async fn run_check(app: Arc<App>, check: scheduler::Check) {
+    let store = &app.services.store;
+    let decision = match std::env::current_exe() {
+        Ok(program) => check
+            .run(store, &app.services.home, &program)
+            .await
+            .unwrap_or_else(|error| {
+                crate::store::report(&error);
+                scheduler::Decision::Wake
+            }),
+        Err(_) => scheduler::Decision::Wake,
+    };
+    let mut waiting = app.waiting.lock().await;
+    match check.finish(store, decision).await {
+        Ok(Some(turn)) => push_quiet(&app, &mut waiting, turn),
+        Ok(None) => (),
+        Err(error) => crate::store::report(&error),
     }
 }
 
@@ -628,7 +864,7 @@ pub(super) async fn goals(app: Arc<App>) {
     let store = &app.services.store;
     let mut commits = store.subscribe();
     let mut interval = tokio::time::interval(TICK);
-    let mut passed = None;
+    let mut cursor = drive::Cursor::default();
     let mut looked = Instant::now();
     loop {
         let ticked = tokio::select! {
@@ -638,11 +874,16 @@ pub(super) async fn goals(app: Arc<App>) {
         // The commits of one step of a turn come close together, so they are looked at once.
         tokio::time::sleep_until(looked + GAP).await;
         looked = Instant::now();
-        let last = store.last_event().await.ok();
-        if !ticked && last.is_some() && last == passed {
+        let last = match store.last_event().await {
+            Ok(last) => last,
+            Err(e) => {
+                crate::store::report(&e);
+                continue;
+            }
+        };
+        if !ticked && Some(last) == cursor.through {
             continue;
         }
-        passed = last;
         if ticked && app.started.elapsed() >= app.lease {
             drive::shared_or(store, async |tx| {
                 goals::runs_recover_quiet(tx, SystemTime::now(), app.hold).await
@@ -653,13 +894,15 @@ pub(super) async fn goals(app: Arc<App>) {
             })
             .await;
         }
-        let mut waiting = app.waiting.lock().await;
-        let (turns, says) = drive::pass(&app.services).await;
-        for turn in turns {
-            push_quiet(&app, &mut waiting, turn);
+        let driving = app.driving.lock().await;
+        let (turns, says) = drive::pass(&app.services, &mut cursor, last).await;
+        if !turns.is_empty() {
+            let mut waiting = app.waiting.lock().await;
+            for turn in turns {
+                push_quiet(&app, &mut waiting, turn);
+            }
         }
-        // Phrase/tell run detached after dropping the lock so model calls do not stall admission.
-        drop(waiting);
+        drop(driving);
         for say in says {
             let app = Arc::clone(&app);
             tokio::spawn(async move { drive::phrase(&app.services, say).await });
@@ -686,8 +929,8 @@ async fn work(app: Arc<App>, conversation: Uuid) {
         let mut waiting = app.waiting.lock().await;
         let next = match waiting.get_mut(&conversation).and_then(VecDeque::pop_front) {
             Some(next) => next,
-            None => match app.services.steers.pop(conversation) {
-                Some(steer) => match open(&app, steer).await {
+            None => match app.services.steers.peek_open(conversation) {
+                Some(candidate) => match open(&app, conversation, candidate).await {
                     Some(next) => next,
                     None => continue,
                 },
@@ -734,10 +977,51 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                 },
             },
         };
+        let overlap = app.driving.try_lock().is_err()
+            || waiting.get(&conversation).is_some_and(|q| !q.is_empty());
         drop(waiting);
         drop(ended.take());
+        let next = if overlap {
+            first_queued(&app, next).await
+        } else {
+            next
+        };
         ended = Some(turn(&app, next).await);
     }
+}
+
+async fn first_queued(app: &App, next: Waiting) -> Waiting {
+    let conversation = next.0.conversation;
+    let sql = "SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'queued' ORDER BY seq LIMIT 1";
+    let first = loop {
+        match next
+            .0
+            .scoped(&app.services.store, async |tx| {
+                Ok(tx.query_opt(sql, &[&conversation]).await?)
+            })
+            .await
+        {
+            Ok(Some(row)) => break row.get::<_, Uuid>(0),
+            Ok(None) => return next,
+            Err(e) => {
+                crate::store::report(&e);
+                tokio::time::sleep(GAP).await;
+            }
+        }
+    };
+    if first == next.0.id {
+        return next;
+    }
+    let _published = app.driving.lock().await;
+    let mut waiting = app.waiting.lock().await;
+    if let Some(queue) = waiting.get_mut(&conversation)
+        && let Some(index) = queue.iter().position(|turn| turn.0.id == first)
+        && let Some(earlier) = queue.remove(index)
+    {
+        queue.push_front(next);
+        return earlier;
+    }
+    next
 }
 
 /// Runs one turn of the conversation.
@@ -763,18 +1047,26 @@ async fn more(app: &App, conversation: Uuid, (agent, ended): (AgentId, Uuid)) ->
     Some((turn, frames, app.stops.subscribe()))
 }
 
-async fn open(app: &App, steer: Steer) -> Option<Waiting> {
+async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Waiting> {
     let admitted = talk::admit(
         &app.services.store,
-        &steer.agent,
-        steer.target,
-        steer.id,
-        &steer.input,
+        &candidate.agent,
+        candidate.target,
+        candidate.id,
+        &candidate.input,
         None,
     )
     .await;
+    let steer = app
+        .services
+        .steers
+        .pop(conversation)
+        .expect("only the conversation's task pops its steers");
     let failure = match admitted {
-        Ok(Admission::Admitted(turn)) => return Some((turn, steer.frames, steer.stops)),
+        Ok(Admission::Admitted(turn)) => {
+            let (frames, stops) = steer.opened(conversation, turn.message.clone());
+            return Some((turn, frames, stops));
+        }
         Ok(
             Admission::Duplicate
             | Admission::IdInUse
@@ -792,7 +1084,7 @@ async fn open(app: &App, steer: Steer) -> Option<Waiting> {
         }
         Err(error) => Failure::store(error),
     };
-    talk::end_frames(&steer.frames, Frame::Error(failure));
+    steer.fail(failure);
     None
 }
 

@@ -58,8 +58,5 @@ runs:
       working-directory: engine
       env:
         OMP_TEST_CONCURRENCY: ${{ inputs.concurrency }}
-        # A few upstream tests that fail one run in a few on hosted runners skip themselves when
-        # this is set, each with its reason (docs/core/engine.md). ci-test-ts blanks GITHUB_ACTIONS.
-        LINA_HOSTED_RUNNER: "1"
         TEST_CMD: ${{ inputs.run }}
       run: bash -euo pipefail -c "$TEST_CMD"

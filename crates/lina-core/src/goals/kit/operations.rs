@@ -162,6 +162,25 @@ pub async fn rerun(
     check().rerun(skills, uploaded, limit).await
 }
 
+/// The kit's rerun proof, a script's path in the folder of one of its skills: `operations-health/scripts/check.mjs`.
+pub fn checker() -> &'static str {
+    check().script()
+}
+
+/// How many services and health checks a run's `health-after.json` lists. The check refuses a file it cannot parse,
+/// that lists a pair twice, or whose pairs differ from `health-before.json`, so after a pass these are the services
+/// and checks it found healthy after the change. The check reads the file as text, which drops a leading byte order
+/// mark.
+pub fn listed(health_file: &[u8]) -> (usize, usize) {
+    let text = health_file
+        .strip_prefix(b"\xEF\xBB\xBF")
+        .unwrap_or(health_file);
+    let file: Value = serde_json::from_slice(text).unwrap_or(Value::Null);
+    let checks = file["checks"].as_array().map_or(&[][..], Vec::as_slice);
+    let services: BTreeSet<String> = checks.iter().map(|c| c["service"].to_string()).collect();
+    (services.len(), checks.len())
+}
+
 fn unhealthy(out: &Value) -> Vec<String> {
     out["reasons"]
         .as_array()

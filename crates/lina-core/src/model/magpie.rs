@@ -15,6 +15,7 @@ use super::{
     CacheRow, Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, RunKey, WIDTH,
     stream,
 };
+use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 use crate::wire::frame::{TokenField, Usage};
@@ -89,6 +90,7 @@ pub struct Magpie {
     /// Models that refused image parts in this process; later requests carry only text summaries.
     refused: Mutex<HashSet<String>>,
     store: Option<Store>,
+    require_recording: bool,
     /// How long the gateway keeps a model's cached start, by model id, as `serve --cache-life` sets it; a model not
     /// named has none known.
     cache_lives: BTreeMap<String, Duration>,
@@ -152,7 +154,7 @@ struct Unended {
 }
 
 impl Unended {
-    fn settle(&mut self, course: Course) -> Option<JoinHandle<()>> {
+    fn settle(&mut self, course: Course, required: bool) -> Option<JoinHandle<bool>> {
         let store = self.store.take()?;
         let (agent, model) = (self.agent.take(), std::mem::take(&mut self.model));
         let (purpose, turn, key) = (self.purpose, self.turn, self.key);
@@ -167,7 +169,7 @@ impl Unended {
                 digest: None,
                 cache: None,
             };
-            write(&store, &row, &course).await;
+            write(&store, &row, &course, required).await
         }))
     }
 }
@@ -185,7 +187,7 @@ impl Drop for Unended {
             failed: true,
             texts: None,
         };
-        self.settle(course);
+        self.settle(course, false);
     }
 }
 
@@ -210,7 +212,7 @@ fn final_err(cause: Cause, message: impl Into<String>) -> ModelError {
     }
 }
 
-async fn http_error(response: &mut Response, key: &str) -> (u16, Value, String) {
+async fn http_error(response: &mut Response) -> (u16, Value) {
     let status = response.status().as_u16();
     let body = if (400..600).contains(&status) {
         tokio::time::timeout(Duration::from_secs(1), error_body(response))
@@ -221,12 +223,7 @@ async fn http_error(response: &mut Response, key: &str) -> (u16, Value, String) 
         None
     }
     .unwrap_or(Value::Null);
-    let message = failure(
-        &format!("magpie returned HTTP {status}"),
-        error_message(&body),
-        key,
-    );
-    (status, body, message)
+    (status, body)
 }
 
 impl Magpie {
@@ -263,6 +260,7 @@ impl Magpie {
             embed_stopped: Arc::default(),
             refused: Mutex::default(),
             store: None,
+            require_recording: false,
             cache_lives: BTreeMap::new(),
         })
     }
@@ -328,7 +326,12 @@ impl Magpie {
             return Ok(response);
         }
         let retry_after = response.headers().get(RETRY_AFTER).cloned();
-        let (status, _, message) = http_error(&mut response, &self.key).await;
+        let (status, body) = http_error(&mut response).await;
+        let message = failure(
+            &format!("magpie returned HTTP {status}"),
+            error_message(&body),
+            &self.key,
+        );
         Err(Refused {
             status,
             retry_after,
@@ -357,6 +360,11 @@ impl Magpie {
 
     pub fn recording(mut self, store: Store) -> Self {
         self.store = Some(store);
+        self
+    }
+
+    pub(crate) fn require_recording(mut self) -> Self {
+        self.require_recording = true;
         self
     }
 
@@ -395,6 +403,7 @@ impl Magpie {
             store,
             &Row::of(Purpose::Probe, &self.embedding_model),
             &course,
+            false,
         )
         .await;
         match answer.map(|(answered, _)| answered) {
@@ -446,8 +455,8 @@ impl Magpie {
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": [
-                {"role": "system", "content": request.system},
-                {"role": "user", "content": request.input},
+                {"role": "system", "content": redact::stored(request.system)},
+                {"role": "user", "content": redact::stored(request.input)},
             ],
         });
         let body = body.to_string().into_bytes();
@@ -481,7 +490,8 @@ impl Magpie {
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.parse().ok())
             .map(Duration::from_secs);
-        let (status, body, message) = http_error(&mut response, &self.key).await;
+        let (status, body) = http_error(&mut response).await;
+        let message = diagnostic(status, &body);
         Err(match status {
             // The header is the provider's: a wait past the clock's range names no time.
             429 => ModelError::Retry {
@@ -560,26 +570,46 @@ impl Magpie {
             texts: None,
         };
         // Waited on, so the row is there when the call returns; a caller that stops here leaves the write running.
-        if let Some(written) = unended.settle(course) {
-            let _ = written.await;
+        let recorded = match unended.settle(course, self.require_recording) {
+            Some(written) => matches!(written.await, Ok(true)),
+            None => false,
+        };
+        if self.require_recording && !recorded {
+            return Err(final_err(Cause::Store, "could not record review usage"));
         }
         result
     }
 }
 
 /// Writes the row of one call this client made, in the agent's scope or, for a call of no agent, the shared one.
-async fn write(store: &Store, row: &Row<'_>, course: &Course) {
+async fn write(store: &Store, row: &Row<'_>, course: &Course, required: bool) -> bool {
     let written = match row.agent {
         Some(agent) => {
             store
                 .scoped(agent, async |tx| insert(tx, row, course).await)
                 .await
         }
-        None => store.shared(async |tx| insert(tx, row, course).await).await,
+        None => {
+            // Comparison rows have no request key. Never repeat a write once COMMIT may have run.
+            let mut inserted = false;
+            let first = store
+                .shared(async |tx| {
+                    let recorded = insert(tx, row, course).await?;
+                    inserted = true;
+                    Ok(recorded)
+                })
+                .await;
+            if required && !inserted {
+                store.shared(async |tx| insert(tx, row, course).await).await
+            } else {
+                first
+            }
+        }
     };
-    if let Err(error) = written {
+    if let Err(error) = &written {
         eprintln!("lina-core: a model call's row is not written: {error}");
     }
+    matches!(written, Ok(Recorded::Written))
 }
 
 /// Writes the row of one model call of `model`, whoever made it: this client, the engine for a turn, or a node for a
@@ -758,7 +788,13 @@ impl Embedding {
                 failed: vectors.is_err(),
                 texts: Some(i32::try_from(texts.len()).unwrap_or(i32::MAX)),
             };
-            write(store, &Row::of(purpose.purpose(), &self.model), &course).await;
+            write(
+                store,
+                &Row::of(purpose.purpose(), &self.model),
+                &course,
+                false,
+            )
+            .await;
         }
         vectors
     }
@@ -776,13 +812,9 @@ impl Embedding {
         usage: &mut Option<Value>,
     ) -> Result<Vec<Vec<f32>>, ModelError> {
         let fail = |msg| final_err(Cause::Unreachable, msg);
-        let input: Vec<&str> = texts
+        let input: Vec<String> = texts
             .iter()
-            .map(|text| {
-                text.char_indices()
-                    .nth(MAX_TEXT)
-                    .map_or(text.as_str(), |(at, _)| &text[..at])
-            })
+            .map(|text| redact::stored(text).chars().take(MAX_TEXT).collect())
             .collect();
         let mut response = self
             .http
@@ -794,7 +826,8 @@ impl Embedding {
             .await
             .map_err(|error| fail(transport(&error, &self.key)))?;
         if !response.status().is_success() {
-            let (status, body, message) = http_error(&mut response, &self.key).await;
+            let (status, body) = http_error(&mut response).await;
+            let message = diagnostic(status, &body);
             if too_long(status, &body) {
                 return Err(ModelError::TooLong { message });
             }
@@ -917,6 +950,16 @@ async fn error_body(response: &mut Response) -> Option<Value> {
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).ok()
+}
+
+fn diagnostic(status: u16, body: &Value) -> String {
+    let cause = match status {
+        429 => Cause::Limit { resets: None },
+        408 => Cause::Unreachable,
+        400..=499 => Cause::Refused,
+        _ => Cause::Unreachable,
+    };
+    crate::talk::failure::answered(status, cause, too_long(status, body), error_message(body))
 }
 
 fn too_long(status: u16, body: &Value) -> bool {

@@ -198,8 +198,7 @@ describe("a worker whose model is not served starts over once on the fallback", 
 	}, 120_000);
 
 	test.each([
-		["a server error", error(503, "server_error")],
-		["a limit", error(429, "rate_limit_exceeded")],
+		["a limit that names no wait", error(429, "rate_limit_exceeded")],
 		["a refused sign-in", error(401, "invalid_api_key")],
 		["forbidden access", error(403, "model_not_found")],
 		[
@@ -236,6 +235,135 @@ describe("a worker whose model is not served starts over once on the fallback", 
 		await turn(engine);
 		expect(asked("A")).toEqual(["code-model", "code-model"]);
 		expect(engine.framesOf("retry")).toEqual([]);
+	}, 120_000);
+});
+
+const OVERLOADED = error(529, "overloaded_error");
+const waited = (reply: ScriptedReply & { status: number }, seconds: number): ScriptedReply => ({
+	...reply,
+	headers: { "retry-after": String(seconds) },
+});
+/** Replies to each request of the part in turn; the last reply answers every later request. */
+const inTurn = (model: string, replies: ScriptedReply[]) => {
+	let n = 0;
+	return (body: ChatBody): ScriptedReply =>
+		body.model === model ? replies[Math.min(n++, replies.length - 1)]! : { text: HIGH };
+};
+
+describe("a failed first request is sorted into one kind, and each kind has one action", () => {
+	test("two overloads then an answer stay on the kind's model: a try again is no move", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], inTurn("code-model", [OVERLOADED, OVERLOADED, { text: HIGH }]));
+		await turn(engine);
+		expect(asked("A")).toEqual(["code-model", "code-model", "code-model"]);
+		expect(activity(engine).map(line)).toEqual(["code start code-model", "code end code-model"]);
+		expect(lastResult()).toContain("12 passed");
+	}, 120_000);
+
+	test("three overloads move the part to the fallback once", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], inTurn("code-model", [OVERLOADED]));
+		await turn(engine);
+		expect(asked("A")).toEqual(["code-model", "code-model", "code-model", "spare-model"]);
+		expect(activity(engine).map(line)).toEqual([
+			"code start code-model",
+			"retry code-model -> spare-model unavailable",
+			"code end spare-model",
+		]);
+		expect(new Set(activity(engine).map(f => f.id)).size).toBe(1);
+	}, 120_000);
+
+	test("a fallback that keeps failing ends the part: four requests, one move, never a third model", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], () => OVERLOADED);
+		await turn(engine);
+		expect(asked("A")).toEqual(["code-model", "code-model", "code-model", "spare-model"]);
+		expect(engine.framesOf("retry")).toHaveLength(1);
+		expect(activity(engine).map(line).at(-1)).toBe("code failed spare-model");
+	}, 120_000);
+
+	test.each([
+		["a server error", error(500, "server_error")],
+		["an overload", error(503, "server_error")],
+		["a limit that names its wait", waited(error(429, "rate_limit_exceeded"), 1)],
+	] satisfies [string, ScriptedReply][])("%s is tried again on the same model", async (_, reply) => {
+		const engine = await opened();
+		play([() => parts(["research", "B"])], inTurn("research-model", [reply, { text: HIGH }]));
+		await turn(engine);
+		expect(asked("B")).toEqual(["research-model", "research-model"]);
+		expect(engine.framesOf("retry")).toEqual([]);
+	}, 120_000);
+
+	test("a wait over a minute is not waited out: the part moves to the fallback at once", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], inTurn("code-model", [waited(OVERLOADED, 120)]));
+		const started = Date.now();
+		await turn(engine);
+		expect(asked("A")).toEqual(["code-model", "spare-model"]);
+		expect(Date.now() - started).toBeLessThan(60_000);
+	}, 120_000);
+
+	test.each([
+		["a quota", waited(error(429, "account_limit"), 1)],
+		["a refused sign-in", error(401, "invalid_api_key")],
+		["a sign-in the relay refused", error(502, "model_authentication")],
+		["a refusal of the content", error(400, "content_filter", "content_filter: the request was blocked")],
+		["a malformed request", error(400, "invalid_request")],
+	] satisfies [string, ScriptedReply][])("%s reaches no other model and is not tried again", async (_, reply) => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], body => (body.model === "code-model" ? reply : { text: HIGH }));
+		await turn(engine);
+		expect(asked("A")).toEqual(["code-model"]);
+		expect(activity(engine).map(line)).toEqual(["code start code-model", "code failed code-model"]);
+	}, 120_000);
+
+	test("a stream cut after its first token is not sent again or to another model", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], body => (body.model === "code-model" ? { cut: true } : { text: HIGH }));
+		await turn(engine);
+		expect(asked("A")).toEqual(["code-model"]);
+		expect(engine.framesOf("retry")).toEqual([]);
+	}, 120_000);
+
+	test("a tool call that completed is not run twice: an overload after it ends the part", async () => {
+		const layout = await makeLayout();
+		await Bun.write(path.join(layout.project, "notes.txt"), "The notes.\n");
+		const engine = await h.open(layout, {
+			models: MODELS.map(id => modelSpec(h.recorder, { id })),
+			model: "lead-model",
+			agents: AGENTS,
+			worker_activity: true,
+		});
+		play([() => parts(["code", "A"])], body =>
+			body.messages.some(m => m.role === "tool") ? OVERLOADED : call("read", { path: "notes.txt" }),
+		);
+		await turn(engine);
+		expect(asked("A")).toEqual(["code-model", "code-model"]);
+		expect(engine.framesOf("retry")).toEqual([]);
+	}, 120_000);
+
+	test("a stop during the wait sends no further request", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], body => {
+			if (body.model !== "code-model") return { text: HIGH };
+			setTimeout(() => engine.send({ type: "stop" }), 500);
+			return waited(OVERLOADED, 30);
+		});
+		engine.send(say("check the build"));
+		const { settled } = await engine.driveTurn();
+		expect(settled.outcome).toBe("stopped");
+		expect(asked("A")).toEqual(["code-model"]);
+		expect(engine.framesOf("retry")).toEqual([]);
+	}, 120_000);
+
+	test("a part given again on the lead's model is tried again there and has no fallback", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"]), body => again([runs(body)[0]!, "Show the test run."])], body =>
+			body.model === "lead-model" ? OVERLOADED : { text: LOW },
+		);
+		await turn(engine);
+		expect(asked("A")).toEqual(["code-model", "lead-model", "lead-model", "lead-model"]);
+		expect(engine.framesOf("retry").map(line)).toEqual(["retry code-model -> lead-model low_confidence"]);
 	}, 120_000);
 });
 

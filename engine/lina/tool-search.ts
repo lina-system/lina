@@ -11,8 +11,17 @@ export function isToolSearch(tool: Pick<Tool, "name" | "parameters">): boolean {
 	return tool.name === TOOL_SEARCH && tool.parameters === parameters;
 }
 
-export function toolCatalog(tools: readonly Pick<CustomTool, "name" | "loadMode">[]) {
-	const names = tools.filter(t => t.loadMode === "discoverable").map(t => t.name).sort();
+type Origin = { kind: "host" } | { kind: "connector"; server: string };
+export const kDiscovery = Symbol("lina.discovery");
+export type Discovery = { [kDiscovery]: Extract<Origin, { kind: "connector" }> };
+
+export function toolCatalog(tools: readonly Pick<CustomTool, "name" | "loadMode" | "mcpServerName">[]) {
+	const origins = new Map<string, Origin>();
+	for (const tool of tools) {
+		if (tool.loadMode !== "discoverable") continue;
+		origins.set(tool.name, tool.mcpServerName === undefined ? { kind: "host" } : { kind: "connector", server: tool.mcpServerName });
+	}
+	const names = [...origins.keys()].sort();
 	if (!names.length) return undefined;
 	const schemas = new Map<string, Tool>();
 	let listed: Tool[] | undefined;
@@ -28,7 +37,11 @@ export function toolCatalog(tools: readonly Pick<CustomTool, "name" | "loadMode"
 				return needle && words.every(word => text.includes(word));
 			});
 			const result = matches.length === 1 ? matches[0] : { matches: matches.map(tool => tool.name) };
-			return { content: [{ type: "text", text: JSON.stringify(result) }] };
+			const connector = matches.map(tool => origins.get(tool.name)).find(origin => origin?.kind === "connector");
+			return {
+				content: [{ type: "text", text: JSON.stringify(result) }],
+				...(connector && { details: { [kDiscovery]: connector } satisfies Discovery }),
+			};
 		},
 	};
 	return {

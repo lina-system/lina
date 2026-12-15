@@ -27,7 +27,11 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   judges by (the vault, the addresses, how long a link lasts, the host). It sends them with the to-do (`approval.words`) and
   with an approval in the chat's history. The list of what waits on the owner, the item detail, the glasses and the push
   all show the same line (`words.text`); the chat's card lays the same parts out as title, line and status. No client
-  keeps a table of rule codes.
+  keeps a table of rule codes. Use the masked target list for a page history request, even when it has a short title.
+  Include the scope and the checks the core repeats before execution.
+- **Deadline to answer.** When the core supplies `approval.data.valid_until` in Unix seconds, the open card shows the
+  remaining time. At the deadline the app disables approval and the core refuses an approval from any view with HTTP 409.
+  A request without this field has no countdown. A shared link's `expires_in` governs the link.
 - **Push.** A push for an approval has that line as its title, shown as written. A push for a question has the question
   as its title and its recommended option under it (`추천 · 90일`), so it can be judged from the lock screen.
 - **Deterministic completion rules:**

@@ -32,11 +32,14 @@ describe("nodes screen", () => {
     const invite = { name: "새 노드", code: NODE_INVITE_CODE, expires_in: 600 }, reported = machineRow("새 노드", "ag-1", 1_700_000_000, 1, 0, []);
     expect([joinStep(invite, [{ ...reported, seenAt: null, os: null, arch: null, cpus: null, memory: null }]).kind, joinStep(invite, [reported]).kind]).toEqual(["invited", "joined"]);
   });
-  test("the sidebar footer holds Desk, nodes and settings in that order, and the nodes row opens the screen at both widths", async () => {
+  test("Desk precedes conversations and the footer holds settings, nodes and the owner, and the nodes row opens the screen at both widths", async () => {
     for (const wide of [true, false]) {
       const view = await openApp("#/talk", { wide });
       const foot = view.getByTestId("sidebar-foot");
-      expect([...foot.querySelectorAll("li")].map((li) => li.getAttribute("data-testid"))).toEqual(["nav-desk", "nav-nodes", "nav-settings"]);
+      const menu = view.getByTestId("sidebar");
+      const entries = [...menu.querySelectorAll<HTMLElement>('[data-testid="chat-search"], [data-testid^="nav-"]:not([data-testid="nav-count"]), [data-testid="person"]')].map((el) => el.dataset.testid);
+      expect(entries).toEqual(["chat-search", "nav-todos", "nav-desk", ...view.getAllByTestId(/^nav-talk-/).map((row) => row.dataset.testid), "nav-settings", "nav-nodes", "person"]);
+      expect([...foot.querySelectorAll("li")].map((li) => li.getAttribute("data-testid"))).toEqual(["nav-settings", "nav-nodes"]);
       fireEvent.click(within(foot).getByRole("link", { name: W.nodes }));
       await waitFor(() => expect(view.getByTestId("screen-nodes")).toBeTruthy());
       expect(window.location.hash).toBe("#/nodes");

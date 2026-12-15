@@ -35,3 +35,21 @@
 [data-layout="phone"] .canon-share-actions { margin-top: 15px; border-radius: var(--r-card); background: var(--bg); }
 [data-layout="phone"] .canon-share-actions button { padding-block: 16px; }
 [data-layout="phone"] .canon-share .canon-cancel { display: block; width: 100%; min-height: var(--touch-min); margin-top: 15px; border-radius: var(--r-card); background: var(--bg); font-size: var(--text-body); }
+
+.split[data-lina-mode="full"] { --sidebar-width: var(--nav-width); }
+.split .sidebar:has(> .app-sidebar) { padding: 14px 12px; }
+.app-sidebar .search-field, .app-sidebar .nav-row a { min-height: var(--touch-min); border-radius: var(--r-block); }
+.app-sidebar .sidebar-foot > .nav-group { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-bottom: 4px; }
+.app-sidebar .sidebar-foot a { justify-content: center; padding-inline: 4px; gap: 6px; }
+.app-sidebar .sidebar-foot .nav-label { flex: initial; }
+.app-sidebar .sidebar-foot .disclosure, .stack .sidebar-foot .nav-row + .nav-row .nav-label::before { display: none; }
+.app-sidebar .person-face { min-height: var(--touch-min); border-top: var(--line) solid var(--separator); }
+.app-sidebar .person-face .mark { width: 32px; height: 32px; }
+.split.is-talk .toolbar, .navbar.is-talk { background: var(--bar); }
+.split.is-talk .talk-head { gap: 10px; }
+.split.is-talk .talk-head > h1 { font-size: 18px; }
+@media (max-height: 420px) {
+  .app-sidebar .sidebar-foot .nav-head { display: none; }
+  .app-sidebar .sidebar-foot { padding-top: 0; }
+  .stack .phone-main:has(> .app-sidebar) { padding-bottom: var(--phone-end); }
+}

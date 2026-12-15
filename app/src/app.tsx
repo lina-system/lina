@@ -26,6 +26,7 @@ import { RollbackSheet, SettingPage, settingParent, SettingsScreen, settingTitle
 import { SidePanel } from "./screens/side-panel";
 import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
+import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
 import { bindSwipeBack, isStandalone, stackBusy } from "./swipe-back";
 import { TokenEntry } from "./token-entry";
@@ -38,8 +39,8 @@ import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
 import { REPORT_WORD, SEP, W, VIEW_WORD } from "./words";
 
-export const WIDE_QUERY = "(min-width: 900px)";
-const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
+export const WIDE_QUERY = "(min-width: 901px)";
+const useWide = () => useMedia(WIDE_QUERY, window.innerWidth > 900);
 
 export function titleOf(route: Route, model: Model, store: Store): string {
   switch (route.name) {
@@ -89,7 +90,7 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
-    const want: Want = [["settings"], ["settingsModels"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
+    const want: Want = [["settings"], ["settingsModels"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
     return route.name === "setting" && route.page === "history" ? [...want, ["settingsHistory", SETTINGS_HISTORY.all]] : want;
   }
   return [];
@@ -211,17 +212,22 @@ type Pane = RefObject<HTMLElement | null>;
 type Panes = { list?: Pane; detail?: Pane; main?: Pane };
 function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved: Readonly<Record<string, number>>) {
   const previous = useRef<Record<string, string>>({}), paneNames = ["list", "detail", "main"] as const;
-  onSaveScroll(() => {
-    const scroll: Record<string, number> = {};
-    for (const n of paneNames) if (panes[n]?.current) scroll[n] = panes[n]!.current!.scrollTop;
-    return scroll;
-  });
-  useLayoutEffect(() => {
-    for (const n of paneNames) {
-      const p = panes[n]?.current;
-      if (!p) continue;
-      if (saved[n] !== undefined) p.scrollTop = saved[n]; else if (previous.current[n] !== keys[n]) p.scrollTop = 0;
+  const regions = () => {
+    const result: Record<string, HTMLElement> = {};
+    for (const name of paneNames) {
+      const pane = panes[name]?.current;
+      if (pane) result[name] = pane;
     }
+    if (result.main) Object.assign(result, phoneRegions(result.main));
+    return result;
+  };
+  onSaveScroll(() => captureScroll(regions()));
+  useLayoutEffect(() => {
+    const mounted = regions();
+    for (const n of paneNames) {
+      if (previous.current[n] === keys[n] && saved[n] === undefined) delete mounted[n];
+    }
+    restoreScroll(mounted, saved);
     previous.current = { ...keys };
   }, [keys.list, keys.detail, keys.main]);
 }
@@ -286,6 +292,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
 }
 
 function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly string[]; scroll: Readonly<Record<string, number>> }) {
+  const screenRef = useRef<HTMLDivElement>(null);
   const { model, store } = useApp(), side = useSideNav(), mainRef = useRef<HTMLElement>(null), sheetRef = useRef<HTMLDivElement>(null);
   const sheet = isFrame(route) ? route : null, screen = baseOf(route, stack), below = stack.slice(0, sheet ? -1 : stack.length);
   while (sheet && below.length && isFrame(parse(below[below.length - 1]))) below.splice(-1);
@@ -293,24 +300,35 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   const parent = parentOf(screen, below.length ? below : [href(screen)], WORK_ONLY ? { name: "todos" } : { name: "talks" });
   const isRoot = WORK_ONLY ? screen.name === "todos" && !screen.panel : screen.name === "talks", large = isRoot || isList(screen), chatList = !WORK_ONLY && screen.name === "talks";
   const talkAgent = !sheet && screen.name === "talk" ? screen.id : null, sideOpen = talkAgent !== null && side.stackOf(talkAgent).length > 0, panel = !sheet && screen.name === "todos" ? (screen.panel ?? null) : null;
-  const toList = (steps: number) => { const entry = stack[stack.length - 1 - steps]; if (entry !== undefined && parse(entry).name === "talks") { if (steps === 1) back(); else window.history.go(-steps); } else navigate({ name: "talks" }, { replace: true, direction: "pop" }); };
-  const goBack = () => { if (talkAgent !== null) return sideOpen ? side.close(talkAgent) : toList(1); if (stack.length > 1) back(); else navigate(sheet ? screen : parent, { replace: true, direction: sheet ? "none" : "pop" }); };
+  const leavePanel = () => {
+    const entry = stack.at(-3);
+    if (entry && parse(entry).name === "talks") window.history.go(-2);
+    else navigate({ name: "talks" }, { replace: true, direction: "pop" });
+  };
+  const goBack = () => { if (talkAgent && sideOpen) return side.close(talkAgent); if (stack.length > 1) back(); else navigate(sheet ? screen : parent, { replace: true, direction: sheet ? "none" : "pop" }); };
   const drag = useSheetDrag(goBack, sheet?.name === "report" ? sheet.id : ""), sideDrag = useSheetDrag(() => talkAgent !== null && side.close(talkAgent), sideOpen && talkAgent ? talkAgent : "");
   const current = useRef({ isRoot: isRoot && !sheet, goBack, sheet: Boolean(sheet), talk: talkAgent });
   current.current = { isRoot: isRoot && !sheet, goBack, sheet: Boolean(sheet), talk: talkAgent };
   useLayoutEffect(() => {
     const slide = slideMotion();
-    onStackMotion((direction, apply) => { const next = parse(window.location.hash), same = current.current.talk !== null && next.name === "talk" && next.id === current.current.talk; return current.current.sheet || isFrame(next) || same ? void apply() : slide(direction, apply); });
-    const unbind = bindSwipeBack({ standalone: () => isStandalone(), atRoot: () => current.current.isRoot, busy: () => stackBusy(), onBack: () => current.current.goBack() });
-    return () => { onStackMotion(null); unbind(); };
+    const swipe = bindSwipeBack({ standalone: () => isStandalone(), atRoot: () => current.current.isRoot, busy: () => stackBusy(), onBack: () => current.current.goBack() }, screenRef.current!);
+    onStackMotion((direction, apply) => {
+      const next = parse(window.location.hash), same = next.name === "talk" && next.id === current.current.talk;
+      if (same) swipe.reset();
+      if (current.current.sheet || isFrame(next) || same) return void apply();
+      if (direction === "push") swipe.capture();
+      else swipe.reset();
+      slide(direction, apply);
+    });
+    return () => { onStackMotion(null); swipe.unbind(); };
   }, []);
   const reportDrag = sheet?.name === "report" ? drag : null;
   return (
-    <div class="stack" data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"} data-side={sideOpen ? sideDrag.height : undefined}>
+    <div ref={screenRef} class="stack" data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"} data-side={sideOpen ? sideDrag.height : undefined}>
       {!chatList && (
         <header class={talkAgent || panel ? "navbar is-talk" : "navbar"}>
           {panel ? <TodoPanelHead panel={panel} bar />
-            : talkAgent ? <><button type="button" class="tool chat-back" aria-label={W.back} onClick={() => toList(sideOpen ? 2 : 1)} data-testid="chat-back"><BackIcon /></button><TalkHead agent={talkAgent} /></>
+            : talkAgent ? <><button type="button" class="tool chat-back" aria-label={W.back} onClick={sideOpen ? leavePanel : goBack} data-testid="chat-back"><BackIcon /></button><TalkHead agent={talkAgent} /></>
             : isRoot && !sheet ? <MenuButton current={WORK_ONLY ? undefined : screen} />
             : <button type="button" class="back" onClick={goBack} data-testid="back"><BackIcon /><span class="one-line">{titleOf(sheet ? screen : parent, model, store)}</span></button>}
           <div class="toolbar-tools"><InstallLabel />{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : null}</div>
