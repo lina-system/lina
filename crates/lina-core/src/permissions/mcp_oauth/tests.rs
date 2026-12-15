@@ -491,3 +491,6 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
     }
     fs::remove_dir_all(home).unwrap();
 }
+
+#[path = "renewal.rs"]
+mod renewal;
