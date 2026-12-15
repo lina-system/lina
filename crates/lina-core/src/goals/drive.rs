@@ -572,9 +572,16 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         title: goal_row.get(2),
         state,
     };
-    let no_wake_shell: bool = tx.query_one(NO_WAKE_SHELL, &[&goal.id.0]).await?.get(0);
     let turns = tx.query_one(PENDING, &[&goal.conversation]).await?;
     let (pending, last_turn): (bool, Option<SystemTime>) = (turns.get(0), turns.get(1));
+    // Once any session turn exists (owner correction or to-do answer), the goal is no longer
+    // model-free and must stay under its goal session instead of auto-settling.
+    let no_wake_shell = !pending
+        && last_turn.is_none()
+        && tx
+            .query_one(NO_WAKE_SHELL, &[&goal.id.0])
+            .await?
+            .get::<_, bool>(0);
     let mut slots = 0;
     if goal.state == "open" {
         let runs: i64 = tx.query_one(RUNS, &[&goal.id.0]).await?.get(0);
