@@ -164,6 +164,8 @@ const KO_GROUNDS: &str = "출처 근거 참고 링크";
 const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 얼마나 어떻게";
 /// Endings that make a question word mean any or every (`누구나`, `어디서나`, `뭐든`, `언제라도`).
 const KO_ANY: &str = "나 든 든지 라도";
+/// Doubled question words that mean some rather than ask. Other doubled ones ask for a list (`뭐뭐`, `어디어디`).
+const KO_SOME: &str = "몇몇";
 /// Particles that may stand between a question word and a `KO_ANY` ending (`무엇이든`, `어디서나`, `누구한테나`). A
 /// verb ending there instead makes a question (`뭐였나`, `누구였나`).
 const KO_ANY_PARTICLES: &str = "이 서 에 에서 에게 한테 께 로 으로 와 과 하고 까지 부터";
@@ -498,10 +500,14 @@ fn asks_ko(words: &[&str]) -> bool {
 }
 
 /// A word that asks which, who or what, with any particle or verb ending after it. The same word with `-나`, `-든` or
-/// `-라도` straight after it or after a particle, or doubled (`몇몇`), means any or some and asks nothing (`누구나 읽기
+/// `-라도` straight after it or after a particle, or `몇몇`, means any or some and asks nothing (`누구나 읽기
 /// 쉽게`, `어디서나`, `몇몇 오류를`); after a verb ending `-나` asks (`이거 뭐였나`).
 fn question_word(word: &str) -> bool {
-    if word.starts_with("왜냐") {
+    if word.starts_with("왜냐")
+        || KO_SOME
+            .split_whitespace()
+            .any(|some| word.starts_with(some))
+    {
         return false;
     }
     let Some(wh) = KO_WH
@@ -516,7 +522,7 @@ fn question_word(word: &str) -> bool {
         rest.strip_suffix(end)
             .is_some_and(|between| between.is_empty() || listed(KO_ANY_PARTICLES, between))
     });
-    !any && !rest.starts_with(wh)
+    !any
 }
 
 /// What comes before an ending that asks someone to do it for the person, or before `줄 수 있` and a short ending, and
