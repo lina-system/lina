@@ -174,7 +174,9 @@ async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
             .unwrap()
             .unwrap();
         runner.kill();
-        let name_on_disk = format!("{}.{}", run.0, task.0);
+        let before=h.shared(async |tx| Ok(tx.query_one("SELECT node_id,claim,digest,state,payload FROM goals.end_reports WHERE run_id=$1",&[&run.0]).await?)).await;
+        let claim = goals::resume::hash(before.get::<_, Uuid>(1).as_bytes());
+        let name_on_disk = format!("{}.{}.{claim}", run.0, task.0);
         let dir = root.join("end-reports");
         let pending = dir.join(&name_on_disk);
         let key = goals::delivery::Key::open(&dir).unwrap();
@@ -184,7 +186,6 @@ async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
         let digest = goals::resume::hash(&original);
         let envelope: Value = serde_json::from_slice(&original).unwrap();
         assert_eq!(envelope["checks"], checks);
-        let before=h.shared(async |tx| Ok(tx.query_one("SELECT node_id,claim,digest,state,payload FROM goals.end_reports WHERE run_id=$1",&[&run.0]).await?)).await;
         assert!(before.get::<_, String>(2) == digest);
         if stage {
             assert_eq!(before.get::<_, String>(3), "pending");

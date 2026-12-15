@@ -31,7 +31,8 @@ impl Pending {
         let body = Core::end_body(held, report, checks);
         let file = if durable {
             let dir = root.join("end-reports");
-            let name = format!("{}.{}", held.run, task);
+            let claim = lina_core::goals::resume::hash(held.claim.as_bytes());
+            let name = format!("{}.{task}.{claim}", held.run);
             let save = || -> io::Result<()> {
                 fs::DirBuilder::new()
                     .recursive(true)
@@ -147,9 +148,9 @@ pub fn restore(root: &Path, core: &Core) -> io::Result<()> {
 async fn resume(root: &Path, core: &Core, file: &Path) -> io::Result<()> {
     let invalid = io::ErrorKind::InvalidData;
     let name = file.file_name().unwrap().to_str().ok_or(invalid)?;
-    let (run, task) = name.split_once('.').ok_or(invalid)?;
-    let run = Uuid::parse_str(run).map_err(|_| invalid)?;
-    let task = Uuid::parse_str(task).map_err(|_| invalid)?;
+    let mut parts = name.split('.');
+    let run = Uuid::parse_str(parts.next().ok_or(invalid)?).map_err(|_| invalid)?;
+    let task = Uuid::parse_str(parts.next().ok_or(invalid)?).map_err(|_| invalid)?;
     let key = Key::open(file.parent().unwrap())?;
     let body = key.read(name, &fs::read(file)?)?;
     #[derive(Deserialize)]
@@ -183,4 +184,35 @@ async fn resume(root: &Path, core: &Core, file: &Path) -> io::Result<()> {
     let root = root.to_owned();
     let folder = tokio::task::spawn_blocking(move || Folder::open(&root, task)).await??;
     check::finish(core, run, &folder, check, Some(file)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{drive::failed, protocol::Cause, test_support::TempDir};
+
+    #[tokio::test]
+    async fn a_late_acknowledgement_leaves_the_next_claim_recoverable() {
+        let root = TempDir::new("late-ack");
+        let task = Uuid::new_v4();
+        let run = Uuid::new_v4();
+        let save = async |claim, report: Report| {
+            Pending::prepare(root.path(), task, Held { run, claim }, &report, false, true).await
+        };
+        let previous = save(
+            Uuid::new_v4(),
+            Report {
+                limit_until: Some(123),
+                ..failed(Cause::Exit)
+            },
+        )
+        .await;
+        let current = save(Uuid::new_v4(), failed(Cause::Timeout)).await;
+        clear(previous.file.as_deref()).unwrap();
+        let file = current.file.unwrap();
+        let key = Key::open(file.parent().unwrap()).unwrap();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        let recovered = key.read(name, &fs::read(&file).unwrap()).unwrap();
+        assert_eq!(recovered, current.body);
+    }
 }
