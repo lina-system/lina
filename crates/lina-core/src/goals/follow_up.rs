@@ -161,7 +161,9 @@ const KO_SHOWS: &str = "보여 공유해 정리해";
 /// What the result rests on, read as `GROUNDS` is.
 const KO_GROUNDS: &str = "출처 근거 참고 링크";
 /// Question words, which may carry a particle (`뭐가`, `어디서`).
-const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 어떻게";
+const KO_WH: &str = "어떤 어느 무슨 무엇 뭐 뭘 왜 어디 언제 누가 누구 몇 얼마 얼마나 어떻게";
+/// Endings that make a question word mean any or every (`누구나`, `어디서나`, `뭐든`, `언제라도`).
+const KO_ANY: &str = "나 든 든지 라도";
 /// Endings, written without spaces, of a question.
 const KO_QUESTION_ENDS: &str =
     "나요 니 냐 까 까요 가요 는지 는지요 습니까 궁금해 궁금해요 궁금합니다";
@@ -423,7 +425,7 @@ fn verb_in(list: &str, verb: &str) -> bool {
 /// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something, or to be shown what the result is or rests
 /// on, asks; asking for anything else wants it.
 fn request_ko(words: &[&str], compact: &str) -> Option<Says> {
-    let rest = asked_for(compact)?;
+    let (rest, can) = asked_for(compact)?;
     let verb = rest
         .strip_suffix("주시")
         .or_else(|| rest.strip_suffix('주'))
@@ -434,10 +436,10 @@ fn request_ko(words: &[&str], compact: &str) -> Option<Says> {
         .find_map(|show| verb.strip_suffix(show));
     let about_the_result = shown.is_some_and(|shown| {
         shown.ends_with('지')
-            || KO_WH.split_whitespace().any(|q| shown.contains(q))
+            || words.iter().any(|w| question_word(w))
             || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
     });
-    Some(if tells || about_the_result || asks_ko(words) {
+    Some(if tells || about_the_result || (can && asks_ko(words)) {
         Says::Asks
     } else {
         Says::Wants
@@ -483,26 +485,45 @@ fn wh_question(wh: &str, rest: &[&str]) -> bool {
 /// last word belongs to what the sentence names (`누가 승인했는지 열을 추가해`). A request that keeps one asks what can
 /// be done rather than asks for it (`이 코드가 어떤 오류를 잡아 줄 수 있습니까?`).
 fn asks_ko(words: &[&str]) -> bool {
-    let wh = |w: &str| !w.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| w.starts_with(q));
     let inner = &words[..words.len().saturating_sub(1)];
     words.iter().enumerate().any(|(at, &w)| {
-        wh(w)
+        question_word(w)
             && !inner
                 .get(at..)
                 .is_some_and(|rest| rest.iter().any(|w| closes(w)))
     })
 }
 
-/// What comes before an ending that asks someone to do it for the person, or before `줄 수 있` and a short ending.
-fn asked_for(compact: &str) -> Option<&str> {
+/// A word that asks which, who or what, with any particle after it. The same word that ends in `-나`, `-든` or `-라도`,
+/// or doubles itself (`몇몇`), means any or some and asks nothing (`누구나 읽기 쉽게`, `몇몇 오류를`).
+fn question_word(word: &str) -> bool {
+    if word.starts_with("왜냐") {
+        return false;
+    }
+    let Some(wh) = KO_WH
+        .split_whitespace()
+        .filter(|q| word.starts_with(q))
+        .max_by_key(|q| q.len())
+    else {
+        return false;
+    };
+    let rest = &word[wh.len()..];
+    let any = !rest.is_empty() && KO_ANY.split_whitespace().any(|end| rest.ends_with(end));
+    !any && !rest.starts_with(wh)
+}
+
+/// What comes before an ending that asks someone to do it for the person, or before `줄 수 있` and a short ending, and
+/// whether it was the second: asking whether someone can is a question only when it keeps a question word.
+fn asked_for(compact: &str) -> Option<(&str, bool)> {
     let ends = KO_ASKS_FOR
         .split_whitespace()
-        .find_map(|end| compact.strip_suffix(end));
+        .find_map(|end| compact.strip_suffix(end))
+        .map(|rest| (rest, false));
     ends.or_else(|| {
         KO_CAN_FOR.split_whitespace().find_map(|stem| {
             let (rest, ending) = compact.rsplit_once(stem)?;
             let short = ending.chars().count() <= KO_CAN_ENDING;
-            (short && ending.chars().all(|c| ('가'..='힣').contains(&c))).then_some(rest)
+            (short && ending.chars().all(|c| ('가'..='힣').contains(&c))).then_some((rest, true))
         })
     })
 }
