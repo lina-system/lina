@@ -607,6 +607,17 @@ pub async fn run(
     };
     let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
+    if !matches!(started, Some(Ok(_))) {
+        // Setup may have committed its carry marks, but no request went out with its notes.
+        let uncarried = turn
+            .scoped(&services.store, async |tx| {
+                super::figures::uncarry(tx, &turn).await
+            })
+            .await;
+        if let Err(error) = uncarried {
+            crate::store::report(&error);
+        }
+    }
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
