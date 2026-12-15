@@ -466,6 +466,32 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
     let conversation: String = db_one(&db, "SELECT conversation_id::text FROM talk.turns").await;
     let chat = |input: &Value| owner("/agents/alpha/talk").json(input).send();
     let mut request = typed(&format!("Connect {base}/mcp as fixture for default."));
+    let check_result = async |approval: &str, saved: bool| {
+        let sql = format!(
+            "SELECT native #>> '{{input,parts,0,text}}' FROM talk.messages
+             WHERE native->>'answers'='{approval}' AND speaker='owner' AND conversation_id='{conversation}'"
+        );
+        let rows: Vec<String> = db_col(&db, &sql).await;
+        assert_eq!(rows.len(), 1, "one follow-up in the original conversation");
+        let input = &rows[0];
+        assert!(input.contains("approve"), "{input}");
+        let (outcome, next) = if saved {
+            ("registration was saved", "sign in")
+        } else {
+            ("registration was not saved", "new approval")
+        };
+        assert_eq!(input.matches(outcome).count(), 1, "{input}");
+        assert!(input.contains(next), "{input}");
+        let messages = last_body(&m);
+        let last = arr(&messages["messages"])
+            .iter()
+            .rev()
+            .find(|msg| msg["role"] == "user")
+            .unwrap();
+        let sent = last["content"].to_string();
+        assert_eq!(sent.matches(outcome).count(), 1, "{sent}");
+        assert!(sent.contains(next));
+    };
     let mut approved = String::new();
     let original = fs::read(&config).unwrap();
     for (choice, collision, turns) in [
@@ -566,6 +592,14 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
             assert_eq!(answer().await.unwrap().status(), 409);
             db_batch(&db, allow_commit).await;
             ended_turns(&db, turns).await;
+            assert!(
+                !db_one::<bool>(
+                    &db,
+                    "SELECT 'fixture'=ANY(mcp_servers) FROM world.agents WHERE agent_id='alpha'"
+                )
+                .await
+            );
+            check_result(&approved, false).await;
             assert_eq!(fs::read(&config).unwrap(), original);
             assert_eq!(
                 db_cnt(
@@ -583,6 +617,17 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
             second.unwrap().status().is_success()
         );
         ended_turns(&db, turns).await;
+        if choice == "approve" {
+            assert_eq!(
+                db_cnt(
+                    &db,
+                    "permissions.mcp_registrations WHERE revoked_at IS NULL"
+                )
+                .await,
+                1
+            );
+            check_result(&approved, true).await;
+        }
     }
     assert_eq!(registered.load(SeqCst), 0);
     assert_eq!(fs::read(&config).unwrap(), original);
@@ -749,7 +794,7 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
         "SELECT conversation_id::text FROM talk.turns WHERE agent_id='alpha'",
     )
     .await;
-    assert_eq!(ids, vec![conversation; 14 + refused.len()]);
+    assert_eq!(ids, vec![conversation.clone(); 14 + refused.len()]);
     let history = m.requests().last().unwrap().body["messages"].to_string();
     assert!(history.contains("Remember orchard sixteen.") && history.contains("sample-row-16"));
     assert!(
@@ -781,6 +826,7 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
         .error_for_status()
         .unwrap();
     ended_turns(&db, ids.len() + 2).await;
+    check_result(id, true).await;
     assert_eq!(
         db_cnt(
             &db,

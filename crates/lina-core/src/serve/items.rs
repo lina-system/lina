@@ -855,6 +855,32 @@ async fn cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn queue_answer(
+    tx: &Transaction<'_>,
+    keeper: &AgentId,
+    row: &tokio_postgres::Row,
+    conversation: Uuid,
+    input: &Input,
+    native: Option<Value>,
+) -> Result<chat::Turn, StoreError> {
+    let id = Uuid::new_v4();
+    match crate::goals::session::of_conversation(tx, conversation).await? {
+        Some(goal) => crate::goals::session::admit_words(tx, &goal, row, id, input, native).await,
+        None => {
+            chat::queue(
+                tx,
+                keeper,
+                row,
+                conversation,
+                id,
+                Said::Owner(input),
+                native,
+            )
+            .await
+        }
+    }
+}
+
 /// Answers a to-do in its keeper's scope; ended questions, decisions, or keeper-opened to-dos get a follow-up turn
 /// (`keep` on a decision and empty text on an outside-goal to-do start no turn).
 async fn answer_todo(
@@ -870,7 +896,7 @@ async fn answer_todo(
         typed,
     } = given;
     let mut waiting = app.waiting.lock().await;
-    let (items, turns, settings, registration) = app
+    let (items, mut turns, settings, registration) = app
         .scoped(keeper, async |tx| {
             let row = crate::talk::agent(tx, keeper).await?;
             let proposal = tx.query_opt(
@@ -914,6 +940,7 @@ async fn answer_todo(
                 {
                     continue;
                 }
+                let native = Some(json!({"answers": ended.0}));
                 if let (
                     true,
                     Some(Key::Question { kind: Kind::Approval, conversation, content_version, .. }),
@@ -925,10 +952,10 @@ async fn answer_todo(
                         if *content_version != crate::permissions::ask::todo::content_version("mcp_connection", &data) {
                             return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
                         }
-                        registration = Some(data);
-                    } else {
-                        grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
+                        registration = Some((data, *conversation, native, told.answer));
+                        continue;
                     }
+                    grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
                 }
                 // A yes to a question that named an act grants that act once (lina#610).
                 if let Some(Key::Question { kind: Kind::Clarify, conversation, content_version, .. }) = &key
@@ -965,20 +992,35 @@ async fn answer_todo(
                     format!("My answer to the MCP connection request: {said}.")
                 } else { words };
                 let input = Input::from_words(client, &words);
-                let native = Some(json!({"answers": ended.0}));
-                // Goal sessions start with no stored lines, so goal turns carry the goal digest.
-                let turn = match crate::goals::session::of_conversation(tx, conversation).await? {
-                    Some(goal) => crate::goals::session::admit_words(tx, &goal, row, Uuid::new_v4(), &input, native).await?,
-                    None => chat::queue(tx, keeper, row, conversation, Uuid::new_v4(), Said::Owner(&input), native).await?,
-                };
-                turns.push(turn);
+                turns.push(queue_answer(tx, keeper, row, conversation, &input, native).await?);
             }
             let items = load_items(tx, &todos, app.hold).await?;
             Ok(Ok((items, turns, settings, registration)))
         })
         .await??;
-    let installed = if let Some(data) = registration {
-        super::oauth::install(app, keeper, todo.0, data).await
+    let installed = if let Some((data, conversation, native, said)) = registration {
+        let result = super::oauth::install(app, keeper, todo.0, data).await;
+        let status = if result.is_ok() {
+            "The MCP registration was saved. The owner still needs to sign in."
+        } else {
+            "The MCP registration was not saved. Access did not change. Check existing connections and request a new approval before retrying."
+        };
+        let words = format!("My answer to the MCP connection request: {said}.\n\n{status}");
+        let input = Input::from_words(client, &words);
+        if let Some(turn) = app
+            .scoped(keeper, async |tx| {
+                let Some(row) = chat::agent(tx, keeper).await? else {
+                    return Ok(None);
+                };
+                queue_answer(tx, keeper, &row, conversation, &input, native)
+                    .await
+                    .map(Some)
+            })
+            .await?
+        {
+            turns.push(turn);
+        }
+        result
     } else {
         Ok(())
     };
