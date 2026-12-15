@@ -164,3 +164,67 @@ and code `888 USD`.";
         "turn 1 unlinked figure should not repeat: {notes3}"
     );
 }
+
+#[tokio::test]
+async fn stores_one_check_per_cited_korean_duration() {
+    let c = TurnCtx::new("figure_durations").await;
+    let read = json!([
+        line_frame(json!({"type":"message", "id":"t1", "message":{
+            "role":"assistant", "timestamp":1, "content":[
+                {"type":"toolCall", "id":"f1", "name":"read", "arguments":{"path":"terms.md"}}
+            ]
+        }})),
+        {"type":"read", "tool":"read", "call":"f1", "kind":"file", "source":"terms.md", "text":"3\u{c77c}\n2\u{b144}"},
+        {"type":"line", "line":result_line("r1", "f1", "read", false)},
+        answer_frame("t2", Some(2), "Read the terms.")
+    ]);
+    c.post(&awaiting(&read)).await;
+    c.settled(1).await;
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let agent = AgentId::new("alpha");
+    let (days, years): (i64, i64) = store
+        .scoped(&agent, async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT memory.add_span(source_id, 0, 2), memory.add_span(source_id, 3, 5)
+             FROM memory.sources WHERE origin = 'terms.md'",
+                    &[],
+                )
+                .await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await
+        .unwrap();
+    let day_link = format!("span:{days}");
+    let year_link = format!("span:{years}");
+    let answer = format!(
+        "\u{bc30}\u{c1a1}\u{c5d0}\u{b294} 3\u{c77c} [{day_link}] \u{ac78}\u{b9bd}\u{b2c8}\u{b2e4}. \u{acc4}\u{c57d} \u{ae30}\u{ac04}\u{c740} 2\u{b144} [{year_link}]\u{c785}\u{b2c8}\u{b2e4}.\n4\u{c77c} [{day_link}]\n2026\u{b144} 12\u{c6d4} 15\u{c77c}\n`5\u{c77c}`\n```\n6\u{b144}\n```"
+    );
+    let frames = json!([
+        line_frame(json!({"type":"message", "id":"t3", "message":{
+            "role":"assistant", "timestamp":3, "content":[
+                {"type":"toolCall", "id":"d", "name":"open", "arguments":{"ref":day_link}},
+                {"type":"toolCall", "id":"y", "name":"open", "arguments":{"ref":year_link}}
+            ]
+        }})),
+        tool_call("d", "open", json!({"ref":day_link})),
+        {"type":"line", "line":result_line("r2", "d", "open", false)},
+        tool_call("y", "open", json!({"ref":year_link})),
+        {"type":"line", "line":result_line("r3", "y", "open", false)},
+        answer_frame("t4", Some(4), &answer)
+    ]);
+    c.post(&awaiting(&frames)).await;
+    let turn = c.settled(2).await[1].0;
+    let checks = for_turn(&store, &agent, turn).await.unwrap();
+    assert_eq!(checks.len(), 3, "{checks:?}");
+    for (check, (figure, link, status)) in checks.iter().zip([
+        ("3\u{c77c}", &day_link, CheckStatus::Matched),
+        ("2\u{b144}", &year_link, CheckStatus::Matched),
+        ("4\u{c77c}", &day_link, CheckStatus::NotFound),
+    ]) {
+        assert_eq!(check.figure, figure);
+        assert_eq!(check.link.as_ref(), Some(link));
+        assert_eq!(check.resolved_link.as_ref(), Some(link));
+        assert_eq!(check.status, status);
+    }
+}

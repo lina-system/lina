@@ -480,3 +480,36 @@ fn recognizes_space_separated_percentage_and_currency_symbols() {
         ("20", "USD")
     );
 }
+
+#[test]
+fn korean_durations_keep_their_units_and_exclude_calendar_dates() {
+    let days = "3\u{c77c}";
+    let years = "2\u{b144}";
+    let spans = [span(7, days), span(8, years)];
+    for (amount, id, status) in [
+        (days, "7", CheckStatus::Matched),
+        (years, "8", CheckStatus::Matched),
+        ("4\u{c77c}", "7", CheckStatus::NotFound),
+        ("3\u{b144}", "7", CheckStatus::NotFound),
+        ("1\u{b144}", "8", CheckStatus::NotFound),
+    ] {
+        let figures = extract_figures(&format!("{amount} [span:{id}]"));
+        assert_eq!(figures.len(), 1, "{amount}");
+        assert_eq!(figures[0].text, amount);
+        assert_eq!(figures[0].link, Some(Link::Span(id.into())));
+        assert_eq!(
+            check_passage(None, 0, &figures[0], id, &spans).status,
+            status
+        );
+    }
+    for date in [
+        "2026\u{b144} 12\u{c6d4} 15\u{c77c}",
+        "2026\u{b144}12\u{c6d4}15\u{c77c}",
+        "12\u{c6d4} 3\u{c77c}",
+        "2026\u{b144}",
+    ] {
+        assert!(extract_figures(date).is_empty(), "{date}");
+        assert!(extract_quantities(date).is_empty(), "{date}");
+    }
+    assert!(extract_figures(&format!("`{days}`\n```\n{years}\n```")).is_empty());
+}
