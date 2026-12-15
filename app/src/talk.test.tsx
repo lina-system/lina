@@ -321,17 +321,25 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     send.open();
   });
 
-  test.each([0, 120])("phone keeps a local reply in place when history arrives after another %i px of scrolling", async (extra) => {
+  test.each([
+    { extra: 0, confirmed: false },
+    { extra: 120, confirmed: false },
+    { extra: 0, confirmed: true },
+  ])("phone preserves the reply after $extra px of scrolling, confirmed while away: $confirmed", async ({ extra, confirmed }) => {
     const history = openGate(), finish = openGate(), source = new SyntheticSource();
+    const saved: AgentTalkHistory["messages"] = [];
     const reply = "진행 상황을 정리하고 있어요. ".repeat(80).trim();
     vi.spyOn(source, "agentTalk").mockImplementation(async (agent, body) => ({
       ok: true,
       events: (async function* () {
-        for (const frame of syntheticAgentTalkFrames(agent, talkText(body), nowSeconds())) {
+        const timestamp = nowSeconds();
+        for (const frame of syntheticAgentTalkFrames(agent, talkText(body), timestamp)) {
+          if (frame.event === "talk.started" && frame.data.message_id) saved.push({ role: "user", id: frame.data.message_id, content: talkText(body), timestamp });
           if (frame.event === "assistant.delta") continue;
           if (frame.event === "assistant.completed") {
             yield { ...frame, data: { ...frame.data, content: reply } };
             await finish.promise;
+            saved.push({ role: "assistant", id: frame.data.message_id, content: `${reply} 완료`, timestamp });
           } else yield frame;
         }
       })(),
@@ -356,15 +364,20 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
       }
       return new DOMRect();
     });
-    const offset = () => chat().getByText(reply).closest("li")!.getBoundingClientRect().top;
+    const offset = () => chat().getByText(reply, { exact: false }).closest("li")!.getBoundingClientRect().top;
     box.to(historyHeight + replyTop + 400);
     await chat().findByTestId("talk-jump");
     const before = offset();
     await act(async () => navigate("#/talk/ag-2"));
+    if (confirmed) await act(async () => finish.open());
     const read = source.agentTalkHistory.bind(source);
     vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
-      if (agent === "ag-1") await history.promise;
-      return read(agent);
+      const result = await read(agent);
+      if (agent === "ag-1") {
+        await history.promise;
+        if (confirmed && result.kind === "data") result.data.messages.push(...saved);
+      }
+      return result;
     });
     const local = scrollBox(pane(), replyTop + replyHeight, 500);
     await act(async () => navigate("#/talk/ag-1"));
@@ -375,6 +388,7 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     local.grow(historyHeight);
     history.open();
     await chat().findByText(original);
+    if (confirmed) await chat().findByText(`${reply} 완료`);
     expect(offset()).toBe(expected);
     await chat().findByTestId("talk-jump");
     finish.open();

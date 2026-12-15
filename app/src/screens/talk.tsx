@@ -600,12 +600,12 @@ function outbox(source: Source, agent: string): Outbox {
 
 function bubbleLine(turn: Sent, bubble: TalkBubble, index: number): ThreadLine {
   const pace = turn.state === "stopped" || turn.state === "failed" ? {} : { pace: { key: `${turn.key}:${bubble.draft?.call ?? bubble.call ?? bubble.id ?? index}`, ready: !bubble.open || bubble.draft !== undefined || index < turn.bubbles.length - 1 } };
-  return { key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`, mine: false, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), ...(bubble.ref ? { ref: bubble.ref } : {}), ...(bubble.draft ? { draft: bubble.draft } : {}), ...(bubble.steps?.length ? { steps: bubble.steps } : {}), ...(bubble.label ? { label: bubble.label } : {}), ...pace };
+  return { key: turn.bubbles.length === 1 ? turn.key : `${turn.key}-${bubble.id ?? index}`, id: bubble.id ?? undefined, mine: false, text: bubble.text, at: turn.replyAt, state: shownState(bubble.open, turn.state), ...(bubble.ref ? { ref: bubble.ref } : {}), ...(bubble.draft ? { draft: bubble.draft } : {}), ...(bubble.steps?.length ? { steps: bubble.steps } : {}), ...(bubble.label ? { label: bubble.label } : {}), ...pace };
 }
 const mineKey = (turn: Sent) => `${turn.key}-mine`;
 function sentLines(turn: Sent): ThreadLine[] {
   const shown = turn.attached ? shownOfSent(turn.attached) : [];
-  const mine: ThreadLine = { key: mineKey(turn), mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" || turn.state === "unsent" || turn.state === "stopped" ? turn.state : "done", ...(shown.length ? { attached: shown } : {}) };
+  const mine: ThreadLine = { key: mineKey(turn), id: turn.id ?? undefined, mine: true, text: turn.message, at: turn.at, state: turn.state === "sending" || turn.state === "unsent" || turn.state === "stopped" ? turn.state : "done", ...(shown.length ? { attached: shown } : {}) };
   return turn.state === "sending" ? [mine] : [mine, ...turn.bubbles.map((b, i) => bubbleLine(turn, b, i))];
 }
 
@@ -861,7 +861,7 @@ export function withGoalSends(lines: readonly ThreadLine[], sends: readonly Goal
   for (const sent of sends) {
     let at = sent.after === null ? 0 : out.findIndex((line) => line.id === sent.after) + 1;
     if (at === 0 && sent.after !== null) at = out.length;
-    for (let next = out.at(at); next && next.id === undefined && next.at !== null && next.at <= sent.at; next = out.at(at)) at += 1;
+    for (let next = out.at(at); next && (next.id === undefined || next.state !== "kept") && next.at !== null && next.at <= sent.at; next = out.at(at)) at += 1;
     out.splice(at, 0, goalLine(sent));
   }
   return out;
