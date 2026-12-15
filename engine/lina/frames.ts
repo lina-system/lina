@@ -188,7 +188,7 @@ export type ReadFrame = {
 } & ({ text: string } | { sha256: string; bytes: number });
 
 export type EngineFrame =
-	| { type: "hello"; version: number; build: string }
+	| { type: "hello"; version: number; build?: string }
 	| { type: "line"; line: string }
 	| { type: "rewrite"; from: number; lines: string[]; size: number }
 	| { type: "tool_call"; id: string; call: string; tool: string; arguments: Record<string, unknown>; subagent?: true }
