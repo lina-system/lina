@@ -93,6 +93,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
             "#[cfg(test)]\nfn test_helper() { unimplemented!(); }\n",
             "#[test]\nfn bare_test() { todo!(); }\n",
             "#[tokio::test(start_paused = true)]\nasync fn async_test() { unimplemented!(); }\n",
+            "#![cfg(test)]\nfn whole_file_test_only() { todo!(); unimplemented!(); }\n",
             "pub fn my_todo() {}\n",
         ],
     ),
@@ -345,6 +346,40 @@ def test_cli_exits_one_on_rust_prod_stub_after_inline_test_mod(tmp_path: Path):
     assert proc.returncode == 1, proc.stdout + proc.stderr
     assert "::error file=crates/lina-core/src/sample.rs,line=8::[rust-prod-stub]" in proc.stdout
     assert "1 error(s), 0 warning(s)" in proc.stdout
+
+
+def test_cli_scopes_inner_cfg_test_to_enclosing_module(tmp_path: Path):
+    source = (
+        "pub fn prod() {\n"
+        "    unimplemented!();\n"
+        "}\n"
+        "\n"
+        "mod checks {\n"
+        "    #![cfg(test)]\n"
+        "    #[test]\n"
+        "    fn ok() {\n"
+        "        todo!();\n"
+        "    }\n"
+        "}\n"
+        "\n"
+        "pub fn after() {\n"
+        "    todo!();\n"
+        "}\n"
+    )
+    _write_files(
+        tmp_path,
+        {
+            "crates/lina-core/src/scoped.rs": source,
+            "crates/lina-core/src/file_test_only.rs": "#![cfg(test)]\nfn skipped() { todo!(); }\n",
+        },
+    )
+    proc = _run_cli(tmp_path)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "::error file=crates/lina-core/src/scoped.rs,line=2::[rust-prod-stub]" in proc.stdout
+    assert "::error file=crates/lina-core/src/scoped.rs,line=14::[rust-prod-stub]" in proc.stdout
+    assert "line=9" not in proc.stdout
+    assert "file_test_only.rs" not in proc.stdout
+    assert "2 error(s), 0 warning(s)" in proc.stdout
 
 
 def test_cli_passes_on_real_repo_checkout():

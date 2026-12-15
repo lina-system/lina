@@ -591,7 +591,12 @@ def _has_allow_comment(raw_lines: list[str], line_no: int, pattern: re.Pattern[s
     return False
 
 
-_RUST_INNER_CFG_TEST = re.compile(r"#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_RUST_INNER_CFG_TEST = re.compile(
+    r"#!\s*\[\s*(?:"
+    r"cfg\s*\(\s*test\s*\)"
+    r"|cfg\s*\(\s*all\s*\([^)]*\btest\b[^)]*\)\s*\)"
+    r")\s*\]"
+)
 _RUST_TEST_ATTR = re.compile(
     r"#\s*\[\s*(?:"
     r"cfg\s*\(\s*test\s*\)"
@@ -660,10 +665,60 @@ def _rust_item_end(code: str, start: int) -> int:
     return n
 
 
+def _enclosing_brace_span(code: str, offset: int) -> tuple[int, int] | None:
+    """Return the `(open, close_end)` span of the innermost `{ ... }` enclosing offset, or None at top level."""
+    open_braces: list[int] = []
+    for idx in range(offset):
+        ch = code[idx]
+        if ch == "{":
+            open_braces.append(idx)
+        elif ch == "}" and open_braces:
+            open_braces.pop()
+    if not open_braces:
+        return None
+    open_idx = open_braces[-1]
+    depth = 1
+    idx = open_idx + 1
+    n = len(code)
+    while idx < n and depth > 0:
+        ch = code[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        idx += 1
+    return open_idx, idx
+
+
+def _blank_spans(code: str, spans: list[tuple[int, int]]) -> str:
+    if not spans:
+        return code
+    spans.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in spans:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    out: list[str] = []
+    pos = 0
+    for start, end in merged:
+        out.append(code[pos:start])
+        out.append("\n" * code.count("\n", start, end))
+        pos = end
+    out.append(code[pos:])
+    return "".join(out)
+
+
 def _strip_rust_test_items(stripped: str) -> str:
     """Blank test-only Rust items while preserving newlines so production code after them is still scanned."""
-    if _RUST_INNER_CFG_TEST.search(stripped):
-        return "\n" * stripped.count("\n")
+    inner_spans: list[tuple[int, int]] = []
+    for match in _RUST_INNER_CFG_TEST.finditer(stripped):
+        span = _enclosing_brace_span(stripped, match.start())
+        if span is None:
+            return "\n" * stripped.count("\n")
+        inner_spans.append(span)
+    stripped = _blank_spans(stripped, inner_spans)
 
     out: list[str] = []
     pos = 0
