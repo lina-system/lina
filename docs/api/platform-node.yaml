@@ -80,6 +80,8 @@ paths:
       responses:
         '200': {description: Keep the task folder locked and collect the requested observation once., content: {application/json: {schema: {$ref: '#/components/schemas/CheckRequest'}}}}
         '204': {description: No node observation requested.}
+        '400': {description: Invalid run resource measurements., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: The report does not match the expected field types.}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/StaleClaim'}
         '500': {$ref: '#/components/responses/StoreError'}
@@ -579,6 +581,17 @@ components:
         resume_error: {type: string, enum: [workspace, journal, missing_journal, session_files, snapshot, confirmation]}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
         read: {type: array, items: {type: string, format: uuid}, description: "The receipt (answer) of each note that was written into the tool's input before its result (lina#1058). Only a note handed under this claim counts, and only for the version of the answer it carried; the core accepts no run that ends with an answer of the person it has not read."}
+        resources:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: Optional measurements from the first accepted end of the run. Omit when unavailable.
+          required: [class_key, peak_anon_mib, cpu_secs, wall_secs]
+          properties:
+            class_key: {type: string, minLength: 1, maxLength: 256, description: Nonblank command class without arguments or secrets. At most 256 UTF-8 bytes.}
+            peak_anon_mib: {type: integer, minimum: 0, maximum: 2147483647}
+            cpu_secs: {type: number, minimum: 0}
+            wall_secs: {type: number, minimum: 0, not: {enum: [0]}}
     # One request of the owner's client for a run's preview (lina#601). `path` starts with `/` and carries the query; `body` is base64.
     PreviewAsk: {type: object, required: [ask, method, path, headers, body], properties: {ask: {type: string, format: uuid}, method: {type: string, enum: [GET, HEAD, POST, PUT, PATCH, DELETE]}, path: {type: string}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}
     PreviewAnswer: {type: object, required: [status, headers, body], properties: {status: {type: integer, minimum: 200, maximum: 599}, headers: {$ref: '#/components/schemas/PreviewHeaders'}, body: {type: string, format: byte}}}

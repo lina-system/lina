@@ -31,6 +31,16 @@ async fn end(
     Path(run): Path<Uuid>,
     Json(report): Json<Report>,
 ) -> Res {
+    if report
+        .resources
+        .as_ref()
+        .is_some_and(|sample| !sample.valid())
+    {
+        return Err(super::Refusal::bad_request(
+            "invalid_resources",
+            "Send a nonblank class key of at most 256 bytes, nonnegative memory and CPU time, and positive wall time.",
+        ));
+    }
     let (run, claim) = (RunId(run), Claim(report.claim));
     let ended = app
         .shared(async |tx| {
@@ -89,7 +99,16 @@ async fn end(
                     result: report.result.as_deref(),
                     head: report.head.as_deref(),
                 };
-                return record::end(tx, run, machine, claim, end, report.checks).await;
+                return record::end(
+                    tx,
+                    run,
+                    machine,
+                    claim,
+                    end,
+                    report.checks,
+                    report.resources.as_ref(),
+                )
+                .await;
             };
             Ok(if skipped {
                 Ended::Skipped
