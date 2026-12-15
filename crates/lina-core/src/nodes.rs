@@ -27,8 +27,8 @@ use crate::talk::{Notice, notice_add};
 const ASKED_OF: &str =
     "SELECT m.node_id, jsonb_typeof(m.tools) = 'object' AND (m.tools ? $2 OR m.failing ? $2)
     FROM public.nodes m WHERE m.name = $1 AND m.removed_at IS NULL";
-const ASK: &str =
-    "INSERT INTO public.node_asks (ask_id, node_id, action, target) VALUES ($1, $2, $3, $4)
+const ASK: &str = "INSERT INTO public.node_asks (ask_id, node_id, action, target, dispatched_at)
+    VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN statement_timestamp() END)
     ON CONFLICT (node_id, action, target) WHERE ended_at IS NULL DO NOTHING";
 /// Invalid states match no row instead of failing a CHECK constraint, which would log raw target/state text.
 const END: &str = "UPDATE public.node_asks a SET state = $4, ended_at = now()
@@ -186,6 +186,7 @@ impl Os {
 pub enum Ask<'a> {
     Restart { service: &'a str },
     SignIn { tool: &'a str },
+    CodexDevice(Uuid),
 }
 
 impl<'a> Ask<'a> {
@@ -193,6 +194,7 @@ impl<'a> Ask<'a> {
         match self {
             Ask::Restart { service } => ("restart", service),
             Ask::SignIn { tool } => ("sign-in", tool),
+            Ask::CodexDevice(_) => ("sign-in", "codex"),
         }
     }
 }
@@ -523,12 +525,21 @@ pub async fn machine_ask(
         .any(|(node, _)| *node == machine);
     match ask {
         Ask::Restart { .. } if running => return Ok(Asked::RunActive),
-        Ask::SignIn { .. } if !reported => return Ok(Asked::NoTool),
-        Ask::SignIn { .. } => expire_sign_ins(tx, Some(MachineId(machine))).await?,
+        Ask::SignIn { .. } | Ask::CodexDevice(_) if !reported => return Ok(Asked::NoTool),
+        Ask::SignIn { .. } | Ask::CodexDevice(_) => {
+            expire_sign_ins(tx, Some(MachineId(machine))).await?
+        }
         _ => {}
     }
+    let (id, skip_browser_dispatch) = match ask {
+        Ask::CodexDevice(id) => (id, true),
+        _ => (Uuid::new_v4(), false),
+    };
     if !(tx
-        .execute(ASK, &[&Uuid::new_v4(), &machine, &action, &target])
+        .execute(
+            ASK,
+            &[&id, &machine, &action, &target, &skip_browser_dispatch],
+        )
         .await?
         > 0)
     {
@@ -540,6 +551,8 @@ pub async fn machine_ask(
 
 #[derive(Serialize, serde::Deserialize)]
 pub struct SignIn {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub device: bool,
     pub ask: Uuid,
     pub tool: String,
 }
@@ -649,6 +662,7 @@ pub(crate) async fn sign_in_give(
         )
         .await?
         .map(|row| SignIn {
+            device: false,
             ask: row.get(0),
             tool: row.get(1),
         }))

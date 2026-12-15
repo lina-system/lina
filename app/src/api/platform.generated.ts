@@ -184,6 +184,22 @@ export interface paths {
         patch: operations["updateNode"];
         trace?: never;
     };
+    "/nodes/{name}/codex-device-sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["startCodexDeviceSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{name}/probe": {
         parameters: {
             query?: never;
@@ -261,6 +277,23 @@ export interface paths {
         put?: never;
         /** @description Cancel this pending sign-in request. The node stops the command on its next poll. This does not sign out an account. */
         post: operations["cancelDeviceSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{name}/sign-in/{ask}/prompt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Only the initiating owner device can read this uncached prompt while the request is active. */
+        get: operations["codexDevicePrompt"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -784,6 +817,13 @@ export interface components {
             type: "close";
             /** @enum {integer} */
             v: 1;
+        };
+        CodexDevicePrompt: {
+            code: string | null;
+        };
+        CodexDeviceRequest: {
+            /** Format: uuid */
+            ask: string;
         };
         CoreError: {
             error: {
@@ -1888,6 +1928,33 @@ export interface operations {
             500: components["responses"]["ErrorResponse"];
         };
     };
+    startCodexDeviceSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodexDeviceRequest"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     probeNode: {
         parameters: {
             query?: never;
@@ -2035,6 +2102,34 @@ export interface operations {
             };
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    codexDevicePrompt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ask: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodexDevicePrompt"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };

@@ -6,6 +6,7 @@ mod app;
 mod channels;
 mod decisions;
 mod desk;
+mod device_sign_in;
 mod devices;
 mod forge;
 mod gate;
@@ -116,6 +117,7 @@ pub struct Core {
 }
 
 struct App {
+    prompts: device_sign_in::Prompts,
     engine: Engine,
     hold: Duration,
     large_files: LargeFiles,
@@ -287,6 +289,7 @@ pub async fn serve_with_readers(
     );
     mcp_oauth.proxy.start().await?;
     let app = Arc::new(App {
+        prompts: Default::default(),
         engine: Engine {
             engines: crate::wire::engines::Engines::new(usize::from(core.engine_limit.get())),
             program: core.engine,

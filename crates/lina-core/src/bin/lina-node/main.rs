@@ -6,6 +6,7 @@ mod activity;
 mod answers;
 mod build_cache;
 mod check;
+mod device_sign_in;
 mod disk;
 mod drive;
 mod fetch;

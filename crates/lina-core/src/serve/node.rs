@@ -71,6 +71,8 @@ struct Joined {
 struct Poll {
     #[serde(default)]
     accepts_sign_in: bool,
+    #[serde(default)]
+    accepts_device_sign_in: bool,
     room: u32,
     #[serde(default)]
     free_gpus: Vec<u32>,
@@ -733,6 +735,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/sends", post(send))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
         .route("/sign-ins/{ask}/end", post(sign_in_end))
+        .route("/sign-ins/{ask}/prompt", post(prompt))
         .route("/probes/{probe}/end", post(probe::end))
         .merge(model::routes())
 }
@@ -789,6 +792,49 @@ async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
     }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prompt {
+    code: String,
+}
+async fn prompt(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Path(ask): Path<Uuid>,
+    body: Result<Json<Prompt>, axum::extract::rejection::JsonRejection>,
+) -> Res<StatusCode> {
+    let Json(Prompt { code }) = body
+        .ok()
+        .filter(|Json(p)| {
+            (4..=32).contains(&p.code.len())
+                && p.code
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+        .ok_or_else(|| Refusal::bad_request("invalid_prompt", "invalid device prompt"))?;
+    let token = bearer(&headers)?;
+    let active = app
+        .shared(async |tx| {
+            if !nodes::poll_authorized(tx, machine, token).await? {
+                return Ok(None);
+            }
+            nodes::expire_sign_ins(tx, Some(machine)).await?;
+            Ok(Some(
+                nodes::active_sign_ins(tx, machine).await?.contains(&ask),
+            ))
+        })
+        .await?
+        .ok_or_else(unauthorized)?;
+    if !active || !app.prompts.publish(ask, code) {
+        return Err(Refusal::conflict(
+            "stale_sign_in",
+            "no pending device prompt",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn sign_in_end(
     State(app): AppState,
     Machine(machine): Machine,
@@ -817,6 +863,7 @@ async fn sign_in_end(
             "the sign-in is not open for this node",
         ));
     }
+    app.prompts.remove(ask);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -894,12 +941,24 @@ async fn poll(
                 }
                 None => None,
             };
-            let sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
-            let active_sign_ins = if poll.accepts_sign_in {
-                Some(nodes::active_sign_ins(tx, machine).await?)
-            } else {
-                None
-            };
+            let mut sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
+            let mut active = nodes::active_sign_ins(tx, machine).await?;
+            if sign_in.is_none()
+                && let Some(ask) = app.prompts.dispatch(&active)
+            {
+                if poll.accepts_sign_in && poll.accepts_device_sign_in {
+                    sign_in = Some(nodes::SignIn {
+                        ask,
+                        tool: "codex".into(),
+                        device: true,
+                    });
+                } else {
+                    nodes::sign_in_end(tx, machine, ask, nodes::SignInOutcome::Failed).await?;
+                    app.prompts.remove(ask);
+                    active.retain(|id| *id != ask);
+                }
+            }
+            let active_sign_ins = poll.accepts_sign_in.then_some(active);
             Ok(Some((stop, notes, run, probe, sign_in, active_sign_ins)))
         })
         .await?

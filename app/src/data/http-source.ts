@@ -2,7 +2,7 @@ import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
   routePath, runFilePath, SETTINGS_PATH, SETTINGS_ROLLBACK_PATH, talkImagePath, talkPath, talkReferencesPath, talkSourcesPath, titlePath,
-  type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
+  type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
@@ -213,6 +213,8 @@ export class HttpSource implements Source {
   completeOAuth = (id: string, query: string) => this.post<OAuth["OAuthCompleted"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id) + "/complete", { query });
   cancelOAuth = (id: string) => this.post<OAuth["OAuthCancelled"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id) + "/cancel", {});
   revokeOAuth = (id: string) => this.post<OAuth["OAuthRevoked"]>(BOARD_BASE + "/oauth/grants/" + encodeURIComponent(id) + "/revoke", {});
+  startCodexDevice = (name: string) => this.post<CodexDeviceRequest>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/codex-device-sign-in`, {});
+  codexPrompt = (name: string, ask: string, signal: AbortSignal) => this.get<CodexDevicePrompt>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in/${encodeURIComponent(ask)}/prompt`, signal, false);
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
   cancelDeviceSignIn = (name: string, ask: string) => this.postEmpty(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in/${encodeURIComponent(ask)}/cancel`);
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
