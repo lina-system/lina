@@ -424,7 +424,7 @@ async fn status_checks(State(app): AppState, headers: HeaderMap) -> axum::respon
         .unwrap_or_default();
     tagged_stamped(
         &headers,
-        json!({"core_version": crate::VERSION, "checks": checks}),
+        json!({"core_version": crate::VERSION, "checks": checks, "engines": app.engine.engines.counts()}),
     )
 }
 

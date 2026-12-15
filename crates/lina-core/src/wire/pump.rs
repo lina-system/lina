@@ -111,6 +111,7 @@ pub struct Launch {
     pub dir: PathBuf,
     pub home: PathBuf,
     pub tmp: Option<PathBuf>,
+    pub(crate) place: Option<super::engines::Place>,
     worker: bool,
     /// When true, `program` is a container runtime client attaching to a pre-created container slot
     /// that already carries the worker's isolation, environment, mounts, and resource limits.
@@ -135,6 +136,7 @@ impl Launch {
             dir,
             home,
             tmp: None,
+            place: None,
             worker: false,
             contained: false,
             variables: Vec::new(),
@@ -340,7 +342,17 @@ pub fn start(
     let (reports, heard) = mpsc::unbounded_channel();
     let times = (launch.start_time, launch.stop_time);
     tokio::spawn(run_pump(
-        child, group, stdout, errors, writes, rx, reports, open, lines, times,
+        child,
+        group,
+        launch.place,
+        stdout,
+        errors,
+        writes,
+        rx,
+        reports,
+        open,
+        lines,
+        times,
     ));
     Ok((
         Handle {
@@ -530,7 +542,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
 )]
 #[rustfmt::skip]
 async fn run_pump(
-    child: Child, listed: Option<Listed>, stdout: ChildStdout, errors: JoinHandle<()>,
+    child: Child, listed: Option<Listed>, place: Option<super::engines::Place>, stdout: ChildStdout, errors: JoinHandle<()>,
     writes: mpsc::UnboundedSender<Vec<u8>>, mut commands: mpsc::UnboundedReceiver<Order>,
     reports: mpsc::UnboundedSender<Report>, open: Open, lines: Vec<String>, (start_time, stop_time): (Duration, Duration),
 ) {
@@ -584,6 +596,7 @@ async fn run_pump(
         };
     };
     reap(child, listed, writes, &end, stop_time, sigchld).await;
+    drop(place);
     drain(&mut lines, &reports).await;
     let _ = time::timeout(DRAIN, errors).await;
     let _ = reports.send(Report::End(end));

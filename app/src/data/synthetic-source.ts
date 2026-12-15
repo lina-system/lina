@@ -109,7 +109,7 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     }
     case "connections": return { connections: [] };
     case "devices": return scene.devices;
-    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, checks: [] };
+    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, engines: { running: 0, waiting: 0 }, checks: [] };
     case "report": { const [report, version] = (id ?? "").split("@"), found = scene.reports[report]; return found ? reportOf(found, version ? Number(version) : undefined) : undefined; }
     case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
     case "desk": return DESK;

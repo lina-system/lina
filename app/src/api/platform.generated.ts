@@ -1436,6 +1436,10 @@ export interface components {
             at: number;
             checks: components["schemas"]["StatusCheck"][];
             core_version: string;
+            engines: {
+                running: number;
+                waiting: number;
+            };
             /** @enum {integer} */
             version: 1;
         };

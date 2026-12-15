@@ -36,6 +36,7 @@ use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::wire::before;
+use crate::wire::engines::{Engines, Priority};
 use crate::wire::frame::{
     self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
     Words,
@@ -47,6 +48,7 @@ use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
 
 pub struct Engine {
+    pub(crate) engines: std::sync::Arc<Engines>,
     pub program: PathBuf,
     pub home: PathBuf,
 }
@@ -921,6 +923,12 @@ async fn launch(
         blank: setup.talk,
         fresh: setup.kind == Kind::Goal,
     };
+    let priority = if setup.talk {
+        Priority::Person
+    } else {
+        Priority::Background
+    };
+    launch.place = Some(engine.engines.acquire(priority).await);
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
         Kind::Goal => kept::start_fresh(&services.store, session, rows, open, launch),
@@ -1373,7 +1381,8 @@ impl<'a> Conversing<'a, '_> {
         stop: &mut (impl Future<Output = ()> + Unpin),
         on_unchanged: Option<Ended>,
     ) -> Result<u32, Ended> {
-        let shortened = tokio::select! { biased; () = stop => None, s = self.shorten() => Some(s) };
+        let shortened =
+            tokio::select! { biased; () = &mut *stop => None, s = self.shorten() => Some(s) };
         let Some(res) = shortened else {
             self.handle.stop_to_sent();
             return Err(Ended::Stopped);
@@ -1381,7 +1390,11 @@ impl<'a> Conversing<'a, '_> {
         match res {
             Err(f) => Err(Ended::Failed(f)),
             Ok(false) if on_unchanged.is_some() => Err(on_unchanged.expect("checked")),
-            Ok(_) => self.resume(tools, stripped).await.map_err(Ended::Failed),
+            Ok(_) => tokio::select! {
+                biased;
+                () = stop => Err(Ended::Stopped),
+                result = self.resume(tools, stripped) => result.map_err(Ended::Failed),
+            },
         }
     }
 
