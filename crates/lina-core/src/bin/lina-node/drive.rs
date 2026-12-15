@@ -812,13 +812,64 @@ struct RunDirs<'a> {
     build_cache: Option<&'a BuildCacheConfig>,
 }
 
-async fn observe_engine(program: &Path, home: &Path) -> io::Result<(String, u32)> {
+async fn engine_probe_slot(
+    cfg: &ContainerConfig,
+    node_root: &Path,
+    owner: &Owner,
+    program: &Path,
+    home: &Path,
+) -> io::Result<SlotContainer> {
+    let (binary, mount) = slot::container_binary(program);
+    let home = slot::absolute_mount_path(home);
+    let mut mounts = vec![SlotMount {
+        source: home.clone(),
+        target: home.clone(),
+        readonly: false,
+    }];
+    mounts.extend(mount);
+    let path = home.to_string_lossy().into_owned();
+    let spec = SlotSpec {
+        name: slot::container_name(Uuid::new_v4()),
+        image: cfg.image.clone(),
+        memory_mib: cfg.memory_mib,
+        cpus: cfg.cpus,
+        workdir: home.clone(),
+        mounts,
+        env: vec![
+            ("HOME".into(), path.clone()),
+            ("LINA_ENGINE_HOME".into(), path),
+            (
+                "LINA_ENGINE_NATIVES_DIR".into(),
+                home.join("natives").to_string_lossy().into_owned(),
+            ),
+        ],
+        secret_env: vec![],
+        gpu: None,
+        user: Some(slot::current_uid_gid()),
+        command: vec![binary, "lina".into()],
+    };
+    let (root, cfg, owner) = (node_root.to_owned(), cfg.clone(), owner.clone());
+    tokio::task::spawn_blocking(move || SlotContainer::create(&root, &cfg, &owner, &spec))
+        .await
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)
+}
+
+async fn observe_engine(
+    program: &Path,
+    home: &Path,
+    slot: Option<&SlotContainer>,
+) -> io::Result<(String, u32)> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-    let mut command = Command::new(program);
-    lina_core::wire::pump::isolate(&mut command, home);
+    let mut command = if let Some(slot) = slot {
+        slot.start_command()
+    } else {
+        let mut command = Command::new(program);
+        lina_core::wire::pump::isolate(&mut command, home);
+        command.current_dir(home).arg("lina");
+        command
+    };
     let mut child = command
-        .current_dir(home)
-        .arg("lina")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -872,11 +923,25 @@ async fn observed(
     tool: &Tool,
     program: &Path,
     temp: &Path,
-    container: Option<&mut ContainerConfig>,
+    container: Option<(&mut ContainerConfig, &Path, &Owner)>,
 ) -> Result<lina_core::goals::runtime::Runtime, SetUp> {
     use lina_core::goals::runtime::{Runtime, setup};
+    let mut probe = None;
+    let image = if let Some((cfg, root, owner)) = container {
+        pin_image(cfg, given.pinned.as_ref().and_then(|p| p.image.as_deref())).await?;
+        if tool.name == ENGINE {
+            probe = Some(engine_probe_slot(cfg, root, owner, program, temp).await?);
+        }
+        Some(cfg.image.clone())
+    } else {
+        None
+    };
     let (engine, protocol) = if tool.name == ENGINE {
-        let (build, protocol) = observe_engine(program, temp).await?;
+        let hello = observe_engine(program, temp, probe.as_ref()).await;
+        if let Some(slot) = probe {
+            slot.remove_async().await;
+        }
+        let (build, protocol) = hello?;
         (Some(build), Some(protocol))
     } else {
         (None, None)
@@ -888,12 +953,6 @@ async fn observed(
                 None => folder.revision().await?,
             },
         )
-    } else {
-        None
-    };
-    let image = if let Some(cfg) = container {
-        pin_image(cfg, given.pinned.as_ref().and_then(|p| p.image.as_deref())).await?;
-        Some(cfg.image.clone())
     } else {
         None
     };
@@ -1578,7 +1637,9 @@ pub async fn drive(
             kind,
             binary,
             &run_temp.tmp,
-            pinned_container.as_mut(),
+            pinned_container
+                .as_mut()
+                .map(|cfg| (cfg, node_root.as_path(), &owner)),
         )
         .await?;
         loop {
@@ -1897,6 +1958,82 @@ mod tests {
 
     use super::*;
     use crate::test_support::{TempDir, handed};
+
+    #[tokio::test]
+    async fn runtime652_observes_the_engine_in_the_pinned_image() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("runtime652_probe");
+        let root = temp.path();
+        let runtime = root.join("oci");
+        fs::write(&runtime, r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$*" in
+  *--help*) echo '  --label list   Set metadata labels';;
+  'image inspect '*stable) echo sha256:retained;;
+  'image inspect '*sha256:retained) echo sha256:retained;;
+  'create '*"sha256:retained lina-engine-test-652 lina") touch created; echo slot;;
+  'start -a -i '*) test -f created; echo '{"type":"hello","build":"image-engine","version":1}'; read -r line;;
+  'rm '*) rm -f created;;
+  *) exit 1;;
+esac
+"#).unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut cfg = ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(runtime),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == ENGINE)
+            .unwrap();
+        let task = Uuid::new_v4();
+        let mut given: Given =
+            serde_json::from_value(json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"goal":Uuid::new_v4()}))
+                .unwrap();
+        given.setup = Some(lina_core::goals::runtime::setup(
+            Some(ENGINE),
+            None,
+            None,
+            None,
+            None,
+        ));
+        let folder = Folder::open(root, task).unwrap();
+        let binary = Path::new("/usr/local/bin/lina-engine-test-652");
+        let home = root.join("home");
+        fs::create_dir(&home).unwrap();
+        let owner = Owner::for_run(given.run, given.goal, Duration::from_secs(90)).unwrap();
+        let seen = observed(
+            &given,
+            &folder,
+            tool,
+            binary,
+            &home,
+            Some((&mut cfg, root, &owner)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(seen.engine.as_deref(), Some("image-engine"));
+        assert_eq!(seen.protocol, Some(1));
+        assert_eq!(seen.image.as_deref(), Some("sha256:retained"));
+        assert!(!root.join("created").exists());
+        given.pinned = Some(seen.clone());
+        cfg.image = "new-tag".into();
+        let resumed = observed(
+            &given,
+            &folder,
+            tool,
+            binary,
+            &home,
+            Some((&mut cfg, root, &owner)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed, seen);
+        assert!(!root.join("created").exists());
+    }
 
     #[tokio::test]
     async fn runtime652_tag_and_branch_move_but_a_fresh_workspace_sees_the_pins() {
