@@ -249,6 +249,7 @@ pub(crate) async fn authorized(
     run: Uuid,
     claim: Uuid,
 ) -> Result<bool, StoreError> {
+    lock(tx).await?;
     Ok(tx
         .query_opt(
             "SELECT FROM goals.runs WHERE run_id=$1 AND node_id=$2 AND claim=$3
