@@ -180,7 +180,51 @@ components:
     InvalidActivity: {description: 'Code invalid_activity: the rows do not continue the seq numbers without a gap, or the batch has the wrong shape. Nothing was stored.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StaleClaim: {description: 'Code stale_claim: the claim no longer holds the run.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    ActivityReport: {type: object, additionalProperties: false, required: [claim, lines], properties: {claim: {type: string, format: uuid}, lines: {type: array, items: {$ref: 'goals.yaml#/components/schemas/ActivityLine'}}}}
+    ActivityReport:
+      type: object
+      additionalProperties: false
+      required: [claim, lines]
+      properties:
+        claim: {type: string, format: uuid}
+        lines: {type: array, items: {$ref: 'goals.yaml#/components/schemas/ActivityLine'}}
+        restored:
+          type: object
+          description: Send with empty lines after checking both objects and before starting the engine.
+          required: [revision, digest]
+          properties:
+            revision: {type: integer, format: int64}
+            digest: {type: string}
+    WorkerSave:
+      type: object
+      required: [digest, pair]
+      properties:
+        digest: {type: string, description: SHA-256 over the ordered worker snapshot.}
+        pair:
+          type: object
+          required: [run, generation, parent, files, local, deleted, journal, journal_size, journal_digest]
+          properties:
+            run: {type: string, format: uuid}
+            generation: {type: integer, format: int64}
+            parent: {type: integer, format: int64, nullable: true}
+            journal: {type: string, description: Private screened records of the same unfinished run.}
+            journal_size: {type: integer, minimum: 0}
+            journal_digest: {type: string}
+            deleted: {type: array, items: {type: string}}
+            files:
+              type: object
+              additionalProperties: {$ref: '#/components/schemas/SavedFile'}
+            local:
+              type: object
+              description: Private UTF-8 files under this run's local:// root, keyed by relative path.
+              additionalProperties: {$ref: '#/components/schemas/SavedFile'}
+    SavedFile:
+      type: object
+      required: [executable, size, sha256, bytes]
+      properties:
+        executable: {type: boolean}
+        size: {type: integer, minimum: 0}
+        sha256: {type: string}
+        bytes: {type: string, format: byte}
     JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
     JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
     PollRequest:
@@ -266,6 +310,13 @@ components:
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
+        checkpoint:
+          type: object
+          required: [generation, revision, restore]
+          properties:
+            generation: {type: integer, format: int64}
+            revision: {type: integer, format: int64, nullable: true}
+            restore: {nullable: true, allOf: [{$ref: '#/components/schemas/WorkerSave'}]}
         supports_command_until: {type: boolean, default: false, description: 'Only true permits the node to send command_until for this claim.'}
         activity_after: {type: integer, format: int64, minimum: 0, default: 0, description: 'The seq of the last activity row the core holds for the run. A resumed run sends its next rows from the seq after it. Absent means 0.'}
         activity_usage: {type: object, additionalProperties: {type: integer, format: int64, minimum: 0}, description: Token totals by model at the last saved activity row. A new run starts at zero.}
@@ -519,6 +570,8 @@ components:
         head: {type: string, nullable: true}
         line: {type: string, nullable: true}
         limit_until: {type: integer, nullable: true}
+        checkpoint: {$ref: '#/components/schemas/WorkerSave'}
+        resume_error: {type: string, enum: [workspace, journal, missing_journal, session_files, snapshot, confirmation]}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
         read: {type: array, items: {type: string, format: uuid}, description: "The receipt (answer) of each note that was written into the tool's input before its result (lina#1058). Only a note handed under this claim counts, and only for the version of the answer it carried; the core accepts no run that ends with an answer of the person it has not read."}
     # One request of the owner's client for a run's preview (lina#601). `path` starts with `/` and carries the query; `body` is base64.

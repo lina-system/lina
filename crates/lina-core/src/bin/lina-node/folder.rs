@@ -74,6 +74,19 @@ impl Dir {
         Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
     }
 
+    pub fn entries(&self) -> io::Result<at::Dir> {
+        Ok(at::Dir::read_from(&self.0)?)
+    }
+
+    pub fn open_child(&self, name: &str) -> io::Result<Self> {
+        Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
+    }
+
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        Ok(File::from(at::openat(&self.0, name, flags, Mode::empty())?))
+    }
+
     pub fn read(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Vec<u8>>> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         match at::openat(&self.0, name.as_ref(), flags, Mode::empty()) {
@@ -112,6 +125,18 @@ impl Dir {
         }
     }
 
+    pub fn remove_file(&self, name: &OsStr) -> io::Result<()> {
+        let stat = at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if at::FileType::from_raw_mode(stat.st_mode) != at::FileType::RegularFile {
+            return Err(io::Error::other("expected a regular workspace file"));
+        }
+        at::unlinkat(&self.0, name, AtFlags::empty()).map_err(Into::into)
+    }
+
+    pub fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
+        at::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(Into::into)
+    }
+
     pub fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
         let name = name.as_ref();
         match at::unlinkat(&self.0, name, AtFlags::empty()) {
@@ -137,6 +162,8 @@ impl Dir {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
+    #[error("worker restoration failed")]
+    Restore(lina_core::goals::resume::Failure),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("git {0} failed")]
@@ -172,6 +199,7 @@ pub struct Prepared {
     pub continued: bool,
     pub checkout: Option<Checkout>,
     pub brief: String,
+    pub answers_path: PathBuf,
 }
 
 pub fn note(mut log: &File, line: impl Display) {
@@ -557,6 +585,7 @@ impl Folder {
             continued,
             checkout,
             brief,
+            answers_path: answers.path(),
         })
     }
 }

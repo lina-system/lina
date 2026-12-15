@@ -39,6 +39,7 @@ pub mod progress;
 mod pull_request;
 mod read;
 pub mod recovery;
+pub mod resume;
 mod run;
 pub mod run_after;
 pub mod run_result;
