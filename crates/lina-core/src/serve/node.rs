@@ -68,6 +68,8 @@ struct Joined {
 
 #[derive(Deserialize)]
 struct Poll {
+    #[serde(default)]
+    accepts_sign_in: bool,
     room: u32,
     #[serde(default)]
     free_gpus: Vec<u32>,
@@ -86,6 +88,8 @@ struct Held {
 
 #[derive(Serialize)]
 struct Answer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sign_in: Option<nodes::SignIn>,
     run: Option<Given>,
     stop: Vec<Uuid>,
     notes: Vec<Note>,
@@ -702,6 +706,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/sends", post(send))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .route("/sign-ins/{ask}/end", post(sign_in_end))
         .route("/probes/{probe}/end", post(probe::end))
         .merge(model::routes())
 }
@@ -758,6 +763,40 @@ async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {
     }))
 }
 
+async fn sign_in_end(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Path(ask): Path<Uuid>,
+    report: Result<Json<nodes::SignInReport>, axum::extract::rejection::JsonRejection>,
+) -> Res<StatusCode> {
+    let Json(report) = report.map_err(|_| {
+        Refusal::bad_request(
+            "invalid_sign_in",
+            "send only signed_in, cancelled or failed as the outcome",
+        )
+    })?;
+    let token = bearer(&headers)?;
+    let accepted = app
+        .shared(async |tx| {
+            if !nodes::poll_authorized(tx, machine, token).await? {
+                return Ok(None);
+            }
+            nodes::sign_in_end(tx, machine, ask, report.outcome)
+                .await
+                .map(Some)
+        })
+        .await?
+        .ok_or_else(unauthorized)?;
+    if !accepted {
+        return Err(Refusal::conflict(
+            "stale_sign_in",
+            "the sign-in is not open for this node",
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn poll(
     State(app): AppState,
     Machine(machine): Machine,
@@ -765,7 +804,7 @@ async fn poll(
     Json(poll): Json<Poll>,
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
-    let (stop, notes, run, probe) = app
+    let (stop, notes, run, probe, sign_in) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
                 return Ok(None);
@@ -832,7 +871,8 @@ async fn poll(
                 }
                 None => None,
             };
-            Ok(Some((stop, notes, run, probe)))
+            let sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
+            Ok(Some((stop, notes, run, probe, sign_in)))
         })
         .await?
         .ok_or_else(unauthorized)?;
@@ -858,6 +898,7 @@ async fn poll(
         notes,
         lease: app.lease.as_secs_f64(),
         probe,
+        sign_in,
     }))
 }
 

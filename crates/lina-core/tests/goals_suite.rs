@@ -68,6 +68,8 @@ mod home;
 mod image_kit;
 #[path = "goals_suite/judge_calls.rs"]
 mod judge_calls;
+#[path = "goals_suite/mcp_oauth.rs"]
+mod mcp_oauth;
 #[path = "goals_suite/node_failing.rs"]
 mod node_failing;
 #[path = "goals_suite/node_invite.rs"]

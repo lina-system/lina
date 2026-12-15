@@ -544,7 +544,7 @@ mod tests {
         std::fs::create_dir_all(&home).unwrap();
         let m = || crate::model::Magpie::new("http://127.0.0.1:9", "test-key").unwrap();
         let services = Services {
-            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, model: m(),
+            app_tools: AppTools::All, embed: m().embedding(), forge: None, home, mcp_oauth: None, model: m(),
             refine: tokio::sync::Notify::new(), running: crate::talk::running::Running::default(), secrets: None, shells: Shells::default(),
             steers: crate::talk::steer::Steers::default(), store: crate::store::Store::unconnected(), tool_limit: LIMIT,
         };

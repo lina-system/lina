@@ -31,7 +31,14 @@ export interface ChangeSocket {
   close(): void;
 }
 
+import type { components as Permissions } from "../api/permissions.generated";
+export type OAuth = Permissions["schemas"];
 export interface Source {
+  oauthStatus(id: string, signal: AbortSignal): Promise<ReadResult<OAuth["OAuthStatus"]>>;
+  startOAuth(input: OAuth["OAuthStart"]): Promise<WriteResult<OAuth["OAuthStarted"]>>;
+  completeOAuth(id: string, query: string): Promise<WriteResult<OAuth["OAuthCompleted"]>>;
+  cancelOAuth(id: string): Promise<WriteResult<OAuth["OAuthCancelled"]>>;
+  revokeOAuth(id: string): Promise<WriteResult<OAuth["OAuthRevoked"]>>;
   read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>>;
   answer(id: string, body: Answer): Promise<WriteResult<Items>>;
   check(ids: readonly string[]): Promise<WriteResult<Items>>;

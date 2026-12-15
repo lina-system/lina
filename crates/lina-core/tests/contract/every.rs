@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::desk;
 use super::magpie_reads::{models, quotas, usage};
-use super::server::{self, Core, KEY, OWNER_ADDRESS, TOKEN};
+use super::server::{self, Core, KEY, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN};
 use super::store::{evidence, report, revisions};
 use super::{
     Answer, FILES, Magpie, NO_ITEM, WAIT, arr, client, contract, eq, etag_of, get, goal, mapv,
@@ -58,6 +58,7 @@ struct Call {
     /// The Desk file whose version (its ETag) the write names; `Some("")` makes a new file.
     read: Option<String>,
     open: bool,
+    from: Option<&'static str>,
 }
 fn to(p: impl Into<String>) -> Call {
     Call {
@@ -91,11 +92,15 @@ impl Call {
     fn open(mut self) -> Self {
         seq! { self.open = true; self }
     }
+    fn other_device(mut self) -> Self {
+        self.from = Some(OTHER_ADDRESS);
+        self
+    }
     fn req(&self, core: &Core, method: &str) -> RequestBuilder {
         let m = Method::from_bytes(method.as_bytes()).unwrap();
         let r = client()
             .request(m, url(core, &self.path))
-            .header("x-forwarded-for", OWNER_ADDRESS)
+            .header("x-forwarded-for", self.from.unwrap_or(OWNER_ADDRESS))
             .header("x-lina-client", "web");
         match (&self.body, self.bytes) {
             (Some(b), _) => r.json(b),
@@ -118,6 +123,27 @@ macro_rules! ops {
     (@opt $err:expr) => { Some($err) };
 }
 
+async fn oauth_provider(home: &Path) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let provider = axum::Router::new().route(
+        "/token",
+        axum::routing::post(|| async {
+            axum::Json(json!({"access_token":"synthetic-mail-access"}))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
+    let mail = json!({
+        "url": format!("{base}/mcp"), "auth": "oauth",
+        "oauth": {"client_id": "mail", "authorization_endpoint": "https://example.org/login", "token_endpoint": format!("{base}/token")}
+    });
+    fs::write(
+        home.join("mcp.json"),
+        json!({"mcpServers":{"mail":mail}}).to_string(),
+    )
+    .unwrap();
+}
+
 fn put_file(path: PathBuf, bytes: &[u8]) {
     seq! { fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(path, bytes).unwrap(); }
 }
@@ -136,6 +162,8 @@ async fn run_row(core: &Core, row: &Row, answers: &mut Vec<Answer>) {
         seq! {
             ans.conforms(row.file, row.operation);
             let range = if ok { 200..300 } else { 400..500 }; assert!(range.contains(&ans.status), "{} {}: {} {}", row.operation, call.path, ans.status, ans.body);
+            if call.from == Some(OTHER_ADDRESS) { super::assert_err(&ans, 403, "not_owner_device"); }
+            if row.operation == "POST /oauth/grants/{grant_id}/revoke" && ok { assert_eq!(ans.json()["revoked"], true); }
             if row.operation == "GET /agents/{agent}/notebook/{id}" && !ok { super::assert_err(&ans, 404, "unknown_notebook_entry"); }
             if row.operation == "GET /goals/items" && ok { let ks: BTreeSet<_> = mapv(arr(&ans.json()["items"]), |i| i["kind"].as_str().unwrap().to_owned()).into_iter().collect(); assert_eq!(ks, BTreeSet::from(["goal", "task", "todo"].map(String::from))); }
             answers.push(ans);
@@ -265,6 +293,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         put_file(home.join("agents/alpha/assets/avatar.png"), b"\x89PNG\r\n\x1a\n a picture"); put_file(home.join("person/avatar.png"), b"\x89PNG\r\n\x1a\n a picture");
         put_file(lina_core::artifacts::blob(&home, run, &sha256), b"the notes"); put_file(home.join("status/backup.json"), st_v.to_string().as_bytes());
     }
+    database.lina_core(&["agent", "set", "beta", "--mcp-servers", "mail"]);
+    oauth_provider(&home).await;
     let work = std::env::temp_dir().join(format!("lina-contract-undo-{}", Uuid::new_v4()));
     let undone = {
         put_file(work.join("notes.txt"), b"the notes");
@@ -426,7 +456,32 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     .json();
     let shell_goal = shell_seeded["goal_id"].as_str().unwrap();
 
+    let start = || with("/oauth/flows", json!({"agent":"beta", "route":"mail"}));
+    let begin = async || {
+        let answer = send(start().req(&core, "POST").header("x-lina-token", TOKEN)).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()
+    };
+    let flow = begin().await;
+    let second = begin().await;
+    let path = format!("/oauth/flows/{}", flow["flow_id"].as_str().unwrap());
+    let query = format!("state={}&code=sample-code", flow["state"].as_str().unwrap());
+    let complete = || with(format!("{path}/complete"), json!({"query":query}));
+    let cancel = format!(
+        "/oauth/flows/{}/cancel",
+        second["flow_id"].as_str().unwrap()
+    );
+    let revoke = format!(
+        "/oauth/grants/{}/revoke",
+        flow["grant_id"].as_str().unwrap()
+    );
+
     let rows = ops! {
+        "permissions" "POST /oauth/flows" => start(), start().other_device();
+        "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
+        "permissions" "POST /oauth/flows/{flow_id}/complete" => complete(), complete().other_device();
+        "permissions" "POST /oauth/flows/{flow_id}/cancel" => to(&cancel), to(&cancel).other_device();
+        "permissions" "POST /oauth/grants/{grant_id}/revoke" => to(&revoke), to(&revoke).other_device();
         "world" "GET /agents" => to("/agents");
         "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);

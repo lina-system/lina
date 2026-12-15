@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::frame::{McpServer, ToolLoadMode, Transport};
+use crate::permissions::mcp_oauth::{GrantKey, McpOAuthRuntime};
 
 /// Legacy seeded web search entries; web search is now the engine's own `web_search`.
 const SEEDED: [(&str, &str); 2] = [
@@ -24,6 +25,17 @@ pub struct Access {
     pub trust: Trust,
     /// Env, header, and stored OAuth values masked in cards, longest first.
     pub secrets: Vec<String>,
+    pub session: Option<std::sync::Arc<crate::permissions::mcp_oauth::SecretMasker>>,
+}
+impl Access {
+    pub fn card(&self, text: &str) -> String {
+        let mut hidden = self.secrets.clone();
+        if let Some(session) = &self.session {
+            hidden.extend(session.variants());
+            hidden.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        }
+        crate::permissions::redact::card(text, &hidden)
+    }
 }
 
 #[derive(Default)]
@@ -53,15 +65,46 @@ struct Entry {
     url: Option<String>,
     #[serde(default)] headers: BTreeMap<String, String>,
     auth: Option<String>,
+    account: Option<String>,
     timeout: Option<f64>,
     trust: Option<Value>,
 }
 
-pub fn read(home: &Path, names: &[String]) -> Granted {
+/// Loads MCP servers for `agent`, routing `auth: "oauth"` servers through `runtime`'s local
+/// loopback proxy so the engine receives only a route+agent-scoped HMAC bearer and proxy URL.
+pub async fn read_for_agent(
+    home: &Path,
+    agent: &str,
+    names: &[String],
+    runtime: Option<&McpOAuthRuntime>,
+) -> Granted {
     let mut granted = Granted::default();
     if names.is_empty() {
         return granted;
     }
+    let Some((mut file, seeds)) = load_mcp_file(home) else {
+        return granted;
+    };
+    for name in names.iter().collect::<BTreeSet<_>>() {
+        if seeds.contains(name) {
+            continue;
+        }
+        let built = match file.servers.remove(name) {
+            None => Err("mcp.json does not define it".to_owned()),
+            Some(entry) => server_for_agent(agent, name, entry, runtime).await,
+        };
+        match built {
+            Ok((server, access)) => {
+                granted.access.insert(name.clone(), access);
+                granted.servers.push(server);
+            }
+            Err(reason) => eprintln!("lina-core: mcp server '{name}' is left out: {reason}"),
+        }
+    }
+    granted
+}
+
+fn load_mcp_file(home: &Path) -> Option<(File, BTreeSet<String>)> {
     let parsed = fs::read_to_string(home.join("mcp.json"))
         .map_err(|e| e.to_string())
         .and_then(|t| {
@@ -72,7 +115,7 @@ pub fn read(home: &Path, names: &[String]) -> Granted {
         Ok(file) => file,
         Err(reason) => {
             eprintln!("lina-core: mcp.json cannot be read, so no MCP server is offered: {reason}");
-            return granted;
+            return None;
         }
     };
     let mut seeds = BTreeSet::new();
@@ -93,33 +136,22 @@ pub fn read(home: &Path, names: &[String]) -> Granted {
             list.join(", ")
         );
     }
-    for name in names.iter().collect::<BTreeSet<_>>() {
-        if seeds.contains(name) {
-            continue;
-        }
-        let built = file
-            .servers
-            .remove(name)
-            .ok_or_else(|| "mcp.json does not define it".to_owned())
-            .and_then(|entry| server(home, name, entry));
-        match built {
-            Ok((server, access)) => {
-                granted.access.insert(name.clone(), access);
-                granted.servers.push(server);
-            }
-            Err(reason) => eprintln!("lina-core: mcp server '{name}' is left out: {reason}"),
-        }
-    }
-    granted
+    Some((file, seeds))
 }
 
-fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Access), String> {
+async fn server_for_agent(
+    agent: &str,
+    name: &str,
+    entry: Value,
+    runtime: Option<&McpOAuthRuntime>,
+) -> Result<(McpServer, Access), String> {
     for key in NOT_CARRIED.iter().filter(|k| entry.get(**k).is_some()) {
         eprintln!("lina-core: mcp server '{name}': {key} is not applied to a turn on the engine");
     }
     let entry: Entry =
         serde_json::from_value(entry).map_err(|_| "its entry is malformed".to_owned())?;
     let mut secrets: Vec<String> = Vec::new();
+    let mut session = None;
     let transport = match (entry.command, entry.url) {
         (Some(command), None) => {
             secrets.extend(entry.env.values().cloned());
@@ -131,20 +163,65 @@ fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Access), 
         }
         (None, Some(url)) => {
             let mut headers = entry.headers;
+            let mut effective_url = url.clone();
             if entry.auth.as_deref() == Some("oauth") {
-                let SignIn { token, others } =
-                    sign_in(home, name).ok_or("it needs a sign-in: no token is stored for it")?;
-                headers.retain(|h, _| !h.eq_ignore_ascii_case("authorization"));
-                headers.insert("Authorization".to_owned(), format!("Bearer {token}"));
-                secrets.push(token);
-                secrets.extend(others);
+                let Some(rt) = runtime else {
+                    return Err("MCP OAuth proxy is not running".to_owned());
+                };
+                let account = entry
+                    .account
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("default");
+                let key = GrantKey::new(agent, name, account);
+                let grant = match rt.store.get_by_key(&key) {
+                    Ok(Some(record)) if record.active => {
+                        if record.upstream_url != url {
+                            return Err("stored OAuth grant upstream URL conflicts with mcp.json"
+                                .to_owned());
+                        }
+                        record
+                    }
+                    Ok(Some(_)) => {
+                        return Err("it needs a sign-in: OAuth grant is signed out".to_owned());
+                    }
+                    Ok(None) => return Err("sign in to this account first".into()),
+                    Err(err) => {
+                        return Err(format!("failed to read OAuth grant: {err}"));
+                    }
+                };
+                let route_grant = rt.proxy.issue_session_route_async(&grant).await?;
+                effective_url = route_grant.proxy_url;
+                secrets.extend(headers.values().cloned());
+                headers.clear();
+                headers.insert(
+                    "Authorization".to_owned(),
+                    format!("Bearer {}", route_grant.bearer),
+                );
+                session = Some(route_grant.masks);
             }
             secrets.extend(headers.values().cloned());
-            Transport::Http { url, headers }
+            Transport::Http {
+                url: effective_url,
+                headers,
+            }
         }
         _ => return Err("it needs a command or a url, and not both".to_owned()),
     };
-    let trust = match entry.trust {
+    let (server, mut access) = finish_server(name, transport, entry.trust, entry.timeout, secrets)?;
+    access.session = session;
+    Ok((server, access))
+}
+
+fn finish_server(
+    name: &str,
+    transport: Transport,
+    trust: Option<Value>,
+    timeout: Option<f64>,
+    secrets: Vec<String>,
+) -> Result<(McpServer, Access), String> {
+    let trust = match trust {
         None => Trust::Full,
         Some(word) => match word.as_str().map(|w| w.trim().to_lowercase()).as_deref() {
             Some("full") => Trust::Full,
@@ -158,8 +235,7 @@ fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Access), 
         },
     };
     // Never 0, which disables timeouts and could hang session open.
-    let timeout_ms = entry
-        .timeout
+    let timeout_ms = timeout
         .filter(|s| *s > 0.0)
         .map(|s| ((s * 1000.0).ceil() as u64).min(MAX_TIMEOUT_MS));
     Ok((
@@ -173,6 +249,7 @@ fn server(home: &Path, name: &str, entry: Value) -> Result<(McpServer, Access), 
         Access {
             trust,
             secrets: hidden(secrets),
+            session: None,
         },
     ))
 }
@@ -193,47 +270,6 @@ fn hidden(mut secrets: Vec<String>) -> Vec<String> {
     secrets
 }
 
-struct SignIn {
-    token: String,
-    others: Vec<String>,
-}
-
-fn sign_in(home: &Path, name: &str) -> Option<SignIn> {
-    let stored = |file: String| -> Option<Value> {
-        serde_json::from_str(&fs::read_to_string(home.join("mcp-tokens").join(file)).ok()?).ok()
-    };
-    let tokens = stored(format!("{}.json", safe(name)))?;
-    let token = tokens["access_token"]
-        .as_str()
-        .filter(|t| !t.is_empty())?
-        .to_owned();
-    let client = stored(format!("{}.client.json", safe(name))).unwrap_or_default();
-    let others = [&tokens["refresh_token"], &client["client_secret"]]
-        .into_iter()
-        .filter_map(|v| v.as_str().map(str::to_owned))
-        .collect();
-    Some(SignIn { token, others })
-}
-
-fn safe(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let safe: String = cleaned.trim_matches('_').chars().take(128).collect();
-    if safe.is_empty() {
-        "default".to_owned()
-    } else {
-        safe
-    }
-}
-
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
@@ -252,9 +288,9 @@ mod tests {
             fs::write(home.join("mcp.json"), json!({ "mcpServers": servers }).to_string()).unwrap();
             Self(home)
         }
-        fn sent(&self, names: &[&str]) -> (Value, Vec<(String, Trust)>) {
+        async fn sent(&self, names: &[&str]) -> (Value, Vec<(String, Trust)>) {
             let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
-            let granted = read(&self.0, &names);
+            let granted = read_for_agent(&self.0,"alpha", &names,None).await;
             (serde_json::to_value(granted.servers).unwrap(), granted.access.into_iter().map(|(n, a)| (n, a.trust)).collect())
         }
     }
@@ -263,8 +299,8 @@ mod tests {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
     }
 
-    #[test]
-    fn mcp_json_filtering_trust_and_timeouts() {
+    #[tokio::test]
+    async fn mcp_json_filtering_trust_and_timeouts() {
         let home = Home::new(json!({
             "files": {"command": "prog", "args": ["-v"], "env": {"A": "1"}, "timeout": 1.5, "tool_costs": 3},
             "web": {"url": "https://example.test/mcp", "headers": {"X-Key": "k"}, "trust": "untrusted", "timeout": 0},
@@ -274,7 +310,7 @@ mod tests {
             "both": {"command": "prog", "url": "https://example.test/mcp"},
             "neither": {}, "broken": {"command": 7}, "unnamed": {"command": "prog"},
         }));
-        let (servers, trust) = home.sent(&["files", "web", "odd", "loud", "calm", "both", "neither", "broken", "gone"]);
+        let (servers, trust) = home.sent(&["files", "web", "odd", "loud", "calm", "both", "neither", "broken", "gone"]).await;
         assert_eq!(servers, json!([
             {"name": "calm", "command": "prog", "load_mode": "discoverable"},
             {"name": "files", "command": "prog", "args": ["-v"], "env": {"A": "1"}, "timeout_ms": 1500, "load_mode": "discoverable"},
@@ -287,16 +323,16 @@ mod tests {
             ("loud".into(), Trust::Untrusted), ("odd".into(), Trust::Untrusted), ("web".into(), Trust::Untrusted),
         ]);
         fs::write(home.0.join("mcp.json"), "{").unwrap();
-        assert_eq!(home.sent(&["files"]).0, json!([]));
+        assert_eq!(home.sent(&["files"]).await.0, json!([]));
 
         let seeded = Home::new(json!({"exa": {"url": "https://mcp.exa.ai/mcp"}, "parallel": {"url": "https://example.test/own"}}));
         let before = fs::read(seeded.0.join("mcp.json")).unwrap();
-        assert_eq!(seeded.sent(&["exa", "parallel"]).0, json!([{"name": "parallel", "url": "https://example.test/own", "load_mode": "discoverable"}]));
+        assert_eq!(seeded.sent(&["exa", "parallel"]).await.0, json!([{"name": "parallel", "url": "https://example.test/own", "load_mode": "discoverable"}]));
         assert_eq!(fs::read(seeded.0.join("mcp.json")).unwrap(), before);
     }
 
-    #[test]
-    fn secrets_and_oauth_tokens() {
+    #[tokio::test]
+    async fn secrets_and_oauth_tokens() {
         let home = Home::new(json!({
             "files": {"command": "prog", "env": {"A": "env-value", "B": "", "C": "two\nlines"}},
             "mail": {"url": "https://example.test/mail", "auth": "oauth", "headers": {"X-Key": "header-value"}},
@@ -308,9 +344,12 @@ mod tests {
         }
         fs::write(home.0.join("mcp-tokens/mail.client.json"), r#"{"client_secret": "invented-client"}"#).unwrap();
 
-        let granted = read(&home.0, &["files".into(), "mail".into()]);
+        let rt = McpOAuthRuntime::new(home.0.clone());
+        rt.proxy.start().await.unwrap();
+        let names = ["files".into(), "mail".into(), "my mail".into(), "cal".into()];
+        let granted = read_for_agent(&home.0,"alpha", &names,Some(&rt)).await;
         assert_eq!(granted.access["files"].secrets, ["two\\nlines", "env-value", "two\nlines"]);
-        assert_eq!(granted.access["mail"].secrets, ["Bearer invented-access", "invented-refresh", "invented-access", "invented-client", "header-value"]);
-        assert_eq!(home.sent(&["my mail", "cal"]).0, json!([{"name": "my mail", "url": "https://example.test/mail", "headers": {"Authorization": "Bearer invented-access"}, "load_mode": "discoverable"}]));
+        assert_eq!(granted.servers.len(),1);
+        assert!(!serde_json::to_string(&granted.servers).unwrap().contains("invented-"));
     }
 }

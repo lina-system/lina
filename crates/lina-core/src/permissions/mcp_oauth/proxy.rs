@@ -1,0 +1,647 @@
+//! Local loopback MCP OAuth proxy (`127.0.0.1:0`).
+//! Hands engines only a route+agent-scoped HMAC bearer and local proxy URL, injects the real
+//! upstream OAuth token, refreshes once on `401` with per-(grant_id, generation) coalescing,
+//! never returns `401` to the engine, and stops routes immediately on disable or sign-out.
+
+use std::collections::HashMap;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, KeyInit, Mac};
+use serde_json::{Value, json};
+use subtle::ConstantTimeEq as _;
+use tokio::net::TcpListener;
+use tokio::sync::Mutex as AsyncMutex;
+
+use super::redact::SecretMasker;
+use super::replay::{Budget, Replay};
+use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
+use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
+
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Scoped proxy credentials handed to an engine session instead of raw OAuth tokens.
+pub struct ProxyRouteGrant {
+    pub proxy_url: String,
+    pub bearer: String,
+    pub masks: Arc<SecretMasker>,
+}
+
+struct GrantCoordinator {
+    pub_lock: AsyncMutex<GrantLiveState>,
+    refresh: AsyncMutex<()>,
+}
+
+struct GrantLiveState {
+    record: GrantRecord,
+    active: bool,
+    bearers: Vec<(std::sync::Weak<SecretMasker>, String)>,
+}
+
+type RefreshResult = Result<u64, String>;
+pub struct McpOAuthProxy {
+    store: Arc<GrantStore>,
+    hmac_key: [u8; 32],
+    bound_addr: Mutex<Option<SocketAddr>>,
+    grants: Mutex<HashMap<GrantId, Arc<GrantCoordinator>>>,
+    resolver: Arc<dyn DnsResolver>,
+    last_diagnostic: Mutex<Option<String>>,
+    http: reqwest::Client,
+    budget: Budget,
+}
+
+impl McpOAuthProxy {
+    pub fn new(store: Arc<GrantStore>) -> Self {
+        Self::with_resolver(store, Arc::new(SystemDnsResolver))
+    }
+
+    pub fn with_resolver(store: Arc<GrantStore>, resolver: Arc<dyn DnsResolver>) -> Self {
+        let mut hmac_key = [0u8; 32];
+        getrandom::fill(&mut hmac_key).expect("OS randomness for MCP proxy HMAC key");
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("MCP proxy reqwest client");
+        Self {
+            store,
+            hmac_key,
+            bound_addr: Mutex::new(None),
+            grants: Mutex::new(HashMap::new()),
+            resolver,
+            last_diagnostic: Mutex::new(None),
+            budget: Budget::new(),
+            http,
+        }
+    }
+
+    /// Returns the most recent redacted error diagnostic formatted by the proxy.
+    pub fn last_diagnostic(&self) -> Option<String> {
+        self.last_diagnostic.lock().expect("diag lock").clone()
+    }
+
+    /// Returns the local loopback address once started.
+    pub fn bound_addr(&self) -> Option<SocketAddr> {
+        *self.bound_addr.lock().expect("addr lock")
+    }
+
+    /// Binds an ephemeral `127.0.0.1:0` listener and spawns the proxy server task.
+    pub async fn start(self: &Arc<Self>) -> io::Result<SocketAddr> {
+        if let Some(addr) = self.bound_addr() {
+            return Ok(addr);
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        *self.bound_addr.lock().expect("addr lock") = Some(addr);
+        let router = self.router();
+        tokio::spawn(async move {
+            if let Err(err) = axum::serve(listener, router).await {
+                eprintln!("lina-core: mcp oauth proxy stopped: {err}");
+            }
+        });
+        Ok(addr)
+    }
+
+    pub fn router(self: &Arc<Self>) -> Router {
+        Router::new()
+            .route("/mcp/{grant_id}", any(handle_proxy_request))
+            .fallback(|| async { StatusCode::FORBIDDEN })
+            .with_state(Arc::clone(self))
+    }
+
+    pub(super) async fn publish(&self, record: GrantRecord, previous: u64) -> io::Result<()> {
+        let coord = self.coordinator_for(&record);
+        let mut state = coord.pub_lock.lock().await;
+        let current = self.store.get_by_key(&record.key)?;
+        if current.as_ref().map_or(0, |r| r.generation) != previous || !self.store.enabled(&record)
+        {
+            return Err(io::Error::other("sign-in changed"));
+        }
+        state.active = false;
+        state.bearers.clear();
+        self.store.commit(&record)?;
+
+        state.record = record;
+        state.active = true;
+        Ok(())
+    }
+
+    pub async fn issue_session_route_async(
+        &self,
+        record: &GrantRecord,
+    ) -> Result<ProxyRouteGrant, String> {
+        if !record.active || record.tokens.access_token.is_empty() {
+            return Err("MCP OAuth grant is inactive or signed out".to_owned());
+        }
+        let addr = self
+            .bound_addr()
+            .ok_or_else(|| "MCP OAuth proxy listener is not started".to_owned())?;
+        let masks = Arc::new(SecretMasker::new());
+        masks.register(&record.tokens.access_token);
+        masks.register_opt(record.tokens.refresh_token.as_deref());
+        masks.register_opt(record.client_secret.as_deref());
+        let coord = self.coordinator_for(record);
+
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).expect("OS randomness for route nonce");
+        let bearer = self.mint_bearer(record.grant_id, &record.key, &nonce);
+        masks.register(&bearer);
+
+        {
+            let mut state = coord.pub_lock.lock().await;
+            if !state.active
+                || state.record != *record
+                || self.store.get_by_key(&record.key).ok().flatten().as_ref() != Some(record)
+                || !self.store.enabled(record)
+            {
+                return Err("sign in again".into());
+            }
+            state.bearers.retain(|(weak, _)| weak.strong_count() > 0);
+            state.bearers.push((Arc::downgrade(&masks), bearer.clone()));
+        }
+        Ok(ProxyRouteGrant {
+            masks,
+            proxy_url: format!("http://{addr}/mcp/{}", record.grant_id),
+            bearer,
+        })
+    }
+
+    /// Immediately invalidates a grant in memory and revokes it on disk.
+    /// Any in-flight token refresh that completes later will see `active == false` and discard its result.
+    pub async fn revoke_grant(&self, grant_id: GrantId) -> io::Result<bool> {
+        let coord = self
+            .grants
+            .lock()
+            .expect("grants lock")
+            .get(&grant_id)
+            .cloned();
+        if let Some(coord) = coord {
+            let mut state = coord.pub_lock.lock().await;
+            state.active = false;
+            state.record.active = false;
+            state.record.client_secret = None;
+            state.record.generation = state.record.generation.saturating_add(1);
+            state.record.tokens = TokenPair {
+                access_token: String::new(),
+                refresh_token: None,
+                expires_at: None,
+            };
+            state.bearers.clear();
+            return self.store.revoke(grant_id);
+        }
+        self.store.revoke(grant_id)
+    }
+
+    fn coordinator_for(&self, record: &GrantRecord) -> Arc<GrantCoordinator> {
+        let mut guard = self.grants.lock().expect("grants lock");
+        Arc::clone(guard.entry(record.grant_id).or_insert_with(|| {
+            Arc::new(GrantCoordinator {
+                refresh: AsyncMutex::new(()),
+                pub_lock: AsyncMutex::new(GrantLiveState {
+                    record: record.clone(),
+                    active: record.active,
+                    bearers: Vec::new(),
+                }),
+            })
+        }))
+    }
+
+    fn mint_bearer(&self, grant_id: GrantId, key: &GrantKey, nonce: &[u8; 16]) -> String {
+        let mut mac = Hmac::<sha2_0_11::Sha256>::new_from_slice(&self.hmac_key)
+            .expect("HMAC accepts any key length");
+        mac.update(grant_id.as_bytes());
+        mac.update(b"\0");
+        mac.update(key.agent.as_bytes());
+        mac.update(b"\0");
+        mac.update(key.route.as_bytes());
+        mac.update(b"\0");
+        mac.update(key.account.as_bytes());
+        mac.update(b"\0");
+        mac.update(nonce);
+        let tag = mac.finalize().into_bytes();
+        format!(
+            "lina_mcp_{}.{}",
+            URL_SAFE_NO_PAD.encode(nonce),
+            URL_SAFE_NO_PAD.encode(tag)
+        )
+    }
+
+    fn check_host(&self, headers: &HeaderMap) -> bool {
+        let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+            return false;
+        };
+        let host = raw.trim().to_ascii_lowercase();
+        let Some(bound) = self.bound_addr() else {
+            return false;
+        };
+        let port = bound.port();
+        host == format!("127.0.0.1:{port}")
+            || host == format!("localhost:{port}")
+            || host == format!("[::1]:{port}")
+            || (port == 80 && (host == "127.0.0.1" || host == "localhost" || host == "[::1]"))
+    }
+
+    fn record_diagnostic(&self, raw: &str) -> String {
+        let masked = crate::permissions::redact::stored(raw);
+        *self.last_diagnostic.lock().expect("diag lock") = Some(masked.clone());
+        eprintln!("lina-core: mcp oauth proxy: {masked}");
+        masked
+    }
+
+    async fn refresh_coalesced(
+        self: &Arc<Self>,
+        coord: &Arc<GrantCoordinator>,
+        grant_id: GrantId,
+        expected_gen: u64,
+    ) -> RefreshResult {
+        let _one = coord.refresh.lock().await;
+        let result = self.run_single_refresh(coord, grant_id, expected_gen).await;
+        if result.is_err() {
+            let mut state = coord.pub_lock.lock().await;
+            if state.record.generation == expected_gen {
+                state.active = false;
+                state.bearers.clear();
+            }
+        }
+        result
+    }
+    async fn run_single_refresh(
+        &self,
+        coord: &GrantCoordinator,
+        grant_id: GrantId,
+        expected_gen: u64,
+    ) -> RefreshResult {
+        let snapshot = {
+            let state = coord.pub_lock.lock().await;
+            if !state.active {
+                return Err("grant is signed out or disabled".to_owned());
+            }
+            if state.record.generation != expected_gen {
+                return Ok(state.record.generation);
+            }
+            state.record.clone()
+        };
+
+        let token_endpoint = snapshot.token_endpoint.as_deref().ok_or_else(|| {
+            self.record_diagnostic(&format!(
+                "no token_endpoint configured for account {}",
+                snapshot.key.account
+            ))
+        })?;
+        let refresh_token = snapshot
+            .tokens
+            .refresh_token
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| {
+                self.record_diagnostic(&format!(
+                    "no refresh_token available for account {}; sign-in required",
+                    snapshot.key.account
+                ))
+            })?;
+
+        let validated = check_oauth_endpoint(
+            &snapshot.upstream_url,
+            token_endpoint,
+            self.resolver.as_ref(),
+        )
+        .await
+        .map_err(|e| self.record_diagnostic(&format!("token refresh blocked: {e}")))?;
+        let client = pinned_client(&validated)
+            .map_err(|e| self.record_diagnostic(&format!("token refresh client error: {e}")))?;
+
+        let mut form = vec![
+            ("grant_type", "refresh_token".to_owned()),
+            ("refresh_token", refresh_token.to_owned()),
+        ];
+        if let Some(cid) = snapshot.client_id.as_deref() {
+            form.push(("client_id", cid.to_owned()));
+        }
+        if let Some(csec) = snapshot.client_secret.as_deref() {
+            form.push(("client_secret", csec.to_owned()));
+        }
+
+        let resp = client
+            .post(validated.url)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| self.record_diagnostic(&format!("token refresh request failed: {e}")))?;
+
+        let status = resp.status();
+        let body_text = resp.text().await.unwrap_or_default();
+
+        let parsed: Option<Value> = serde_json::from_str(&body_text).ok();
+        if let Some(val) = &parsed {
+            let state = coord.pub_lock.lock().await;
+            for mask in state.bearers.iter().filter_map(|(weak, _)| weak.upgrade()) {
+                mask.register_opt(val.get("access_token").and_then(Value::as_str));
+                mask.register_opt(val.get("refresh_token").and_then(Value::as_str));
+            }
+        }
+
+        if !status.is_success() {
+            return Err(self.record_diagnostic(&format!("token refresh returned {status}")));
+        }
+
+        let val =
+            parsed.ok_or_else(|| self.record_diagnostic("token refresh returned invalid JSON"))?;
+        let new_access = val
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| self.record_diagnostic("token refresh response missing access_token"))?
+            .to_owned();
+        let new_refresh = val
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| snapshot.tokens.refresh_token.clone());
+        let expires_at = val
+            .get("expires_in")
+            .and_then(Value::as_i64)
+            .map(|secs| now_epoch_secs().saturating_add(secs));
+
+        let mut state = coord.pub_lock.lock().await;
+        if !state.active
+            || state.record.generation != expected_gen
+            || !self.store.enabled(&state.record)
+        {
+            return Err(self.record_diagnostic(
+                "grant was signed out or rotated during refresh; discarding stale tokens",
+            ));
+        }
+
+        let mut updated = state.record.clone();
+        updated.generation = expected_gen.saturating_add(1);
+        updated.tokens = TokenPair {
+            access_token: new_access,
+            refresh_token: new_refresh,
+            expires_at,
+        };
+
+        if let Err(err) = self.store.commit(&updated) {
+            state.active = false;
+            return Err(self.record_diagnostic(&format!(
+                "failed to commit refreshed OAuth grant {grant_id}: {err}"
+            )));
+        }
+
+        state.record = updated;
+        Ok(state.record.generation)
+    }
+
+    async fn forward_once(
+        &self,
+        method: &Method,
+        record: &GrantRecord,
+        incoming_headers: &HeaderMap,
+        body: &Replay,
+    ) -> Result<reqwest::Response, String> {
+        let mut req = self.http.request(method.clone(), &record.upstream_url);
+        if let Some(config) = self.store.config(&record.key.route)
+            && let Some(extra) = config["headers"].as_object()
+        {
+            for (name, value) in extra {
+                if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
+                    && !is_proxy_managed_header(&header)
+                    && header != "mcp-protocol-version"
+                    && !incoming_headers.contains_key(&header)
+                    && let Some(value) = value.as_str()
+                {
+                    req = req.header(header, value);
+                }
+            }
+        }
+        for (name, value) in incoming_headers {
+            if is_proxy_managed_header(name) {
+                continue;
+            }
+            req = req.header(name, value);
+        }
+        req = req.header(header::ACCEPT_ENCODING, "identity");
+        req = req.header(
+            header::AUTHORIZATION,
+            format!("Bearer {}", record.tokens.access_token),
+        );
+        body.attach(req)
+            .send()
+            .await
+            .map_err(|e| self.record_diagnostic(&format!("upstream MCP request failed: {e}")))
+    }
+}
+
+async fn handle_proxy_request(
+    State(proxy): State<Arc<McpOAuthProxy>>,
+    Path(grant_id_raw): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    if !proxy.check_host(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let Ok(grant_id) = grant_id_raw.parse::<GrantId>() else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Some(coord) = proxy
+        .grants
+        .lock()
+        .expect("grants lock")
+        .get(&grant_id)
+        .cloned()
+    else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+
+    let Some(presented) = extract_bearer(&headers) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let authorize = async || {
+        let mut state = coord.pub_lock.lock().await;
+        if !proxy.store.enabled(&state.record) {
+            state.bearers.clear();
+            return None;
+        }
+        if !state.active || state.record.tokens.access_token.is_empty() {
+            return None;
+        }
+        let masks = state.bearers.iter().find_map(|(weak, expected)| {
+            bool::from(presented.as_bytes().ct_eq(expected.as_bytes()))
+                .then(|| weak.upgrade())
+                .flatten()
+        })?;
+        Some((state.record.clone(), masks))
+    };
+    if authorize().await.is_none() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let body = match Replay::receive(body, &proxy.budget).await {
+        Ok(body) => body,
+        Err(status) => return status.into_response(),
+    };
+    let Some((record, masks)) = authorize().await else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let generation = record.generation;
+    let account = &record.key.account;
+
+    let resp = match proxy.forward_once(&method, &record, &headers, &body).await {
+        Ok(r) => r,
+        Err(msg) => return json_rpc_error(&body, -32002, &msg),
+    };
+
+    if resp.status() == StatusCode::UNAUTHORIZED {
+        if let Err(err) = proxy.refresh_coalesced(&coord, grant_id, generation).await {
+            let msg = format!(
+                "MCP OAuth authentication failed for account '{account}'; sign-in required ({err})"
+            );
+            return json_rpc_error(&body, -32001, &masks.mask(&msg));
+        }
+
+        let Some((retry, _)) = authorize().await else {
+            return json_rpc_error(
+                &body,
+                -32001,
+                &format!("MCP OAuth grant for account '{account}' is no longer active"),
+            );
+        };
+
+        let retry_resp = match proxy.forward_once(&method, &retry, &headers, &body).await {
+            Ok(r) => r,
+            Err(msg) => return json_rpc_error(&body, -32002, &msg),
+        };
+
+        if retry_resp.status() == StatusCode::UNAUTHORIZED {
+            return json_rpc_error(
+                &body,
+                -32001,
+                &format!(
+                    "MCP OAuth authentication rejected after refresh for account '{account}'; sign-in required"
+                ),
+            );
+        }
+
+        return relay_upstream_response(retry_resp, &masks).await;
+    }
+
+    relay_upstream_response(resp, &masks).await
+}
+
+async fn relay_upstream_response(resp: reqwest::Response, masker: &SecretMasker) -> Response {
+    if resp
+        .headers()
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    let status = resp.status();
+    let mut out = Response::builder().status(status);
+    for name in [
+        "content-type",
+        "mcp-session-id",
+        "mcp-protocol-version",
+        "retry-after",
+    ] {
+        if let Some(v) = resp.headers().get(name).and_then(|v| v.to_str().ok()) {
+            out = out.header(
+                name,
+                crate::permissions::redact::exact(&masker.variants(), v),
+            );
+        }
+    }
+    let variants = masker.variants();
+    let mask = crate::permissions::redact::Exact::new(variants.iter().map(String::as_str));
+    let stream = futures_util::stream::try_unfold(
+        (resp, false, mask),
+        move |(mut response, done, mut current)| async move {
+            if done {
+                return Ok::<_, io::Error>(None);
+            }
+            let chunk = response
+                .chunk()
+                .await
+                .map_err(|_| io::Error::other("MCP read failed"))?;
+            let bytes = match &chunk {
+                Some(b) => current.push(b),
+                None => current.end(),
+            };
+            Ok(Some((
+                Bytes::from(bytes),
+                (response, chunk.is_none(), current),
+            )))
+        },
+    );
+    out.body(axum::body::Body::from_stream(stream)).unwrap()
+}
+
+fn json_rpc_error(request_body: &Replay, code: i64, message: &str) -> Response {
+    let id = request_body.request_id_from_first_block();
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message,
+        }
+    });
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        )],
+        serde_json::to_string(&payload).unwrap_or_default(),
+    )
+        .into_response()
+}
+
+fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
+    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let (scheme, token) = raw.split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") && !token.is_empty() {
+        Some(token.trim())
+    } else {
+        None
+    }
+}
+
+fn is_proxy_managed_header(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "host"
+            | "accept-encoding"
+            | "authorization"
+            | "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+            | "content-length"
+    )
+}
+
+fn now_epoch_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}

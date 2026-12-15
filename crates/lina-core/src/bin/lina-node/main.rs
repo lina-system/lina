@@ -18,6 +18,7 @@ mod probe;
 pub mod protocol;
 mod seal;
 mod secrets;
+mod sign_in;
 pub mod skills;
 pub mod slot;
 mod upkeep;
@@ -654,6 +655,15 @@ impl PollDriver for Runner {
         } else {
             false
         };
+        if let Some(request) = answer.sign_in {
+            let binary = self
+                .tools
+                .iter()
+                .find(|k| k.tool.name == request.tool)
+                .filter(|_| self.container.is_none() && self.mac_account.is_none())
+                .map(|k| k.binary.clone());
+            tokio::spawn(sign_in::run(Arc::clone(&self.core), request, binary));
+        }
         if let Some(given) = answer.probe {
             self.run_probe(given);
         }

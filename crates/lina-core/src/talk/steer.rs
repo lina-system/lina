@@ -322,6 +322,7 @@ mod tests {
             embed: magpie.embedding(),
             forge: None,
             home: PathBuf::new(),
+            mcp_oauth: None,
             model: magpie,
             refine: Notify::new(),
             running: Running::default(),

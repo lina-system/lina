@@ -13,7 +13,7 @@ import { pointerSize } from "../model/desk";
 import type { DeskViewConflictBody, DeskViewSavedBody, TalkSearch } from "../api/client";
 import type { AccessCan, AccessRead, AccessRefusal, AccessWrite, Allowed } from "../views/access-model";
 import type { DeskRef, ViewEdit, ViewEditResult, ViewList, ViewOpen, ViewRead, ViewRecord, ViewSummary } from "../views/view-model";
-import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult } from "./source";
+import { nowSeconds, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type TalkResult, type WriteResult, type OAuth } from "./source";
 import { versionSource, type Lookup } from "./desk-versions";
 import { readSse } from "./sse";
 import { headerToken, readToken } from "./token";
@@ -208,6 +208,11 @@ export class HttpSource implements Source {
   // Each @ query is its own address and is never cached: a 304 would carry no list.
   talkReferences = (agent: string, q: string, signal?: AbortSignal) => this.get<TalkReferences>(talkReferencesPath(agent, q), signal, false);
   talkSources = (agent: string, signal?: AbortSignal) => this.freshGet<TalkSources>(talkSourcesPath(agent), signal);
+  oauthStatus = (id: string, signal: AbortSignal) => this.get<OAuth["OAuthStatus"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id), signal, false);
+  startOAuth = (input: OAuth["OAuthStart"]) => this.post<OAuth["OAuthStarted"]>(BOARD_BASE + "/oauth/flows", input);
+  completeOAuth = (id: string, query: string) => this.post<OAuth["OAuthCompleted"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id) + "/complete", { query });
+  cancelOAuth = (id: string) => this.post<OAuth["OAuthCancelled"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id) + "/cancel", {});
+  revokeOAuth = (id: string) => this.post<OAuth["OAuthRevoked"]>(BOARD_BASE + "/oauth/grants/" + encodeURIComponent(id) + "/revoke", {});
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   updateNode = (name: string, change: NodeUpdate) => this.post<NodeDetails>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}`, change, { method: "PATCH" });

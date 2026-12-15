@@ -5,6 +5,7 @@ pub mod decision;
 pub mod desk;
 pub mod floor;
 pub mod keep;
+pub mod mcp_oauth;
 pub mod outward;
 mod pairing;
 pub(crate) mod policy;

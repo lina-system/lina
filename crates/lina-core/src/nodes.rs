@@ -537,6 +537,88 @@ pub async fn machine_ask(
     Ok(Asked::Started)
 }
 
+#[derive(Serialize, serde::Deserialize)]
+pub struct SignIn {
+    pub ask: Uuid,
+    pub tool: String,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignInReport {
+    pub outcome: SignInOutcome,
+}
+
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignInOutcome {
+    SignedIn,
+    Cancelled,
+    Failed,
+}
+
+pub(crate) async fn sign_in_give(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    accepts: bool,
+) -> Result<Option<SignIn>, StoreError> {
+    if tx
+        .execute(
+            "UPDATE public.node_asks SET state = 'failed', ended_at = now()
+        WHERE node_id = $1 AND action = 'sign-in' AND ended_at IS NULL
+        AND coalesce(dispatched_at, asked_at) <= now() - interval '10 minutes'",
+            &[&machine.0],
+        )
+        .await?
+        > 0
+    {
+        event(tx, machine.0).await?;
+    }
+    if !accepts {
+        return Ok(None);
+    }
+    Ok(tx
+        .query_opt(
+            "UPDATE public.node_asks SET dispatched_at = now()
+        WHERE ask_id = (SELECT ask_id FROM public.node_asks WHERE node_id = $1
+        AND action = 'sign-in' AND ended_at IS NULL AND dispatched_at IS NULL
+        ORDER BY asked_at, ask_id LIMIT 1) AND dispatched_at IS NULL RETURNING ask_id, target",
+            &[&machine.0],
+        )
+        .await?
+        .map(|row| SignIn {
+            ask: row.get(0),
+            tool: row.get(1),
+        }))
+}
+
+pub(crate) async fn sign_in_end(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+    ask: Uuid,
+    outcome: SignInOutcome,
+) -> Result<bool, StoreError> {
+    let state = match outcome {
+        SignInOutcome::SignedIn => "signed_in",
+        SignInOutcome::Cancelled => "cancelled",
+        SignInOutcome::Failed => "failed",
+    };
+    if tx
+        .execute(
+            "UPDATE public.node_asks SET state = $3, ended_at = now()
+        WHERE node_id = $1 AND ask_id = $2 AND action = 'sign-in' AND ended_at IS NULL
+        AND dispatched_at > now() - interval '10 minutes'",
+            &[&machine.0, &ask, &state],
+        )
+        .await?
+        == 0
+    {
+        return Ok(false);
+    }
+    event(tx, machine.0).await?;
+    Ok(true)
+}
+
 pub async fn machine_ask_end(
     tx: &Transaction<'_>,
     name: &str,
