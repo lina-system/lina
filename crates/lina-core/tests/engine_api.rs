@@ -213,6 +213,24 @@ async fn next_change(socket: &mut Socket) -> Value {
     };
     timeout(WAIT, fut).await.expect("no change")
 }
+/// Every change up to and including the next `talk` one, and the cursor after it.
+async fn changes_through_talk(socket: &mut Socket) -> (Vec<Value>, Value) {
+    let mut evs = Vec::new();
+    loop {
+        let batch = next_change(socket).await;
+        evs.extend(batch["events"].as_array().unwrap().iter().cloned());
+        if evs.iter().any(|ev| ev["source"] == "talk") {
+            return (evs, batch["cursor"].clone());
+        }
+    }
+}
+fn changed(evs: &[Value]) -> Vec<Value> {
+    let triple = |ev: &Value| {
+        assert!(ev["at"].is_i64(), "{ev}");
+        json!([ev["source"], ev["kind"], ev["id"]])
+    };
+    evs.iter().map(triple).collect()
+}
 fn assert_change(batch: &Value, src: &str, kind: &str, id: &str) {
     let evs = batch["events"].as_array().unwrap();
     assert_eq!(evs.len(), 1);
@@ -383,6 +401,18 @@ impl Env {
         let b = self.ocall(Method::GET, "/agents", None).await.1;
         let a = b["agents"].as_array().unwrap();
         a.iter().find(|a| a["id"] == "alpha").unwrap().clone()
+    }
+    /// The `intake`/`decision` change of each owner chat message, oldest first.
+    async fn decision_changes(&self) -> Vec<Value> {
+        let store = Store::connect(&self.db.app_dsn(), 1).await.unwrap();
+        let sql = "SELECT decision_id::text FROM public.intake_decisions ORDER BY created_at";
+        let ids: Vec<String> = store
+            .shared(async |tx| Ok(tx.query(sql, &[]).await?.iter().map(|r| r.get(0)).collect()))
+            .await
+            .unwrap();
+        ids.iter()
+            .map(|id| json!(["intake", "decision", id]))
+            .collect()
     }
 }
 
@@ -789,19 +819,22 @@ async fn a_socket_gets_each_ended_turn_and_a_reconnect_gets_what_it_missed() {
 
     let done_raw = e.talk_raw("Finish this.").await;
     assert!(done_raw.contains("event: run.completed"));
-    let completed = next_change(&mut socket).await;
-    assert_change(&completed, "talk", "message", "alpha");
+    let (completed, _) = changes_through_talk(&mut socket).await;
     assert!(e.talk_raw("Fail this.").await.contains("event: error"));
-    let failed = next_change(&mut socket).await;
-    assert_change(&failed, "talk", "message", "alpha");
+    let (failed, failed_cursor) = changes_through_talk(&mut socket).await;
+    // Each message is one intake decision before its turn's talk change (lina#1310).
+    let decisions = e.decision_changes().await;
+    let talk = json!(["talk", "message", "alpha"]);
+    assert_eq!(changed(&completed), [decisions[0].clone(), talk.clone()]);
+    assert_eq!(changed(&failed), [decisions[1].clone(), talk]);
 
     let mut missed = e.ws(tail["cursor"].as_str()).await;
     let replayed = next_ws(&mut missed).await;
-    let both = json!([completed["events"][0], failed["events"][0]]);
-    assert!(replayed["events"] == both && replayed["cursor"] == failed["cursor"]);
+    let all: Vec<Value> = completed.iter().chain(&failed).cloned().collect();
+    assert!(replayed["events"] == json!(all) && replayed["cursor"] == failed_cursor);
 
-    let mut caught_up = e.ws(failed["cursor"].as_str()).await;
-    assert!(next_ws(&mut caught_up).await == json!({"cursor": failed["cursor"], "events": []}));
+    let mut caught_up = e.ws(failed_cursor.as_str()).await;
+    assert!(next_ws(&mut caught_up).await == json!({"cursor": failed_cursor, "events": []}));
 }
 
 #[tokio::test]
@@ -809,14 +842,19 @@ async fn an_unreadable_cursor_gets_one_resync_and_the_stream_goes_on() {
     let rep = (0..3).map(|_| says("Done.")).collect();
     let e = Env::alpha("events_resync", rep, &[]);
     for (round, since) in ["abc", "99", PYTHON_CURSOR].into_iter().enumerate() {
-        let before = round + 1;
+        // Each round adds one intake decision and one talk change.
+        let before = 2 * round + 1;
         let mut socket = e.ws(Some(since)).await;
         let want = json!({"cursor": before.to_string(), "resync": true});
         assert!(next_ws(&mut socket).await == want);
         e.talk_raw("Finish this.").await;
-        let batch = next_change(&mut socket).await;
-        assert_change(&batch, "talk", "message", "alpha");
-        assert!(batch["cursor"] == json!((before + 1).to_string()));
+        let (evs, cursor) = changes_through_talk(&mut socket).await;
+        let decision = e.decision_changes().await[round].clone();
+        assert_eq!(
+            changed(&evs),
+            [decision, json!(["talk", "message", "alpha"])]
+        );
+        assert!(cursor == json!((before + 2).to_string()));
     }
 }
 
@@ -872,7 +910,13 @@ async fn a_report_is_one_reports_event_among_its_turns_talk_events() {
         .map(|e| json!([e["source"], e["kind"], e["id"]]))
         .collect();
     let t_ev = json!(["talk", "message", "alpha"]);
-    let exp = [json!(["reports", "created", report]), t_ev.clone(), t_ev];
+    let decision = e.decision_changes().await[0].clone();
+    let exp = [
+        decision,
+        json!(["reports", "created", report]),
+        t_ev.clone(),
+        t_ev,
+    ];
     assert!(chg == exp);
     let mut missed = e.ws(tail["cursor"].as_str()).await;
     assert!(next_ws(&mut missed).await["events"] == json!(evs));

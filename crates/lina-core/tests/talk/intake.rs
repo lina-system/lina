@@ -79,6 +79,14 @@ async fn ordinary_owner_chat_pass_delivers_once_and_retry_does_not_repeat() {
     assert_eq!(decisions.len(), 1);
     assert_eq!(decisions[0]["route"], "pass");
     assert_eq!(decisions[0]["target_kind"], "conversation");
+    let decision_id = decisions[0]["decision_id"].as_str().unwrap().to_owned();
+    let decision_events =
+        "SELECT id FROM public.events WHERE source = 'intake' AND kind = 'decision'";
+    // Every intake decision has its own event, including a pass the chat handler delivers (lina#1310).
+    assert_eq!(
+        db_col::<String>(&db, decision_events).await,
+        [decision_id.as_str()]
+    );
 
     let owner_rows: i64 = db_one(
         &db,
@@ -102,6 +110,26 @@ async fn ordinary_owner_chat_pass_delivers_once_and_retry_does_not_repeat() {
     assert_eq!(retry[0].data["message_id"], first[0].data["message_id"]);
 
     assert_eq!(db_cnt(&db, "public.intake_decisions").await, 1);
+    let relisted = get_json(&core, "/intake/decisions?agent=alpha&limit=10").await;
+    assert_eq!(
+        relisted["decisions"][0]["decision_id"],
+        decision_id.as_str()
+    );
+    assert_eq!(
+        db_col::<String>(&db, decision_events).await,
+        [decision_id.as_str()]
+    );
+    let owner_rows_after: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages WHERE role = 'user' AND speaker = 'owner'",
+    )
+    .await;
+    let assistant_rows_after: i64 = db_one(
+        &db,
+        "SELECT count(*) FROM talk.messages WHERE role = 'assistant' AND content <> ''",
+    )
+    .await;
+    assert_eq!((owner_rows_after, assistant_rows_after), (1, 1));
     assert_eq!(db_cnt(&db, "talk.turns").await, 1);
     assert_eq!(m.requests().len(), 1);
     let history = hist(&core).await;

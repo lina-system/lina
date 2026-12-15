@@ -277,7 +277,6 @@ pub(crate) async fn list_open_goals(
 pub(crate) async fn insert_decision(
     tx: &Transaction<'_>,
     new: &NewDecision<'_>,
-    emit_event: bool,
 ) -> Result<(StoredDecision, bool), StoreError> {
     let sql = format!(
         "INSERT INTO public.intake_decisions (
@@ -332,9 +331,7 @@ pub(crate) async fn insert_decision(
         .await?
     {
         let stored = stored_from_row(&row);
-        if emit_event {
-            append_event(tx, stored.decision.decision_id).await?;
-        }
+        append_event(tx, stored.decision.decision_id).await?;
         return Ok((stored, false));
     }
     let mut existing = find_by_request_key(tx, new.request_key)
