@@ -207,6 +207,7 @@ struct Passage {
     client: reqwest::Client,
     open: watch::Sender<bool>,
     waiting: watch::Sender<bool>,
+    reject_end: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Bytes>>>,
     /// `/push` asks answered 502 before they reach the core, then ones the core answered whose answer is lost.
     lost: std::sync::Mutex<(u32, u32)>,
 }
@@ -218,6 +219,7 @@ impl Gate {
             client: reqwest::Client::new(),
             open: watch::Sender::new(false),
             waiting: watch::Sender::new(false),
+            reject_end: std::sync::Mutex::new(None),
             lost: std::sync::Mutex::new((0, 0)),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -236,6 +238,11 @@ impl Gate {
             .wait_for(|w| *w)
             .await
             .unwrap();
+    }
+    pub fn reject_next_end(&self) -> tokio::sync::oneshot::Receiver<Bytes> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.passage.reject_end.lock().unwrap() = Some(tx);
+        rx
     }
     pub fn open(&self) {
         self.passage.open.send_replace(true);
@@ -271,6 +278,10 @@ async fn pass(
     if uri.path().ends_with("/end") {
         p.waiting.send_replace(true);
         p.open.subscribe().wait_for(|o| *o).await.unwrap();
+        if let Some(tx) = p.reject_end.lock().unwrap().take() {
+            tx.send(body).unwrap();
+            return (StatusCode::UNPROCESSABLE_ENTITY, Bytes::new());
+        }
     }
     let lost = lose(&p, uri.path());
     if lost == 1 {
