@@ -1,8 +1,9 @@
-//! Read-only channel readers (Discord, mail, Slack) run as a core background routine.
+//! Read-only channel readers run as a core background routine.
 //!
 //! Each channel lives in its own submodule with only the HTTP GET calls that channel needs.
 //! Credentials are read from the install vault by item name in settings and never stored in files.
 
+pub mod calendar;
 mod coverage;
 pub mod discord;
 pub mod mail;
@@ -54,9 +55,10 @@ const KNOWN_KEYS: &str = "SELECT m.key
     JOIN memory.channel_accounts AS a ON a.account_id = r.account_id
     WHERE a.channel = 'mail' AND a.read_since IS NOT NULL AND a.key = $1";
 
-/// API base URLs for the three channel readers. Production uses the official HTTPS hosts.
+/// Production uses the official HTTPS hosts.
 #[derive(Clone, Debug)]
 pub struct Endpoints {
+    pub calendar: String,
     pub discord: String,
     pub mail: String,
     pub slack: String,
@@ -65,6 +67,7 @@ pub struct Endpoints {
 impl Default for Endpoints {
     fn default() -> Self {
         Self {
+            calendar: calendar::DEFAULT_API.to_owned(),
             discord: discord::DEFAULT_API.to_owned(),
             mail: mail::DEFAULT_API.to_owned(),
             slack: slack::DEFAULT_API.to_owned(),
@@ -77,6 +80,10 @@ impl Default for Endpoints {
 pub struct ReaderState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mail_check: Option<coverage::ReadProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calendar_check: Option<coverage::ReadProof>,
+    #[serde(default)]
+    pub calendar: calendar::CalendarState,
     #[serde(default)]
     pub discord: discord::DiscordState,
     #[serde(default)]
@@ -227,7 +234,7 @@ async fn load_cursor(
     Ok(cursor)
 }
 
-/// Runs one pass for each enabled and configured channel reader in order: Discord, mail, Slack.
+/// Runs one pass for each enabled and configured channel reader.
 pub async fn run_once(
     store: &Store,
     owner_store: &OwnerStore,
@@ -269,10 +276,11 @@ pub async fn run_once_with_budget(
         }
     };
 
-    let plan: [(&'static str, Option<&ChannelReaderConfig>); 3] = [
+    let plan = [
         ("discord", readers.discord.as_ref()),
         ("mail", readers.mail.as_ref()),
         ("slack", readers.slack.as_ref()),
+        ("calendar", readers.calendar.as_ref()),
     ];
     let active: Vec<(&'static str, &ChannelReaderConfig)> = plan
         .into_iter()
@@ -297,8 +305,8 @@ pub async fn run_once_with_budget(
 
     let mut reports = Vec::with_capacity(active.len());
     for (name, cfg) in active {
-        let check = if name == "mail" && max_calls > 1 {
-            coverage::ReadProof::begin(&owner, revision, now).await
+        let check = if name == "calendar" || (name == "mail" && max_calls > 1) {
+            coverage::ReadProof::begin(&owner, name, revision, now).await
         } else {
             None
         };
@@ -306,8 +314,12 @@ pub async fn run_once_with_budget(
             &mut owner, name, cfg, vault, endpoints, state, max_calls, now,
         )
         .await;
-        if name == "mail" && !report.skipped_held && report.error_code.is_none() {
-            state.mail_check = check;
+        if !report.skipped_held && report.error_code.is_none() {
+            match name {
+                "mail" => state.mail_check = check,
+                "calendar" => state.calendar_check = check,
+                _ => {}
+            }
         }
         reports.push(report);
     }
@@ -414,6 +426,18 @@ async fn run_channel(
                     &load_cursor(owner, channel, None).await?,
                     &mut next_state.slack,
                     max_calls,
+                )
+                .await
+            }
+            "calendar" => {
+                calendar::read_pass(
+                    &endpoints.calendar,
+                    &token,
+                    cfg.account.as_deref().unwrap_or_default(),
+                    owner,
+                    &mut next_state.calendar,
+                    max_calls,
+                    now,
                 )
                 .await
             }
