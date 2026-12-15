@@ -114,20 +114,18 @@ impl DndState {
             return None;
         }
         let zone = self.resolved_zone(default_zone);
-        let local = now.with_timezone(&zone);
-        let today = local.date_naive();
-        let date = if local.time() < start {
-            today
-        } else {
-            today.succ_opt()?
+        let today = now.with_timezone(&zone).date_naive();
+        let next_on = |date: chrono::NaiveDate| {
+            let local = date.and_time(start);
+            let candidates = match zone.from_local_datetime(&local) {
+                chrono::LocalResult::Single(at) => [Some(at), None],
+                chrono::LocalResult::Ambiguous(first, second) => [Some(first), Some(second)],
+                chrono::LocalResult::None => [chrono_tz::GapInfo::new(&local, &zone)?.end, None],
+            };
+            candidates.into_iter().flatten().find(|at| *at > now)
         };
-        let next = date.and_time(start);
-        let starts = zone.from_local_datetime(&next);
-        starts
-            .earliest()
-            .filter(|at| *at > now)
-            .or_else(|| starts.latest())
-            .or_else(|| chrono_tz::GapInfo::new(&next, &zone)?.end)
+        next_on(today)
+            .or_else(|| next_on(today.succ_opt()?))
             .map(|at| at.with_timezone(&Utc))
     }
 

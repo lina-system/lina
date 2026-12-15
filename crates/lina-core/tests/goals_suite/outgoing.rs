@@ -747,6 +747,46 @@ async fn dnd_release_cannot_skip_the_next_daily_start() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn dnd_release_uses_the_next_instant_of_a_repeated_start() {
+    let db = db_init("outgoing_dnd_repeated_start", &["alpha"]);
+    let s = store(&db, 2).await;
+    let first = utc("2026-11-01T01:30:00-04:00");
+    let second = utc("2026-11-01T01:30:00-05:00");
+    let tomorrow = utc("2026-11-02T01:30:00-05:00");
+    let release = DndState {
+        daily_start: Some("01:30".to_owned()),
+        daily_end: Some("02:30".to_owned()),
+        zone: Some("America/New_York".to_owned()),
+        override_until_next_window: Some("2026-11-02T10:00:00-05:00".to_owned()),
+        ..Default::default()
+    };
+    let one_second = TimeDelta::seconds(1);
+    for (at, next) in [
+        (first - one_second, first),
+        (first, second),
+        (utc("2026-11-01T01:45:00-04:00"), second),
+        (second - one_second, second),
+        (second, tomorrow),
+        (second + one_second, tomorrow),
+    ] {
+        sh!(&s, |tx| {
+            outgoing::write_dnd(tx, &release, &json!({"kind": "app"}), at, "UTC")
+                .await
+                .unwrap();
+            Ok(())
+        });
+        let saved = sh!(&s, |tx| outgoing::read_dnd(tx, at, "UTC").await);
+        ok!(!saved.active);
+        eq!(
+            saved.override_until_next_window,
+            Some(outgoing::dnd::format_rfc3339(next))
+        );
+        let resumed = sh!(&s, |tx| outgoing::read_dnd(tx, next, "UTC").await);
+        ok!(resumed.active);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn replaying_an_answer_from_another_client_keeps_the_other_held_card_open() {
     let db = db_init("outgoing_held_replay", &["alpha"]);
     let s = store(&db, 2).await;
