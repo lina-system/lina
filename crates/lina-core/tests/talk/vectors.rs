@@ -313,7 +313,7 @@ async fn vectors_errors_too_long_and_model_checks() {
 #[tokio::test]
 async fn memory_requests_protect_index_and_reused_page() {
     let db = alpha_db("memory_requests_page");
-    db_batch(&db, "INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256) VALUES ('orchard', 7, 'concepts/orchard.md', 'concept', 'orchard', '고양이 Honey 42000 won. password=orchidDemo', 'x')").await;
+    db_batch(&db, "INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256) VALUES ('orchard', 7, 'concepts/orchard.md', 'concept', 'orchard', '고양이 Honey 42000 won. password=orchidDemo\nX-Api-Key: placeholder\nAmount=42000', 'x')").await;
     let m = Magpie::start(
         rs! { says("Ready."), search("고양이 Honey password: lilacDemo"), rcall!("open_page", open {"ref":"page:orchard"}), says("Done.") },
     );
@@ -335,9 +335,12 @@ async fn memory_requests_protect_index_and_reused_page() {
             .all(|s| !s.contains("orchidDemo") && !s.contains("lilacDemo"))
     );
     for i in [2, 3] {
-        let text = found(&m, i).to_string();
-        has! { &text; "Honey 42000 won" };
-        lacks! { &text; "orchidDemo" };
+        let result = found(&m, i);
+        assert!(result.is_object());
+        let text = result.to_string();
+        has! { &text; "Honey 42000 won", "page:orchard" };
+        lacks! { &text; "orchidDemo", "placeholder" };
+        has! { &text; "Amount=42000" };
     }
     assert_eq!(
         db_one::<String>(
@@ -345,6 +348,6 @@ async fn memory_requests_protect_index_and_reused_page() {
             "SELECT compiled_truth FROM memory.pages WHERE page_id = 7"
         )
         .await,
-        "고양이 Honey 42000 won. password=orchidDemo"
+        "고양이 Honey 42000 won. password=orchidDemo\nX-Api-Key: placeholder\nAmount=42000"
     );
 }
