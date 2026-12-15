@@ -510,7 +510,7 @@ impl Host<'_> {
         };
         self.scoped(async |tx| {
             for (key, what) in std::iter::once(&exact).chain(&acts) {
-                if grant::take(tx, self.conversation, key, what).await? {
+                if grant::take(tx, self.conversation, key, what, None).await? {
                     let row = tx
                         .query_one(
                             STAGE_APPROVED,

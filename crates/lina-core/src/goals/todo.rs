@@ -573,6 +573,7 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
         });
     };
     crate::permissions::write_grant::reopened(tx, todo.0).await?;
+    crate::permissions::ask::grant::reopened(tx, todo).await?;
     emit(tx, Kind::Todo, todo.0, goal).await?;
     Ok(Reopened::Open)
 }

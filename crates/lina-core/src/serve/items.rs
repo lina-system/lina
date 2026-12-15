@@ -34,7 +34,7 @@ use crate::{
     },
     permissions::ask::{
         grant,
-        todo::{APPROVE, KEEP, Key, Kind, Setting},
+        todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
@@ -940,29 +940,36 @@ async fn answer_todo(
                 {
                     continue;
                 }
-                let native = Some(json!({"answers": ended.0}));
+                let mut reply = json!({"answers": ended.0});
                 if let (
                     true,
                     Some(Key::Question { kind: Kind::Approval, conversation, content_version, .. }),
-                    Answer::Option(APPROVE),
+                    Answer::Option(choice @ (APPROVE | REJECT)),
                 ) = (ended == todo, &key, answer)
                 {
-                    if let Some(p) = &proposal {
-                        let data: Value = p.get(0);
-                        if *content_version != crate::permissions::ask::todo::content_version("mcp_connection", &data) {
-                            return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
-                        }
-                        registration = Some((data, *conversation, native, told.answer));
+                    let connection = proposal.as_ref().filter(|_| choice == APPROVE).map(|p| p.get::<_, Value>(0));
+                    if let Some(data) = &connection
+                        && *content_version != crate::permissions::ask::todo::content_version("mcp_connection", data)
+                    {
+                        return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
+                    }
+                    let id = grant::record(tx, todo, *conversation, content_version, device.as_ref().map(Device::by)).await?;
+                    reply["approval_answer_id"] = json!(id);
+                    if let Some(data) = connection {
+                        registration = Some((data, *conversation, Some(reply), told.answer));
                         continue;
                     }
-                    grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
+                    if choice == APPROVE {
+                        grant::grant(tx, keeper, *conversation, content_version, &told.what, Some(id)).await?;
+                    }
                 }
+                let native = Some(reply);
                 // A yes to a question that named an act grants that act once (lina#610).
                 if let Some(Key::Question { kind: Kind::Clarify, conversation, content_version, .. }) = &key
                     && let Some(act) = grant::act_of(tx, *conversation, content_version).await?
                     && act.approves(&told.answer)
                 {
-                    grant::grant(tx, keeper, *conversation, &act.key, &act.what).await?;
+                    grant::grant(tx, keeper, *conversation, &act.key, &act.what, None).await?;
                 }
                 let Some(row) = &row else { continue };
                 let conversation = match &key {

@@ -473,6 +473,18 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
         );
         let rows: Vec<String> = db_col(&db, &sql).await;
         assert_eq!(rows.len(), 1, "one follow-up in the original conversation");
+        let linked = format!(
+            "SELECT EXISTS (SELECT FROM talk.messages m JOIN permissions.decisions d
+               ON m.native->'approval_answer_id' = to_jsonb(d.decision_id)
+             WHERE m.native->>'answers' = '{approval}' AND m.speaker = 'owner'
+               AND m.conversation_id = '{conversation}' AND d.conversation_id::text = m.conversation_id
+               AND d.kind = 'approval_answer' AND d.choice = 'approve'
+               AND d.evidence->>'card' = '{approval}' AND d.agent_id = 'alpha')"
+        );
+        assert!(
+            db_one::<bool>(&db, &linked).await,
+            "the registration result identifies its approval"
+        );
         let input = &rows[0];
         assert!(input.contains("approve"), "{input}");
         let (outcome, next) = if saved {
