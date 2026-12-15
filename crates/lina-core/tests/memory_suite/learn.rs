@@ -441,17 +441,17 @@ async fn input_is_bounded_with_fixed_rules_first_and_rules_changed_or_bad_json_a
 
 #[tokio::test]
 async fn forgetting_before_claim_keeps_only_independent_live_evidence() {
-    source_review("learn_before", ForgetAt::Queued).await;
+    review("learn_before", ForgetAt::Queued, Intake::Source).await;
 }
 
 #[tokio::test]
 async fn forgetting_during_review_discards_the_late_answer() {
-    source_review("learn_during", ForgetAt::InFlight).await;
+    review("learn_during", ForgetAt::InFlight, Intake::Source).await;
 }
 
 #[tokio::test]
 async fn forgetting_after_review_removes_the_snapshot_and_finding() {
-    source_review("learn_after", ForgetAt::Settled).await;
+    review("learn_after", ForgetAt::Settled, Intake::Source).await;
 }
 
 #[derive(PartialEq)]
@@ -461,27 +461,76 @@ enum ForgetAt {
     Settled,
 }
 
-async fn source_review(name: &str, when: ForgetAt) {
+#[tokio::test]
+async fn channel_forget_before_claim_excludes_the_fact_from_input() {
+    review("chan_before", ForgetAt::Queued, Intake::Channel).await;
+}
+
+#[tokio::test]
+async fn channel_forget_during_review_discards_the_late_answer() {
+    review("chan_during", ForgetAt::InFlight, Intake::Channel).await;
+}
+
+#[tokio::test]
+async fn channel_forget_after_review_removes_the_snapshot_and_finding() {
+    review("chan_after", ForgetAt::Settled, Intake::Channel).await;
+}
+
+#[derive(PartialEq)]
+enum Intake {
+    Source,
+    Channel,
+}
+
+async fn review(name: &str, when: ForgetAt, intake: Intake) {
     use lina_core::memory::forget::{self, Scope, TargetRef};
     let db = db_init(name, &["a"]);
-    let o = owner(&db).await;
+    let mut o = owner(&db).await;
     let s = store(&db, 2).await;
     let agent = AgentId::new("a");
     batch!(o, "SET lina.agent_id = 'a';
-        SELECT memory.set_compiled(memory.page_for('organization', 'Acme', '{}', false, true), 'Earlier summary');
         SELECT memory.set_compiled(memory.page_for('organization', 'Other', '{}', false, true), 'Independent summary');");
-    let source = {
-        let (id, _model, _core) = crate::turn_extraction::extract_report(&db, &o).await;
+    let kind = if intake == Intake::Source {
+        "organization"
+    } else {
+        "person"
+    };
+    ex!(
+        o,
+        "SELECT memory.set_compiled(memory.page_for($1, 'Acme', '{}', false, true), 'Earlier summary')",
+        kind
+    );
+    let target = {
+        let (target, _model, _core) = match intake {
+            Intake::Source => {
+                let (id, model, core) = crate::turn_extraction::extract_report(&db, &o).await;
+                (TargetRef::Source(id), model, core)
+            }
+            Intake::Channel => {
+                open_conv(&o, "a", "app").await;
+                let id = channel_report(&mut o).await;
+                let model = Magpie::start(vec![Reply::Stream(
+                    vec![channel_fact(id, "Acme sent 72 crates")],
+                    None,
+                )]);
+                let core = crate::server::Core::start(&db, &model);
+                (TargetRef::Channel(id), model, core)
+            }
+        };
         crate::turn_extraction::wait_for(&o, "SELECT EXISTS (SELECT FROM learning.evidence WHERE summary LIKE '%Acme sent 72 crates%')").await;
-        id
+        target
     };
     batch!(o, "SELECT memory.set_compiled(page_slug, 'Acme sent 72 crates') FROM learning.evidence;
         SELECT memory.set_compiled(page_slug, 'New summary of 72 crates') FROM learning.evidence;
         INSERT INTO learning.evidence (agent_id, kind, event_key, session_id, sources, subjects, summary)
-        SELECT 'a', 'goal_end', 'goal:report', session_id, sources, subjects, 'Goal based on report' FROM learning.evidence;
+        SELECT 'a', 'goal_end', 'goal:report', session_id, sources, subjects, 'Goal based on report' FROM learning.evidence WHERE event_key LIKE 'extract:source:%';
         INSERT INTO learning.reviews (agent_id, status, reason_code, rationale, finding)
         VALUES ('a', 'kept', 'prior', 'Unrelated outcome', '{\"title\":\"Unrelated\"}');");
-    for key in ["first", "second"] {
+    let second = match &target {
+        TargetRef::Channel(id) => format!("extract:channel:{id}0:other"),
+        _ => "second".to_owned(),
+    };
+    for key in ["first", second.as_str()] {
         add_evidence(&s, "a", key, key, &[key], &[key], key).await;
     }
     let conv: Uuid = q1!(
@@ -495,7 +544,7 @@ async fn source_review(name: &str, when: ForgetAt) {
         "running",
         "a:withdraw",
         Some("person:owner"),
-        &format!("Forget source:{source}."),
+        &format!("Forget {}.", target.display()),
     )
     .await;
     let withdraw = async || {
@@ -504,7 +553,7 @@ async fn source_review(name: &str, when: ForgetAt) {
             None,
             &agent,
             turn,
-            &[TargetRef::Source(source)],
+            std::slice::from_ref(&target),
             Scope::Item,
         )
         .await
@@ -553,10 +602,18 @@ async fn source_review(name: &str, when: ForgetAt) {
         assert_eq!(record.status, ReviewStatus::Kept);
         withdraw().await;
     }
+    if intake == Intake::Channel {
+        assert_eq!(
+            lina_core::memory::keep::channels::ingest(&mut o, &[report_message()])
+                .await
+                .unwrap(),
+            0
+        );
+    }
     let prompt = user_prompt(&magpie.requests()[0].body);
     assert_eq!(
         prompt.contains("Goal based on report"),
-        when != ForgetAt::Queued
+        intake == Intake::Source && when != ForgetAt::Queued
     );
     assert_eq!(
         prompt.contains("Acme sent 72 crates"),
@@ -598,7 +655,14 @@ async fn source_review(name: &str, when: ForgetAt) {
         ),
         1
     );
-    assert_eq!(cnt!(o, "memory.spans WHERE source_id = $1", source), 0);
+    match target {
+        TargetRef::Source(id) => assert_eq!(cnt!(o, "memory.spans WHERE source_id = $1", id), 0),
+        TargetRef::Channel(id) => assert_eq!(
+            cnt!(o, "memory.channel_messages WHERE message_id = $1", id),
+            0
+        ),
+        _ => unreachable!(),
+    }
     assert_eq!(
         cnt!(
             o,
@@ -609,8 +673,9 @@ async fn source_review(name: &str, when: ForgetAt) {
     assert_eq!(
         cnt!(
             o,
-            "learning.evidence WHERE event_key IN ('first', 'second') AND shown_in_review_id = $1",
-            record.review_id
+            "learning.evidence WHERE event_key IN ('first', $2) AND shown_in_review_id = $1",
+            record.review_id,
+            second
         ),
         2
     );
@@ -642,4 +707,125 @@ async fn source_review(name: &str, when: ForgetAt) {
         StepOutcome::Idle
     );
     assert_eq!(magpie.requests().len(), 1);
+}
+
+fn report_message() -> lina_core::memory::keep::channels::ChannelMessage {
+    lina_core::memory::keep::channels::ChannelMessage {
+        channel: "talk".into(),
+        account: "local".into(),
+        room: "port".into(),
+        room_name: None,
+        id: "report".into(),
+        sender: "other".into(),
+        sender_name: None,
+        sender_phone: None,
+        sender_mail: None,
+        ts: "2026-01-01T12:00:00Z".into(),
+        text: "Acme shipped 72 crates.".into(),
+        attachments: vec![],
+    }
+}
+
+async fn channel_report(o: &mut tokio_postgres::Client) -> i64 {
+    batch!(o, "INSERT INTO memory.channel_accounts(channel,key,read_since) VALUES ('talk','local','2025-01-01');
+        INSERT INTO memory.channel_rooms(account_id,key) SELECT account_id,'port' FROM memory.channel_accounts;
+        INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+        SELECT room_id,'first',account_id,now(),'What shipped?',false FROM memory.channel_rooms;");
+    assert_eq!(
+        lina_core::memory::keep::channels::ingest(o, &[report_message()])
+            .await
+            .unwrap(),
+        1
+    );
+    q1!(
+        o,
+        "SELECT message_id FROM memory.channel_messages WHERE key = 'report' AND live"
+    )
+}
+
+fn channel_fact(id: i64, fact: &str) -> String {
+    json!({"source_id":format!("chan:{id}"),"who":"Acme","when":"2026-01-01","what":fact})
+        .to_string()
+}
+
+#[tokio::test]
+async fn channel_forget_prevents_late_extraction_and_redelivery() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    use lina_core::memory::keep::channels::{self, ChannelMessage};
+    let db = db_init("chan_late_extract", &["a"]);
+    let mut o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&o, "a", "app").await;
+    batch!(
+        o,
+        "SET lina.agent_id = 'a'; SELECT memory.page_for('person', 'Acme', '{}', false, true);"
+    );
+    let id = channel_report(&mut o).await;
+    let fresh = ChannelMessage {
+        id: "fresh".into(),
+        text: "Acme shipped 18 boxes.".into(),
+        ..report_message()
+    };
+    channels::ingest(&mut o, &[fresh]).await.unwrap();
+    let next: i64 = q1!(
+        o,
+        "SELECT message_id FROM memory.channel_messages WHERE key='fresh'"
+    );
+    let (release, gate) = mpsc::channel();
+    let model = Magpie::start(vec![
+        Reply::Gated(vec![channel_fact(id, "Acme sent 72 crates")], gate),
+        Reply::Stream(vec![channel_fact(next, "Acme sent 18 boxes")], None),
+    ]);
+    let _core = crate::server::Core::start(&db, &model);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while model.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(user_prompt(&model.requests()[0].body).contains("72 crates"));
+    let (turn, _, _) = crate::forget::insert_turn_msg(
+        &o,
+        conv,
+        "a",
+        "running",
+        "a:late",
+        Some("person:owner"),
+        &format!("Forget chan:{id}."),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Channel(id)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    release.send(()).unwrap();
+    crate::turn_extraction::wait_for(
+        &o,
+        "SELECT EXISTS (SELECT FROM learning.evidence WHERE summary LIKE '%18 boxes%')",
+    )
+    .await;
+    assert_eq!(
+        channels::ingest(&mut o, &[report_message()]).await.unwrap(),
+        0
+    );
+    assert_eq!(cnt!(o, "memory.channel_messages WHERE key = 'report'"), 0);
+    assert_eq!(
+        cnt!(
+            o,
+            "memory.extraction_jobs WHERE kind = 'channel' AND item = $1 AND outcome = 'withdrawn'",
+            id
+        ),
+        1
+    );
+    assert_eq!(cnt!(o, "learning.evidence"), 1);
+    assert_eq!(cnt!(o, "memory.lines WHERE text LIKE '%72 crates%'"), 0);
+    assert_eq!(cnt!(o, "memory.lines WHERE text = 'Acme sent 18 boxes'"), 1);
+    assert_eq!(model.requests().len(), 2);
 }
