@@ -979,6 +979,75 @@ async fn a_late_stop_reaches_only_the_replacement_named_in_the_recovery_decision
     }
 }
 
+fn gpu_task(name: &str) -> NewTask {
+    let mut task = new_task(name, &[]);
+    task.needs = goals::TaskNeeds::own(goals::Needs {
+        gpu_memory: Some(8_000),
+        ..Default::default()
+    });
+    task
+}
+
+#[tokio::test]
+async fn gpu_recovery_waits_for_the_target_card_before_replacing_the_run() {
+    let r = Rec::new("gpu_recovery", 2).await;
+    let source = r.gpu("source", "codex", 0).await;
+    let target = r.gpu("target", "codex", 0).await;
+    let goal = r.goal("gpu recovery").await;
+    let tasks = r.add(goal, &[gpu_task("lost"), gpu_task("busy")]).await;
+    let lost = r.q0(tasks[0]).await;
+    assert_eq!(
+        r.c_opt(source, "codex", &[0], LEASE).await.unwrap().run,
+        lost
+    );
+    r.q0(tasks[1]).await;
+    let busy = r.c_opt(target, "codex", &[0], LEASE).await.unwrap();
+    r.age(lost, "30 hours", "13 hours").await;
+    let take = async || sh! { &r.s, |tx| goals::run_take(tx, target, &["codex".into()], &[0], HOLD, LEASE).await };
+    assert!(take().await.is_none());
+    assert_eq!(r.rst(lost).await, "running");
+    assert!(r.end(busy.run, busy.claim).await);
+    let replacement = take().await.unwrap();
+    assert_ne!(replacement.run, lost);
+    assert_eq!(replacement.gpu, Some(0));
+}
+
+#[tokio::test]
+async fn concurrent_claims_cannot_reuse_a_gpu_before_its_run_ends() {
+    let r = Rec::new("gpu_claim_race", 2).await;
+    let cards = (0..2)
+        .map(|index| Gpu {
+            index,
+            memory: 16_000,
+            vendor: Some(nodes::GpuVendor::Nvidia),
+        })
+        .collect();
+    let node = r.see("one", Os::Linux, "codex", cards).await;
+    let goal = r.goal("gpu race").await;
+    for task in r
+        .add(
+            goal,
+            &[gpu_task("first"), gpu_task("second"), gpu_task("third")],
+        )
+        .await
+    {
+        r.q0(task).await;
+    }
+    let (a, b) = tokio::join!(
+        r.c_opt(node, "codex", &[0], LEASE),
+        r.c_opt(node, "codex", &[0], LEASE)
+    );
+    assert_ne!(a.is_some(), b.is_some());
+    let first = a.or(b).unwrap();
+    assert_eq!(first.gpu, Some(0));
+    let second = r.c_opt(node, "codex", &[0, 1], LEASE).await.unwrap();
+    assert_ne!(first.run, second.run);
+    assert_eq!(second.gpu, Some(1));
+    assert!(r.end(first.run, first.claim).await);
+    let third = r.c_opt(node, "codex", &[0, 1], LEASE).await.unwrap();
+    assert_eq!(third.gpu, Some(0));
+}
+
 #[tokio::test]
 async fn gpu_vendor_and_memory_needs_match_the_same_gpu_on_single_and_mixed_vendor_nodes() {
     let r = Rec::new("work_gpu_vendor_match", 2).await;
