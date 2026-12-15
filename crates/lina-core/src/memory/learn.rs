@@ -34,8 +34,8 @@ pattern_kept, pattern_refined, or no_reusable_pattern>\",\"rationale\":\"<concis
 {\"title\":\"<short title>\",\"summary\":\"<reusable check or pattern>\"}}.";
 
 const INSERT_EVIDENCE: &str = "INSERT INTO learning.evidence
-        (kind, event_key, session_id, sources, subjects, summary, goal_id, page_slug)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        (kind, event_key, session_id, sources, subjects, summary, goal_id, page_slug, line_id)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
     ON CONFLICT (agent_id, event_key) DO NOTHING";
 
 const MAYBE_QUEUE: &str = "SELECT learning.maybe_queue_review()";
@@ -102,6 +102,7 @@ pub struct EvidenceInput<'a> {
     pub summary: &'a str,
     pub goal_id: Option<Uuid>,
     pub page_slug: Option<&'a str>,
+    pub line_id: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +229,7 @@ pub async fn record_evidence(
             &summary,
             &input.goal_id,
             &input.page_slug,
+            &input.line_id,
         ],
     )
     .await?;
@@ -237,7 +239,7 @@ pub async fn record_evidence(
 pub(crate) async fn record_source_page_change(
     tx: &Transaction<'_>,
     source_id: i64,
-    page_slug: Option<&str>,
+    line_id: Option<i64>,
     subject: &str,
     summary: &str,
 ) -> Result<bool, StoreError> {
@@ -256,7 +258,8 @@ pub(crate) async fn record_source_page_change(
             subjects: &[subject.to_owned()],
             summary,
             goal_id: None,
-            page_slug,
+            page_slug: Some(subject),
+            line_id,
         },
     )
     .await
@@ -265,7 +268,7 @@ pub(crate) async fn record_source_page_change(
 pub(crate) async fn record_kept_page_change(
     tx: &Transaction<'_>,
     message_id: i64,
-    page_slug: Option<&str>,
+    line_id: Option<i64>,
     subject: &str,
     summary: &str,
 ) -> Result<bool, StoreError> {
@@ -284,7 +287,8 @@ pub(crate) async fn record_kept_page_change(
             subjects: &[subject.to_owned()],
             summary,
             goal_id: None,
-            page_slug,
+            page_slug: Some(subject),
+            line_id,
         },
     )
     .await
@@ -294,7 +298,7 @@ pub(crate) async fn record_channel_page_change(
     tx: &Transaction<'_>,
     channel_message_id: i64,
     reference: &str,
-    page_slug: Option<&str>,
+    line_id: Option<i64>,
     subject: &str,
     summary: &str,
 ) -> Result<bool, StoreError> {
@@ -310,7 +314,8 @@ pub(crate) async fn record_channel_page_change(
             subjects: &[subject.to_owned()],
             summary,
             goal_id: None,
-            page_slug,
+            page_slug: Some(subject),
+            line_id,
         },
     )
     .await

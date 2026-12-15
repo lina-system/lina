@@ -56,6 +56,7 @@ async fn add_evidence(
             summary,
             goal_id: None,
             page_slug: None,
+            line_id: None,
         }).await
     }}
 }
@@ -476,10 +477,44 @@ async fn channel_forget_after_review_removes_the_snapshot_and_finding() {
     review("chan_after", ForgetAt::Settled, Intake::Channel).await;
 }
 
+#[tokio::test]
+async fn span_forget_before_claim_excludes_the_fact_from_input() {
+    review("span_before", ForgetAt::Queued, Intake::Span).await;
+}
+
+#[tokio::test]
+async fn span_forget_during_review_discards_the_late_answer() {
+    review("span_during", ForgetAt::InFlight, Intake::Span).await;
+}
+
+#[tokio::test]
+async fn span_forget_after_review_removes_the_snapshot_and_finding() {
+    review("span_after", ForgetAt::Settled, Intake::Span).await;
+}
+
+#[tokio::test]
+async fn line_forget_withdraws_the_extracted_fact() {
+    review("learn_line", ForgetAt::Queued, Intake::Line).await;
+}
+
+#[tokio::test]
+async fn page_forget_withdraws_the_extracted_fact() {
+    review("learn_page", ForgetAt::Queued, Intake::Page).await;
+}
+
+#[tokio::test]
+async fn message_forget_withdraws_the_extracted_fact() {
+    review("learn_message", ForgetAt::Queued, Intake::Message).await;
+}
+
 #[derive(PartialEq)]
 enum Intake {
+    Message,
     Source,
     Channel,
+    Span,
+    Line,
+    Page,
 }
 
 async fn review(name: &str, when: ForgetAt, intake: Intake) {
@@ -490,7 +525,7 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
     let agent = AgentId::new("a");
     batch!(o, "SET lina.agent_id = 'a';
         SELECT memory.set_compiled(memory.page_for('organization', 'Other', '{}', false, true), 'Independent summary');");
-    let kind = if intake == Intake::Source {
+    let kind = if intake != Intake::Channel {
         "organization"
     } else {
         "person"
@@ -502,7 +537,7 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
     );
     let target = {
         let (target, _model, _core) = match intake {
-            Intake::Source => {
+            Intake::Message | Intake::Source | Intake::Span | Intake::Line | Intake::Page => {
                 let (id, model, core) = crate::turn_extraction::extract_report(&db, &o).await;
                 (TargetRef::Source(id), model, core)
             }
@@ -518,12 +553,20 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
             }
         };
         crate::turn_extraction::wait_for(&o, "SELECT EXISTS (SELECT FROM learning.evidence WHERE summary LIKE '%Acme sent 72 crates%')").await;
-        target
+        match intake {
+            Intake::Message => TargetRef::Message("report".into()),
+            Intake::Span => TargetRef::Span(q1!(o, "SELECT span_id FROM memory.spans")),
+            Intake::Line => TargetRef::Line(q1!(o, "SELECT line_id FROM memory.lines")),
+            Intake::Page => TargetRef::Page(q1!(o, "SELECT page_slug FROM learning.evidence")),
+            _ => target,
+        }
     };
-    batch!(o, "SELECT memory.set_compiled(page_slug, 'Acme sent 72 crates') FROM learning.evidence;
-        SELECT memory.set_compiled(page_slug, 'New summary of 72 crates') FROM learning.evidence;
-        INSERT INTO learning.evidence (agent_id, kind, event_key, session_id, sources, subjects, summary)
-        SELECT 'a', 'goal_end', 'goal:report', session_id, sources, subjects, 'Goal based on report' FROM learning.evidence WHERE event_key LIKE 'extract:source:%';
+    if intake == Intake::Source {
+        ex!(o, "INSERT INTO learning.evidence (agent_id, kind, event_key, session_id, sources, subjects, summary)
+        SELECT 'a', 'goal_end', 'goal:report', session_id, sources, subjects, 'Goal based on report' FROM learning.evidence");
+    }
+    batch!(o, "SELECT memory.set_compiled(page_slug, 'Acme sent 72 crates') FROM learning.evidence WHERE kind = 'page_change';
+        SELECT memory.set_compiled(page_slug, 'New summary of 72 crates') FROM learning.evidence WHERE kind = 'page_change';
         INSERT INTO learning.reviews (agent_id, status, reason_code, rationale, finding)
         VALUES ('a', 'kept', 'prior', 'Unrelated outcome', '{\"title\":\"Unrelated\"}');");
     let second = match &target {
@@ -639,14 +682,14 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
             o,
             "memory.line_events WHERE after IN ('Earlier summary', 'Independent summary')"
         ),
-        2
+        if intake == Intake::Page { 1 } else { 2 }
     );
     assert_eq!(
         cnt!(
             o,
             "memory.line_events WHERE before = 'Earlier summary' AND kind = 'replaced'"
         ),
-        1
+        i64::from(intake != Intake::Page)
     );
     assert_eq!(
         cnt!(
@@ -656,7 +699,21 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
         1
     );
     match target {
+        TargetRef::Message(_) => {
+            assert_eq!(cnt!(o, "memory.sources"), 0);
+            assert_eq!(
+                cnt!(
+                    o,
+                    "talk.messages WHERE uid = 'report' AND forgotten_at IS NOT NULL"
+                ),
+                1
+            );
+        }
         TargetRef::Source(id) => assert_eq!(cnt!(o, "memory.spans WHERE source_id = $1", id), 0),
+        TargetRef::Span(_) | TargetRef::Line(_) | TargetRef::Page(_) => {
+            assert_eq!(cnt!(o, "memory.sources"), 1);
+            assert_eq!(cnt!(o, "memory.spans"), i64::from(intake != Intake::Span));
+        }
         TargetRef::Channel(id) => assert_eq!(
             cnt!(o, "memory.channel_messages WHERE message_id = $1", id),
             0
@@ -828,4 +885,312 @@ async fn channel_forget_prevents_late_extraction_and_redelivery() {
     assert_eq!(cnt!(o, "memory.lines WHERE text LIKE '%72 crates%'"), 0);
     assert_eq!(cnt!(o, "memory.lines WHERE text = 'Acme sent 18 boxes'"), 1);
     assert_eq!(model.requests().len(), 2);
+}
+
+const REPORT: &str = "Report: Acme shipped 72 crates. Acme pays on Friday.";
+
+#[tokio::test]
+async fn span_forget_preserves_a_sibling_on_the_same_page() {
+    forget_passage("span_sibling", false).await;
+}
+
+#[tokio::test]
+async fn span_forget_rejects_a_late_overlapping_quote_and_masks_retries() {
+    forget_passage("span_delayed", true).await;
+}
+
+async fn forget_passage(name: &str, delayed: bool) {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    let db = db_init(name, &["a"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let source = crate::turn_extraction::seed_report(&o, REPORT).await;
+    let span: i64 = q1!(o, "SELECT memory.add_span($1, 21, 30)", source);
+    let (release, gate) = mpsc::channel();
+    let facts = json!({"facts":[
+        {"kind":"company","name":"Acme","date":"2026-01-01","fact":"Acme sent 72 crates","quote":"Acme shipped 72 crates."},
+        {"kind":"company","name":"Acme","date":"2026-01-01","fact":"Friday is payday","quote":"Acme pays on Friday."}
+    ]});
+    let model = Magpie::start(vec![Reply::Gated(vec![facts.to_string()], gate)]);
+    let core = crate::server::Core::start(&db, &model);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while model.requests().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(user_prompt(&model.requests()[0].body).contains("72 crates"));
+    let done = "SELECT EXISTS (SELECT FROM memory.extraction_jobs WHERE outcome = 'done')";
+    if !delayed {
+        release.send(()).unwrap();
+        crate::turn_extraction::wait_for(&o, done).await;
+        assert_eq!(cnt!(o, "learning.evidence"), 2);
+    }
+    let conv: Uuid = q1!(
+        o,
+        "SELECT conversation_id FROM talk.conversations WHERE kind='app'"
+    );
+    let (turn, _, _) = crate::forget::insert_turn_msg(
+        &o,
+        conv,
+        "a",
+        "running",
+        "a:partial",
+        Some("person:owner"),
+        &format!("Forget span:{span}."),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Span(span)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    if delayed {
+        release.send(()).unwrap();
+        crate::turn_extraction::wait_for(&o, done).await;
+    }
+    drop(core);
+    assert_eq!(cnt!(o, "memory.sources WHERE body = $1", REPORT), 1);
+    assert_eq!(
+        cnt!(o, "memory.lines WHERE text = 'Acme sent 72 crates'"),
+        0
+    );
+    assert_eq!(
+        cnt!(o, "learning.evidence WHERE summary LIKE '%72 crates%'"),
+        0
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "learning.evidence WHERE summary LIKE '%Friday is payday%'"
+        ),
+        1
+    );
+    let boundaries: bool = q1!(o, "SELECT memory.add_span($1, 0, 21) IS NOT NULL AND memory.add_span($1, 30, 31) IS NOT NULL
+        AND memory.add_span($1, 20, 22) IS NULL AND memory.add_span($1, 23, 27) IS NULL AND memory.add_span($1, 29, 32) IS NULL", source);
+    assert!(boundaries);
+    let reread: i64 = q1!(o, "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+        SELECT agent_id, turn_id, message_id, kind, origin, sha256, bytes, body FROM memory.sources WHERE source_id = $1
+        ON CONFLICT (turn_id, kind, sha256, md5(origin)) DO UPDATE SET reread_at = EXCLUDED.read_at RETURNING source_id", source);
+    assert_eq!(reread, source);
+    ex!(
+        o,
+        "UPDATE memory.extraction_jobs SET outcome=NULL,due_at=now() WHERE kind='source' AND item=$1",
+        reread
+    );
+    let retry = Magpie::start(vec![Reply::Stream(
+        vec![json!({"facts":[facts["facts"][1]]}).to_string()],
+        None,
+    )]);
+    let _core = crate::server::Core::start(&db, &retry);
+    crate::turn_extraction::wait_for(&o, done).await;
+    let input = user_prompt(&retry.requests()[0].body);
+    assert!(!input.contains("72 crates"));
+    assert!(input.contains("Acme pays on Friday."));
+    assert_eq!(cnt!(o, "learning.evidence"), 1);
+}
+
+#[tokio::test]
+async fn span_forget_after_upgrade_withdraws_existing_learning_evidence() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    let (db, o) = crate::migrate::store_below("0296").await;
+    batch!(
+        o,
+        "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model')"
+    );
+    let source = crate::turn_extraction::seed_report(&o, REPORT).await;
+    let span: i64 = q1!(
+        o,
+        "SELECT memory.add_span($1, 0, char_length(body)) FROM memory.sources WHERE source_id=$1",
+        source
+    );
+    let slug: String = q1!(
+        o,
+        "SELECT memory.page_for('organization','Acme','{}',false,true)"
+    );
+    ex!(
+        o,
+        "SELECT memory.add_line($1, NULL, current_date, 'Acme sent 72 crates', '{}', ARRAY[$2::bigint], 'read', NULL)",
+        slug,
+        span
+    );
+    ex!(o, "INSERT INTO learning.evidence (agent_id,kind,event_key,session_id,sources,subjects,summary,page_slug)
+        VALUES ('a','page_change','extract:source:' || $1::bigint || ':' || $2,'session','{source:file:old}',ARRAY[$2::text],'Acme (2026-01-01): Acme sent 72 crates',$2)", source, slug);
+    db.migrate("lina");
+    let s = lina_core::store::Store::connect(&db.app_dsn("lina"), 1)
+        .await
+        .unwrap();
+    assert_eq!(cnt!(o, "learning.evidence"), 1);
+    let conv: Uuid = q1!(
+        o,
+        "SELECT conversation_id FROM talk.conversations WHERE kind='app'"
+    );
+    let (turn, _, _) = crate::forget::insert_turn_msg(
+        &o,
+        conv,
+        "a",
+        "running",
+        "a:all",
+        Some("person:owner"),
+        &format!("Forget span:{span}."),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Span(span)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    assert_eq!(cnt!(o, "learning.evidence"), 0);
+    assert_eq!(cnt!(o, "memory.sources"), 1);
+    assert_eq!(cnt!(o, "memory.spans"), 0);
+}
+
+#[tokio::test]
+async fn span_forget_withdraws_only_goals_that_read_the_passage() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    let db = db_init("span_goal", &["a"]);
+    let o = owner(&db).await;
+    let s = store(&db, 1).await;
+    let source = crate::turn_extraction::seed_report(&o, REPORT).await;
+    let span: i64 = q1!(o, "SELECT memory.add_span($1, 21, 30)", source);
+    let sibling: i64 = q1!(o, "SELECT memory.add_span($1, 32, 52)", source);
+    for (id, title) in [(span, "72 crates"), (sibling, "Payday")] {
+        let conv = open_conv(&o, "a", "goal").await;
+        let goal = Uuid::new_v4();
+        ex!(
+            o,
+            "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES ($1, 'a', $2, $3, 'Check')",
+            goal,
+            conv,
+            title
+        );
+        let turn = Uuid::new_v4();
+        ex!(
+            o,
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1,'a',$2,'complete','test-model','medium')",
+            turn,
+            conv
+        );
+        ex!(
+            o,
+            "INSERT INTO memory.reads (agent_id, turn_id, via, span_id) VALUES ('a', $1, 'open', $2)",
+            turn,
+            id
+        );
+        ex!(
+            o,
+            "UPDATE goals.goals SET state = 'done', state_at = now() WHERE goal_id = $1",
+            goal
+        );
+    }
+    assert_eq!(cnt!(o, "learning.evidence WHERE kind = 'goal_end'"), 2);
+    let conv: Uuid = q1!(
+        o,
+        "SELECT conversation_id FROM talk.conversations WHERE kind='app'"
+    );
+    let (turn, _, _) = crate::forget::insert_turn_msg(
+        &o,
+        conv,
+        "a",
+        "running",
+        "a:partial",
+        Some("person:owner"),
+        &format!("Forget span:{span}."),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Span(span)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        cnt!(o, "learning.evidence WHERE summary LIKE '%72 crates%'"),
+        0
+    );
+    assert_eq!(
+        cnt!(o, "learning.evidence WHERE summary LIKE '%Payday%'"),
+        1
+    );
+    assert_eq!(cnt!(o, "goals.goals WHERE state='done'"), 2);
+}
+
+#[tokio::test]
+async fn rule_forget_excludes_the_rule_and_preserves_independent_evidence() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    let db = db_init("forget_review_rule", &["a"]);
+    let o = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    let rule = Uuid::new_v4();
+    crate::forget::insert_turn_msg(
+        &o,
+        conv,
+        "a",
+        "complete",
+        "a:standing",
+        Some("person:owner"),
+        "Always check the manifest.",
+    )
+    .await;
+    ex!(
+        o,
+        "UPDATE talk.messages SET session_id = 'owner-session', grade = 'owner' WHERE uid = 'a:standing'"
+    );
+    let agent = AgentId::new("a");
+    let before = sc!(&s, "a", |tx| {
+        tx.execute("SELECT memory.record_standing_rule($1, 'a:standing', 'conduct', 'all', '*', NULL, 'Always check the manifest.')", &[&rule]).await?;
+        lina_core::memory::briefing::rules(tx, &agent).await
+    });
+    assert!(before.contains("Always check the manifest."));
+    for key in ["first", "second"] {
+        add_evidence(&s, "a", key, key, &[key], &[key], key).await;
+    }
+    let (turn, _, _) = crate::forget::insert_turn_msg(
+        &o,
+        conv,
+        "a",
+        "running",
+        "a:remove",
+        Some("person:owner"),
+        &format!("Forget rule:{rule}."),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &agent,
+        turn,
+        &[TargetRef::Rule(rule)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    let model = Magpie::start(vec![reply(
+        "kept",
+        "pattern_kept",
+        "Independent finding",
+        None,
+    )]);
+    let gateway = lina_core::model::Magpie::new(&model.base_url(), "synthetic-magpie-key").unwrap();
+    let StepOutcome::Settled(record) = learn::step(&s, &gateway, &agent).await.unwrap() else {
+        panic!("missing outcome")
+    };
+    assert_eq!(record.evidence_ids.len(), 2);
+    assert!(!user_prompt(&model.requests()[0].body).contains("Always check the manifest."));
 }

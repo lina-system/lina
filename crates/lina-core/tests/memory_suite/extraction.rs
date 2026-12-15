@@ -152,10 +152,7 @@ async fn only_a_committed_success_publishes_a_turn_and_a_span_alone_is_not_a_cit
     assert_eq!(jobs, [id]);
 }
 
-pub(super) async fn extract_report(
-    db: &crate::support::Database,
-    o: &Client,
-) -> (i64, Magpie, Core) {
+pub(super) async fn seed_report(o: &Client, body: &str) -> i64 {
     let conv = open_conv(o, "a", "app").await;
     ex!(
         o,
@@ -169,8 +166,16 @@ pub(super) async fn extract_report(
         SELECT 'report','agent','a','tool','read','x',turn_id FROM talk.turns;
         SET lina.agent_id='a';"
     );
-    let id: i64 = q1!(o, SOURCE, "report", "Report: Acme shipped 72 crates.");
+    let id: i64 = q1!(o, SOURCE, "report", body);
     batch!(o, "UPDATE talk.turns SET state='complete',ended_at=now();");
+    id
+}
+
+pub(super) async fn extract_report(
+    db: &crate::support::Database,
+    o: &Client,
+) -> (i64, Magpie, Core) {
+    let id = seed_report(o, "Report: Acme shipped 72 crates.").await;
     let model = Magpie::start(vec![Reply::Stream(
         vec![
             serde_json::json!({"facts":[{

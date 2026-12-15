@@ -13,7 +13,8 @@ pub(super) const NEXT: &str = "SELECT s.source_id, 'source:' || s.source_id, s.b
     (SELECT old.source_id FROM memory.sources old JOIN memory.extraction_jobs done
         ON done.kind = 'source' AND done.item = old.source_id
         WHERE old.source_id <> s.source_id AND old.kind = s.kind AND old.origin = s.origin
-        AND old.sha256 = s.sha256 AND done.outcome = 'done' AND memory.source_is_live(old.source_id) ORDER BY old.source_id LIMIT 1)
+        AND old.sha256 = s.sha256 AND done.outcome = 'done' AND memory.source_is_live(old.source_id) ORDER BY old.source_id LIMIT 1),
+    memory.masked_extraction(s.source_id, s.body)
     FROM memory.extraction_jobs j JOIN memory.sources s ON s.source_id = j.item
     WHERE j.kind = 'source' AND j.outcome IS NULL AND j.due_at <= now()
         AND (cardinality(j.cited) > 0) = $2 AND memory.source_is_live(s.source_id)
@@ -132,7 +133,7 @@ pub(super) async fn store(
         if let Some(row) = row {
             let slug: String = row.get(0);
             let summary = format!("{} ({}): {}", line.name, line.date, line.text);
-            learn::record_source_page_change(tx, source, Some(&slug), &slug, &summary).await?;
+            learn::record_source_page_change(tx, source, row.get(1), &slug, &summary).await?;
         }
     }
     Ok(())

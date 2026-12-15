@@ -67,6 +67,7 @@ enum Source {
         cited: Vec<i64>,
         kept: Vec<String>,
         prior: Option<i64>,
+        masked: Option<String>,
     },
 }
 
@@ -222,6 +223,7 @@ async fn candidate(
                     cited: row.get(5),
                     kept: row.get(6),
                     prior: row.get(7),
+                    masked: row.get(8),
                 },
                 row,
             )
@@ -272,12 +274,19 @@ impl Refiner for Extract {
     }
 
     async fn refine(&self, model: &Magpie, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
+        let text = match &batch.source {
+            Source::Original {
+                masked: Some(masked),
+                ..
+            } => masked,
+            _ => &batch.text,
+        };
         let cut;
         let text = if batch.shortened {
-            cut = batch.text.chars().take(MAX_TEXT).collect::<String>();
+            cut = text.chars().take(MAX_TEXT).collect::<String>();
             cut.as_str()
         } else {
-            &batch.text
+            text.as_str()
         };
         let mut items = vec![Quoted {
             source: &batch.reference,
@@ -424,7 +433,7 @@ impl Refiner for Extract {
                             learn::record_kept_page_change(
                                 tx,
                                 batch.id,
-                                Some(&slug),
+                                row.get(1),
                                 &slug,
                                 &summary,
                             )
@@ -435,7 +444,7 @@ impl Refiner for Extract {
                                 tx,
                                 batch.id,
                                 &batch.reference,
-                                Some(&slug),
+                                row.get(1),
                                 &slug,
                                 &summary,
                             )

@@ -6,8 +6,13 @@
 --     DROP TRIGGER messages_forgotten_cascade ON talk.messages;
 --     DROP TRIGGER withdraw_source_evidence ON memory.sources;
 --     DROP TRIGGER withdraw_reviews ON learning.evidence;
+--     DROP TRIGGER withdraw_goal_reads ON memory.reads;
+--     DROP FUNCTION learning.withdraw_goal_reads();
+--     DROP TRIGGER link_extracted_fact ON learning.evidence;
+--     DROP FUNCTION learning.link_extracted_fact(), learning.extracted_line(text, text, text);
+--     ALTER TABLE learning.evidence DROP COLUMN line_id;
 --     DROP FUNCTION learning.withdraw_source_evidence(), learning.withdraw_reviews(),
---         memory.clear_compiled_history(text, bigint);
+--         memory.clear_compiled_history(text, bigint), memory.masked_extraction(bigint, text);
 --     DROP TRIGGER line_sources_prevent_forgotten ON memory.line_sources;
 --     DROP TRIGGER channel_messages_prevent_forgotten_reinsert ON memory.channel_messages;
 --     DROP FUNCTION memory.forget_order_context(uuid), memory.forget_message_meta(text),
@@ -149,6 +154,7 @@ CREATE FUNCTION memory.messages_forgotten_cascade() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     affected_slug text;
+    first_event bigint;
 BEGIN
     IF NEW.turn_id IS NOT NULL THEN
         UPDATE talk.conversations AS c
@@ -161,16 +167,23 @@ BEGIN
             AND t.seq BETWEEN s.from_turn AND s.to_turn;
     END IF;
 
-    FOR affected_slug IN
-        SELECT DISTINCT l.page_slug
+    FOR affected_slug, first_event IN
+        SELECT l.page_slug, min(e.event_id)
         FROM memory.line_sources AS s
         JOIN memory.lines AS l USING (line_id)
+        LEFT JOIN memory.line_events e ON e.line_id = l.line_id
         WHERE s.message_id = NEW.message_id
             AND l.page_slug IS NOT NULL
             AND l.state IN ('current', 'contested')
+        GROUP BY l.page_slug
     LOOP
-        PERFORM memory.clear_compiled_forgotten(affected_slug);
+        PERFORM memory.clear_compiled_history(affected_slug, first_event);
     END LOOP;
+
+    DELETE FROM learning.evidence e WHERE e.kind = 'page_change' AND (
+        starts_with(e.event_key, 'extract:kept:' || NEW.message_id || ':')
+        OR EXISTS (SELECT FROM memory.line_sources ls WHERE ls.message_id = NEW.message_id AND ls.line_id = e.line_id)
+    );
 
     UPDATE memory.refinement_heads AS h
     SET generation = h.generation + 1
@@ -557,12 +570,13 @@ BEGIN
         SELECT p.page_id, p.path INTO found_page_id, found_page_path FROM memory.pages AS p WHERE p.slug = row_line.page_slug;
     END IF;
 
+    IF row_line.page_slug IS NOT NULL AND row_line.state IN ('current', 'contested') THEN
+        PERFORM memory.clear_compiled_history(row_line.page_slug,
+            (SELECT min(event_id) FROM memory.line_events WHERE line_id = row_line.line_id));
+    END IF;
     DELETE FROM memory.lines WHERE line_id = row_line.line_id;
 
     IF row_line.page_slug IS NOT NULL THEN
-        IF row_line.state IN ('current', 'contested') THEN
-            PERFORM memory.clear_compiled_forgotten(row_line.page_slug);
-        END IF;
         IF found_page_id IS NOT NULL THEN
             UPDATE memory.refinement_heads SET generation = generation + 1 WHERE memory.refinement_heads.page_id = found_page_id;
         END IF;
@@ -677,6 +691,46 @@ END $$;
 REVOKE ALL ON FUNCTION memory.forget_message(text, bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.forget_message(text, bigint, text) TO lina_app;
 
+ALTER TABLE learning.evidence ADD COLUMN line_id bigint REFERENCES memory.lines(line_id) ON DELETE CASCADE;
+CREATE INDEX learning_evidence_line ON learning.evidence(line_id) WHERE line_id IS NOT NULL;
+
+-- Older extractions and repeated facts have no returned line id. Match both provenance and fact.
+CREATE FUNCTION learning.extracted_line(page text, event text, summary text) RETURNS bigint
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT l.line_id FROM memory.lines l
+    WHERE l.page_slug = $1
+        AND memory.fold(l.text) = memory.fold(regexp_replace($3, '^.*? \([0-9]{4}-[0-9]{2}-[0-9]{2}\): ', ''))
+        AND (EXISTS (
+            SELECT FROM memory.line_sources ls LEFT JOIN memory.spans sp USING (span_id)
+            WHERE ls.line_id = l.line_id AND $2 = CASE WHEN ls.span_id IS NULL
+                THEN 'extract:kept:' || ls.message_id || ':' || $1
+                ELSE 'extract:source:' || sp.source_id || ':' || $1 END
+        ) OR EXISTS (
+            SELECT FROM memory.line_channel_sources cs WHERE cs.line_id = l.line_id
+                AND $2 = 'extract:channel:' || cs.message_id || ':' || $1
+        ))
+    ORDER BY l.line_id DESC LIMIT 1
+$$;
+REVOKE ALL ON FUNCTION learning.extracted_line(text, text, text) FROM PUBLIC;
+CREATE FUNCTION learning.link_extracted_fact() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NEW.line_id IS NULL THEN
+        NEW.line_id := learning.extracted_line(NEW.page_slug, NEW.event_key, NEW.summary);
+        IF NEW.line_id IS NULL THEN RETURN NULL; END IF;
+    END IF;
+    IF starts_with(NEW.event_key, 'extract:source:') THEN
+        NEW.event_key := NEW.event_key || ':line:' || NEW.line_id;
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION learning.link_extracted_fact() FROM PUBLIC;
+CREATE TRIGGER link_extracted_fact BEFORE INSERT OR UPDATE OF line_id ON learning.evidence FOR EACH ROW
+    WHEN (NEW.kind = 'page_change' AND NEW.page_slug IS NOT NULL AND starts_with(NEW.event_key, 'extract:'))
+    EXECUTE FUNCTION learning.link_extracted_fact();
+UPDATE learning.evidence SET line_id = learning.extracted_line(page_slug, event_key, summary)
+WHERE kind = 'page_change' AND page_slug IS NOT NULL AND starts_with(event_key, 'extract:');
+
 -- Keep review timing for rate limits even when the finding loses its evidence.
 CREATE FUNCTION learning.withdraw_reviews() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -700,6 +754,26 @@ END $$;
 REVOKE ALL ON FUNCTION learning.withdraw_reviews() FROM PUBLIC;
 CREATE TRIGGER withdraw_reviews AFTER DELETE ON learning.evidence
     REFERENCING OLD TABLE AS removed FOR EACH STATEMENT EXECUTE FUNCTION learning.withdraw_reviews();
+
+-- Goal summaries have no single line. Follow the same turn and run receipts as learning.on_goal_end.
+CREATE FUNCTION learning.withdraw_goal_reads() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM learning.evidence e USING lost r
+    WHERE e.kind = 'goal_end' AND e.agent_id = r.agent_id
+        AND (r.span_id IS NOT NULL OR cardinality(r.line_spans) > 0)
+        AND r.received_at <= e.created_at
+        AND (EXISTS (
+            SELECT FROM talk.turns t WHERE t.turn_id = r.turn_id AND t.conversation_id::text = e.session_id
+        ) OR EXISTS (
+            SELECT FROM goals.runs run JOIN goals.tasks task USING (task_id)
+            WHERE run.run_id = r.run_id AND task.goal_id = e.goal_id
+        ));
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION learning.withdraw_goal_reads() FROM PUBLIC;
+CREATE TRIGGER withdraw_goal_reads AFTER DELETE ON memory.reads
+    REFERENCING OLD TABLE AS lost FOR EACH STATEMENT EXECUTE FUNCTION learning.withdraw_goal_reads();
 
 -- A source can also disappear when its parent message is forgotten.
 CREATE FUNCTION learning.withdraw_source_evidence() RETURNS trigger
@@ -808,6 +882,24 @@ END $$;
 REVOKE ALL ON FUNCTION memory.forget_source(bigint, bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.forget_source(bigint, bigint, text) TO lina_app;
 
+-- Keep character offsets stable when a later extraction reads the remaining passages.
+CREATE FUNCTION memory.masked_extraction(original bigint, body text) RETURNS text
+    LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    masked text;
+    passage record;
+BEGIN
+    FOR passage IN SELECT span_start, span_end FROM memory.forgotten
+        WHERE kind = 'span' AND span_source_id = original
+    LOOP
+        masked := overlay(coalesce(masked, body) placing repeat(' ', passage.span_end - passage.span_start)
+            from passage.span_start + 1);
+    END LOOP;
+    RETURN masked;
+END $$;
+REVOKE ALL ON FUNCTION memory.masked_extraction(bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.masked_extraction(bigint, text) TO lina_app;
+
 -- Forget a kept span (memory.spans) and cascade to lines citing that span without deleting the whole source.
 CREATE FUNCTION memory.forget_span(target_span bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, affected_pages bigint[])
@@ -818,6 +910,8 @@ DECLARE
     owner_person text;
     pages bigint[];
     affected_slug text;
+    first_event bigint;
+    overlapping_ids bigint[];
 BEGIN
     IF NOT memory.forget_check_order(order_message, actor_person) THEN
         RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
@@ -828,7 +922,7 @@ BEGIN
     FROM memory.spans AS sp
     JOIN memory.sources AS s USING (source_id)
     WHERE sp.span_id = target_span AND sp.agent_id = public.lina_current_agent()
-    FOR UPDATE OF sp;
+    FOR NO KEY UPDATE OF s FOR UPDATE OF sp;
     IF NOT FOUND THEN
         IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'span' AND target_key = 'span:' || target_span) THEN
             RETURN QUERY SELECT 'already_forgotten'::text, '{}'::bigint[];
@@ -846,28 +940,32 @@ BEGIN
         RETURN;
     END IF;
 
+    SELECT array_agg(sp.span_id) INTO overlapping_ids FROM memory.spans sp
+    WHERE sp.source_id = row_span.source_id AND sp.start_char < row_span.end_char AND row_span.start_char < sp.end_char;
     SELECT coalesce(array_agg(DISTINCT p.page_id), '{}') INTO pages
     FROM memory.line_sources AS ls
     JOIN memory.lines AS l ON l.line_id = ls.line_id
     JOIN memory.pages AS p ON p.slug = l.page_slug
-    WHERE ls.span_id = row_span.span_id;
+    WHERE ls.span_id = ANY(overlapping_ids);
 
-    FOR affected_slug IN
-        SELECT DISTINCT l.page_slug
+    FOR affected_slug, first_event IN
+        SELECT l.page_slug, min(e.event_id)
         FROM memory.line_sources AS ls
         JOIN memory.lines AS l ON l.line_id = ls.line_id
-        WHERE ls.span_id = row_span.span_id
+        LEFT JOIN memory.line_events e ON e.line_id = l.line_id
+        WHERE ls.span_id = ANY(overlapping_ids)
             AND l.page_slug IS NOT NULL
             AND l.state IN ('current', 'contested')
+        GROUP BY l.page_slug
     LOOP
-        PERFORM memory.clear_compiled_forgotten(affected_slug);
+        PERFORM memory.clear_compiled_history(affected_slug, first_event);
     END LOOP;
 
     INSERT INTO memory.forgotten (kind, target_key, source_message_id, span_source_id, span_start, span_end, content_sha256, agent_id, person_ref, order_message_id)
     VALUES ('span', 'span:' || row_span.span_id, row_span.message_id, row_span.source_id, row_span.start_char, row_span.end_char, row_span.sha256, row_span.agent_id, actor_person, order_message)
     ON CONFLICT DO NOTHING;
 
-    DELETE FROM memory.spans WHERE span_id = row_span.span_id;
+    DELETE FROM memory.spans WHERE span_id = ANY(overlapping_ids);
 
     UPDATE memory.refinement_heads SET generation = generation + 1 WHERE page_id = ANY(pages);
 
@@ -1184,7 +1282,7 @@ DECLARE
 BEGIN
     SELECT s.body, s.sha256, s.agent_id INTO held
     FROM memory.sources AS s
-    WHERE s.source_id = add_span.source AND s.agent_id = public.lina_current_agent();
+    WHERE s.source_id = add_span.source AND s.agent_id = public.lina_current_agent() FOR SHARE;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'source % is not one of the caller''s', add_span.source
             USING ERRCODE = 'insufficient_privilege';
@@ -1206,8 +1304,8 @@ BEGIN
         SELECT 1 FROM memory.forgotten AS fg
         WHERE fg.kind = 'span'
             AND fg.span_source_id = add_span.source
-            AND fg.span_start = add_span.start_char
-            AND fg.span_end = add_span.end_char
+            AND fg.span_start < add_span.end_char
+            AND add_span.start_char < fg.span_end
     ) THEN
         RETURN NULL;
     END IF;
