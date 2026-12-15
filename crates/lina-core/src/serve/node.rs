@@ -950,6 +950,9 @@ async fn poll(
             if given.checkpoint.is_none() {
                 run = None;
             } else {
+                let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+                    .date_naive();
+                worker.add_date(date);
                 worker.brief.clone_from(&given.brief);
             }
         }
