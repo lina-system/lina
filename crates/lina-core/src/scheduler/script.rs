@@ -1,6 +1,8 @@
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
+#[cfg(not(target_os = "macos"))]
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,6 +16,9 @@ use tokio::process::{ChildStderr, ChildStdout, Command};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::time::{self, Instant};
 use uuid::Uuid;
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 const FOLDER: &str = "routine-checks";
 const NAME_MAX: usize = 255;
@@ -151,7 +156,8 @@ fn approved(home: &Path, name: &str, routine: Uuid) -> Option<Command> {
     if !valid(name) {
         return None;
     }
-    let root = fs::canonicalize(home).ok()?.join(FOLDER);
+    let home = fs::canonicalize(home).ok()?;
+    let root = home.join(FOLDER);
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
     let dir = open(&root, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
     let target = fs::canonicalize(root.join(name)).ok()?;
@@ -168,20 +174,17 @@ fn approved(home: &Path, name: &str, routine: Uuid) -> Option<Command> {
             .ok()?,
         );
     }
-    let file = File::from(
-        openat(
-            parent.as_ref().unwrap_or(&dir),
-            relative.file_name()?,
-            flags,
-            Mode::empty(),
-        )
-        .ok()?,
-    );
+    let parent = parent.as_ref().unwrap_or(&dir);
+    let leaf = relative.file_name()?;
+    let file = File::from(openat(parent, leaf, flags, Mode::empty()).ok()?);
     if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut cmd = Command::new(&target);
     cmd.env_clear();
+    #[cfg(target_os = "macos")]
+    let program = macos::Executable::pin(&home, parent, leaf, &file)?;
+    #[cfg(not(target_os = "macos"))]
     let program = CString::new(format!("/dev/fd/{}", file.as_raw_fd())).ok()?;
     let metadata = CString::new(format!("LINA_ROUTINE_ID={routine}")).ok()?;
     // SAFETY: only async-signal-safe calls after fork. execve never retries a malformed file
@@ -189,6 +192,7 @@ fn approved(home: &Path, name: &str, routine: Uuid) -> Option<Command> {
     unsafe {
         cmd.pre_exec(move || {
             rustix::process::fchdir(&dir)?;
+            #[cfg(not(target_os = "macos"))]
             rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty())?;
             let args = [program.as_ptr(), std::ptr::null()];
             let env = [metadata.as_ptr(), std::ptr::null()];
@@ -438,6 +442,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn read_only_checks_keep_the_approved_working_directory() {
+        let home = Home::new();
+        let folder = home.0.join(FOLDER);
+        let outside = Home::new();
+        let marker = outside.0.join("ran");
+        outside.script("other", &format!("touch '{}'\n{SKIP}", marker.display()));
+        std::os::unix::fs::symlink(outside.0.join(FOLDER).join("other"), folder.join("escape"))
+            .unwrap();
+        home.script("check", &format!("test -f ./check && {SKIP}"));
+        fs::set_permissions(folder.join("check"), fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let skip = home.run("check").await;
+        let escape = home.run("escape").await;
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!escape && !marker.exists());
+        assert_eq!(fs::read_dir(&home.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        assert!(skip);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_failed_link_wakes_without_running_either_file() {
+        let home = Home::new();
+        let outside = Home::new();
+        let marker = outside.0.join("ran");
+        let body = format!("touch '{}'\n{SKIP}", marker.display());
+        home.script("check", &body);
+        outside.script("other", &body);
+        let folder = home.0.join(FOLDER);
+        std::os::unix::fs::symlink(outside.0.join(FOLDER).join("other"), folder.join("escape"))
+            .unwrap();
+        fs::set_permissions(&home.0, fs::Permissions::from_mode(0o555)).unwrap();
+        let skip = home.run("check").await;
+        let escape = home.run("escape").await;
+        fs::set_permissions(&home.0, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!skip && !escape && !marker.exists());
+        assert_eq!(fs::read_dir(&home.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_replacement_before_pinning_is_refused_and_its_link_removed() {
+        let home = Home::new();
+        let folder = home.0.join(FOLDER);
+        let dir = File::open(&folder).unwrap().into();
+        home.script("check", "exit 1");
+        let opened = File::open(folder.join("check")).unwrap();
+        fs::remove_file(folder.join("check")).unwrap();
+        home.script("check", SKIP);
+        assert!(macos::Executable::pin(&home.0, &dir, "check".as_ref(), &opened).is_none());
+        assert_eq!(fs::read_dir(&home.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_approved_executable_survives_a_name_change_only_for_this_launch() {
+        let home = Home::new();
+        let folder = home.0.join(FOLDER);
+        home.script("check", "echo original");
+        let mut command = approved(&home.0, "check", Uuid::new_v4()).unwrap();
+        fs::remove_file(folder.join("check")).unwrap();
+        home.script("check", SKIP);
+        let output = command.output().await.unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"original\n");
+        drop(command);
+        assert_eq!(fs::read_dir(&home.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert!(home.run("check").await);
+        fs::set_permissions(folder.join("check"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!home.run("check").await);
+        assert_eq!(fs::read_dir(&home.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
     async fn nothing_outside_the_approved_folder_runs() {
         let home = Home::new();
         let outside = Home::new();
@@ -467,6 +549,7 @@ mod tests {
         );
         let started = Instant::now();
         assert!(home.run("background").await);
+        assert_eq!(fs::read_dir(&home.0).unwrap().count(), 2);
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(gone(&pid_file).await);
     }
@@ -484,6 +567,7 @@ mod tests {
             run(&home.0, "slow", Uuid::new_v4(), Duration::from_millis(500)).await,
             Decision::Wake
         );
+        assert_eq!(fs::read_dir(&home.0).unwrap().count(), 2);
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(gone(&pid_file).await);
         assert_eq!(
@@ -506,6 +590,7 @@ mod tests {
         )
         .await;
         assert!(ended.is_err());
+        assert_eq!(fs::read_dir(&home.0).unwrap().count(), 2);
         assert!(gone(&pid_file).await);
     }
 }
