@@ -1883,7 +1883,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
-            crate::permissions::ask::grant::interrupted(tx, turn.id).await?;
+            super::approval::interrupted(tx, turn.id).await?;
             super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;

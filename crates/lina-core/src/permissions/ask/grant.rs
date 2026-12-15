@@ -4,7 +4,6 @@ use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::goals::TodoId;
 use crate::permissions::ask::Act;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -16,29 +15,15 @@ pub struct ApprovalRef {
 }
 
 // A card can be reopened. Its id and content version alone cannot identify an answer.
-const RECORD: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
-    SELECT w.keeper, $2, 'approval_answer', 'card', w.answer,
-        jsonb_build_object('card', w.todo_id, 'version', $3::text, 'by', $4::jsonb, 'method', 'button',
-            'request_turn', p.native->'asked_in', 'forget', coalesce(w.approval #>> '{data,action}' = 'forget', false)
-                OR EXISTS (SELECT FROM talk.tool_calls c WHERE c.conversation_id=$2 AND c.tool_name='forget'
-                    AND c.question->>'version'=$3))
-    FROM goals.todos w LEFT JOIN talk.messages p ON p.session_id=$2::uuid::text AND p.source='core'
-        AND p.native #>> '{ref,kind}'='item' AND p.native #>> '{ref,id}'=w.todo_id::text
-    WHERE w.todo_id=$1 AND w.keeper=public.lina_current_agent() AND w.state='done' AND w.ended_by='person'
-        AND w.answer IN ('approve','reject') AND w.once_key='question:' || $2::uuid || ':approval:' || $3
-    RETURNING decision_id";
-
 pub async fn record(
     tx: &Transaction<'_>,
-    card: TodoId,
     conv: Uuid,
-    version: &str,
-    by: Option<Value>,
+    choice: &str,
+    evidence: Value,
 ) -> Result<i64, StoreError> {
-    Ok(tx
-        .query_one(RECORD, &[&card.0, &conv, &version, &by.map(Json)])
-        .await?
-        .get(0))
+    Ok(tx.query_one("INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+        VALUES (public.lina_current_agent(), $1, 'approval_answer', 'card', $2, $3) RETURNING decision_id",
+        &[&conv, &choice, &Json(evidence)]).await?.get(0))
 }
 
 const GRANT: &str = "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary, answer_id)
@@ -54,17 +39,14 @@ const TAKE: &str = "UPDATE permissions.call_grants g SET used_at = clock_timesta
     WHERE g.conversation_id=$1 AND g.content_version=$2 AND g.used_at IS NULL AND g.revoked_at IS NULL
       AND g.summary=CASE WHEN $4::bigint IS NULL THEN $3 ELSE encode(sha256(convert_to($3, 'UTF8')), 'hex') END
       AND (starts_with(g.content_version, 'act:') OR g.granted_at > clock_timestamp() - interval '24 hours')
-      AND ((g.answer_id IS NULL AND $4 IS NULL AND NOT EXISTS (
-        SELECT FROM talk.tool_calls c WHERE c.conversation_id=$1 AND c.tool_name='forget'
-          AND c.question->>'version'=$2)) OR EXISTS (
+      AND ((g.answer_id IS NULL AND $4 IS NULL) OR EXISTS (
         SELECT FROM permissions.decisions d WHERE d.decision_id=g.answer_id AND d.kind='approval_answer'
           AND d.agent_id=g.agent_id AND d.conversation_id=g.conversation_id AND d.choice='approve'
           AND d.evidence->>'version'=g.content_version AND (
             (d.evidence->'forget'='false'::jsonb AND $4 IS NULL) OR
             (d.evidence->'forget'='true'::jsonb AND d.decision_id=$4 AND d.evidence->'card'=to_jsonb($5::uuid)
               AND d.evidence->'request_turn'=to_jsonb($6::uuid) AND d.evidence #>> '{by,device}' IS NOT NULL
-              AND d.evidence->>'method'='button' AND EXISTS (
-                SELECT FROM talk.turns t WHERE t.conversation_id=$1 AND t.turn_id=$6 AND t.state='complete'))
+              AND d.evidence->>'method'='button')
           )))";
 
 /// The act a clarification question named, from the question on its call's row (crate::host).
@@ -111,26 +93,26 @@ pub async fn take(
         == 1)
 }
 
-pub async fn reopened(tx: &Transaction<'_>, card: TodoId) -> Result<(), StoreError> {
-    let row = tx.query_opt("SELECT keeper FROM goals.todos WHERE todo_id=$1 AND once_key LIKE 'question:%:approval:%'", &[&card.0]).await?;
-    if let Some(row) = row {
-        let agent = AgentId::new(row.get::<_, String>(0));
-        crate::store::within(tx, &agent, async || {
-            tx.execute("UPDATE permissions.call_grants g SET revoked_at=clock_timestamp()
-                FROM permissions.decisions d WHERE d.decision_id=g.answer_id AND d.kind='approval_answer'
-                  AND d.evidence->'card'=to_jsonb($1::uuid) AND g.used_at IS NULL AND g.revoked_at IS NULL", &[&card.0]).await?;
-            Ok(())
-        }).await?;
-    }
+pub async fn reopened(tx: &Transaction<'_>, card: Uuid) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE permissions.call_grants g SET revoked_at=clock_timestamp()
+        FROM permissions.decisions d WHERE d.decision_id=g.answer_id AND d.kind='approval_answer'
+          AND d.evidence->'card'=to_jsonb($1::uuid) AND g.used_at IS NULL AND g.revoked_at IS NULL",
+        &[&card],
+    )
+    .await?;
     Ok(())
 }
 
-pub async fn interrupted(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+pub async fn interrupted(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+    answers: &[i64],
+) -> Result<(), StoreError> {
     tx.execute("UPDATE permissions.call_grants g SET revoked_at=clock_timestamp()
         FROM permissions.decisions d WHERE d.decision_id=g.answer_id AND d.kind='approval_answer'
           AND g.used_at IS NULL AND g.revoked_at IS NULL AND (d.evidence->'request_turn'=to_jsonb($1::uuid)
-          OR EXISTS (SELECT FROM talk.messages m WHERE m.turn_id=$1 AND m.session_id=g.conversation_id::text
-            AND m.role='user' AND m.native->'approval_answer_id'=to_jsonb(g.answer_id)))", &[&turn]).await?;
+          OR g.answer_id=ANY($2))", &[&turn,&answers]).await?;
     Ok(())
 }
 

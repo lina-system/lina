@@ -1634,8 +1634,9 @@ async fn approval_interruption_before_use_revokes_the_answer() {
 
 #[tokio::test]
 async fn approval_ref_must_match_the_current_registered_answer() {
-    use lina_core::permissions::{self as grant, ApprovalRef};
+    use lina_core::permissions::ApprovalRef;
     use lina_core::store::{AgentId, Store};
+    use lina_core::talk::{interrupt_approval, take_approval};
     let mut c = TurnCtx::new("bound_answer").await;
     c.core.terminate();
     let args = crate::server::owner_args(&c.stand_in.home);
@@ -1697,22 +1698,22 @@ async fn approval_ref_must_match_the_current_registered_answer() {
             let (conv,version,stored):(Uuid,&str,&str)=(row.get(0),row.get(1),row.get(2));
             let summary=card["title"].as_str().unwrap();
             assert_ne!(summary,stored);
-            assert!(!grant::take(tx,conv,version,stored,None).await?);
+            assert!(!take_approval(tx,conv,version,stored,None).await?);
             for reference in [None,previous, Some(ApprovalRef{card_id:Uuid::new_v4(),..current}),Some(ApprovalRef{request_turn:Uuid::new_v4(),..current})]{
-                assert!(!grant::take(tx,conv,version,summary,reference).await?);
+                assert!(!take_approval(tx,conv,version,summary,reference).await?);
             }
-            assert!(!grant::take(tx,conv,"changed",summary,Some(current)).await?);
-            assert!(!grant::take(tx,conv,version,"changed",Some(current)).await?);
-            if choice=="reject" { assert!(!grant::take(tx,conv,version,summary,Some(current)).await?); return Ok(()); }
+            assert!(!take_approval(tx,conv,"changed",summary,Some(current)).await?);
+            assert!(!take_approval(tx,conv,version,"changed",Some(current)).await?);
+            if choice=="reject" { assert!(!take_approval(tx,conv,version,summary,Some(current)).await?); return Ok(()); }
             tx.batch_execute("SAVEPOINT apply_answer").await?;
-            assert!(grant::take(tx,conv,version,summary,Some(current)).await?);
-            assert!(!grant::take(tx,conv,version,summary,Some(current)).await?);
+            assert!(take_approval(tx,conv,version,summary,Some(current)).await?);
+            assert!(!take_approval(tx,conv,version,summary,Some(current)).await?);
             tx.batch_execute("ROLLBACK TO SAVEPOINT apply_answer").await?;
             if i==2 {
-                grant::interrupted(tx,turn).await?;
-                assert!(!grant::take(tx,conv,version,summary,Some(current)).await?);
+                interrupt_approval(tx,turn).await?;
+                assert!(!take_approval(tx,conv,version,summary,Some(current)).await?);
                 tx.batch_execute("ROLLBACK TO SAVEPOINT apply_answer").await?;
-                assert!(grant::take(tx,conv,version,summary,Some(current)).await?);
+                assert!(take_approval(tx,conv,version,summary,Some(current)).await?);
             }
             Ok(())
         }).await.unwrap();

@@ -17,7 +17,7 @@ pub mod words;
 pub mod write_grant;
 
 #[cfg(feature = "test-tools")]
-pub use ask::grant::{ApprovalRef, interrupted, take};
+pub use ask::grant::ApprovalRef;
 pub use pairing::{
     Pairing, PairingId, pairing_active, pairing_by_token, pairing_redeem, pairing_remove,
     pairing_start, pairings,

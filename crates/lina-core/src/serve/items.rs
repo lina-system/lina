@@ -953,7 +953,12 @@ async fn answer_todo(
                     {
                         return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
                     }
-                    let id = grant::record(tx, todo, *conversation, content_version, device.as_ref().map(Device::by)).await?;
+                    let (request_turn, forget) = crate::talk::approval::origin(tx, *conversation, todo.0, content_version).await?;
+                    let forget = forget || told.approval.as_ref().and_then(|a| a.pointer("/data/action")).and_then(Value::as_str) == Some("forget");
+                    let id = grant::record(tx, *conversation, choice, json!({
+                        "card": todo.0, "version": content_version, "by": device.as_ref().map(Device::by),
+                        "method": "button", "request_turn": request_turn, "forget": forget
+                    })).await?;
                     reply["approval_answer_id"] = json!(id);
                     if let Some(data) = connection {
                         registration = Some((data, *conversation, Some(reply), told.answer));
