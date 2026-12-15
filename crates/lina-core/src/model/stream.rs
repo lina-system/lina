@@ -7,7 +7,7 @@ use reqwest::Response;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::magpie::{MAX_ERROR_BYTES, error_message, failure, transport};
+use super::magpie::{MAX_ERROR_BYTES, transport};
 use super::{Completion, ModelError};
 use crate::talk::failure::{Cause, Failure};
 
@@ -112,7 +112,7 @@ async fn events(
         let chunk: Chunk =
             serde_json::from_str(&event.data).map_err(|_| ended_early("invalid model response"))?;
         if chunk.error.is_some() {
-            return Err(stream_error(&event.data, key));
+            return Err(stream_error(&event.data));
         }
         if chunk.usage.is_some() {
             usage = chunk.usage;
@@ -145,7 +145,7 @@ fn ended_early(text: impl Into<String>) -> Failure {
     }
 }
 
-fn stream_error(data: &str, key: &str) -> Failure {
+fn stream_error(data: &str) -> Failure {
     // Inspect the bounded error envelope only on failure so normal chunks avoid a Value tree.
     let body: Value = if data.len() > MAX_ERROR_BYTES {
         Value::Null
@@ -176,7 +176,7 @@ fn stream_error(data: &str, key: &str) -> Failure {
     };
     Failure {
         cause,
-        text: failure(&context, error_message(&body), key),
+        text: format!("{context}: {}", cause.name()),
     }
 }
 

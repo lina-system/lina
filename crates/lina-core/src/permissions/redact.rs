@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex, bytes};
+use serde_json::{Map, Value};
 
 pub const SECRET: &str = "«redacted-secret»";
 
@@ -649,7 +650,29 @@ pub fn url_credentials(text: &str) -> String {
 /// Masks text before storing or sending to a model (shared by owner input and the memory spool).
 /// Strips NUL bytes first because Postgres text columns reject them and a NUL must not split a secret.
 pub fn stored(text: &str) -> String {
-    url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true))
+    static INLINE_PASSWORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?im)(?-u:\b)(?P<name>password|passwd|pw)=(?P<value>[^\s,;&|"']+)[ \t]*\r?$"#)
+            .unwrap()
+    });
+    let text = url_credentials(&file_content(&key_blocks(&text.replace('\0', "")), true));
+    mask_fields(&text, &INLINE_PASSWORD, true)
+}
+
+pub(crate) fn stored_json(content: &Value) -> Value {
+    fn masked(value: &Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(stored(text)),
+            Value::Array(items) => Value::Array(items.iter().map(masked).collect()),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(k, v)| (stored(k), masked(v)))
+                    .collect::<Map<_, _>>(),
+            ),
+            other => other.clone(),
+        }
+    }
+    let by_field_name = stored(&masked(content).to_string());
+    serde_json::from_str(&by_field_name).unwrap_or(Value::String(by_field_name))
 }
 
 fn form_decoded(text: &str) -> String {

@@ -15,6 +15,7 @@ use super::{
     CacheRow, Completion, Embed, EmbedFor, MAX_TEXT, ModelError, Purpose, Request, RunKey, WIDTH,
     stream,
 };
+use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::failure::Cause;
 use crate::wire::frame::{TokenField, Usage};
@@ -210,7 +211,7 @@ fn final_err(cause: Cause, message: impl Into<String>) -> ModelError {
     }
 }
 
-async fn http_error(response: &mut Response, key: &str) -> (u16, Value, String) {
+async fn http_error(response: &mut Response) -> (u16, Value) {
     let status = response.status().as_u16();
     let body = if (400..600).contains(&status) {
         tokio::time::timeout(Duration::from_secs(1), error_body(response))
@@ -221,12 +222,7 @@ async fn http_error(response: &mut Response, key: &str) -> (u16, Value, String) 
         None
     }
     .unwrap_or(Value::Null);
-    let message = failure(
-        &format!("magpie returned HTTP {status}"),
-        error_message(&body),
-        key,
-    );
-    (status, body, message)
+    (status, body)
 }
 
 impl Magpie {
@@ -328,7 +324,12 @@ impl Magpie {
             return Ok(response);
         }
         let retry_after = response.headers().get(RETRY_AFTER).cloned();
-        let (status, _, message) = http_error(&mut response, &self.key).await;
+        let (status, body) = http_error(&mut response).await;
+        let message = failure(
+            &format!("magpie returned HTTP {status}"),
+            error_message(&body),
+            &self.key,
+        );
         Err(Refused {
             status,
             retry_after,
@@ -446,8 +447,8 @@ impl Magpie {
             "stream": true,
             "stream_options": {"include_usage": true},
             "messages": [
-                {"role": "system", "content": request.system},
-                {"role": "user", "content": request.input},
+                {"role": "system", "content": redact::stored(request.system)},
+                {"role": "user", "content": redact::stored(request.input)},
             ],
         });
         let body = body.to_string().into_bytes();
@@ -481,7 +482,8 @@ impl Magpie {
             .get(RETRY_AFTER)
             .and_then(|v| v.to_str().ok()?.parse().ok())
             .map(Duration::from_secs);
-        let (status, body, message) = http_error(&mut response, &self.key).await;
+        let (status, body) = http_error(&mut response).await;
+        let message = diagnostic(status, &body);
         Err(match status {
             // The header is the provider's: a wait past the clock's range names no time.
             429 => ModelError::Retry {
@@ -776,13 +778,9 @@ impl Embedding {
         usage: &mut Option<Value>,
     ) -> Result<Vec<Vec<f32>>, ModelError> {
         let fail = |msg| final_err(Cause::Unreachable, msg);
-        let input: Vec<&str> = texts
+        let input: Vec<String> = texts
             .iter()
-            .map(|text| {
-                text.char_indices()
-                    .nth(MAX_TEXT)
-                    .map_or(text.as_str(), |(at, _)| &text[..at])
-            })
+            .map(|text| redact::stored(text).chars().take(MAX_TEXT).collect())
             .collect();
         let mut response = self
             .http
@@ -794,7 +792,8 @@ impl Embedding {
             .await
             .map_err(|error| fail(transport(&error, &self.key)))?;
         if !response.status().is_success() {
-            let (status, body, message) = http_error(&mut response, &self.key).await;
+            let (status, body) = http_error(&mut response).await;
+            let message = diagnostic(status, &body);
             if too_long(status, &body) {
                 return Err(ModelError::TooLong { message });
             }
@@ -917,6 +916,16 @@ async fn error_body(response: &mut Response) -> Option<Value> {
         body.extend_from_slice(&chunk);
     }
     serde_json::from_slice(&body).ok()
+}
+
+fn diagnostic(status: u16, body: &Value) -> String {
+    let cause = match status {
+        429 => Cause::Limit { resets: None },
+        408 => Cause::Unreachable,
+        400..=499 => Cause::Refused,
+        _ => Cause::Unreachable,
+    };
+    crate::talk::failure::answered(status, cause, too_long(status, body), error_message(body))
 }
 
 fn too_long(status: u16, body: &Value) -> bool {

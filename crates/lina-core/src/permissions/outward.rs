@@ -3,7 +3,7 @@
 //! A brief, a summary, an answer to another question and a kind off the list never stand for that approval. The card
 //! itself is a to-do of the goal, which Goals opens and closes (crate::goals::outward_begin).
 
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::permissions::ask::grant;
@@ -137,21 +137,7 @@ impl Card {
 /// The act's content with each string masked as a stored record is, keys included, so the card shows no secret the
 /// run would send. A content that masking leaves as no JSON is shown as its masked text.
 pub fn draft(content: &Value) -> Value {
-    fn masked(value: &Value) -> Value {
-        match value {
-            Value::String(text) => Value::String(redact::stored(text)),
-            Value::Array(items) => Value::Array(items.iter().map(masked).collect()),
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(k, v)| (redact::stored(k), masked(v)))
-                    .collect::<Map<_, _>>(),
-            ),
-            other => other.clone(),
-        }
-    }
-    // A field named like a secret (`"password": "hunter2"`) is masked by its name, which the text of the whole holds.
-    let whole = redact::stored(&masked(content).to_string());
-    serde_json::from_str(&whole).unwrap_or(Value::String(whole))
+    redact::stored_json(content)
 }
 
 /// The fields of a draft the person reads, in its order: each text or number by its name, with the name of a nested

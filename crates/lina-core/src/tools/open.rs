@@ -277,7 +277,7 @@ pub(super) async fn open(
             answer["external"] = json!(quoted::block(&q));
             answer.as_object_mut().expect("an answer is an object").remove("text");
         }
-        Ok(answer)
+        Ok(crate::permissions::redact::stored_json(&answer))
     }).await)
 }
 
