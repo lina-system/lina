@@ -861,7 +861,7 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
         CASE WHEN jsonb_typeof(m.tools) = 'object' THEN (
             SELECT coalesce(json_agg(jsonb_build_object(
                 'name', k,
-                'state', CASE WHEN m.failing ? k THEN 'failing' ELSE 'passing' END,
+                'state', CASE WHEN m.tools ? k AND NOT m.failing ? k THEN 'passing' ELSE 'failing' END,
                 'failure', CASE WHEN m.failing ? k THEN json_build_object(
                     'kind', m.failing->k->'kind', 'exitCode', m.failing->k->'exit_code',
                     'tail', m.failing->k->'tail', 'since', m.failing->k->'since') END,
@@ -869,14 +869,18 @@ const MACHINES: &str = "SELECT m.name, m.keeper, m.token_sha256 IS NOT NULL,
                     WHEN 'signed_in' THEN 'unverified' ELSE last_result.state END,
                 'signingIn', pending.ask_id IS NOT NULL)
                 || jsonb_strip_nulls(jsonb_build_object('signInRequest', pending.ask_id,
-                    'signInChecked', CASE WHEN last_result.state = 'verified' THEN true END))
+                    'signInChecked', CASE WHEN last_result.state = 'verified' THEN true END,
+                    'missing', CASE WHEN NOT (m.tools ? k OR m.failing ? k) THEN true END))
                 ORDER BY k), '[]')
-            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)) AS named(k)
+            FROM (SELECT jsonb_object_keys(m.tools) UNION SELECT jsonb_object_keys(m.failing)
+                UNION SELECT target FROM public.node_asks WHERE node_id = m.node_id
+                    AND action = 'sign-in' AND state = 'failed') AS named(k)
             LEFT JOIN public.node_asks pending ON pending.node_id = m.node_id AND pending.action = 'sign-in'
                 AND pending.target = k AND pending.ended_at IS NULL
             LEFT JOIN LATERAL (SELECT a.state FROM public.node_asks a
                 WHERE a.node_id = m.node_id AND a.action = 'sign-in' AND a.target = k
-                AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1) AS last_result ON true)
+                AND a.ended_at IS NOT NULL ORDER BY a.ended_at DESC LIMIT 1) AS last_result ON true
+            WHERE m.tools ? k OR m.failing ? k OR last_result.state = 'failed')
         ELSE '[]' END,
         m.facts->>'os', m.facts->>'arch', (m.facts->>'cpus')::int, (m.facts->>'memory')::bigint,
         (m.facts->>'steady')::boolean, (m.facts->>'fast_link')::boolean,

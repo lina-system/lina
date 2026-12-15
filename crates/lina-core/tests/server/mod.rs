@@ -30,15 +30,16 @@ pub const OWNER_ADDRESS: &str = "100.64.0.1";
 #[allow(dead_code, reason = "only the tests of the app's writes pass the gate")]
 pub const OTHER_ADDRESS: &str = "100.64.0.2";
 
-/// A whois of the two addresses above; any other address is not on the tailnet.
 const TAILSCALE: &str = r#"#!/bin/sh
 [ "$1 $2" = "whois --json" ] || exit 1
+login=owner@example.com
 case "$3" in
     100.64.0.1) device=phone ;;
     100.64.0.2) device=stranger ;;
+    100.64.0.3) device=phone; login=other@example.test ;;
     *) exit 1 ;;
 esac
-printf '{"Node":{"ComputedName":"%s","Name":"%s.example.ts.net."},"UserProfile":{"LoginName":"owner@example.com"}}\n' "$device" "$device"
+printf '{"Node":{"ComputedName":"%s","Name":"%s.example.ts.net."},"UserProfile":{"LoginName":"%s"}}\n' "$device" "$device" "$login"
 "#;
 
 /// The `serve` arguments that put the writes behind the gate with the owner `owner@example.com` on the device `phone`,

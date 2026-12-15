@@ -112,6 +112,11 @@ pub struct ChannelCursor {
 pub enum ReadError {
     #[error("channel refused reader: {code}")]
     Refused { code: &'static str },
+    #[error("mail list refused reader: {code}")]
+    MailRefused {
+        code: &'static str,
+        account: mail::MailAccount,
+    },
     #[error("channel read failed ({code}): {detail}")]
     Failed { code: &'static str, detail: String },
 }
@@ -119,7 +124,9 @@ pub enum ReadError {
 impl ReadError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Refused { code } | Self::Failed { code, .. } => code,
+            Self::Refused { code } | Self::MailRefused { code, .. } | Self::Failed { code, .. } => {
+                code
+            }
         }
     }
 
@@ -164,6 +171,7 @@ pub struct PassReport {
     pub written: u64,
     pub skipped_held: bool,
     pub error_code: Option<&'static str>,
+    pub(crate) refused_mail: Option<mail::MailAccount>,
 }
 
 pub(crate) fn http_client() -> Result<reqwest::Client, ReadError> {
@@ -305,6 +313,7 @@ async fn run_channel(
                 written: 0,
                 skipped_held: true,
                 error_code: None,
+                refused_mail: None,
             };
         }
         Ok(false) => {}
@@ -316,6 +325,7 @@ async fn run_channel(
                 written: 0,
                 skipped_held: false,
                 error_code: Some("store_error"),
+                refused_mail: None,
             };
         }
     }
@@ -331,6 +341,7 @@ async fn run_channel(
                 written: 0,
                 skipped_held: false,
                 error_code: Some(code),
+                refused_mail: None,
             };
         }
     };
@@ -346,6 +357,7 @@ async fn run_channel(
                 written: 0,
                 skipped_held: false,
                 error_code: Some("store_error"),
+                refused_mail: None,
             };
         }
     };
@@ -420,6 +432,7 @@ async fn run_channel(
                         written,
                         skipped_held: false,
                         error_code: None,
+                        refused_mail: None,
                     }
                 }
                 Err(error) => {
@@ -431,6 +444,7 @@ async fn run_channel(
                         written: 0,
                         skipped_held: false,
                         error_code: Some("intake_error"),
+                        refused_mail: None,
                     }
                 }
             }
@@ -445,12 +459,16 @@ async fn run_channel(
                 written: 0,
                 skipped_held: false,
                 error_code: Some(code),
+                refused_mail: match error {
+                    ReadError::MailRefused { account, .. } => Some(account),
+                    _ => None,
+                },
             }
         }
     }
 }
 
-async fn read_secret(
+pub(crate) async fn read_secret(
     vault: Option<&Vault>,
     cfg: &ChannelReaderConfig,
 ) -> Result<Secret, &'static str> {

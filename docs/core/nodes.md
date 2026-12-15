@@ -124,6 +124,8 @@ A whole-device node runs `codex login` or `claude auth login` with the executabl
 
 The login command has nine minutes to finish. An interrupt or exit 130 means cancelled. After exit zero the node allows ten seconds for [Codex login status](https://developers.openai.com/codex/cli/reference/#codex-login) or [Claude auth status](https://code.claude.com/docs/en/cli-reference) in the same environment. The node sends only an outcome. A successful status check confirms a session on that node. It cannot identify a newly created session or grant permission to use a tool. Settings distinguish a signed-out session, unavailable evidence and a failed check. Older nodes that report only `signed_in` and historical results without a check appear as unverified.
 
+If the executable disappears and the last sign-in failed, Settings keeps the failure on that node with `missing: true`. The row cannot receive work or start another login. When the node reports the tool again, the owner can retry. The new pending request takes precedence over the previous result.
+
 The core expires requests after ten minutes waiting for delivery or ten minutes waiting for a result, even if the node disconnects. To cancel, use the tool's `signInRequest` from `GET /api/lina/nodes` at `POST /api/lina/nodes/{name}/sign-in/{ask}/cancel`. The core closes the request immediately. Updated nodes stop cancelled or expired commands when they next receive `active_sign_ins`. An offline or older node may still finish the command. Cancellation does not sign out a session. Late results return 409. Start a new request to retry.
 
 ## Changing a node's name, keeper, or OS-only policy
