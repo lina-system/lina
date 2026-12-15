@@ -55,6 +55,12 @@ Each reader is built in its own module with a closed `Call` enum and HTTP `GET` 
 - **Mail (`readers/mail.rs`):** account read-only OAuth token (`Authorization: Bearer`), inbox and sent with `nextPageToken` pagination, skipping `shared_mailboxes`, keeping attachments as `{name, kind}` only. Allowed calls: `GET /gmail/v1/users/me/profile`, `GET /gmail/v1/users/me/messages`, `GET /gmail/v1/users/me/messages/{id}`.
 - **Slack (`readers/slack.rs`):** user token with read grants (`Authorization: Bearer`), channels the user is in and direct messages, draining `conversations.history` pagination before advancing the room watermark. Allowed calls: `GET /auth.test`, `GET /users.conversations`, `GET /conversations.history`.
 
+### Mail read failures and gaps (lina#1369)
+
+A mail list response must contain a message array, a zero `resultSizeEstimate`, or a nonempty `nextPageToken`. A profile alone fails the list read. The failed pass leaves `memory.channel_passes.good_at` and the saved cursor unchanged. The next pass resumes from that cursor. A successful pass can still have pages or messages left to fetch.
+
+In `channel-readers-state.json`, `mail.watermark` advances only when the reader finishes both labels and all pending messages. If a listed message returns HTTP 404, the reader continues and counts it as unavailable. `mail.last_gap` keeps the latest completed interval with unavailable messages, including its `after` and `before` bounds in Unix seconds and the `unavailable` count. A null `after` means the reader had no lower bound.
+
 ## Identity linking (`roster`)
 
 - `lina-core roster answer <pair> same|different|later` and `lina-core roster split <channel> <account>`: confirm or split external accounts into owner-approved identities (`crates/lina-core/src/memory/people.rs`). Identity linking always waits for owner confirmation. Triggers keep `memory.pages.roster_person` synced (`owner` / `roster:<n>`).
