@@ -28,6 +28,7 @@ pub(crate) fn no_node() -> &'static str {
             "t.needs->'joined'",
         );
         let pin = super::run::pin_allows_claim("r", "t", "able.node_id");
+        let write = crate::permissions::write_grant::allows_claim_sql("t.task_id", "able.node_id");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (
@@ -38,7 +39,8 @@ pub(crate) fn no_node() -> &'static str {
                       SELECT count(*) FROM goals.runs taken
                       WHERE taken.node_id = able.node_id AND taken.state = 'running')
                   AND {fit}
-                  AND {pin})"
+                  AND {pin}
+                  AND {write})"
         )
     });
     SQL.as_str()
