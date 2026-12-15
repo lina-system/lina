@@ -126,6 +126,59 @@ async fn missing(h: &Harness, run: RunId) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn an_incomplete_checkout_is_rejected_once_even_after_a_successful_exit() {
+    let (db, store, model) = super::env("incomplete_checkout").await;
+    let mut core = Core::start(&db, &model);
+    let (_, token) = super::join_machine(&store, "worker").await;
+    let node = ScriptedRunner::of(&core, token);
+    let reason = "could not verify a clean task folder at the pushed commit";
+    let mut tasks = Vec::new();
+    for cause in ["exit", "stopped"] {
+        let opts = TaskOpts {
+            kind: goals::TaskKind::Code {
+                repo: "example/repo".into(),
+                base: None,
+            },
+            done_when: COMMAND,
+            ..TaskOpts::default()
+        };
+        let (_, task, run) = queue_one(&store, cause, opts).await;
+        let mut end = report(&node, run, MATCHING).await;
+        end["cause"] = json!(cause);
+        end["head"] = json!("a".repeat(40));
+        end["incomplete_checkout"] = json!(true);
+        post(&node, run, "end", &end, StatusCode::NO_CONTENT).await;
+        let (recorded, exit, _, head) = super::reaches(&store, run, "rejected").await;
+        assert_eq!(recorded, reason);
+        assert_eq!(exit, Some(0));
+        assert_eq!(json!(head), end["head"]);
+        post(&node, run, "end", &end, StatusCode::CONFLICT).await;
+        let reviewer = super::AgentId::new("alpha");
+        assert!(
+            !shared(&store, async |tx| {
+                goals::run_verdict(tx, run, &reviewer, goals::Verdict::Accepted, "review").await
+            })
+            .await
+        );
+        tasks.push(task);
+    }
+    core.terminate();
+    let _driver = Core::start_with_args(&db, &model, super::server::GOAL_DRIVER_ON);
+    for task in tasks {
+        let rows = super::eventually("no follow-up", async || {
+            let rows = shared(&store, async |tx| {
+                Ok(tx.query("SELECT state, started_by, brief FROM goals.runs WHERE task_id = $1 ORDER BY attempt", &[&task.0]).await?)
+            }).await;
+            (rows.len() > 1).then_some(rows)
+        }).await;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].get::<_, &str>("state"), "queued");
+        assert_eq!(rows[1].get::<_, &str>("started_by"), "rule");
+        assert!(rows[1].get::<_, &str>("brief").contains(reason));
+    }
+}
+
+#[tokio::test]
 async fn only_the_assigned_node_can_supply_the_requested_proof_once() {
     let h = Harness::new("run_check_binding").await;
     let (machine, token) = h.join("worker").await;

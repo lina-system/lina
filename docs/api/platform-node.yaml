@@ -506,6 +506,13 @@ components:
         checks: {type: boolean, default: false, description: The node can keep the folder locked to check the result. Repeating the same claim while a check is pending returns the same request.}
         claim: {type: string, format: uuid}
         cause: {type: string, enum: [exit, timeout, stopped, authentication, permission, missing_binary, not_handed, round_limit], description: 'not_handed: the run of a hand-back did not find the branch on origin at branch_at; the run is cancelled and the person keeps the branch (lina#600).'}
+        incomplete_checkout:
+          type: boolean
+          default: false
+          description: >-
+            Set to true when the node cannot verify a clean task folder at the pushed commit.
+            Send stopped as the cause and keep the actual exit code so older cores reject the run.
+            The core rejects a flagged code run even if the cause is exit and the exit code is zero.
         exit_code: {type: integer, nullable: true}
         result: {type: string, nullable: true}
         head: {type: string, nullable: true}
