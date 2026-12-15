@@ -23,6 +23,8 @@
 //! command made go. It runs only while every scope still looks as the command left it (the handle's `after`
 //! prints), so it never lands on a newer change.
 
+pub mod archive;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;

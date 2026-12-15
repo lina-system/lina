@@ -93,6 +93,12 @@ Each row names a small follow-up. Names in the last column refer to earlier rows
 
 `lina-node` runs `lina-engine` on the host for new code, research, report and browser tasks. It contacts [`/api/lina/node`](../api/platform-node.yaml) with its node token. The core stores only the SHA-256 hash of that token. The worker receives a separate credential valid for its current claim.
 
+A joined node can save a completed [undo copy](permissions.md#decision-rows) with `PUT /api/lina/node/kept/{id}`. Send the node token and the lowercase SHA-256 of the body in `x-lina-sha256`. The server records the snapshot ID, digest and size in the decision journal. Keep the local copy until the server returns 204. Retry with identical bytes. The server rejects a replacement and refuses to reopen a pruned copy.
+
+The body fits in 32 MiB including metadata. It starts with one compact JSON line containing the settled `handle`, the `snapshot` and the `after` states, followed by LF and each distinct file's bytes in ascending SHA-256 order. Include the objects for `.git`. Each object's length comes from the snapshot. The server verifies the hashes and stores the whole file under `kept/nodes/<node ID>/<snapshot ID>`. The [daily sweep](permissions.md#decision-rows) counts its full size against `LINA_KEEP_STORE_BYTES` alongside local copies, applies `LINA_KEEP_DAYS` from the first save and records each removal.
+
+After losing its local store, the same authenticated node can call `GET /api/lina/node/kept` to find its unspent copies. The server returns up to 100 decisions, newest first. Pass the last decision number as `?before=<decision>` for older entries. Choose a decision, download `GET /api/lina/node/kept/{id}` using its snapshot ID and verify the bytes against the digest in that decision before rebuilding the local copy. A newly registered node cannot retrieve the old node's copies. Undo checks for later edits on the original work node. The server never runs the node's file paths. Capturing and undoing SSH commands on a joined work node belongs to #720. This transfer does not back up the server.
+
 ## Joining and polling
 
 1. Create a 10-minute single-use invite code, in either of two ways. Both mint the code and open the invite through the same function, and both keep the node under an agent.

@@ -9,6 +9,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -248,6 +249,29 @@ pub async fn sweep(store: &Store, kept: &Path, now: i64) {
     sweep_within(store, kept, now, age, room).await;
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct NodeCopy {
+    pub node: Uuid,
+    pub snapshot: Uuid,
+    pub digest: String,
+    pub bytes: u64,
+}
+
+impl NodeCopy {
+    pub fn path(&self, kept: &Path) -> std::path::PathBuf {
+        kept.join("nodes")
+            .join(self.node.to_string())
+            .join(self.snapshot.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CopyLocation {
+    Local(Handle),
+    Node(NodeCopy),
+}
+
 pub async fn sweep_within(
     store: &Store,
     kept: &Path,
@@ -275,15 +299,22 @@ pub async fn sweep_within(
         Ok(rows) => rows,
         Err(error) => return crate::store::report(&error),
     };
-    let found: Vec<(i64, Handle, i64)> = rows
+    let found: Vec<(i64, CopyLocation, i64)> = rows
         .iter()
         .filter_map(|r| {
-            let handle: Handle = serde_json::from_value(r.get::<_, Value>(1)).ok()?;
+            let handle = serde_json::from_value(r.get::<_, Value>(1)).ok()?;
             Some((r.get(0), handle, r.get(2)))
         })
         .collect();
     // Snapshots share stored files, so the room is the store's, read again after each removal.
-    let mut total = keep::store_size(kept);
+    let mut remote: u64 = found
+        .iter()
+        .map(|(_, copy, _)| match copy {
+            CopyLocation::Local(_) => 0,
+            CopyLocation::Node(copy) => copy.bytes,
+        })
+        .sum();
+    let mut total = keep::store_size(kept) + remote;
     let oldest = now - i64::try_from(most_age.as_secs()).unwrap_or(i64::MAX);
     for (decision, handle, at) in found {
         let choice = if at < oldest {
@@ -293,7 +324,10 @@ pub async fn sweep_within(
         } else {
             continue;
         };
-        let room = keep::room(kept, &handle);
+        let room = match &handle {
+            CopyLocation::Local(local) => keep::room(kept, local),
+            CopyLocation::Node(copy) => copy.bytes,
+        };
         let what = format!("the kept snapshot of decision {decision}");
         let written = store
             .shared(async |tx| {
@@ -315,9 +349,19 @@ pub async fn sweep_within(
         match written {
             Ok(by) => {
                 if by.is_some() {
-                    keep::discard(kept, &handle);
+                    match handle {
+                        CopyLocation::Local(local) => keep::discard(kept, &local),
+                        CopyLocation::Node(copy) => {
+                            if let Err(error) = std::fs::remove_file(copy.path(kept)) {
+                                eprintln!(
+                                    "lina-core: removing node copy of decision {decision}: {error}"
+                                );
+                            }
+                            remote -= copy.bytes;
+                        }
+                    }
                 }
-                total = keep::store_size(kept);
+                total = keep::store_size(kept) + remote;
             }
             Err(error) => crate::store::report(&error),
         }

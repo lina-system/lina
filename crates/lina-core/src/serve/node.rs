@@ -3,6 +3,7 @@
 
 mod act;
 mod check;
+mod kept;
 mod model;
 mod probe;
 mod usage;
@@ -722,6 +723,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/join", post(join))
         .route("/poll", post(poll))
+        .merge(kept::routes())
         .route("/runs/{run}/activity", post(append_activity))
         .merge(check::routes())
         .route("/runs/{run}/read", post(worker_read))
