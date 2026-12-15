@@ -554,17 +554,27 @@ fn question_word(word: &str, after: &[&str]) -> bool {
     if !joined {
         return false;
     }
-    let any = KO_ANY.split_whitespace().any(|end| {
-        rest.strip_suffix(end)
-            .is_some_and(|between| between.is_empty() || listed(KO_ANY_PARTICLES, between))
-    });
-    let none = rest
-        .strip_suffix('도')
-        .is_some_and(|between| between.is_empty() || listed(KO_ANY_PARTICLES, between))
+    let any = KO_ANY.split_whitespace().any(|end| indefinite(rest, end));
+    let none = indefinite(rest, "도")
         && after
             .iter()
             .any(|w| *w == "안" || KO_NOT.split_whitespace().any(|n| w.contains(n)));
     !any && !none
+}
+
+/// Whether `end` makes a question word indefinite in what follows it in the word: straight after it or after a particle
+/// (`누구나`, `어디서나`), and followed by nothing or by a particle or ending (`언제나처럼`, `누구나에게`). After a verb
+/// ending it closes a question instead (`뭐였나`).
+fn indefinite(rest: &str, end: &str) -> bool {
+    rest.match_indices(end).any(|(at, _)| {
+        let between = &rest[..at];
+        let then = &rest[at + end.len()..];
+        (between.is_empty() || listed(KO_ANY_PARTICLES, between))
+            && then
+                .chars()
+                .next()
+                .is_none_or(|c| listed(KO_WH_JOINS, c.encode_utf8(&mut [0; 4])))
+    })
 }
 
 /// The sentence with quoted text left out: what is quoted is text to write, not what the sentence asks (`제목을
