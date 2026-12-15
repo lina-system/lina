@@ -11,6 +11,7 @@ pub mod protocol;
 #[path = "../src/bin/lina-node/slot.rs"]
 pub mod slot;
 use lina_mock_magpie as magpie;
+mod runner;
 #[allow(dead_code)]
 mod server;
 mod support;
@@ -390,39 +391,12 @@ impl ScriptedRunner {
         self.poll_and_start(json!({"room":room,"tools":["claude"],"claims":claims,"facts":facts}))
             .await
     }
-    async fn poll_and_start(&self, mut request: Value) -> Value {
-        request["build"] = json!(lina_core::VERSION);
-        let resp = self
+    async fn poll_and_start(&self, request: Value) -> Value {
+        let poll = self
             .client
             .post(format!("{}/poll", self.base))
-            .bearer_auth(&self.token)
-            .json(&request)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let mut answer: Value = resp.json().await.unwrap();
-        if let Some(p) = answer.get("prepare").filter(|v| v.is_object()) {
-            let checkout = p["repo"].as_str().map(|_| "a".repeat(40));
-            let engine = p["tool"] == "lina-engine";
-            let observed = json!({"engine":engine.then_some("test-engine"),"protocol":engine.then_some(1),"node":lina_core::VERSION,"setup":p["setup"],"kit":p["kit"],"checkout":checkout});
-            let body = json!({"start":{"run":p["run"],"claim":p["claim"],"observed":observed}});
-            let receipt: Value = self
-                .client
-                .post(format!("{}/poll", self.base))
-                .bearer_auth(&self.token)
-                .json(&body)
-                .send()
-                .await
-                .unwrap()
-                .error_for_status()
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            answer["run"] = receipt["run"].clone();
-        }
-        answer
+            .bearer_auth(&self.token);
+        runner::poll_and_start(poll, request).await
     }
 
     async fn poll(&self, room: u32, claims: &[(&str, &str)]) -> Value {

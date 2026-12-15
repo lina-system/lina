@@ -871,6 +871,18 @@ components:
     # An approval in the owner's words (lina#323), made in one place in the core: the push, the item detail, the glasses,
     # the list of what waits on the owner and the chat show it alike. `text` is all of it on one line.
     ApprovalWords: {type: object, additionalProperties: false, required: [action, command, beside, text], properties: {action: {type: string}, about: {type: string}, command: {type: boolean}, beside: {type: array, items: {type: string}}, text: {type: string}}}
+    StartedRuntime:
+      type: object
+      additionalProperties: false
+      required: [node, setup]
+      properties:
+        node: {type: string}
+        engine: {type: string, nullable: true}
+        protocol: {type: integer, minimum: 0, nullable: true}
+        kit: {type: string, nullable: true}
+        checkout: {type: string, nullable: true}
+        setup: {type: string}
+        image: {type: string, nullable: true}
     Run:
       type: object
       additionalProperties: false
@@ -881,6 +893,9 @@ components:
         state: {type: string, enum: [queued, running, checking, unverified, proven, accepted, rejected, cancelled]}
         no_node: {type: boolean}
         silent_since: {type: integer, nullable: true}
+        started_runtime:
+          description: Versions recorded at the first accepted start, or null if unavailable.
+          oneOf: [{$ref: '#/components/schemas/StartedRuntime'}, {enum: [null]}]
         line: {type: string, nullable: true}
         node: {type: string, nullable: true}
         at: {type: integer}
