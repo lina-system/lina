@@ -19,9 +19,20 @@ async function pick(page: Page, name = "화면.png") {
 test.describe("pasted text in the submitted message", () => {
   test.use({ serviceWorkers: "block" });
 
-  for (const [selected, pasted] of [["B", "X"], ["BCD", "X"], ["B", "XYZ"], ["B", "B"], ["BC", "BX"], ["", "X"]]) {
-    for (const clipboard of [false, true]) {
-      test(`${selected || "insertion"} to ${pasted}, paste event ${clipboard}`, async ({ page }) => {
+  const multiline = "A\r\nB";
+  for (const [selected, pasted] of [["B", "X"], ["BCD", "X"], ["B", "XYZ"], ["B", "B"], ["BC", "BX"], ["", "X"], ["B", multiline]]) {
+    const cases = [
+      { clipboard: false, data: null, count: 1 },
+      { clipboard: true, data: null, count: 1 },
+      ...(pasted === multiline ? [
+        { clipboard: true, data: multiline, count: 1 },
+        { clipboard: true, data: "A\nB", count: 1 },
+        { clipboard: true, data: "A\nB", count: 2 },
+        { clipboard: false, data: "A\nB", count: 1 },
+      ] : []),
+    ];
+    for (const { clipboard, data, count } of cases) {
+      test(`${selected || "insertion"} to ${JSON.stringify(pasted)}, paste event ${clipboard}, data ${JSON.stringify(data)}, count ${count}`, async ({ page }) => {
         const sent: TalkRequest[] = [];
         await serveCore(page, { onApi: async (route, url) => {
           if (url.pathname !== agentTalkPath("ag-1") || route.request().method() !== "POST") return false;
@@ -37,20 +48,21 @@ test.describe("pasted text in the submitted message", () => {
           area.addEventListener("select", () => resolve(), { once: true });
           area.setSelectionRange(1, 1 + length);
         }), selected.length);
-        await field.evaluate((area: HTMLTextAreaElement, { clipboard, pasted }) => {
+        for (let i = 0; i < count; i++) await field.evaluate((area: HTMLTextAreaElement, { clipboard, pasted, data }) => {
           if (clipboard) {
-            const data = new DataTransfer();
-            data.setData("text/plain", pasted);
-            const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+            const transfer = new DataTransfer();
+            transfer.setData("text/plain", pasted);
+            const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: transfer });
             area.dispatchEvent(event);
             if (!event.defaultPrevented) throw new Error("The composer did not handle the paste event");
           }
           area.setRangeText(pasted, area.selectionStart, area.selectionEnd, "end");
-          area.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: null }));
-        }, { clipboard, pasted });
+          area.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data }));
+        }, { clipboard, pasted, data });
         await talk.getByRole("button", { name: "보내기" }).click();
         await expect.poll(() => sent.length).toBe(1);
-        expect(sent[0].parts).toEqual([{ type: "text", text: typed }, { type: "pasted", text: pasted, source: "clipboard" }]);
+        const text = clipboard ? pasted : pasted.replace(/\r\n/g, "\n");
+        expect(sent[0].parts).toEqual([{ type: "text", text: typed }, ...Array.from({ length: count }, () => ({ type: "pasted", text, source: "clipboard" }))]);
       });
     }
   }

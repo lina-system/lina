@@ -30,11 +30,15 @@ const pastedPictures = (transfer: DataTransfer | null): File[] => {
 };
 
 type SelectionRange = { start: number; end: number };
+const textareaText = (text: string) => text.replace(/\r\n?/g, "\n");
 
 function pastedSlice(text: string, area: HTMLTextAreaElement, range: SelectionRange | null): string {
   const end = area.selectionStart, oldEnd = text.length - (area.value.length - end);
-  if (range && range.end === oldEnd && range.start <= end && text.slice(0, range.start) === area.value.slice(0, range.start)) {
-    return area.value.slice(range.start, end);
+  if (range) {
+    const suffix = text.slice(range.end), limit = area.value.length - suffix.length;
+    const selected = area.value.slice(range.start, limit);
+    if (range.start <= limit && area.value.startsWith(text.slice(0, range.start)) && area.value.endsWith(suffix) &&
+        (limit === end || (limit < end && selected.includes("\n")))) return selected;
   }
   let start = 0;
   while (start < oldEnd && start < end && text[start] === area.value[start]) start++;
@@ -159,7 +163,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
         const pasted = event.clipboardData?.getData("text/plain") ?? "";
         if (pasted.trim()) {
           event.preventDefault();
-          clipboard.current = pasted;
+          clipboard.current = textareaText(pasted);
           attachText(pasted);
           setTimeout(() => { clipboard.current = null; }, 0);
         }
@@ -173,9 +177,11 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
         event.stopPropagation();
         const end = area.selectionStart;
         const inserted = event.data || event.dataTransfer?.getData("text/plain") || clipboard.current || pastedSlice(text, area, range);
+        const normalized = textareaText(inserted);
+        const start = range?.start ?? Math.max(0, end - normalized.length);
         area.value = text;
-        area.setSelectionRange(Math.max(0, end - inserted.length), Math.max(0, end - inserted.length));
-        if (inserted.trim() && inserted !== clipboard.current) attachText(inserted);
+        area.setSelectionRange(start, start);
+        if (inserted.trim() && normalized !== clipboard.current) attachText(inserted);
         clipboard.current = null;
       }}
       onDragOver={(event) => { if (hasFiles(event.dataTransfer)) { event.preventDefault(); setDropping(true); } }}
