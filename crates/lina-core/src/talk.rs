@@ -1,5 +1,8 @@
 //! Conversation rows, turn queue, lifecycle state transitions, and history.
 
+pub(crate) mod approval;
+#[cfg(feature = "test-tools")]
+pub use approval::{interrupted as interrupt_approval, take as take_approval};
 pub(crate) mod attempts;
 pub(crate) mod awaiting;
 pub mod calculate;

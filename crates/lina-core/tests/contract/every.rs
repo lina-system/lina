@@ -29,6 +29,8 @@ use super::{
     plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
 };
 
+#[path = "calendar_coverage.rs"]
+mod calendar_coverage;
 #[path = "channel_coverage.rs"]
 mod channel_coverage;
 #[path = "mail_recovery.rs"]

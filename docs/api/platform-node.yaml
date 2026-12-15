@@ -133,14 +133,36 @@ paths:
         '429': {description: 'Code too_many_requests: the run has its most requests open. Code model_limit: the gateway''s limit, with its Retry-After.', headers: {Retry-After: {schema: {type: integer}}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '500': {$ref: '#/components/responses/StoreError'}
         '502': {description: 'Code model_authentication: the gateway refused the core''s credential. Code model_unavailable: the gateway did not answer, or refused the core otherwise.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  /runs/{run}/end-report:
+    post:
+      operationId: nodeRegisterEndReport
+      description: >-
+        Available only when the assignment includes supports_end_report. Send the exact final end body
+        after applying the normal secret and size limits. A new registration commits the private bytes
+        and pending state together. A replay of those bytes can finish delivery and recover a lost reply.
+        Check x-lina-end-digest against the SHA-256 of the submitted bytes and x-lina-end-outcome against
+        the response status. A pending receipt does not release the claim.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
+      responses:
+        '202': {description: The core durably registered the report. Send the same bytes to /end., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}}
+        '200': {description: Recorded with a pending check. Keep the folder locked., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}, content: {application/json: {schema: {$ref: '#/components/schemas/CheckRequest'}}}}
+        '204': {description: Recorded or retained with an unknown outcome., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}}
+        '400': {description: Invalid resource measurements.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: The claim is stale or the submitted bytes changed.}
+        '413': {description: The report exceeds the end body limit.}
+        '500': {$ref: '#/components/responses/StoreError'}
+        '503': {description: Storage unavailable. Retain the original report.}
   /runs/{run}/end:
     post:
       operationId: nodeEnd
-      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}]
+      description: For a registered report send identical bytes. Verify the digest and outcome on success. After a lost reply or 422 retry registration with the same bytes.
+      parameters: [{name: run, in: path, required: true, schema: {type: string, format: uuid}}, {name: x-lina-claim, in: header, required: false, schema: {type: string, format: uuid}}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/EndReport'}}}}
       responses:
-        '200': {description: Keep the task folder locked and collect the requested observation once., content: {application/json: {schema: {$ref: '#/components/schemas/CheckRequest'}}}}
-        '204': {description: No node observation requested.}
+        '200': {description: Keep the task folder locked and collect the requested observation once., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}, content: {application/json: {schema: {$ref: '#/components/schemas/CheckRequest'}}}}
+        '204': {description: No node observation requested., headers: {x-lina-end-digest: {schema: {type: string, pattern: '^[0-9a-f]{64}$'}}, x-lina-end-outcome: {schema: {type: string, enum: [pending, recorded, unknown]}}}}
         '400': {description: Invalid run resource measurements., content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '422': {description: The report does not match the expected field types.}
         '401': {$ref: '#/components/responses/Unauthorized'}
@@ -497,6 +519,7 @@ components:
             generation: {type: integer, format: int64}
             revision: {type: integer, format: int64, nullable: true}
             restore: {nullable: true, allOf: [{$ref: '#/components/schemas/WorkerSave'}]}
+        supports_end_report: {type: boolean, default: false, description: Register the final report before sending it to /end.}
         supports_command_until: {type: boolean, default: false, description: 'Only true permits the node to send command_until for this claim.'}
         activity_after: {type: integer, format: int64, minimum: 0, default: 0, description: 'The seq of the last activity row the core holds for the run. A resumed run sends its next rows from the seq after it. Absent means 0.'}
         activity_usage: {type: object, additionalProperties: {type: integer, format: int64, minimum: 0}, description: Token totals by model at the last saved activity row. A new run starts at zero.}

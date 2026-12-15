@@ -289,6 +289,79 @@ async fn a_subagent_started_after_a_server_changes_its_list_sees_the_original_ca
 
 #[tokio::test]
 async fn oauth_tools_follow_the_grant_in_one_conversation() {
+    registration_chat("m16_chat", CommitReply::Normal).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lost_registration_reply_checks_the_saved_connection() {
+    registration_chat("mcp_saved", CommitReply::Lost).await;
+    registration_chat("mcp_changed", CommitReply::AccountChanged).await;
+}
+
+// The deferred trigger marks just the registration transaction. Drop its COMMIT reply
+// after PostgreSQL reports success, leaving every other owner connection untouched.
+async fn lose_commit(dsn: &str) -> (String, tokio::sync::oneshot::Receiver<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, copy};
+    use tokio::net::{TcpListener, TcpStream};
+    let port = dsn.parse::<tokio_postgres::Config>().unwrap().get_ports()[0];
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sent, lost) = tokio::sync::oneshot::channel();
+    let sent = std::sync::Arc::new(std::sync::Mutex::new(Some(sent)));
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = listener.accept().await {
+            let sent = sent.clone();
+            tokio::spawn(async move {
+                let mut server = TcpStream::connect(("127.0.0.1", port)).await?;
+                client.set_nodelay(true)?;
+                let (mut from_client, mut to_client) = client.split();
+                let (mut from_server, mut to_server) = server.split();
+                let replies = async {
+                    let mut marked = false;
+                    loop {
+                        let kind = from_server.read_u8().await?;
+                        let size = from_server.read_u32().await?;
+                        let mut data = vec![0; size as usize - 4];
+                        from_server.read_exact(&mut data).await?;
+                        if kind == b'N'
+                            && data
+                                .windows(b"registration saved".len())
+                                .any(|w| w == b"registration saved")
+                        {
+                            marked = true;
+                        }
+                        if marked && kind == b'C' && data == b"COMMIT\0" {
+                            sent.lock().unwrap().take().unwrap().send(()).unwrap();
+                            return Ok::<_, std::io::Error>(());
+                        }
+                        to_client.write_u8(kind).await?;
+                        to_client.write_u32(size).await?;
+                        to_client.write_all(&data).await?;
+                    }
+                };
+                tokio::select! {
+                    sent = copy(&mut from_client, &mut to_server) => sent.map(|_| ()),
+                    received = replies => received,
+                }
+            });
+        }
+    });
+    (
+        dsn.replace(
+            &format!("port={port}"),
+            &format!("port={} sslmode=disable", address.port()),
+        ),
+        lost,
+    )
+}
+
+enum CommitReply {
+    Normal,
+    Lost,
+    AccountChanged,
+}
+
+async fn registration_chat(name: &str, reply: CommitReply) {
     use crate::server::{OWNER_ADDRESS, owner_args};
     use axum::{Json, Router, http::HeaderMap, routing::post as route};
     use std::sync::{
@@ -349,9 +422,9 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
             }
         }));
     let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
-    let db = alpha_db("m16_chat");
+    let db = alpha_db(name);
     db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
-    let dir = home("m16_chat");
+    let dir = home(name);
     let args = owner_args(&dir);
     let config = dir.join("mcp.json");
     let mut existing: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
@@ -435,11 +508,20 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
                 .then(|| says(r#"{"conclusions":[]}"#))
         })
     });
+    let (owner_dsn, mut lost) = if !matches!(reply, CommitReply::Normal) {
+        let (dsn, rx) = lose_commit(&db.owner_dsn()).await;
+        (dsn, Some(rx))
+    } else {
+        (db.owner_dsn(), None)
+    };
     let launch = || {
         Core::launch(
             &db,
             &m,
-            &[("LINA_HOME", dir.to_str().unwrap())],
+            &[
+                ("LINA_HOME", dir.to_str().unwrap()),
+                ("LINA_STORE_OWNER_DSN", &owner_dsn),
+            ],
             &args.iter().map(String::as_str).collect::<Vec<_>>(),
         )
     };
@@ -473,6 +555,18 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
         );
         let rows: Vec<String> = db_col(&db, &sql).await;
         assert_eq!(rows.len(), 1, "one follow-up in the original conversation");
+        let linked = format!(
+            "SELECT EXISTS (SELECT FROM talk.messages m JOIN permissions.decisions d
+               ON m.native->'approval_answer_id' = to_jsonb(d.decision_id)
+             WHERE m.native->>'answers' = '{approval}' AND m.speaker = 'owner'
+               AND m.conversation_id = '{conversation}' AND d.conversation_id::text = m.conversation_id
+               AND d.kind = 'approval_answer' AND d.choice = 'approve'
+               AND d.evidence->>'card' = '{approval}' AND d.agent_id = 'alpha')"
+        );
+        assert!(
+            db_one::<bool>(&db, &linked).await,
+            "the registration result identifies its approval"
+        );
         let input = &rows[0];
         assert!(input.contains("approve"), "{input}");
         let (outcome, next) = if saved {
@@ -610,6 +704,61 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
                 0
             );
             continue;
+        }
+        if turns == 10
+            && let Some(mut receipt) = lost.take()
+        {
+            let changed = matches!(reply, CommitReply::AccountChanged);
+            let change = if changed {
+                "UPDATE permissions.mcp_registrations SET account='other' WHERE route='fixture';"
+            } else {
+                ""
+            };
+            db_batch(&db,&format!("CREATE SEQUENCE attempts;
+                CREATE FUNCTION mark_registration() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM nextval('attempts'); {change} RAISE NOTICE 'registration saved'; RETURN NEW; END $$;
+                CREATE CONSTRAINT TRIGGER mark_registration AFTER INSERT ON permissions.mcp_registrations
+                DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION mark_registration()" )).await;
+            let response = answer().await.unwrap();
+            receipt.try_recv().unwrap();
+            ended_turns(&db, turns).await;
+            assert_eq!(
+                db_one::<i64>(&db, "SELECT last_value FROM attempts").await,
+                1
+            );
+            assert_eq!(db_cnt(&db,&format!("permissions.mcp_registrations WHERE registration_id='{approved}' AND agent_id='alpha' AND route='fixture' AND revoked_at IS NULL")).await,1);
+            assert!(
+                db_one::<bool>(
+                    &db,
+                    "SELECT 'fixture'=ANY(mcp_servers) FROM world.agents WHERE agent_id='alpha'"
+                )
+                .await
+            );
+            assert!(on_person(&core).await.is_empty());
+            assert_eq!(registered.load(SeqCst), 0);
+            if changed {
+                assert_eq!(response.status(), 409);
+                assert!(
+                    response
+                        .text()
+                        .await
+                        .unwrap()
+                        .contains("connection_unconfirmed")
+                );
+                let input:String=db_one(&db,&format!("SELECT native #>> '{{input,parts,0,text}}' FROM talk.messages WHERE native->>'answers'='{approved}' AND speaker='owner' AND conversation_id='{conversation}'")).await;
+                assert!(
+                    input.contains("unconfirmed") && input.contains("Do not repeat"),
+                    "{input}"
+                );
+                assert!(
+                    !input.contains("new approval") && !input.contains("Access did not change")
+                );
+            } else {
+                check_result(&approved, true).await;
+                assert!(response.status().is_success());
+            }
+            server.abort();
+            return;
         }
         let (first, second) = tokio::join!(answer(), answer());
         assert_ne!(

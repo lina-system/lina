@@ -32,6 +32,7 @@ export const CRUMB = " › ";
 export const W = {
   noBrowser: "브라우저 없는 기기", deviceLogin: "기기 코드로 로그인", deviceHint: "직접 요청한 코드만 auth.openai.com/codex/device에 입력 · 다른 사람과 공유 금지",
   toolMissing: "도구 없음", cancelLogin: "로그인 취소", loginUnverified: "로그인 여부 미확인", signedOut: "로그인되지 않음", loginCheckFailed: "로그인 상태 확인 실패",
+  cancelUnconfirmed: "로그인 취소 여부 미확인", retryCancel: "취소 다시 시도",
   loginRequested: "로그인 요청됨", loginCancelled: "로그인 취소됨", loginExpired: "로그인 시간 만료", loginFailed: "로그인 실패",
   mcpLogin: "외부 서비스 로그인", mcpDefault: "기본 계정", mcpRoute: "서버 이름", mcpAccount: "계정", callback: "콜백 URL", openLogin: "브라우저에서 로그인", badCallback: "잘못된 콜백 URL", nextLogin: "다른 방식으로 로그인", loggedIn: "로그인됨", signOutMcp: "로그아웃", finishLogin: "로그인 완료",
   appToken: "앱 토큰", appTokenUnkept: "이 브라우저에는 보관할 수 없음", appTokenRefused: "거절된 토큰",
@@ -113,6 +114,7 @@ export const W = {
   guideTitle: "제목", guideText: "글",
   guideRule: { number: "번호", command: "명령·옵션", path: "경로", internalName: "내부 이름", parentheses: "괄호", tag: "앞의 '이름: ' 꼬리표", device: "기기 이름" },
   talkMissing: "찾을 수 없는 대화",
+  chooseDestination: "보낼 곳 다시 선택", chooseOrdinaryChat: "일반 대화 선택",
   markDone: (title: string) => `${title} 완료로 표시`, reopen: (title: string) => `${title} 다시 열기`,
   renameGoal: (title: string) => `${title} 이름 바꾸기`, goalTitle: "목표 이름",
   renameRefused: { empty_title: "목표 이름이 비어 있음", unknown_item: "찾을 수 없는 목표", not_owner_device: "이 기기에서는 바꿀 수 없음" } as Readonly<Record<string, string>>,

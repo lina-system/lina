@@ -91,7 +91,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description An owner device can check the enabled mail reader without starting a read. An empty pass cannot establish that a period contained no messages. */
+        /** @description An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages. */
         get: operations["getChannelCoverage"];
         put?: never;
         post?: never;
@@ -747,6 +747,32 @@ export interface components {
             version: number;
             zone: string;
         };
+        CalendarCoverage: {
+            /** @description Start of the last completed change scan in Unix seconds. Event dates can fall outside this interval. */
+            completed_through: number | null;
+            in_progress: boolean;
+            last_gap: {
+                after: number;
+                before: number;
+                /** @enum {string} */
+                kind: "unknown_history";
+            } | null;
+            /** @description Items passed to intake on the last successful pass. */
+            last_pass_items: number;
+            /** Format: date-time */
+            last_success: string;
+            /**
+             * @description A failed read can retain the previous verified progress for the same calendar.
+             * @enum {string}
+             */
+            status: "read" | "failed";
+        };
+        CalendarReader: {
+            /** @description Explicit calendar ID. The primary alias can change after sign-in. */
+            account: string;
+            field?: string;
+            item: string;
+        };
         Change: {
             from: unknown;
             path: string;
@@ -779,6 +805,7 @@ export interface components {
         };
         ChannelCoverage: {
             channels: {
+                calendar?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["CalendarCoverage"];
                 mail?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["MailCoverage"];
             };
         };
@@ -1408,6 +1435,7 @@ export interface components {
                 threshold_micro_usd: number;
             };
             channel_readers?: {
+                calendar?: components["schemas"]["CalendarReader"];
                 discord?: components["schemas"]["DiscordReader"];
                 mail?: components["schemas"]["MailReader"];
                 slack?: components["schemas"]["ChannelReader"];

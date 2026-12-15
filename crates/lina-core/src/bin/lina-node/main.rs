@@ -13,6 +13,7 @@ mod fetch;
 mod folder;
 pub mod mac_slot;
 mod outbound;
+mod outbox;
 pub mod owner;
 mod preview;
 mod probe;
@@ -496,11 +497,11 @@ impl Runner {
                 mac_account: mac_account.as_ref(),
                 build_cache: build_cache.as_ref(),
             };
-            let report =
+            let pending =
                 drive::drive(&core, &folder, given, tool, limits, ties, &mut stopped).await;
             drop(guard);
             run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
-            let Some(report) = report else {
+            let Some(pending) = pending else {
                 return;
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
@@ -508,7 +509,7 @@ impl Runner {
                 loop {
                     tokio::select! {
                         _ = &mut stopped => return,
-                        res = core.end(held, &report, false) => match res {
+                        res = pending.deliver(&core) => match res {
                             Ok(_) => break,
                             Err(e) => eprintln!("lina-node: run {}: {e}", held.run),
                         },
@@ -669,7 +670,8 @@ impl PollDriver for Runner {
                     }
                     .to_owned(),
                 );
-                if let Err(error) = self.core.end(held, &refusal, false).await {
+                let body = Core::end_body(held, &refusal, false);
+                if let Err(error) = self.core.send_end(held, &body, false, false).await {
                     eprintln!("lina-node: {error}");
                 }
             }
@@ -1102,6 +1104,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         notes,
     };
     secrets::clear(folder).map_err(Error::Secrets)?;
+    outbox::restore(folder, &runner.core)?;
     let snapshots = tokio::spawn(snapshots(Arc::clone(&runner.core), folder.to_owned()));
     runner.serve(reports, noted).await;
     snapshots.abort();
