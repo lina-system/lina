@@ -75,7 +75,7 @@ fn claim_sql() -> &'static str {
         );
         let pin = pin_allows_claim("q", "t", "$1");
         let where_queued = queued_match(&fit, &pin);
-        let gpu_for = gpu_for_sql("m.facts", "task.needs->'joined'", "$6");
+        let gpu_for = gpu_for_sql("m", "task.needs->'joined'", "$6", "r");
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
@@ -111,7 +111,7 @@ fn claim_candidates_sql() -> &'static str {
 }
 
 fn queued_match(fit: &str, pin: &str) -> String {
-    let gpu_ready = gpu_ready_sql("f.facts", "t.needs->'joined'", "$6");
+    let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL
           AND NOT EXISTS (SELECT FROM goals.goals g WHERE g.goal_id = t.goal_id AND g.limit_reason IS NOT NULL)
@@ -161,7 +161,7 @@ fn open_sql() -> &'static str {
             "t.tool",
             "t.needs->'joined'",
         );
-        let gpu_ready = gpu_ready_sql("m.facts", "t.needs->'joined'", "$4");
+        let gpu_ready = gpu_ready_sql("m", "t.needs->'joined'", "$4", "r");
         format!(
             "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2) AS node_quiet,
@@ -203,13 +203,17 @@ fn node_has_gpu_sql(facts: &str, needs: &str) -> String {
     )
 }
 
-fn gpu_for_sql(facts: &str, needs: &str, free: &str) -> String {
+fn gpu_for_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
+    let facts = format!("{node}.facts");
     format!(
         "(SELECT (g->>'index')::bigint FROM jsonb_array_elements(\
              CASE WHEN jsonb_typeof({facts}->'gpus') = 'array' THEN {facts}->'gpus' ELSE '[]'::jsonb END\
          ) g \
          WHERE ({needs}->>'gpu_memory' IS NOT NULL OR {needs}->>'gpu_vendor' IS NOT NULL) \
            AND (g->>'index')::bigint = ANY ({free}) \
+           AND NOT EXISTS (SELECT FROM goals.runs busy \
+               WHERE busy.state = 'running' AND busy.node_id = {node}.node_id \
+                 AND busy.gpu = (g->>'index')::bigint AND busy.run_id <> {run}.run_id) \
            AND ({needs}->>'gpu_memory' IS NULL OR (g->>'memory')::numeric >= ({needs}->>'gpu_memory')::numeric) \
            AND ({needs}->>'gpu_vendor' IS NULL OR g->>'vendor' = {needs}->>'gpu_vendor') \
          ORDER BY (g->>'memory')::numeric, (g->>'index')::bigint \
@@ -217,8 +221,8 @@ fn gpu_for_sql(facts: &str, needs: &str, free: &str) -> String {
     )
 }
 
-fn gpu_ready_sql(facts: &str, needs: &str, free: &str) -> String {
-    let pick = gpu_for_sql(facts, needs, free);
+fn gpu_ready_sql(node: &str, needs: &str, free: &str, run: &str) -> String {
+    let pick = gpu_for_sql(node, needs, free, run);
     format!(
         "(({needs}->>'gpu_memory' IS NULL AND {needs}->>'gpu_vendor' IS NULL) OR {pick} IS NOT NULL)"
     )
