@@ -344,8 +344,9 @@ fi
 echo login >> "$HOME/calls"
 echo '{ADDRESS}' >&2
 if [ "{case}" = none ]; then
-    printf '#!%s/missing-interpreter\n' "$HOME" > "$0" || exit 1
-    exit 0
+    printf '#!%s/missing-interpreter\n' "$HOME" > "$0.next" || exit 1
+    /bin/chmod 700 "$0.next" || exit 1
+    exec /bin/mv "$0.next" "$0"
 fi
 exit {exit}
 "#
