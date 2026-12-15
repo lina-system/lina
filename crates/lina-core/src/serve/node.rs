@@ -202,6 +202,7 @@ struct Report {
     /// The receipts of the answer notes the run took in (lina#1058).
     #[serde(default)]
     read: Vec<Uuid>,
+    resources: Option<goals::check::record::RunUsage>,
 }
 
 #[derive(Deserialize)]
