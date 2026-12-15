@@ -136,3 +136,39 @@ async fn an_agent_the_core_does_not_serve_takes_no_work() {
     let goals: i64 = q1! { &s, "SELECT count(*) FROM goals.goals" };
     eq! { goals, 0 };
 }
+
+#[tokio::test]
+async fn only_the_current_keeper_reports_a_replaced_stop() {
+    let db = db_init("replaced_stop", &["alpha", "beta"]);
+    let s = store(&db, 4).await;
+    let goal = open_goal(&s, "alpha", "Check delivery", None).await;
+    assert!(sh!(&s, |tx| goals::goal_stop(tx, goal, "First stop").await));
+    let session: Uuid = sc!(&s, "beta", |tx| {
+        Ok(tx.query_one("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES (gen_random_uuid(), 'beta', 'goal', 'Test') RETURNING conversation_id", &[]).await?.get(0))
+    });
+    let (ready, wait) = tokio::sync::oneshot::channel();
+    let change = s.shared(async move |tx| {
+        assert!(goals::goal_resume(tx, goal).await?);
+        // Simulate the assignment in the writer's transaction while the reader sees the previous stop.
+        tx.execute("UPDATE goals.goals SET agent='beta', conversation_id=$2 WHERE goal_id=$1", &[&goal.0,&session]).await?;
+        assert!(goals::goal_stop(tx, goal, "Await confirmation").await?);
+        ready.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5),async {
+            while !tx.query_one("SELECT EXISTS(SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))",&[]).await.unwrap().get::<_,bool>(0) {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("reporter reached the writer lock");
+        Ok(())
+    });
+    let (changed, reports) = tokio::join!(change, async {
+        wait.await.unwrap();
+        goals::ends(&s, false).await
+    });
+    changed.unwrap();
+    assert!(reports.is_empty());
+    let current = goals::ends(&s, false).await;
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].agent.as_str(), "beta");
+    assert!(current[0].content.contains("Await confirmation"));
+    assert!(goals::ends(&s, false).await.is_empty());
+}

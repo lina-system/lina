@@ -44,7 +44,7 @@ const ENDS: &str = concat!(
     " AND ($2::uuid[] IS NULL OR g.goal_id = ANY($2)) ORDER BY g.state_at, g.goal_id"
 );
 const END: &str = concat!(
-    r#"SELECT g.goal_id, g.conversation_id, g.title, g.state, g.state_why, g.line, g.final_turn, md5(g.goal_id::text || '/' || extract(epoch FROM g.state_at)::text)::uuid AS "end" FROM goals.goals g WHERE g.goal_id = $1 AND "#,
+    r#"SELECT g.goal_id, g.conversation_id, g.title, g.state, g.state_why, g.line, g.final_turn, md5(g.goal_id::text || '/' || extract(epoch FROM g.state_at)::text)::uuid AS "end" FROM goals.goals g WHERE g.goal_id = $1 AND g.agent = public.lina_current_agent() AND "#,
     endable!("$2")
 );
 const TOLD: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE turn_id = $1)";
