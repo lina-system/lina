@@ -33,6 +33,15 @@ pub struct MailState {
     pub watermark: Option<i64>,
     #[serde(default)]
     pub drain: Option<MailDrain>,
+    #[serde(default)]
+    pub last_gap: Option<MailGap>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MailGap {
+    pub after: Option<i64>,
+    pub before: i64,
+    pub unavailable: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -42,6 +51,8 @@ pub struct MailDrain {
     pub label_index: usize,
     pub page_token: Option<String>,
     pub pending_ids: VecDeque<String>,
+    #[serde(default)]
+    pub unavailable: usize,
 }
 
 enum Call {
@@ -155,8 +166,9 @@ struct Profile {
 
 #[derive(Deserialize)]
 struct MessageList {
-    #[serde(default)]
-    messages: Vec<MessageRef>,
+    messages: Option<Vec<MessageRef>>,
+    #[serde(rename = "resultSizeEstimate")]
+    estimate: Option<u64>,
     #[serde(rename = "nextPageToken")]
     next_page_token: Option<String>,
 }
@@ -244,6 +256,7 @@ pub async fn read_pass(
         label_index: 0,
         page_token: None,
         pending_ids: VecDeque::new(),
+        unavailable: 0,
     });
 
     let mut seen_pending: HashSet<String> = drain.pending_ids.iter().cloned().collect();
@@ -260,12 +273,18 @@ pub async fn read_pass(
         else {
             return Ok(Vec::new());
         };
-        for item in list.messages {
+        let next_page = list.next_page_token.filter(|token| !token.is_empty());
+        let messages = match list.messages {
+            Some(messages) => messages,
+            None if list.estimate == Some(0) || next_page.is_some() => Vec::new(),
+            None => return Err(ReadError::decode("missing mail list")),
+        };
+        for item in messages {
             if !cursor.known_keys.contains(&item.id) && seen_pending.insert(item.id.clone()) {
                 drain.pending_ids.push_back(item.id);
             }
         }
-        match list.next_page_token.filter(|t| !t.is_empty()) {
+        match next_page {
             Some(next) => drain.page_token = Some(next),
             None => {
                 drain.page_token = None;
@@ -283,6 +302,7 @@ pub async fn read_pass(
         match reader.get_message(id).await? {
             MessageFetch::BudgetExhausted => break,
             MessageFetch::NotFound => {
+                drain.unavailable += 1;
                 drain.pending_ids.pop_front();
             }
             MessageFetch::Found(msg) => {
@@ -297,6 +317,13 @@ pub async fn read_pass(
     }
 
     if drain.label_index >= LABELS.len() && drain.pending_ids.is_empty() {
+        if drain.unavailable > 0 {
+            state.last_gap = Some(MailGap {
+                after: drain.after,
+                before: drain.before,
+                unavailable: drain.unavailable,
+            });
+        }
         state.watermark = Some(drain.before);
         state.drain = None;
     }

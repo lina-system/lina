@@ -1614,6 +1614,9 @@ async fn mail_reader_skips_permanently_deleted_pending_messages_and_finishes_dra
         Some(vec!["m-gone-2"])
     );
 
+    let path = crate::helpers::tmp_dir("mail_gap").join("channel-readers-state.json");
+    state.save(&path).unwrap();
+    let mut state = ReaderState::load(&path);
     // Pass 3 (budget 2): Profile + m-gone-2 (404 skipped); drain completes with 0 written.
     let r3 = readers::run_once_with_budget(
         &s,
@@ -1636,6 +1639,16 @@ async fn mail_reader_skips_permanently_deleted_pending_messages_and_finishes_dra
          WHERE own.channel = 'mail' ORDER BY m.key"
     };
     eq! { keys, vec!["m-alive"] };
+    state.save(&path).unwrap();
+    let saved = crate::helpers::read_json(&path);
+    assert_eq!(
+        saved["mail"]["last_gap"],
+        json!({
+            "after": null,
+            "before": ts("2026-12-01T16:00:00Z").timestamp(),
+            "unavailable": 2
+        })
+    );
 }
 
 #[derive(Clone)]
@@ -1849,4 +1862,72 @@ async fn mail_reader_bounds_drain_cycle_with_shared_upper_watermark() {
          WHERE own.channel = 'mail' ORDER BY m.ts"
     };
     eq! { keys, vec!["m-in-early", "m-in-late", "m-sent-new"] };
+}
+
+#[tokio::test]
+async fn mail_requires_a_list_read_and_resumes_from_the_last_success() {
+    let db = support::database("mail_read_proof");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+    let settings =
+        json!({"channels":{"mail":true},"channel_readers":{"mail":{"item":"Mail Reader"}}});
+    assert!(matches!(
+        apply_settings(&s, settings).await,
+        SettingsWrite::Written { .. }
+    ));
+    crate::helpers::set_agents(&db, &["alpha"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let vault = vault_with(&[("Mail Reader", "credential", "test-reader-value")]).await;
+    let mut endpoints = Endpoints {
+        mail: start_mock((), |_, _, uri, _, _| {
+            let data = if uri.path().ends_with("/profile") {
+                json!({"emailAddress":"rin@example.test"})
+            } else {
+                json!({"resultSizeEstimate":0})
+            };
+            axum::Json(data).into_response()
+        })
+        .await,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+    let start = DateTime::from_timestamp(1_764_590_000, 0).unwrap();
+    let first = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, start).await;
+    assert_eq!(first[0].error_code, None);
+    assert_eq!(state.mail.watermark, Some(start.timestamp()));
+    endpoints.mail = start_mock((), |_, _, _, _, _| {
+        axum::Json(json!({"emailAddress":"rin@example.test"})).into_response()
+    })
+    .await;
+    let health = "SELECT extract(epoch FROM good_at)::bigint, failed_at > good_at
+                  FROM memory.channel_passes WHERE channel = 'mail' AND node = 'core'";
+    for attempt in 1..=4 {
+        let now = start + chrono::Duration::minutes(attempt * 10);
+        let pass = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, now).await;
+        assert_eq!(pass[0].error_code, Some("bad_response"));
+        assert_eq!(state.mail.watermark, Some(start.timestamp()));
+        let row = c.query_one(health, &[]).await.unwrap();
+        assert_eq!(row.get::<_, i64>(0), start.timestamp());
+        assert!(row.get::<_, bool>(1));
+        lina_core::memory::channel_notices(&s, now).await;
+        let notice = c
+            .query_one("SELECT kind, data FROM talk.notices", &[])
+            .await
+            .unwrap();
+        assert_eq!(notice.get::<_, String>(0), "channel_failing");
+        assert_eq!(notice.get::<_, Value>(1)["channel"], "mail");
+    }
+    let mock = BoundedMailMock {
+        calls: Default::default(),
+        late_inbox_arrived: Arc::new(Mutex::new(true)),
+    };
+    endpoints.mail = start_mock(mock, handle_bounded_mail).await;
+    let recovered = start + chrono::Duration::minutes(50);
+    let pass = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, recovered).await;
+    assert_eq!(pass[0].written, 2);
+    assert_eq!(state.mail.watermark, Some(recovered.timestamp()));
+    let row = c.query_one(health, &[]).await.unwrap();
+    assert_eq!(row.get::<_, i64>(0), recovered.timestamp());
+    assert!(!row.get::<_, bool>(1));
 }
