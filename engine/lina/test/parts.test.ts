@@ -243,6 +243,12 @@ const waited = (reply: ScriptedReply & { status: number }, seconds: number): Scr
 	...reply,
 	headers: { "retry-after": String(seconds) },
 });
+/** The core relay's answer to a worker's request: its own status and code, and the gateway's beside them. */
+const relayed = (status: number, code: string, gateway?: { status: number; code?: string }): ScriptedReply & { status: number } => ({
+	status,
+	body: JSON.stringify({ error: { code, message: "the request failed", ...(gateway && { gateway }) } }),
+});
+const RELAYED_NOT_SERVED = relayed(502, "model_unavailable", { status: 404, code: "model_not_found" });
 /** Replies to each request of the part in turn; the last reply answers every later request. */
 const inTurn = (model: string, replies: ScriptedReply[]) => {
 	let n = 0;
@@ -367,12 +373,34 @@ describe("a failed first request is sorted into one kind, and each kind has one 
 	}, 120_000);
 });
 
+describe("through the core's relay, the gateway's own answer says whether a model is served", () => {
+	test.each([
+		["a model not served moves to the fallback at once", "code", RELAYED_NOT_SERVED, ["code-model", "spare-model"]],
+		["a model not served with no fallback is asked once", "research", RELAYED_NOT_SERVED, ["research-model"]],
+		[
+			"another 404 of the gateway is tried again as before",
+			"code",
+			relayed(502, "model_unavailable", { status: 404 }),
+			["code-model", "code-model", "code-model", "spare-model"],
+		],
+		[
+			"an overload is tried again as before",
+			"research",
+			relayed(502, "model_unavailable", { status: 529 }),
+			["research-model", "research-model", "research-model"],
+		],
+	] satisfies [string, string, ScriptedReply, string[]][])("%s", async (_, agent, reply, models) => {
+		const engine = await opened();
+		const own = `${agent}-model`;
+		play([() => parts([agent, "A"])], body => (body.model === own ? reply : { text: HIGH }));
+		await turn(engine);
+		expect(asked("A")).toEqual(models);
+		const moved = models.at(-1) === "spare-model";
+		expect(engine.framesOf("retry").map(f => [f.from, f.to])).toEqual(moved ? [[own, "spare-model"]] : []);
+	}, 120_000);
+});
+
 describe("each attempt's usage frame says what its response named and how it failed", () => {
-	/** The core relay's answer to a worker's request: its own status and code, and the gateway's beside them. */
-	const relayed = (status: number, code: string, gateway?: { status: number; code?: string }): ScriptedReply & { status: number } => ({
-		status,
-		body: JSON.stringify({ error: { code, message: "the request failed", ...(gateway && { gateway }) } }),
-	});
 	const attempts = (engine: EngineProcess) =>
 		engine
 			.framesOf("usage")
@@ -415,7 +443,7 @@ describe("each attempt's usage frame says what its response named and how it fai
 	}, 120_000);
 
 	test.each([
-		["a model the gateway does not serve", relayed(502, "model_unavailable", { status: 404, code: "model_not_found" }), "not_served", 404],
+		["a model the gateway does not serve", RELAYED_NOT_SERVED, "not_served", 404],
 		["another 404", relayed(502, "model_unavailable", { status: 404 }), "unknown", 404],
 		["a spent account", relayed(429, "model_limit", { status: 429, code: "account_limit" }), "quota", 429],
 		["a limit that names no wait", relayed(429, "model_limit", { status: 429 }), "unknown", 429],
