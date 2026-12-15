@@ -296,7 +296,35 @@ struct Sent {
     id: Uuid,
     began: Instant,
     out: Arc<AtomicBool>,
+    answer: Answer,
     status: Option<u16>,
+}
+
+/// Whether the gateway ended its answer: the event that closes a chat stream, on a line of its own. Text of the model
+/// that reads like it is inside a JSON string, where a line break is escaped.
+#[derive(Default)]
+struct Answer {
+    tail: Vec<u8>,
+    ended: bool,
+}
+
+const ANSWER_END: &[u8] = b"\ndata: [DONE]";
+
+impl Answer {
+    fn passed(&mut self, bytes: &[u8]) {
+        if self.ended {
+            return;
+        }
+        let had = |part: &[u8]| part.windows(ANSWER_END.len()).any(|w| w == ANSWER_END);
+        let most = ANSWER_END.len() - 1;
+        self.tail.extend_from_slice(&bytes[..bytes.len().min(most)]);
+        self.ended = had(&self.tail) || had(bytes);
+        if bytes.len() >= most {
+            self.tail = bytes[bytes.len() - most..].to_vec();
+        } else {
+            self.tail.drain(..self.tail.len().saturating_sub(most));
+        }
+    }
 }
 
 impl Sent {
@@ -317,7 +345,7 @@ impl Drop for Sent {
         let seen = self
             .out
             .load(Ordering::SeqCst)
-            .then(|| requests::seen(self.began.elapsed(), self.status));
+            .then(|| requests::seen(self.began.elapsed(), self.answer.ended, self.status));
         tokio::spawn(async move { keep(&store, run, id, seen).await });
     }
 }
@@ -386,6 +414,7 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
         id,
         began: Instant::now(),
         out: Arc::default(),
+        answer: Answer::default(),
         status: None,
     });
     let going_out = sent.as_ref().map(Sent::going_out);
@@ -423,7 +452,7 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
         claim,
         done: false,
         _slot: slot,
-        _sent: sent,
+        sent,
     };
     let mut response = Response::new(Body::from_stream(watched(watch)));
     let headers = response.headers_mut();
@@ -485,7 +514,7 @@ struct Watch {
     claim: Uuid,
     done: bool,
     _slot: Slot,
-    _sent: Option<Sent>,
+    sent: Option<Sent>,
 }
 
 fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
@@ -497,7 +526,12 @@ fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
             tokio::select! {
                 chunk = w.upstream.chunk() => {
                     return match chunk {
-                        Ok(Some(bytes)) => Some((Ok(bytes), w)),
+                        Ok(Some(bytes)) => {
+                            if let Some(sent) = &mut w.sent {
+                                sent.answer.passed(&bytes);
+                            }
+                            Some((Ok(bytes), w))
+                        }
                         Ok(None) => None,
                         Err(_) => {
                             w.done = true;
@@ -603,6 +637,24 @@ mod tests {
         let (status, _) = refusal(json!([1]), &run);
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(checked(request().to_string().as_bytes(), &run).is_ok());
+    }
+
+    #[test]
+    fn an_answer_has_ended_at_its_closing_event_however_it_is_cut_and_not_at_text_that_reads_like_it()
+     {
+        let ended = |parts: &[&str]| {
+            let mut answer = Answer::default();
+            parts.iter().for_each(|p| answer.passed(p.as_bytes()));
+            answer.ended
+        };
+        let whole = "data: {\"choices\":[]}\n\ndata: [DONE]\n\n";
+        for at in 0..whole.len() {
+            assert!(ended(&[&whole[..at], &whole[at..]]), "{at}");
+        }
+        let each: Vec<&str> = whole.split("").collect();
+        assert!(ended(&each));
+        assert!(!ended(&["data: {\"content\":\"\\ndata: [DONE]\"}\n\n"]));
+        assert!(!ended(&["data: {\"choices\":[]}\n\ndata: [DO"]));
     }
 
     #[test]

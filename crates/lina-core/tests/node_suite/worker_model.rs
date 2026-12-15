@@ -318,17 +318,18 @@ type Row = (
     bool,
     Option<String>,
     Option<i16>,
-    bool,
+    Option<i64>,
 );
 
-/// Each row of the run: its request, purpose, whether it failed, its kind, its status and whether it has a usage.
+/// Each row of the run: its request, purpose, whether it failed, its kind, its status and its tokens.
 async fn rows(t: &Taken) -> Vec<Row> {
     let run: Uuid = t.run.parse().unwrap();
     let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
         .await
         .unwrap();
     tokio::spawn(connection);
-    let sql = "SELECT request_id, purpose, failed, failure, status, usage IS NOT NULL
+    let sql =
+        "SELECT request_id, purpose, failed, failure, status, (usage ->> 'total_tokens')::bigint
         FROM public.model_calls WHERE run_id = $1 ORDER BY call_id";
     let rows = db.query(sql, &[&run]).await.unwrap();
     let row =
@@ -360,7 +361,18 @@ async fn settled(t: &Taken, count: usize) -> Vec<Row> {
 }
 
 fn cut_off(id: Uuid, status: Option<i16>) -> Row {
-    (Some(id), "subagent".into(), true, None, status, false)
+    (Some(id), "subagent".into(), true, None, status, None)
+}
+
+fn answered(id: Uuid, tokens: Option<i64>) -> Row {
+    (Some(id), "subagent".into(), false, None, None, tokens)
+}
+
+async fn seen_to_end(t: &Taken, id: Uuid) {
+    eventually("the relay did not see the answer end", async || {
+        (on_the_way(t).await[id.to_string()]["answered"] == true).then_some(())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -376,12 +388,11 @@ async fn a_request_reported_before_a_cancel_keeps_its_one_row() {
     stop(&t).await;
     assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
     tokio::time::sleep(Duration::from_secs(11)).await;
-    let want: Row = (Some(id), "subagent".into(), false, None, None, true);
-    assert_eq!(rows(&t).await, [want]);
+    assert_eq!(rows(&t).await, [answered(id, Some(150))]);
 }
 
 #[tokio::test]
-async fn a_cancel_leaves_one_failed_row_for_each_request_that_went_out_and_had_no_report() {
+async fn a_cancel_leaves_one_row_for_each_request_that_went_out_and_had_no_report() {
     let t = taken("requests_cut_off").await;
     let [whole, refused, half] = [(); 3].map(|()| Uuid::new_v4());
     ask(&t, whole, "count").await.text().await.unwrap();
@@ -399,6 +410,7 @@ async fn a_cancel_leaves_one_failed_row_for_each_request_that_went_out_and_had_n
     for id in [whole, refused, half] {
         seen_going_out(&t, id).await;
     }
+    seen_to_end(&t, whole).await;
     stop(&t).await;
     drop(open);
     for id in [whole, refused, half] {
@@ -406,13 +418,38 @@ async fn a_cancel_leaves_one_failed_row_for_each_request_that_went_out_and_had_n
     }
     let mut got = settled(&t, 3).await;
     let mut want = vec![
-        cut_off(whole, None),
+        answered(whole, None),
         cut_off(refused, Some(529)),
         cut_off(half, None),
     ];
     got.sort();
     want.sort();
     assert_eq!(got, want);
+    let shown: Value = t
+        .node
+        .client
+        .get(format!(
+            "{}/api/lina/usage/agents",
+            lina_node::base(&t.h.core)
+        ))
+        .header("x-lina-token", super::server::TOKEN)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let parts = shown["purposes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["purpose"] == "subagent")
+        .unwrap();
+    assert_eq!(
+        (&parts["unmeasured"]["today"], &parts["failed"]["today"]),
+        (&json!(1), &json!(2)),
+        "an answer that ended is not shown as failed: {shown}"
+    );
     let late = ask(&t, Uuid::new_v4(), "count").await;
     assert_eq!(
         self::refused(late).await,
@@ -510,6 +547,122 @@ async fn a_run_that_waits_for_a_limit_keeps_its_requests_for_its_next_claim_to_r
         assert_eq!(report(&t, id, "model-a").await, StatusCode::NO_CONTENT);
     }
     assert_eq!(on_the_way(&t).await, json!({}));
-    let want: Row = (Some(id), "subagent".into(), false, None, None, true);
-    assert_eq!(rows(&t).await, [want]);
+    assert_eq!(rows(&t).await, [answered(id, Some(150))]);
+}
+
+/// Runs `first` and `second` while a connection of its own holds the queue of the store's writers, and lets them go
+/// once both wait in it: the two truly contend, and `first` wins.
+async fn in_turn<A, B>(
+    t: &Taken,
+    first: impl Future<Output = A>,
+    second: impl Future<Output = B>,
+) -> (A, B) {
+    let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let lock = "SELECT pg_advisory_lock(hashtextextended('public.events', 0))";
+    db.execute(lock, &[]).await.unwrap();
+    let waiting = async |count: i64| {
+        let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+        eventually("the writers do not wait for each other", async || {
+            let waits: i64 = db.query_one(sql, &[]).await.unwrap().get(0);
+            (waits >= count).then_some(())
+        })
+        .await;
+    };
+    let (a, b, ()) = tokio::join!(
+        first,
+        async {
+            waiting(1).await;
+            second.await
+        },
+        async {
+            waiting(2).await;
+            let unlock = "SELECT pg_advisory_unlock(hashtextextended('public.events', 0))";
+            db.execute(unlock, &[]).await.unwrap();
+        }
+    );
+    (a, b)
+}
+
+#[tokio::test]
+async fn a_report_and_a_cancel_that_contend_leave_one_row_whichever_wins() {
+    for report_wins in [true, false] {
+        let t = taken(&format!("requests_race_{report_wins}")).await;
+        let id = Uuid::new_v4();
+        ask(&t, id, "count").await.text().await.unwrap();
+        seen_to_end(&t, id).await;
+        let want = if report_wins {
+            let (status, ()) = in_turn(&t, report(&t, id, "model-a"), stop(&t)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+            answered(id, Some(150))
+        } else {
+            let ((), status) = in_turn(&t, stop(&t), report(&t, id, "model-a")).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            answered(id, None)
+        };
+        assert_eq!(settled(&t, 1).await, [want.clone()], "{report_wins}");
+        assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
+        // Two more passes of the settling find nothing to write.
+        tokio::time::sleep(Duration::from_secs(21)).await;
+        assert_eq!(rows(&t).await, [want]);
+    }
+}
+
+#[tokio::test]
+async fn an_end_with_measurements_keeps_them_and_the_request_left_behind_is_one_row() {
+    let t = taken("requests_end").await;
+    let id = Uuid::new_v4();
+    ask(&t, id, "overloaded").await.text().await.unwrap();
+    seen_going_out(&t, id).await;
+    let end = json!({"claim": t.claim, "cause": "exit", "exit_code": 0, "result": ENDED, "head": null,
+        "resources": {"class_key": "cargo test", "peak_anon_mib": 1732, "cpu_secs": 4.25, "wall_secs": 2.5}});
+    let url = format!("{}/runs/{}/end", t.node.base, t.run);
+    let send = t.node.client.post(url).bearer_auth(&t.token).json(&end);
+    assert_eq!(send.send().await.unwrap().status(), StatusCode::NO_CONTENT);
+    assert_eq!(settled(&t, 1).await, [cut_off(id, Some(529))]);
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "SELECT peak_anon_mib FROM goals.run_usage WHERE run_id = $1";
+    let kept: Vec<i32> =
+        t.h.shared(async |tx| {
+            let rows = tx.query(sql, &[&run]).await?;
+            Ok(rows.iter().map(|r| r.get(0)).collect())
+        })
+        .await;
+    assert_eq!(kept, [1732]);
+}
+
+#[tokio::test]
+async fn a_run_whose_core_stops_again_and_again_still_asks_and_keeps_each_request_nobody_saw_go_out()
+ {
+    let mut t = taken("requests_restarts").await;
+    let run: Uuid = t.run.parse().unwrap();
+    let mut reported = Vec::new();
+    for turn in 1..=3_usize {
+        // As a core leaves the store when it stops before it saw the request go out.
+        let left = json!({Uuid::new_v4().to_string(): {"model": "model-a", "by": "run", "at": 1, "generation": turn}});
+        let claim = Uuid::new_v4();
+        let sql = "UPDATE goals.runs SET requests = requests || $2, claim = $3,
+            claim_generation = claim_generation + 1, lease_until = now() + interval '90 seconds' WHERE run_id = $1";
+        t.h.shared(async |tx| Ok(tx.execute(sql, &[&run, &left, &claim]).await?))
+            .await;
+        t.claim = claim.to_string();
+        t.h.core = {
+            drop(t.h.core);
+            Core::start(&t.h.db, &t.h.magpie)
+        };
+        t.node = t.h.scripted(&t.token);
+        let id = Uuid::new_v4();
+        ask(&t, id, "count").await.text().await.unwrap();
+        assert_eq!(report(&t, id, "model-a").await, StatusCode::NO_CONTENT);
+        reported.push(answered(id, Some(150)));
+        assert_eq!(on_the_way(&t).await.as_object().unwrap().len(), turn);
+    }
+    let kept = on_the_way(&t).await;
+    stop(&t).await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert_eq!(rows(&t).await, reported);
+    assert_eq!(on_the_way(&t).await, kept);
 }

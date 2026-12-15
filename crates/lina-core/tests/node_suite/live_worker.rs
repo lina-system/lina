@@ -943,6 +943,10 @@ async fn a_worker_resumed_after_a_limit_asks_the_model_it_started_on() {
     assert_eq!(h.run_state(run).await, "proven");
     let models: Vec<Value> = asks(&h).iter().map(|r| r.body["model"].clone()).collect();
     assert_eq!(models, [json!(MODEL), json!(MODEL), json!(MODEL)]);
+    assert_eq!(calls_of(&db, run).await.len(), 3);
+    let left = "SELECT requests FROM goals.runs WHERE run_id = $1";
+    let left: Value = db.query_one(left, &[&run.0]).await.unwrap().get(0);
+    assert_eq!(left, json!({}), "a resumed run reported each request");
 }
 
 /// The node reports nothing once the run is cancelled: the core writes the row of the request the stop broke off.

@@ -2,8 +2,9 @@
 //! engine sent each with. The relay reserves a request in the statement that checks the claim, before it asks the
 //! gateway, and notes when the request went out. The run's report of the request takes it off in the transaction that
 //! writes its `public.model_calls` row. What is still there once the run has ended can get no report, as its claim is
-//! gone: a request that went out becomes a failed row with no kind, as a call the core stops waiting for does, and one
-//! nobody saw go out stays here, counted nowhere and never sent again.
+//! gone: a request that went out becomes a failed row with no kind, as a call the core stops waiting for does; one whose
+//! whole answer the relay passed on becomes an answered row with no token count, which the sums count as unmeasured; and
+//! one nobody saw go out stays here, counted nowhere and never sent again.
 //! A run that waits for a usage limit keeps its requests: its next claim still reports them under their ids.
 
 use std::time::{Duration, SystemTime};
@@ -146,7 +147,7 @@ async fn settle_run(tx: &Transaction<'_>, agent: &AgentId, run: Uuid) -> Result<
             ),
             first_token: None,
             usage: None,
-            failed: true,
+            failed: request["answered"] != true,
             texts: None,
         };
         let purpose = Purpose::Worker {
@@ -168,9 +169,13 @@ async fn settle_run(tx: &Transaction<'_>, agent: &AgentId, run: Uuid) -> Result<
     Ok(())
 }
 
-/// What the relay saw of a request it sent: that it went out, how long it took and the status of a refusal.
-pub(crate) fn seen(took: Duration, status: Option<u16>) -> Value {
+/// What the relay saw of a request it sent: that it went out, how long it took, whether its whole answer passed and the
+/// status of a refusal.
+pub(crate) fn seen(took: Duration, answered: bool, status: Option<u16>) -> Value {
     let mut seen = json!({"sent": true, "ms": u64::try_from(took.as_millis()).unwrap_or(u64::MAX)});
+    if answered {
+        seen["answered"] = json!(true);
+    }
     if let Some(status) = status {
         seen["status"] = json!(status);
     }
