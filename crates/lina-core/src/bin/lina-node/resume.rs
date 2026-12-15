@@ -264,13 +264,18 @@ fn local_files(
     Ok(saved)
 }
 
-pub(super) fn snapshot(
+pub(super) async fn snapshot(
     folder: &Folder,
     given: &Given,
     account_tmp: Option<&Path>,
     before: &BTreeSet<String>,
 ) -> Result<Save, Failure> {
     let assignment = given.checkpoint.as_ref().ok_or(Failure::Snapshot)?;
+    let workspace_head = if given.repo.is_some() {
+        Some(folder.revision().await.map_err(|_| Failure::Snapshot)?)
+    } else {
+        None
+    };
     let mut budget = MAX_UNENCODED_BYTES;
     let journal = journal(folder, given, &mut budget)?;
     let mut large = BTreeMap::new();
@@ -283,6 +288,7 @@ pub(super) fn snapshot(
         .collect();
     let pair = Pair {
         run: given.run,
+        workspace_head,
         generation: assignment.generation,
         parent: assignment.revision,
         files,
@@ -394,6 +400,11 @@ pub(super) async fn prepare(
     save.check(given.run).map_err(|_| Failure::Snapshot)?;
     let p = &save.pair;
     check_local_secrets(p, given)?;
+    if let Some(head) = &p.workspace_head
+        && folder.revision().await.map_err(|_| Failure::Workspace)? != *head
+    {
+        return Err(Failure::Workspace);
+    }
     if !continued {
         if folder
             .root
@@ -462,8 +473,8 @@ mod tests {
     use crate::test_support::TempDir;
     use uuid::Uuid;
 
-    #[test]
-    fn session_files_are_private_to_the_run_and_share_the_snapshot_budget() {
+    #[tokio::test]
+    async fn session_files_are_private_to_the_run_and_share_the_snapshot_budget() {
         let temp = TempDir::new("local");
         let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
         let given: Given = serde_json::from_value(serde_json::json!({
@@ -483,10 +494,10 @@ mod tests {
         fs::write(root.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
         fs::create_dir_all(&folder.work).unwrap();
         fs::write(folder.work.join("work.txt"), "work").unwrap();
-        let capture = || snapshot(&folder, &given, None, &BTreeSet::new());
+        let capture = async || snapshot(&folder, &given, None, &BTreeSet::new()).await;
         let note = notes.join("note.md");
         fs::write(&note, "memo").unwrap();
-        let mut saved = capture().unwrap();
+        let mut saved = capture().await.unwrap();
         assert_eq!(saved.pair.local.len(), 1);
         assert_eq!(saved.pair.local["notes/note.md"].bytes, b"memo");
         for name in ["../note", "/note", "auth.json", "grants/file", ".hidden"] {
@@ -499,7 +510,7 @@ mod tests {
             ("note.md", "\0"),
         ] {
             fs::write(notes.join(name), text).unwrap();
-            assert!(capture().is_err());
+            assert!(capture().await.is_err());
             fs::remove_file(notes.join(name)).unwrap();
         }
         let file = saved.pair.local.get_mut("notes/note.md").unwrap();
@@ -510,7 +521,7 @@ mod tests {
             .unwrap()
             .set_len((MAX_UNENCODED_BYTES - saved.pair.journal_size - 3) as u64)
             .unwrap();
-        assert!(matches!(capture(), Err(Failure::SessionFiles)));
+        assert!(matches!(capture().await, Err(Failure::SessionFiles)));
     }
 
     fn replacement(temp: &TempDir) -> (Folder, Pair, BTreeSet<String>) {
@@ -528,6 +539,7 @@ mod tests {
         };
         let pair = Pair {
             run: Uuid::new_v4(),
+            workspace_head: None,
             generation: 1,
             parent: None,
             files: BTreeMap::from([("reports".into(), file)]),

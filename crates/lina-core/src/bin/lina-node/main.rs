@@ -651,10 +651,28 @@ impl PollDriver for Runner {
                 let _ = h.notes.send(noted);
             }
         }
-        let claimed = if let Some(given) = answer.run {
+        let claimed = if let Some(given) = answer.prepare {
             self.start(given).await;
             true
         } else {
+            if let Some(legacy) = answer.run {
+                let held = Held {
+                    run: legacy.run,
+                    claim: legacy.claim,
+                };
+                let mut refusal = drive::failed(protocol::Cause::Exit);
+                refusal.line = Some(
+                    if legacy.goal.is_none() {
+                        "run has no goal id"
+                    } else {
+                        "core did not negotiate a runtime"
+                    }
+                    .to_owned(),
+                );
+                if let Err(error) = self.core.end(held, &refusal, false).await {
+                    eprintln!("lina-node: {error}");
+                }
+            }
             false
         };
         self.sign_ins.retain(|_, task| !task.is_finished());

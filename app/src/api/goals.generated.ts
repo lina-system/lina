@@ -1356,6 +1356,8 @@ export interface components {
             /** Format: uuid */
             run: string;
             silent_since: number | null;
+            /** @description Versions recorded at the first accepted start, or null if unavailable. */
+            started_runtime?: components["schemas"]["StartedRuntime"] | null;
             /** @enum {string} */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
         };
@@ -1402,6 +1404,15 @@ export interface components {
             run_id: string;
             /** @enum {string} */
             state: "queued" | "running" | "checking" | "unverified" | "proven" | "accepted" | "rejected" | "cancelled";
+        };
+        StartedRuntime: {
+            checkout?: string | null;
+            engine?: string | null;
+            image?: string | null;
+            kit?: string | null;
+            node: string;
+            protocol?: number | null;
+            setup: string;
         };
         TaskItem: {
             agent: string;

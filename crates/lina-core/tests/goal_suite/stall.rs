@@ -133,7 +133,7 @@ async fn claim(s: &Store, machine: MachineId, task: TaskId) -> Claimed {
             tool: None,
         };
         goals::run_queue(tx, task, new).await?;
-        goals::run_claim(tx, machine, &["claude".into()], &[], LEASE).await
+        claim_started(tx, machine, &["claude".into()], LEASE).await
     })
     .await
     .expect("the queued run is claimed")
@@ -223,7 +223,7 @@ async fn waiting_on_the_person_or_a_usage_limit_is_not_quiet() {
     q.sweep(300).await;
     assert_eq!(q.state().await, "queued");
     let again = shared(&q.s, async |tx| {
-        goals::run_claim(tx, q.machine, &["claude".into()], &[], LEASE).await
+        claim_started(tx, q.machine, &["claude".into()], LEASE).await
     })
     .await
     .expect("the run is claimed again after its reset");
@@ -275,7 +275,7 @@ async fn the_first_stall_wakes_the_goal_session_once_with_the_run_s_last_activit
     let _core = driver(&db, &m);
     wait_runs(&s, tasks[0], 1).await;
     let claimed = shared(&s, async |tx| {
-        goals::run_claim(tx, machine, &["claude".into()], &[], LEASE).await
+        claim_started(tx, machine, &["claude".into()], LEASE).await
     })
     .await
     .expect("the driver's run is claimed");
@@ -509,7 +509,7 @@ async fn a_command_declared_under_an_earlier_claim_holds_nothing_after_the_run_i
     .await;
     assert!(waits);
     let again = shared(&q.s, async |tx| {
-        goals::run_claim(tx, q.machine, &["claude".into()], &[], LEASE).await
+        claim_started(tx, q.machine, &["claude".into()], LEASE).await
     })
     .await
     .expect("the run is claimed again after its reset");

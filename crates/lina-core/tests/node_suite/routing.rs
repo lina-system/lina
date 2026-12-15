@@ -330,16 +330,9 @@ async fn shell_dispatch_preserves_heredoc_headings_and_strips_only_appended_suff
             },
         )
         .await;
-    let clean_poll = node
-        .client
-        .post(format!("{}/poll", node.base))
-        .bearer_auth(&node.token)
-        .json(&json!({"room": 1, "tools": [node_tools::SHELL], "claims": [], "facts": facts()}))
-        .send()
-        .await
-        .unwrap();
-    assert!(clean_poll.status().is_success());
-    let clean_body: Value = clean_poll.json().await.unwrap();
+    let clean_body = node
+        .poll_and_start(json!({"room":1,"tools":[node_tools::SHELL],"claims":[],"facts":facts()}))
+        .await;
     assert_eq!(clean_body["run"]["run"], clean_run.0.to_string());
     let clean_brief = clean_body["run"]["brief"].as_str().unwrap();
     assert_eq!(clean_brief, SCRIPT);
@@ -374,16 +367,9 @@ async fn shell_dispatch_preserves_heredoc_headings_and_strips_only_appended_suff
         Ok(())
     })
     .await;
-    let legacy_poll = node
-        .client
-        .post(format!("{}/poll", node.base))
-        .bearer_auth(&node.token)
-        .json(&json!({"room": 1, "tools": [node_tools::SHELL], "claims": [], "facts": facts()}))
-        .send()
-        .await
-        .unwrap();
-    assert!(legacy_poll.status().is_success());
-    let legacy_body: Value = legacy_poll.json().await.unwrap();
+    let legacy_body = node
+        .poll_and_start(json!({"room":1,"tools":[node_tools::SHELL],"claims":[],"facts":facts()}))
+        .await;
     assert_eq!(legacy_body["run"]["run"], legacy_run.0.to_string());
     let dispatched = legacy_body["run"]["brief"].as_str().unwrap();
     assert_eq!(dispatched, SCRIPT);
