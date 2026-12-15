@@ -263,6 +263,7 @@ export class Engine {
 			writeLock: fn => guard.withWrite(fn),
 		});
 		if (stored.length > 0) {
+			if (open.worker_activity) sessionManager.setCwdWithoutRelocation(cwd);
 			const branch = sessionManager.getBranch();
 			const abort = createInterruptedTurnAbortMessage(
 				branch,

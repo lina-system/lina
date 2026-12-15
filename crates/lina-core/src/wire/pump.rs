@@ -38,6 +38,56 @@ fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> i
         .chain(&launch.tmp)
         .map(PathBuf::as_path)
         .collect();
+    #[cfg(target_os = "linux")]
+    if !launch.outbound_ports.is_empty() {
+        let run = launch
+            .tmp
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("missing worker temp directory"))?;
+        let tasks = launch
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("missing task directory"))?
+            .canonicalize()?;
+        let mut read: Vec<_> = [
+            "/usr",
+            "/etc",
+            "/bin",
+            "/lib",
+            "/lib64",
+            "/sbin",
+            "/sys",
+            "/dev/urandom",
+            "/dev/random",
+            "/dev/zero",
+            "/proc/cpuinfo",
+            "/proc/meminfo",
+            "/proc/stat",
+        ]
+        .iter()
+        .map(Path::new)
+        .filter(|p| p.exists())
+        .collect();
+        read.extend([run, launch.program.as_path()]);
+        read.extend(launch.readable.iter().map(PathBuf::as_path));
+        if read
+            .iter()
+            .any(|p| p.canonicalize().is_ok_and(|root| tasks.starts_with(root)))
+        {
+            return Err(io::Error::other("worker files overlap system folders"));
+        }
+        let mut write = folders.clone();
+        write.push(Path::new("/dev/null"));
+        let private = landlock::sealed(&read, &write)?
+            .ok_or_else(|| io::Error::other("worker read isolation unavailable"))?;
+        if let Some(target) = grant {
+            private.allow_target(target)?;
+        }
+        // SAFETY: only allocation-free Landlock operations run after fork.
+        unsafe { cmd.pre_exec(move || private.restrict_with_own_proc()) };
+    }
     if !launch.outbound_ports.is_empty() && !cfg!(target_os = "macos") {
         let outer = landlock::ruleset_with_outbound(&folders, &launch.outbound_ports)?;
         if let Some(target) = grant {
@@ -123,6 +173,7 @@ pub struct Launch {
     /// network connections to these loopback TCP ports (outbound gate + node ledger IPC), failing
     /// closed if the host lacks OS confinement.
     pub outbound_ports: Vec<u16>,
+    pub(super) readable: Vec<PathBuf>,
     pub start_time: Duration,
     pub stop_time: Duration,
 }
@@ -140,6 +191,7 @@ impl Launch {
             variables: Vec::new(),
             held: false,
             outbound_ports: Vec::new(),
+            readable: Vec::new(),
             start_time: HELLO_LIMIT,
             stop_time: Duration::from_secs(5),
         }
@@ -444,6 +496,10 @@ fn profile(folders: &[PathBuf], granted: Option<(&Path, bool)>, outbound_ports: 
         kept.join(" ")
     );
     if !outbound_ports.is_empty() {
+        out.push_str(
+            r##"(deny file-read* (regex #"/tasks/[^/]+/[^/]+/session[.]jsonl$"))
+"##,
+        );
         out.push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
         for &port in outbound_ports {
             out.push_str(&format!(

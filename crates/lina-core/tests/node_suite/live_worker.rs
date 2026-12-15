@@ -18,6 +18,9 @@ use super::magpie::{Magpie, Reply, Request};
 use super::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
 use super::{Harness, Store, TaskOpts, support};
 
+#[path = "resume.rs"]
+mod resume;
+
 const MODEL: &str = "model-a";
 const BRIEF: &str = "Count the lemons in the orchard notes and keep the label brief-proof-1.";
 const AGENTS_MARK: &str = "agents-proof-1: keep every change small.";

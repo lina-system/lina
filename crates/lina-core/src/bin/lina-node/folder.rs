@@ -137,6 +137,8 @@ impl Dir {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SetUp {
+    #[error("worker restoration failed")]
+    Restore(lina_core::goals::resume::Failure),
     #[error(transparent)]
     Io(#[from] io::Error),
     #[error("git {0} failed")]

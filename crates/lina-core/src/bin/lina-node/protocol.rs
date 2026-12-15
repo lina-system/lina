@@ -84,6 +84,7 @@ pub struct Noted {
 
 #[derive(Deserialize)]
 pub struct Given {
+    pub checkpoint: Option<lina_core::goals::resume::Assignment>,
     /// The last activity sequence number the core has for the run; the next row is one more.
     #[serde(default)]
     pub activity_after: i64,
@@ -158,6 +159,10 @@ pub use lina_core::goals::recovery::ReportCause as Cause;
 
 #[derive(Serialize)]
 pub struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<lina_core::goals::resume::Save>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_error: Option<lina_core::goals::resume::Failure>,
     pub cause: Cause,
     pub exit_code: Option<i32>,
     pub result: Option<String>,
@@ -400,6 +405,19 @@ impl Core {
         }
     }
 
+    pub async fn restored(
+        &self,
+        held: Held,
+        ack: lina_core::goals::resume::Restored,
+    ) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/runs/{}/activity", self.base, held.run))?;
+        let req = self
+            .req(Method::POST, url)
+            .json(&json!({"claim":held.claim,"lines":[],"restored":ack}));
+        check_status(req, false).await?;
+        Ok(())
+    }
+
     pub fn model_url(&self, run: Uuid) -> String {
         format!("{}/runs/{run}/model", self.base)
     }
@@ -465,11 +483,23 @@ impl Core {
             report: &'a Report,
         }
         let url = Url::parse(&format!("{}/runs/{}/end", self.base, held.run))?;
-        let req = self.req(Method::POST, url).json(&End {
+        let end = End {
             claim: held.claim,
             checks,
             report,
-        });
+        };
+        let req = self.req(Method::POST, url);
+        let req = if report.checkpoint.is_some() {
+            let bytes = serde_json::to_vec(&end).expect("serializable worker end report");
+            if bytes.len() > lina_core::goals::resume::REPORT_LIMIT {
+                req.json(&json!({"claim":held.claim,"cause":"exit","exit_code":null,"head":null,"result":null,"resume_error":lina_core::goals::resume::Failure::Snapshot}))
+            } else {
+                req.header(reqwest::header::CONTENT_TYPE, "application/json")
+                    .body(bytes)
+            }
+        } else {
+            req.json(&end)
+        };
         let response = check_status(req, true).await?;
         if response.status() == StatusCode::OK && checks {
             return Ok(Some(response.json().await?));
