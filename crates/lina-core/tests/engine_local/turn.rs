@@ -375,6 +375,9 @@ fn arguments(tool: &str) -> Value {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries"})
         }
         "goal_tell" => json!({"goal": "no-such-goal"}),
+        "mcp_connection" => {
+            json!({"action": "connect", "url": "https://example.invalid/mcp", "route": "sample", "account": "default"})
+        }
         "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),

@@ -162,6 +162,7 @@ impl RelayError {
 
 struct StoredFlow {
     flow_id: Uuid,
+
     grant_id: GrantId,
     key: GrantKey,
     owner_identity: String,
@@ -230,7 +231,20 @@ impl OAuthRelay {
 
         let invalid =
             || RelayError::bad_request("invalid_config", "Check the OAuth server settings.");
-        let config = self.store.config(&req.route).ok_or_else(invalid)?;
+        let mut key = GrantKey::new(req.agent.trim(), req.route.trim(), req.account.trim());
+        let config = match self
+            .store
+            .source(&key.agent, &key.route)
+            .await
+            .map_err(|_| invalid())?
+        {
+            super::store::Source::Chat(id, data) => {
+                key.registration = Some(id);
+                data
+            }
+            super::store::Source::File => self.store.manual(&key.route).ok_or_else(invalid)?,
+            super::store::Source::Disabled => return Err(invalid()),
+        };
         if config["account"].as_str().unwrap_or("default") != req.account {
             return Err(invalid());
         }
@@ -339,7 +353,6 @@ impl OAuthRelay {
             .append_pair("response_type", "code")
             .append_pair("code_challenge_method", "S256")
             .append_pair("code_challenge", &challenge);
-        let key = GrantKey::new(req.agent.trim(), req.route.trim(), req.account.trim());
         let grant_id = self.store.ensure_grant_id(&key).map_err(|e| {
             RelayError::bad_gateway(
                 "grant_store_error",
@@ -359,6 +372,7 @@ impl OAuthRelay {
 
         let stored = StoredFlow {
             flow_id,
+
             grant_id,
             key,
             owner_identity: owner_identity.to_owned(),
@@ -567,6 +581,16 @@ impl OAuthRelay {
             }
         };
 
+        if !self.store.config(&exchange.key).await.is_some_and(|c| {
+            c["url"] == exchange.upstream_url
+                && c["account"].as_str().unwrap_or("default") == exchange.key.account
+        }) {
+            self.mark_failed(flow_id, "Connection changed.");
+            return Err(RelayError::conflict(
+                "account_conflict",
+                "Connection changed.",
+            ));
+        }
         masker.register_opt(exchange.client_secret.as_deref());
         masker.register_opt(exchange.code_verifier.as_deref());
         match self.store.get_by_key(&exchange.key) {

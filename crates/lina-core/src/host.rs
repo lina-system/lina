@@ -542,25 +542,44 @@ impl Host<'_> {
         arguments: &Value,
         question: &Question,
     ) -> Result<(), StoreError> {
-        Todo::new(self.conversation, name, arguments, question)
-            .open(tx, self.agent, self.turn)
-            .await?;
-        let mut asked = json!(question.asked());
-        asked["version"] = json!(content_version(name, arguments));
-        tx.execute(
-            QUESTION,
-            &[
-                &self.conversation,
-                &call,
-                &self.agent.as_str(),
-                &self.turn,
-                &name,
-                &Json(asked),
-            ],
+        record_card(
+            tx,
+            (self.agent, self.conversation, self.turn),
+            call,
+            name,
+            arguments,
+            question,
         )
-        .await?;
-        Ok(())
+        .await
     }
+}
+
+pub(crate) async fn record_card(
+    tx: &Transaction<'_>,
+    (agent, conversation, turn): (&AgentId, Uuid, Uuid),
+    call: &str,
+    name: &str,
+    arguments: &Value,
+    question: &Question,
+) -> Result<(), StoreError> {
+    Todo::new(conversation, name, arguments, question)
+        .open(tx, agent, turn)
+        .await?;
+    let mut asked = json!(question.asked());
+    asked["version"] = json!(content_version(name, arguments));
+    tx.execute(
+        QUESTION,
+        &[
+            &conversation,
+            &call,
+            &agent.as_str(),
+            &turn,
+            &name,
+            &Json(asked),
+        ],
+    )
+    .await?;
+    Ok(())
 }
 
 fn unkept(error: &StoreError) -> Value {
