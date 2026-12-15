@@ -839,3 +839,6 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
     assert_eq!(removed(&s).await, ids);
     assert_eq!(get("south").await.unwrap().status(), 404);
 }
+
+#[path = "decisions/mixed.rs"]
+mod mixed;
