@@ -90,7 +90,9 @@ async function openLayout(page: Page, panel: boolean): Promise<void> {
   await expect.poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
 }
 
-// CI publishes test-results. Keep only geometry and timing, never a page or network recording.
+type JumpWindow = typeof window & { jumpTrace: ReturnType<typeof traceJump> };
+
+// CI publishes test-results. Keep page content and network data out of the timeline.
 function traceJump() {
   const events: { at: number; event: string; top: number; height: number; viewport: number; present: boolean; visible: boolean }[] = [];
   function record(event: "layout" | "scroll" | "button" | "failure") {
@@ -108,7 +110,21 @@ function traceJump() {
     if (!events.length) record("layout");
     else if (events.at(-1)?.present !== !!document.querySelector('[data-testid="talk-jump"]')) record("button");
   }).observe(document, { childList: true, subtree: true });
-  Object.defineProperty(window, "readJumpTrace", { value: () => { record("failure"); return events; } });
+  const sample = () => ({ at: performance.now(), visibility: document.visibilityState });
+  let frame: ReturnType<typeof sample> | null = null;
+  let timer: ReturnType<typeof sample> | null = null;
+  const trace = Object.freeze({
+    afterScroll() {
+      requestAnimationFrame(() => { frame = sample(); });
+      setTimeout(() => { timer = sample(); }, 0);
+    },
+    read() {
+      record("failure");
+      return { events, frame, timer };
+    },
+  });
+  Object.defineProperty(window, "jumpTrace", { value: trace });
+  return trace;
 }
 
 test.describe("chat layout", () => {
@@ -129,7 +145,11 @@ test.describe("chat layout", () => {
             const topBefore = trace ? el.scrollTop : undefined;
             const requestedAt = performance.now();
             el.scrollTo({ top: 0, behavior: "instant" });
-            if (trace) return { topBefore, requestedAt, returnedAt: performance.now(), topAfter: el.scrollTop };
+            if (trace) {
+              const scroll = { topBefore, requestedAt, returnedAt: performance.now(), topAfter: el.scrollTop, visibility: document.visibilityState };
+              (window as JumpWindow).jumpTrace.afterScroll();
+              return scroll;
+            }
           }, trace);
           const evaluateReturnedAt = trace ? performance.now() : undefined;
           // Read up, the button back to the latest joins the floating layer and is measured with it.
@@ -139,9 +159,13 @@ test.describe("chat layout", () => {
           } catch (error) {
             if (trace) {
               const caughtAt = performance.now();
-              const events = await page.evaluate(() => (window as unknown as { readJumpTrace(): unknown }).readJumpTrace());
-              const runner = { evaluateReturnedAt, assertionStartedAt, caughtAt };
-              writeFileSync(info.outputPath("jump-trace.json"), JSON.stringify({ page: { ...scroll, events }, runner }));
+              try {
+                const observations = await page.evaluate(() => (window as JumpWindow).jumpTrace.read());
+                const runner = { evaluateReturnedAt, assertionStartedAt, caughtAt };
+                writeFileSync(info.outputPath("jump-trace.json"), JSON.stringify({ page: { ...scroll, ...observations }, runner }));
+              } catch {
+                console.warn("Could not save the jump timeline.");
+              }
             }
             throw error;
           }
