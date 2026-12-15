@@ -214,6 +214,7 @@ export class HttpSource implements Source {
   cancelOAuth = (id: string) => this.post<OAuth["OAuthCancelled"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id) + "/cancel", {});
   revokeOAuth = (id: string) => this.post<OAuth["OAuthRevoked"]>(BOARD_BASE + "/oauth/grants/" + encodeURIComponent(id) + "/revoke", {});
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
+  cancelDeviceSignIn = (name: string, ask: string) => this.postEmpty(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in/${encodeURIComponent(ask)}/cancel`);
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });
   updateNode = (name: string, change: NodeUpdate) => this.post<NodeDetails>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}`, change, { method: "PATCH" });
   removeNode = (name: string, renew: boolean) => this.post<NodeChange>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/remove`, renew ? { renew } : {});

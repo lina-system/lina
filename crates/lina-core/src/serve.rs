@@ -367,6 +367,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
+    tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let reading = Arc::clone(&app);

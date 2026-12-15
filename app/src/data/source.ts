@@ -72,6 +72,7 @@ export interface Source {
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>>;
   rollbackSettings(revision: string): Promise<WriteResult<SettingsWritten>>;
   signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>>;
+  cancelDeviceSignIn(name: string, ask: string): Promise<WriteResult<null>>;
   inviteNode(name: string): Promise<WriteResult<NodeInvite>>;
   updateNode(name: string, change: NodeUpdate): Promise<WriteResult<NodeDetails>>;
   removeNode(name: string, renew: boolean): Promise<WriteResult<NodeChange>>;

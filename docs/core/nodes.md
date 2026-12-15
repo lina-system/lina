@@ -118,9 +118,13 @@ Every `POST /api/lina/node/poll` reports:
 
 ## Runner sign-in
 
-An owner can [request a sign-in](../api/platform.yaml) for a tool the node reported. A 202 response means the request is pending. On its next [poll](../api/platform-node.yaml) a node that sets `accepts_sign_in` receives an ID and tool name. The core records delivery before replying. Only that node can finish the request, once, at `POST /api/lina/node/sign-ins/{ask}/end`. A poll closes requests left waiting for delivery or a result for ten minutes as failed. Submit a new request after a lost delivery.
+An owner can [request a sign-in](../api/platform.yaml) for a tool the node reported. A 202 response means the request is pending. On its next [poll](../api/platform-node.yaml) a node that sets `accepts_sign_in` receives an ID and tool name. The core records delivery before replying. Only that node can finish the request, once, at `POST /api/lina/node/sign-ins/{ask}/end`.
 
-A whole-device node runs `codex login` or `claude auth login` using the executable it found at startup. Complete the tool's browser prompt on that machine. This requires a browser session there. The node discards command output and reports only `signed_in` for exit zero, `cancelled` for an interrupt or exit 130, and `failed` otherwise. The command has nine minutes to finish. Unsupported tools, container slots and separate macOS account slots report failure without launching a login. The [web callback form](mcp.md#remote-sign-in) handles MCP connections only.
+A whole-device node runs `codex login` or `claude auth login` with the executable it found at startup. Complete the browser prompt on that machine. Unsupported tools, container slots and separate macOS account slots fail without launching a login. The [web callback form](mcp.md#remote-sign-in) handles MCP connections only.
+
+The login command has nine minutes to finish. An interrupt or exit 130 means cancelled. After exit zero the node allows ten seconds for [Codex login status](https://developers.openai.com/codex/cli/reference/#codex-login) or [Claude auth status](https://code.claude.com/docs/en/cli-reference) in the same environment. The node sends only an outcome. A successful status check confirms a session on that node. It cannot identify a newly created session or grant permission to use a tool. Settings distinguish a signed-out session, unavailable evidence and a failed check. Older nodes that report only `signed_in` and historical results without a check appear as unverified.
+
+The core expires requests after ten minutes waiting for delivery or ten minutes waiting for a result, even if the node disconnects. To cancel, use the tool's `signInRequest` from `GET /api/lina/nodes` at `POST /api/lina/nodes/{name}/sign-in/{ask}/cancel`. The core closes the request immediately. Updated nodes stop cancelled or expired commands when they next receive `active_sign_ins`. An offline or older node may still finish the command. Cancellation does not sign out a session. Late results return 409. Start a new request to retry.
 
 ## Changing a node's name, keeper, or OS-only policy
 

@@ -45,6 +45,7 @@ pub struct Failing {
 #[derive(Deserialize)]
 pub struct Answer {
     pub sign_in: Option<lina_core::nodes::SignIn>,
+    pub active_sign_ins: Option<Vec<Uuid>>,
     pub run: Option<Given>,
     pub stop: Vec<Uuid>,
     pub lease: f64,

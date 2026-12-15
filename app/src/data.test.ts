@@ -166,6 +166,14 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(await syn2.answer("T404", { text: "네" })).toMatchObject({ ok: false, status: 404 });
   });
 
+  test("cancelling targets the exact node and sign-in request and accepts an empty 204", async () => {
+    const rec = recordingFetch(() => new Response(null, { status: 204 }));
+    const result = await new HttpSource("web", { fetch: rec.fetchImpl }).cancelDeviceSignIn("box /1", "ask?#");
+    expect(rec.calls.map((c) => [c.method, c.url, c.body])).toEqual([["POST", `${BOARD_BASE}/nodes/box%20%2F1/sign-in/ask%3F%23/cancel`, undefined]]);
+    expect(rec.calls[0].headers["Content-Type"]).toBeUndefined();
+    expect(result).toEqual({ ok: true, data: null });
+  });
+
   test("a device sign-in names the tool in its body, and the synthetic node refuses a tool it does not report", async () => {
     const rec = recordingFetch(() => new Response(JSON.stringify({ ok: true, device: "box", action: "sign-in", state: "started" }), { status: 202 }));
     await new HttpSource("web", { fetch: rec.fetchImpl }).signInDevice("box 1", "codex");
