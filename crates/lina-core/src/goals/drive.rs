@@ -104,10 +104,6 @@ const CHANGED: &str = "WITH changes AS (
         WHERE c.kind = 'todo' AND w.goal_id IS NOT NULL";
 const SPOKEN: &str =
     "SELECT DISTINCT id FROM public.events WHERE source = 'talk' AND seq > $1 AND seq <= $2";
-const REFERRED: &str = "SELECT DISTINCT native #>> '{ref,id}' FROM talk.messages m
-    WHERE role = 'user' AND speaker = 'owner' AND native ? 'ref'
-    AND (NOT native ? 'told' OR ($1 AND EXISTS (SELECT FROM talk.turns t
-        WHERE t.turn_id::text = m.native ->> 'told' AND t.state = 'failed')))";
 const QUESTIONS_ON_START: &str = "SELECT DISTINCT goal_id FROM goals.todos
     WHERE goal_id IS NOT NULL AND state IN ('open', 'done')";
 
@@ -143,7 +139,11 @@ impl Cursor {
                     .iter()
                     .map(|r| r.get::<_, Uuid>(0)),
             );
-            tx.query(SPOKEN, &[&after, &last]).await?
+            tx.query(SPOKEN, &[&after, &last])
+                .await?
+                .iter()
+                .map(|row| AgentId::new(row.get::<_, String>(0)))
+                .collect()
         } else {
             ids.extend(
                 tx.query(QUESTIONS_ON_START, &[])
@@ -151,24 +151,17 @@ impl Cursor {
                     .iter()
                     .map(|r| r.get::<_, Uuid>(0)),
             );
-            tx.query(
-                "SELECT id FROM world.agent_list WHERE model IS NOT NULL",
-                &[],
-            )
-            .await?
+            crate::world::agent::with_model(tx).await?
         };
-        for row in agents {
-            let agent = AgentId::new(row.get::<_, String>(0));
+        for agent in agents {
             if let Some(pending) = next.pending.remove(agent.as_str()) {
                 ids.extend(pending);
             }
-            let refs = store::within(tx, &agent, async || {
-                Ok(tx.query(REFERRED, &[&self.through.is_none()]).await?)
-            })
-            .await?;
             ids.extend(
-                refs.iter()
-                    .filter_map(|r| r.get::<_, Option<&str>>(0)?.parse::<Uuid>().ok()),
+                store::within(tx, &agent, async || {
+                    talk::pending_owner_references(tx, self.through.is_none()).await
+                })
+                .await?,
             );
         }
         Ok(ids)
