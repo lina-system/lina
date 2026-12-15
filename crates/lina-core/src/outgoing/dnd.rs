@@ -108,6 +108,27 @@ impl DndState {
             .unwrap_or(Tz::UTC)
     }
 
+    fn next_daily_start(&self, now: DateTime<Utc>, default_zone: &str) -> Option<DateTime<Utc>> {
+        let start = parse_clock(self.daily_start.as_deref()?)?;
+        if self.daily_start == self.daily_end {
+            return None;
+        }
+        let zone = self.resolved_zone(default_zone);
+        let today = now.with_timezone(&zone).date_naive();
+        let next_on = |date: chrono::NaiveDate| {
+            let local = date.and_time(start);
+            let candidates = match zone.from_local_datetime(&local) {
+                chrono::LocalResult::Single(at) => [Some(at), None],
+                chrono::LocalResult::Ambiguous(first, second) => [Some(first), Some(second)],
+                chrono::LocalResult::None => [chrono_tz::GapInfo::new(&local, &zone)?.end, None],
+            };
+            candidates.into_iter().flatten().find(|at| *at > now)
+        };
+        next_on(today)
+            .or_else(|| next_on(today.succ_opt()?))
+            .map(|at| at.with_timezone(&Utc))
+    }
+
     /// True if DND is active at `now`.
     pub fn is_active(&self, now: DateTime<Utc>, default_zone: &str) -> bool {
         if let Some(until) = self.until.as_deref().and_then(parse_rfc3339) {
@@ -263,6 +284,16 @@ pub async fn write_dnd(
     default_zone: &str,
 ) -> Result<DndWriteResult, OutgoingError> {
     state.validate().map_err(OutgoingError::InvalidDnd)?;
+    let mut state = state.clone();
+    if let Some(release) = state
+        .override_until_next_window
+        .as_deref()
+        .and_then(parse_rfc3339)
+        && let Some(start) = state.next_daily_start(now, default_zone)
+        && release > start
+    {
+        state.override_until_next_window = Some(format_rfc3339(start));
+    }
 
     let current = settings::settings_revision(tx, None)
         .await?
@@ -285,7 +316,7 @@ pub async fn write_dnd(
         SettingsWrite::Written {
             revision, changes, ..
         } => {
-            let changed = !changes.is_empty() || current_state != *state;
+            let changed = !changes.is_empty() || current_state != state;
             Ok(DndWriteResult {
                 status: state.status(now, default_zone),
                 revision: revision.rev,
