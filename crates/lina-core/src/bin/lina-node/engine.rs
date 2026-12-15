@@ -71,6 +71,7 @@ enum Sent {
 }
 
 pub(super) struct Updates {
+    pub(super) before: Option<std::collections::BTreeSet<String>>,
     reducer: Reducer,
     outbox: Outbox,
 }
@@ -145,12 +146,21 @@ impl Session {
                 .map_err(|_| io::Error::other("a worker variable is not UTF-8"))?;
             env.0.insert(secret.env.clone(), value.to_owned());
         }
+        let kit = (!package.kit.skills.is_empty()).then(|| {
+            folder
+                .root
+                .join(format!("{}{}", skills::KIT, package.kit.version))
+        });
+        let mut system_prompt =
+            skills::worker_prompt(&folder.work, prepared.checkout.is_some(), &package)?;
+        if config.resume {
+            system_prompt.push_str(&format!(
+                "\n\nRead the current answers file before continuing. This path replaces the one in the original brief.\nAnswers file: {}",
+                prepared.answers_path.display()
+            ));
+        }
         let open = Open {
-            system_prompt: skills::worker_prompt(
-                &folder.work,
-                prepared.checkout.is_some(),
-                &package,
-            )?,
+            system_prompt,
             tools: package.tools,
             agents: package.agents,
             // A run is one long turn, which the core cannot compact between turns (docs/core/engine.md#compaction).
@@ -190,8 +200,13 @@ impl Session {
             let (cmd_bin, bin_mount) = slot::container_binary(program);
             let mut mounts = vec![
                 SlotMount {
-                    source: task_root.clone(),
-                    target: task_root.clone(),
+                    source: task_work.clone(),
+                    target: task_work.clone(),
+                    readonly: false,
+                },
+                SlotMount {
+                    source: engine_home.clone(),
+                    target: engine_home.clone(),
                     readonly: false,
                 },
                 SlotMount {
@@ -200,6 +215,14 @@ impl Session {
                     readonly: false,
                 },
             ];
+            if let Some(path) = kit {
+                let source = slot::absolute_mount_path(&path);
+                mounts.push(SlotMount {
+                    target: source.clone(),
+                    source,
+                    readonly: true,
+                });
+            }
             let [_, files] = folder.shared();
             fs::create_dir_all(&files)?;
             let files = slot::absolute_mount_path(&files);
@@ -405,7 +428,13 @@ impl Session {
                 start,
                 variables,
                 Some(&dirs.temp.tmp),
-                vec![outbound_port, dirs.ledger.port()],
+                lina_core::wire::worker::Access {
+                    ports: vec![outbound_port, dirs.ledger.port()],
+                    readable: kit
+                        .into_iter()
+                        .chain(folder.shared().into_iter().skip(1).filter(|p| p.is_dir()))
+                        .collect(),
+                },
             )?;
             (worker, None, None)
         };
@@ -414,6 +443,7 @@ impl Session {
             slot,
             mac_slot,
             updates: Updates {
+                before: Default::default(),
                 reducer,
                 outbox: Outbox::default(),
             },
@@ -694,7 +724,7 @@ fn mac_account_env(
         ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
         (
             "LINA_ENGINE_HOME".to_owned(),
-            run_home.to_string_lossy().into_owned(),
+            run_tmp.join("engine").to_string_lossy().into_owned(),
         ),
         (
             "LINA_ENGINE_NATIVES_DIR".to_owned(),
@@ -788,10 +818,8 @@ mod tests {
             Uuid::new_v4(),
             &[work.as_path(), abs_work.as_path(), abs_allowed.as_path()],
         );
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "LINA_ENGINE_HOME" && v == run_home.to_string_lossy().as_ref())
-        );
+        assert!(env.iter().any(|(k, v)| k == "LINA_ENGINE_HOME"
+            && v == abs_tmp.join("engine").to_string_lossy().as_ref()));
         let count: usize = env
             .iter()
             .find(|(k, _)| k == "GIT_CONFIG_COUNT")

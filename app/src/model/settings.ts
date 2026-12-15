@@ -81,7 +81,7 @@ function signInOutcome({ signIn, signInChecked, signingIn, signInRequest }: Mach
 
 export const machineToolLine = (tool: MachineTool, now: number) => {
   const { state, failure } = tool;
-  const health = failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];
+  const health = tool.missing ? W.toolMissing : failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];
   const outcome = signInOutcome(tool);
   return outcome ? [health, outcome].join(SEP) : health;
 };

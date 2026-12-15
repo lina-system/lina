@@ -14,6 +14,7 @@ mod intake;
 mod items;
 mod large_files;
 mod magpie;
+mod mail_recovery;
 mod node;
 mod notebook;
 mod oauth;
@@ -76,6 +77,8 @@ pub use crate::wire::pump::end_engines;
 pub use gate::{HalfOwner, Origin, Owner};
 pub use receipt::goal_receipt;
 
+pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
+
 const VERSION: u32 = 1;
 type AppState = State<Arc<App>>;
 type Res<T = Response> = Result<T, Refusal>;
@@ -90,6 +93,7 @@ pub struct Core {
     /// The outside host the Forge's branches are copied to. Unset copies them nowhere.
     pub forge_sync: Option<OutsideSync>,
     pub engine: PathBuf,
+    pub engine_limit: std::num::NonZeroU16,
     /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     pub hold: Duration,
@@ -118,6 +122,7 @@ struct App {
     lease: Duration,
     activity: Arc<Notify>,
     night: Notify,
+    mail_recovery: Mutex<Option<mail_recovery::Hold>>,
     owner: Owner,
     owner_store: OwnerStore,
     previews: preview::Previews,
@@ -239,7 +244,15 @@ impl IntoResponse for Refusal {
     }
 }
 
-pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
+pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    serve_with_readers(listener, core, crate::memory::readers::Endpoints::default()).await
+}
+
+pub async fn serve_with_readers(
+    listener: TcpListener,
+    mut core: Core,
+    endpoints: crate::memory::readers::Endpoints,
+) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
             "lina-core: moved {0}/profiles/{1} to {0}/agents/{1}",
@@ -270,6 +283,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     mcp_oauth.proxy.start().await?;
     let app = Arc::new(App {
         engine: Engine {
+            engines: crate::wire::engines::Engines::new(usize::from(core.engine_limit.get())),
             program: core.engine,
             home,
         },
@@ -278,6 +292,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         lease: core.lease,
         activity: Arc::default(),
         night: Notify::new(),
+        mail_recovery: Mutex::default(),
         owner: core.owner,
         owner_store: core.owner_store,
         previews: preview::Previews::new(core.preview_life),
@@ -310,6 +325,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
         .merge(channels::routes())
+        .merge(mail_recovery::routes())
         .merge(decisions::routes())
         .merge(desk::routes())
         .merge(views::routes())
@@ -375,7 +391,6 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let endpoints = crate::memory::readers::Endpoints::default();
         let state_path = reading.services.home.join("channel-readers-state.json");
         let mut state = crate::memory::readers::ReaderState::load(&state_path);
         loop {
@@ -391,6 +406,10 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
                 now,
             )
             .await;
+            if let Some(account) = reports.iter().find_map(|r| r.refused_mail) {
+                *reading.mail_recovery.lock().await =
+                    Some(mail_recovery::Hold::new(now, account, &endpoints.mail));
+            }
             if state != before
                 && let Err(error) = state.save(&state_path)
             {

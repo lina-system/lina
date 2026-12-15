@@ -72,6 +72,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core turn failure <turn-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
+                       [--engine-limit <count>] [--store-pool <connections>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
@@ -98,6 +99,8 @@ enum Error {
     Connect,
     #[error("--app {0} has no index.html")]
     NoApp(String),
+    #[error("--store-pool {0} is below the required {1}")]
+    SmallPool(usize, usize),
     #[error("no agent has the id {0}")]
     NoAgent(String),
     #[error("no goal has the id {0}")]
@@ -344,6 +347,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
+    let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
+    let mut store_pool = None;
     let mut preview_life = Duration::from_secs(30 * 60);
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
@@ -393,11 +398,24 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--tailscale" => value.clone_into(&mut tailscale),
             "--ticket-life" => ticket_life = secs(value)?,
             "--tool-limit" => tool_limit = secs(value)?,
+            "--engine-limit" => engine_limit = value.parse().map_err(|_| Error::Usage)?,
+            "--store-pool" => store_pool = Some(value.parse::<usize>().map_err(|_| Error::Usage)?),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
+    const BACKGROUND_CONNECTIONS: usize = 12;
+    const MESSAGE_ADMISSION: usize = 1;
+    let required_pool =
+        usize::from(engine_limit.get()) + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION;
+    let pool = store_pool.unwrap_or(required_pool);
+    if pool > tokio::sync::Semaphore::MAX_PERMITS {
+        return Err(Error::Usage);
+    }
+    if pool < required_pool {
+        return Err(Error::SmallPool(pool, required_pool));
+    }
     if stall.wake.is_zero() || stall.stop <= stall.wake {
         return Err(Error::Usage);
     }
@@ -451,7 +469,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     );
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
-        Store::connect(&dsn, 8).await?,
+        Store::connect(&dsn, pool).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
     let model = {
@@ -472,6 +490,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         app: app.map(PathBuf::from),
         cors,
         engine: PathBuf::from(engine),
+        engine_limit,
         forge: forge.map(|u| Git::new(u, &home)),
         forge_sync,
         goal_driver,

@@ -312,7 +312,7 @@ components:
         seenAt: {type: integer, nullable: true}
         cap: {type: integer, minimum: 0}
         running: {type: integer, minimum: 0}
-        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true, description: 'Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired.'}, signingIn: {type: boolean}, signInChecked: {type: boolean, description: 'True only for a session confirmed by the tool status command.'}, signInRequest: {type: string, format: uuid, description: 'Pending request that the owner may cancel.'}}}}
+        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true, description: 'Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired.'}, signingIn: {type: boolean}, missing: {type: boolean, description: 'The last sign-in failed and the node no longer reports the tool. This row is for display only.'}, signInChecked: {type: boolean, description: 'True only for a session confirmed by the tool status command.'}, signInRequest: {type: string, format: uuid, description: 'Pending request that the owner may cancel.'}}}}
         os: {type: string, nullable: true, enum: [linux, macos, null]}
         arch: {type: string, nullable: true}
         cpus: {type: integer, minimum: 0, nullable: true}
@@ -455,7 +455,7 @@ components:
       additionalProperties: false
       required: [name, ok, line, at, staleAfter, stale, state, file]
       properties: {name: {type: string}, ok: {type: boolean}, line: {type: string}, at: {type: number}, staleAfter: {type: number, minimum: 0, nullable: true}, stale: {type: boolean}, state: {type: string, enum: [ok, failing, stale, error]}, file: {type: string}}
-    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
+    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, engines, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, engines: {type: object, additionalProperties: false, required: [running, waiting], properties: {running: {type: integer, minimum: 0}, waiting: {type: integer, minimum: 0}}}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
     CacheBreaksView:
       type: object
       additionalProperties: false

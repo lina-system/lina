@@ -49,17 +49,14 @@ fn conforms(path: &str, response: bool, body: &Value) {
     let reference = message["content"]["application/json"]["schema"]["$ref"]
         .as_str()
         .unwrap();
-    let mut schema = spec
-        .pointer(reference.strip_prefix('#').unwrap())
-        .unwrap()
-        .clone();
+    let mut schema = json!({"$ref": reference, "components": spec["components"]});
     fn nullable(value: &mut Value) {
         match value {
             Value::Array(items) => items.iter_mut().for_each(nullable),
             Value::Object(fields) => {
                 if fields.remove("nullable") == Some(Value::Bool(true)) {
-                    let kind = fields.remove("type").unwrap();
-                    fields.insert("type".into(), json!([kind, "null"]));
+                    let original = std::mem::take(fields);
+                    fields.insert("anyOf".into(), json!([original, {"type":"null"}]));
                 }
                 fields.values_mut().for_each(nullable);
             }

@@ -646,6 +646,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     let engine_home = run.home.join("engine");
     fs::create_dir_all(&engine_home)?;
     let engine = Engine {
+        engines: crate::wire::engines::Engines::new(1),
         program: run.engine,
         home: engine_home,
     };
