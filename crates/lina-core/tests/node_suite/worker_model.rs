@@ -723,3 +723,40 @@ async fn an_empty_answer_counts_as_one_a_closing_event_alone_does_not_and_a_repo
     want.sort();
     assert_eq!(got, want);
 }
+
+#[tokio::test]
+async fn a_run_not_yet_started_or_restored_may_not_ask_and_leaves_no_request_nor_row() {
+    let t = taken("requests_start_gate").await;
+    let run: Uuid = t.run.parse().unwrap();
+    let set = async |sql: &str| {
+        t.h.shared(async |tx| Ok(tx.execute(sql, &[&run]).await?))
+            .await
+    };
+    let refused_with_nothing = async |why: &str| {
+        let id = Uuid::new_v4();
+        assert_eq!(
+            refused(ask(&t, id, "count").await).await,
+            (StatusCode::CONFLICT, "stale_claim".to_owned()),
+            "{why}"
+        );
+        assert_eq!(on_the_way(&t).await, json!({}), "{why}");
+        assert!(rows(&t).await.is_empty(), "{why}");
+        assert_eq!(
+            report(&t, id, "model-a").await,
+            StatusCode::CONFLICT,
+            "{why}"
+        );
+    };
+    set("UPDATE goals.runs SET start_accepted = false, started_runtime = NULL, runtime_offer = '{}' WHERE run_id = $1")
+        .await;
+    refused_with_nothing("a start the core has not accepted").await;
+    set("UPDATE goals.runs SET runtime_offer = NULL WHERE run_id = $1").await;
+    set("UPDATE goals.runs SET resume_revision = 1, restored_claim = NULL WHERE run_id = $1").await;
+    refused_with_nothing("a resume the node has not restored").await;
+    set("UPDATE goals.runs SET resume_revision = NULL WHERE run_id = $1").await;
+    let id = Uuid::new_v4();
+    ask(&t, id, "count").await.text().await.unwrap();
+    assert_eq!(report(&t, id, "model-a").await, StatusCode::NO_CONTENT);
+    assert_eq!(rows(&t).await, [answered(id, Some(150))]);
+    assert_eq!(on_the_way(&t).await, json!({}));
+}
