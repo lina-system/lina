@@ -2042,4 +2042,676 @@ mod tests {
         assert!(sweep.errors.is_empty(), "{:?}", sweep.errors);
         assert!(!run_temp.root.exists(), "whole-device sweep must remove runs/<run_id>");
     }
+
+    #[tokio::test]
+    async fn shell_build_cache_reuses_real_cargo_and_bun_offline_and_concurrently() {
+        use std::collections::BTreeMap;
+        use axum::Router;
+        use axum::http::{StatusCode, Uri, header};
+        use axum::response::IntoResponse;
+        use base64::Engine as _;
+        use sha2::{Digest as _, Sha256, Sha512};
+
+        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
+            return;
+        }
+        if cfg!(target_os = "macos") && !Path::new("/usr/bin/sandbox-exec").is_file() {
+            return;
+        }
+
+        struct PathGuard(PathBuf);
+        impl Drop for PathGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum CacheEntry {
+            Dir,
+            File(Vec<u8>),
+            Symlink(PathBuf),
+        }
+
+        fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, CacheEntry> {
+            fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, CacheEntry>) {
+                let mut entries: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+                entries.sort_by_key(|e| e.file_name());
+                for entry in entries {
+                    let path = entry.path();
+                    let rel = path.strip_prefix(base).unwrap().to_path_buf();
+                    let meta = fs::symlink_metadata(&path).unwrap();
+                    if meta.file_type().is_symlink() {
+                        out.insert(rel, CacheEntry::Symlink(fs::read_link(&path).unwrap()));
+                    } else if meta.is_dir() {
+                        out.insert(rel, CacheEntry::Dir);
+                        walk(base, &path, out);
+                    } else {
+                        out.insert(rel, CacheEntry::File(fs::read(&path).unwrap()));
+                    }
+                }
+            }
+            let mut out = BTreeMap::new();
+            walk(root, root, &mut out);
+            out
+        }
+
+        fn hex_lower(bytes: &[u8]) -> String {
+            let mut out = String::with_capacity(bytes.len() * 2);
+            for b in bytes {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{b:02x}");
+            }
+            out
+        }
+
+        fn sha1_hex(data: &[u8]) -> String {
+            let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+            let bit_len = (data.len() as u64) * 8;
+            let mut msg = data.to_vec();
+            msg.push(0x80);
+            while msg.len() % 64 != 56 {
+                msg.push(0);
+            }
+            msg.extend_from_slice(&bit_len.to_be_bytes());
+            for chunk in msg.as_chunks::<64>().0 {
+                let mut w = [0u32; 80];
+                for i in 0..16 {
+                    w[i] = u32::from_be_bytes(chunk[i * 4..(i + 1) * 4].try_into().unwrap());
+                }
+                for i in 16..80 {
+                    w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+                }
+                let [mut a, mut b, mut c, mut d, mut e] = h;
+                for (i, &wi) in w.iter().enumerate() {
+                    let (f, k) = match i {
+                        0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                        20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                        40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                        _ => (b ^ c ^ d, 0xCA62C1D6u32),
+                    };
+                    let temp = a
+                        .rotate_left(5)
+                        .wrapping_add(f)
+                        .wrapping_add(e)
+                        .wrapping_add(k)
+                        .wrapping_add(wi);
+                    e = d;
+                    d = c;
+                    c = b.rotate_left(30);
+                    b = a;
+                    a = temp;
+                }
+                h[0] = h[0].wrapping_add(a);
+                h[1] = h[1].wrapping_add(b);
+                h[2] = h[2].wrapping_add(c);
+                h[3] = h[3].wrapping_add(d);
+                h[4] = h[4].wrapping_add(e);
+            }
+            let mut digest = [0u8; 20];
+            for (i, word) in h.iter().enumerate() {
+                digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
+            }
+            hex_lower(&digest)
+        }
+
+        fn tar_gz(parent: &Path, entry: &str, dest: &Path) -> Vec<u8> {
+            let status = std::process::Command::new("tar")
+                .env("COPYFILE_DISABLE", "1")
+                .args(["-czf"])
+                .arg(dest)
+                .arg("-C")
+                .arg(parent)
+                .arg(entry)
+                .status()
+                .expect("run tar");
+            assert!(status.success(), "tar failed with {status}");
+            fs::read(dest).unwrap()
+        }
+
+        fn copy_template(src: &Path, dst: &Path) {
+            for entry in fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name();
+                if name == "target" || name == "node_modules" {
+                    continue;
+                }
+                let src_path = entry.path();
+                let dst_path = dst.join(name);
+                if src_path.is_dir() {
+                    fs::create_dir_all(&dst_path).unwrap();
+                    copy_template(&src_path, &dst_path);
+                } else {
+                    fs::copy(&src_path, &dst_path).unwrap();
+                }
+            }
+        }
+
+        fn resolve_bun_binary() -> Option<PathBuf> {
+            if let Ok(out) = std::process::Command::new("bun").arg("--version").output()
+                && out.status.success()
+            {
+                return Some(PathBuf::from("bun"));
+            }
+            if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+                let candidate = home.join(".bun/bin/bun");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+            None
+        }
+
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+
+        let cargo_bin = env::var_os("CARGO")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("cargo"));
+        let cargo_ver = std::process::Command::new(&cargo_bin)
+            .arg("--version")
+            .output()
+            .expect("run cargo --version");
+        assert!(cargo_ver.status.success(), "cargo --version failed");
+        let bun_bin = resolve_bun_binary();
+        if env::var_os("LINA_REQUIRE_BUN").is_some() {
+            assert!(bun_bin.is_some(), "LINA_REQUIRE_BUN set but `bun` was not found");
+        }
+        if let Some(ref bun) = bun_bin {
+            let bun_ver = std::process::Command::new(bun)
+                .arg("--version")
+                .output()
+                .expect("run bun --version");
+            assert!(bun_ver.status.success(), "bun --version failed");
+        }
+
+        let base = PathBuf::from(format!(
+            "/var/tmp/lina-node-real-cache-{}-{}",
+            std::process::id(),
+            Uuid::new_v4()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let _guard = PathGuard(base.clone());
+
+        // Build pinned Cargo crate archive.
+        let stage = base.join("stage");
+        let crate_dir = stage.join("cargo/tiny-dep-0.1.0");
+        crate::test_support::write(
+            &crate_dir.join("Cargo.toml"),
+            b"[package]\nname = \"tiny-dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        );
+        crate::test_support::write(
+            &crate_dir.join("src/lib.rs"),
+            b"pub fn answer() -> u32 {\n    42\n}\n",
+        );
+        let crate_bytes = tar_gz(
+            &stage.join("cargo"),
+            "tiny-dep-0.1.0",
+            &stage.join("tiny-dep-0.1.0.crate"),
+        );
+        let crate_sha256 = hex_lower(&Sha256::digest(&crate_bytes));
+
+        // Build pinned unscoped and scoped Bun package tarballs.
+        let unscoped_dir = stage.join("bun-unscoped/package");
+        crate::test_support::write(
+            &unscoped_dir.join("package.json"),
+            b"{\"name\":\"tiny-bun-pkg\",\"version\":\"1.0.0\",\"main\":\"index.js\"}\n",
+        );
+        crate::test_support::write(
+            &unscoped_dir.join("index.js"),
+            b"module.exports = { value: 42 };\n",
+        );
+        let unscoped_tgz = tar_gz(
+            &stage.join("bun-unscoped"),
+            "package",
+            &stage.join("tiny-bun-pkg-1.0.0.tgz"),
+        );
+        let unscoped_sha1 = sha1_hex(&unscoped_tgz);
+        let unscoped_sri = format!(
+            "sha512-{}",
+            base64::engine::general_purpose::STANDARD.encode(Sha512::digest(&unscoped_tgz))
+        );
+
+        let scoped_dir = stage.join("bun-scoped/package");
+        crate::test_support::write(
+            &scoped_dir.join("package.json"),
+            b"{\"name\":\"@tiny/scoped-pkg\",\"version\":\"1.0.0\",\"main\":\"index.js\"}\n",
+        );
+        crate::test_support::write(
+            &scoped_dir.join("index.js"),
+            b"module.exports = { label: \"scoped\" };\n",
+        );
+        let scoped_tgz = tar_gz(
+            &stage.join("bun-scoped"),
+            "package",
+            &stage.join("scoped-pkg-1.0.0.tgz"),
+        );
+        let scoped_sha1 = sha1_hex(&scoped_tgz);
+        let scoped_sri = format!(
+            "sha512-{}",
+            base64::engine::general_purpose::STANDARD.encode(Sha512::digest(&scoped_tgz))
+        );
+
+        // Start ephemeral local HTTP registries used ONLY during seeding.
+        let cargo_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cargo_port = cargo_listener.local_addr().unwrap().port();
+        let (cargo_shutdown_tx, cargo_shutdown_rx) = oneshot::channel::<()>();
+        let cargo_config_json = format!(
+            "{{\"dl\":\"http://127.0.0.1:{cargo_port}/crates/{{crate}}/{{version}}/download\"}}"
+        );
+        let cargo_index_line = format!(
+            "{{\"name\":\"tiny-dep\",\"vers\":\"0.1.0\",\"deps\":[],\"cksum\":\"{crate_sha256}\",\"features\":{{}},\"yanked\":false}}\n"
+        );
+        let cargo_app = Router::new().fallback({
+            let crate_bytes = Arc::new(crate_bytes);
+            move |uri: Uri| {
+                let cargo_config_json = cargo_config_json.clone();
+                let cargo_index_line = cargo_index_line.clone();
+                let crate_bytes = Arc::clone(&crate_bytes);
+                async move {
+                    match uri.path() {
+                        "/config.json" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            cargo_config_json.into_bytes(),
+                        )
+                            .into_response(),
+                        "/ti/ny/tiny-dep" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "text/plain")],
+                            cargo_index_line.into_bytes(),
+                        )
+                            .into_response(),
+                        "/crates/tiny-dep/0.1.0/download" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/octet-stream")],
+                            (*crate_bytes).clone(),
+                        )
+                            .into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }
+        });
+        let cargo_server = tokio::spawn(async move {
+            let _ = axum::serve(cargo_listener, cargo_app)
+                .with_graceful_shutdown(async {
+                    let _ = cargo_shutdown_rx.await;
+                })
+                .await;
+        });
+
+        let bun_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bun_port = bun_listener.local_addr().unwrap().port();
+        let (bun_shutdown_tx, bun_shutdown_rx) = oneshot::channel::<()>();
+        let unscoped_meta = json!({
+            "name": "tiny-bun-pkg",
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "name": "tiny-bun-pkg",
+                    "version": "1.0.0",
+                    "main": "index.js",
+                    "dist": {
+                        "tarball": format!("http://127.0.0.1:{bun_port}/tiny-bun-pkg/-/tiny-bun-pkg-1.0.0.tgz"),
+                        "shasum": unscoped_sha1,
+                        "integrity": unscoped_sri,
+                    }
+                }
+            }
+        })
+        .to_string();
+        let scoped_meta = json!({
+            "name": "@tiny/scoped-pkg",
+            "dist-tags": { "latest": "1.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "name": "@tiny/scoped-pkg",
+                    "version": "1.0.0",
+                    "main": "index.js",
+                    "dist": {
+                        "tarball": format!("http://127.0.0.1:{bun_port}/@tiny/scoped-pkg/-/scoped-pkg-1.0.0.tgz"),
+                        "shasum": scoped_sha1,
+                        "integrity": scoped_sri,
+                    }
+                }
+            }
+        })
+        .to_string();
+        let bun_app = Router::new().fallback({
+            let unscoped_tgz = Arc::new(unscoped_tgz);
+            let scoped_tgz = Arc::new(scoped_tgz);
+            move |uri: Uri| {
+                let unscoped_meta = unscoped_meta.clone();
+                let scoped_meta = scoped_meta.clone();
+                let unscoped_tgz = Arc::clone(&unscoped_tgz);
+                let scoped_tgz = Arc::clone(&scoped_tgz);
+                async move {
+                    match uri.path() {
+                        "/tiny-bun-pkg" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            unscoped_meta.into_bytes(),
+                        )
+                            .into_response(),
+                        "/tiny-bun-pkg/-/tiny-bun-pkg-1.0.0.tgz" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/octet-stream")],
+                            (*unscoped_tgz).clone(),
+                        )
+                            .into_response(),
+                        "/@tiny%2fscoped-pkg" | "/@tiny%2Fscoped-pkg" | "/@tiny/scoped-pkg" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            scoped_meta.into_bytes(),
+                        )
+                            .into_response(),
+                        "/@tiny/scoped-pkg/-/scoped-pkg-1.0.0.tgz" => (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/octet-stream")],
+                            (*scoped_tgz).clone(),
+                        )
+                            .into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }
+        });
+        let bun_server = tokio::spawn(async move {
+            let _ = axum::serve(bun_listener, bun_app)
+                .with_graceful_shutdown(async {
+                    let _ = bun_shutdown_rx.await;
+                })
+                .await;
+        });
+
+        // Seed shared build cache using real Cargo and Bun against the local registries.
+        let shared = base.join("shared-cache");
+        let shared_cargo = shared.join("cargo");
+        let shared_bun = shared.join("bun/install/cache");
+        fs::create_dir_all(&shared_cargo).unwrap();
+        fs::create_dir_all(&shared_bun).unwrap();
+
+        let seed_work = base.join("seed-work");
+        crate::test_support::write(
+            &seed_work.join("Cargo.toml"),
+            b"[package]\nname = \"cache-probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\ntiny-dep = { version = \"=0.1.0\", registry = \"local-seed\" }\n",
+        );
+        crate::test_support::write(
+            &seed_work.join(".cargo/config.toml"),
+            format!("[registries.local-seed]\nindex = \"sparse+http://127.0.0.1:{cargo_port}/\"\n")
+                .as_bytes(),
+        );
+        crate::test_support::write(
+            &seed_work.join("src/lib.rs"),
+            b"pub fn probe() -> u32 {\n    tiny_dep::answer()\n}\n",
+        );
+        crate::test_support::write(
+            &seed_work.join("package.json"),
+            b"{\"name\":\"cache-probe-js\",\"version\":\"1.0.0\",\"private\":true,\"dependencies\":{\"tiny-bun-pkg\":\"1.0.0\",\"@tiny/scoped-pkg\":\"1.0.0\"}}\n",
+        );
+        crate::test_support::write(
+            &seed_work.join("bunfig.toml"),
+            format!("[install]\nregistry = \"http://127.0.0.1:{bun_port}\"\n").as_bytes(),
+        );
+        crate::test_support::write(
+            &seed_work.join("check.js"),
+            b"const u = require(\"tiny-bun-pkg\");\nconst s = require(\"@tiny/scoped-pkg\");\nif (u.value !== 42 || s.label !== \"scoped\") { process.exit(1); }\nconsole.log(\"bun-probe-ok\");\n",
+        );
+
+        let seed_target = base.join("seed-target");
+        let seed_cargo_out = Command::new(&cargo_bin)
+            .arg("check")
+            .current_dir(&seed_work)
+            .env("CARGO_HOME", &shared_cargo)
+            .env("CARGO_TARGET_DIR", &seed_target)
+            .output()
+            .await
+            .expect("seed cargo check");
+        assert!(
+            seed_cargo_out.status.success(),
+            "seed cargo check failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&seed_cargo_out.stdout),
+            String::from_utf8_lossy(&seed_cargo_out.stderr),
+        );
+        assert!(seed_work.join("Cargo.lock").is_file());
+
+        let seed_home = base.join("seed-home");
+        fs::create_dir_all(&seed_home).unwrap();
+        if let Some(ref bun) = bun_bin {
+            let seed_bun_out = Command::new(bun)
+                .arg("install")
+                .current_dir(&seed_work)
+                .env("BUN_INSTALL_CACHE_DIR", &shared_bun)
+                .env("HOME", &seed_home)
+                .output()
+                .await
+                .expect("seed bun install");
+            assert!(
+                seed_bun_out.status.success(),
+                "seed bun install failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&seed_bun_out.stdout),
+                String::from_utf8_lossy(&seed_bun_out.stderr),
+            );
+            assert!(
+                seed_work.join("bun.lock").is_file() || seed_work.join("bun.lockb").is_file(),
+                "bun install did not create a lockfile"
+            );
+        }
+
+        // Shut down both local registries so any download attempt fails deterministically.
+        let _ = cargo_shutdown_tx.send(());
+        let _ = bun_shutdown_tx.send(());
+        cargo_server.await.unwrap();
+        bun_server.await.unwrap();
+
+        let shared_canonical = fs::canonicalize(&shared).unwrap();
+        let before_snapshot = snapshot_tree(&shared_canonical);
+        assert!(
+            before_snapshot.len() > 4,
+            "seeded shared cache must contain real Cargo and Bun entries"
+        );
+
+        let node_root = base.join("node");
+        let shell_tool = lina_core::goals::node_tools::TOOLS
+            .iter()
+            .find(|t| t.name == SHELL)
+            .expect("shell tool registered");
+
+        let run_confined_shell = |cache_cfg: BuildCacheConfig, script: String| {
+            let node_root = node_root.clone();
+            let template = seed_work.clone();
+            async move {
+                let folder = Folder::open(&node_root, Uuid::new_v4()).unwrap();
+                fs::create_dir_all(&folder.work).unwrap();
+                copy_template(&template, &folder.work);
+                let owner =
+                    Owner::for_run(Uuid::new_v4(), Some(Uuid::new_v4()), Duration::from_secs(600))
+                        .unwrap();
+                let run_temp = prepare_run_temp(&node_root, &owner).unwrap();
+                let prepared_cache = PreparedBuildCache::prepare(&cache_cfg, &run_temp.tmp).unwrap();
+                let cache_run_root = prepared_cache.run_root().to_path_buf();
+                let brief_path = folder.root.join("brief.md");
+                fs::write(&brief_path, &script).unwrap();
+                let log_from = folder.log.metadata().unwrap().len();
+
+                let mut cmd = held_command(
+                    Path::new("/bin/sh"),
+                    shell_tool,
+                    Mode::Confined,
+                    &[&folder.work, &run_temp.tmp],
+                    None,
+                    &[],
+                )
+                .unwrap();
+                if let Some(joined) = prepared_cache.merged_path(env::var_os("PATH").as_deref(), true)
+                {
+                    cmd.env("PATH", joined);
+                }
+                cmd.envs(prepared_cache.env_vars())
+                    .args(shell_tool.args(Mode::Confined, &script, false))
+                    .current_dir(&folder.work)
+                    .env("TMPDIR", &run_temp.tmp)
+                    .env("TEMP", &run_temp.tmp)
+                    .env("TMP", &run_temp.tmp)
+                    .process_group(0)
+                    .stdin(Stdio::from(File::open(&brief_path).unwrap()));
+
+                let (mut child, copy) = spawn_piped(cmd, &[], &folder.log, None).unwrap();
+                let group = child_group(&child);
+                let code = child.wait().await.ok().and_then(|s| s.code());
+                let process = Process {
+                    child,
+                    group,
+                    log_from,
+                    copy: Some(copy),
+                    events: false,
+                    read: Arc::default(),
+                    slot: None,
+                    mac_slot: None,
+                    build_cache: Some(prepared_cache),
+                };
+                let mut report = ended(&folder, process, Ending::Exit(code), &[])
+                    .await
+                    .unwrap();
+                report.result = match run_result(&folder, &[]) {
+                    Ok(result) => result,
+                    Err(leak) => panic!("unexpected leak: {} in {}", leak.item, leak.file),
+                };
+                let log = fs::read_to_string(folder.root.join(LOG)).unwrap();
+                assert!(
+                    !cache_run_root.exists(),
+                    "per-run cache directory {} must be removed on exit",
+                    cache_run_root.display()
+                );
+                (folder.work, run_temp.root, report, log)
+            }
+        };
+
+        // 1. Empty-cache control: both Cargo and Bun must fail offline without seeded entries.
+        let empty_cache = base.join("empty-cache");
+        fs::create_dir_all(empty_cache.join("cargo")).unwrap();
+        fs::create_dir_all(empty_cache.join("bun/install/cache")).unwrap();
+        let empty_cfg = BuildCacheConfig::new(empty_cache);
+
+        let (_, empty_cargo_run, empty_cargo_report, empty_cargo_log) = run_confined_shell(
+            empty_cfg.clone(),
+            "set -eu\ncargo check --offline --locked\n".to_owned(),
+        )
+        .await;
+        assert_ne!(
+            empty_cargo_report.exit_code,
+            Some(0),
+            "empty cache must fail offline cargo check; log:\n{empty_cargo_log}"
+        );
+
+        let has_bun = bun_bin.is_some();
+        let empty_bun_run = if has_bun {
+            let (_, run_dir, empty_bun_report, empty_bun_log) = run_confined_shell(
+                empty_cfg,
+                "set -eu\nbun install --offline --frozen-lockfile\n".to_owned(),
+            )
+            .await;
+            assert_ne!(
+                empty_bun_report.exit_code,
+                Some(0),
+                "empty cache must fail offline bun install; log:\n{empty_bun_log}"
+            );
+            Some(run_dir)
+        } else {
+            None
+        };
+
+        let sweep_empty =
+            slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
+        assert!(sweep_empty.errors.is_empty(), "{:?}", sweep_empty.errors);
+        assert!(!empty_cargo_run.exists());
+        if let Some(run_dir) = empty_bun_run {
+            assert!(!run_dir.exists());
+        }
+
+        // 2. Warm cache: 2 fresh working directories succeed offline with real Cargo (and Bun when installed).
+        let warm_cfg = BuildCacheConfig::new(shared.clone());
+        let warm_script = |tag: &str| {
+            if has_bun {
+                format!(
+                    "set -eu\n\
+                     cargo check --offline --locked\n\
+                     bun install --offline --frozen-lockfile\n\
+                     bun check.js\n\
+                     printf '{tag}\\n' > RESULT.md\n"
+                )
+            } else {
+                format!(
+                    "set -eu\n\
+                     cargo check --offline --locked\n\
+                     printf '{tag}\\n' > RESULT.md\n"
+                )
+            }
+        };
+
+        let (work_1, run_1, report_1, log_1) =
+            run_confined_shell(warm_cfg.clone(), warm_script("warm-1")).await;
+        assert_eq!(report_1.exit_code, Some(0), "warm run 1 failed:\n{log_1}");
+        assert_eq!(report_1.result.as_deref(), Some("warm-1\n"));
+        if has_bun {
+            assert!(log_1.contains("bun-probe-ok"), "warm run 1 log:\n{log_1}");
+        }
+
+        let (work_2, run_2, report_2, log_2) =
+            run_confined_shell(warm_cfg.clone(), warm_script("warm-2")).await;
+        assert_ne!(work_1, work_2);
+        assert_eq!(report_2.exit_code, Some(0), "warm run 2 failed:\n{log_2}");
+        assert_eq!(report_2.result.as_deref(), Some("warm-2\n"));
+        if has_bun {
+            assert!(log_2.contains("bun-probe-ok"), "warm run 2 log:\n{log_2}");
+        }
+
+        let sweep_seq =
+            slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
+        assert!(sweep_seq.errors.is_empty(), "{:?}", sweep_seq.errors);
+        assert!(!run_1.exists(), "sweep must remove warm run 1 temp tree");
+        assert!(!run_2.exists(), "sweep must remove warm run 2 temp tree");
+
+        // 3. Two concurrent overlapping real runs on the same node finish within the deadline.
+        let ((work_a, run_a, report_a, log_a), (work_b, run_b, report_b, log_b)) =
+            tokio::time::timeout(Duration::from_secs(90), async {
+                tokio::join!(
+                    run_confined_shell(warm_cfg.clone(), warm_script("concurrent-a")),
+                    run_confined_shell(warm_cfg.clone(), warm_script("concurrent-b")),
+                )
+            })
+            .await
+            .expect("concurrent real Cargo and Bun runs timed out");
+
+        assert_ne!(work_a, work_b);
+        assert_eq!(report_a.exit_code, Some(0), "concurrent run A failed:\n{log_a}");
+        assert_eq!(report_b.exit_code, Some(0), "concurrent run B failed:\n{log_b}");
+        assert_eq!(report_a.result.as_deref(), Some("concurrent-a\n"));
+        assert_eq!(report_b.result.as_deref(), Some("concurrent-b\n"));
+        if has_bun {
+            assert!(log_a.contains("bun-probe-ok"), "concurrent run A log:\n{log_a}");
+            assert!(log_b.contains("bun-probe-ok"), "concurrent run B log:\n{log_b}");
+        }
+
+        let sweep_conc =
+            slot::sweep_once_with_active(&node_root, None, &|_| false, slot::unix_now());
+        assert!(sweep_conc.errors.is_empty(), "{:?}", sweep_conc.errors);
+        assert!(!run_a.exists(), "sweep must remove concurrent run A temp tree");
+        assert!(!run_b.exists(), "sweep must remove concurrent run B temp tree");
+        let runs_dir = node_root.join("runs");
+        if runs_dir.exists() {
+            assert_eq!(
+                fs::read_dir(&runs_dir).unwrap().count(),
+                0,
+                "runs/ must have zero leftover directories after sweep"
+            );
+        }
+
+        // 4. Shared cache tree must be byte-for-byte identical before and after all runs.
+        let after_snapshot = snapshot_tree(&shared_canonical);
+        assert_eq!(
+            after_snapshot, before_snapshot,
+            "shared build cache files must remain completely immutable"
+        );
+    }
 }
