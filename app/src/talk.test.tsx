@@ -321,11 +321,7 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     send.open();
   });
 
-  test.each([
-    { extra: 0, confirmed: false },
-    { extra: 120, confirmed: false },
-    { extra: 0, confirmed: true },
-  ])("phone preserves the reply after $extra px of scrolling, confirmed while away: $confirmed", async ({ extra, confirmed }) => {
+  async function returnToLocalReply(confirmed: boolean) {
     const history = openGate(), finish = openGate(), source = new SyntheticSource();
     const saved: AgentTalkHistory["messages"] = [];
     const reply = "진행 상황을 정리하고 있어요. ".repeat(80).trim();
@@ -383,14 +379,48 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     await act(async () => navigate("#/talk/ag-1"));
     await chat().findByText(reply);
     expect(chat().queryByText(original)).toBeNull();
+    const loadHistory = async () => {
+      local.grow(historyHeight);
+      history.open();
+      await chat().findByText(original);
+      if (confirmed) await chat().findByText(`${reply} 완료`);
+    };
+    return { chat, pane, local, replyTop, before, offset, loadHistory, finish, source };
+  }
+
+  test.each([
+    { extra: 0, confirmed: false },
+    { extra: 120, confirmed: false },
+    { extra: 0, confirmed: true },
+  ])("phone preserves the reply after $extra px of scrolling, confirmed while away: $confirmed", async ({ extra, confirmed }) => {
+    const { chat, local, replyTop, before, offset, loadHistory, finish } = await returnToLocalReply(confirmed);
     if (extra) local.to(replyTop - before + extra);
     const expected = extra ? offset() : before;
-    local.grow(historyHeight);
-    history.open();
-    await chat().findByText(original);
-    if (confirmed) await chat().findByText(`${reply} 완료`);
+    await loadHistory();
     expect(offset()).toBe(expected);
     await chat().findByTestId("talk-jump");
+    finish.open();
+  });
+
+  test("sending a follow-up before history arrives keeps the phone at the new message", async () => {
+    const { chat, pane, local, loadHistory, finish, source } = await returnToLocalReply(false);
+    vi.mocked(source.agentTalk).mockImplementationOnce(async (agent, body) => ({
+      ok: true,
+      events: (async function* () {
+        await finish.promise;
+        yield* syntheticAgentTalkFrames(agent, talkText(body), nowSeconds());
+      })(),
+    }));
+    const field = chat().getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    const followUp = "남은 단계도 알려 주세요";
+    typeText(field, followUp);
+    fireEvent.keyDown(field, { key: "Enter" });
+    await chat().findByText(followUp);
+    expect.soft(local.top).toBe(pane().scrollHeight - pane().clientHeight);
+    await loadHistory();
+    expect(chat().getAllByText(followUp)).toHaveLength(1);
+    expect(local.top).toBe(pane().scrollHeight - pane().clientHeight);
+    expect(chat().queryByTestId("talk-jump")).toBeNull();
     finish.open();
   });
 

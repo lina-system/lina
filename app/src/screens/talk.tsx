@@ -1062,11 +1062,15 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     edit(restore);
     if (target || priorTarget) setTalkTarget(store, agent, priorTarget ?? null);
   };
+  const beginSend = () => {
+    box.reading = undefined;
+    showComplete(); setError(null); restoreDraft();
+  };
   const sendToGoal = (to: TalkTarget) => {
     const message = text.trim(), sentAttached = attached;
     if (to.source && (to.source.kind !== "ready" || !message)) return;
     if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
-    showComplete(); setError(null); restoreDraft();
+    beginSend();
     const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId(), ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last, ...(prior ? { overPrior: true as const } : {}) };
     goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
@@ -1076,7 +1080,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     if (target) return sendToGoal(target);
     const question = box.draft.question, message = text.trim(), sentAttached = attached, queue = afterThis, boxNow = outbox(store.source, agent);
     if ((quoted ? !message || quoted.gone : !message && !hasAttached(sentAttached)) || boxNow.turns.some((t) => t.state === "sending")) return;
-    showComplete(); setError(null); restoreDraft();
+    beginSend();
     const sentAt = Date.now() / 1000, request: TalkRequest = { parts: partsOf(message, sentAttached), after_this: queue, id: newMessageId(), ...(quoted ? { source_quote: quoted.source.reference } : {}) };
     setClosed(undefined);
     if (question) usedCard.current = question;
