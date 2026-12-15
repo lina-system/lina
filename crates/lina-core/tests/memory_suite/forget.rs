@@ -1234,3 +1234,232 @@ async fn forget_indexes_unindexed_edits_on_other_pages_before_advancing_mark() {
         "unrelated Brain edits committed before forget must be indexed, not skipped by mark"
     );
 }
+
+#[tokio::test]
+async fn forget_message_backed_brain_bullet_is_not_recreated_on_later_sync() {
+    let db = db_init("forget_msg_backed_bullet", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_msg_backed_bullet");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let _ = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "complete",
+        "a:src-msg",
+        Some("person:owner"),
+        "I keep secret bees.",
+    )
+    .await;
+
+    let sourced = b"---\ntype: person\ntitle: Sourced\nperson: owner\n---\n\nSourced page.\n\n---\n\n## Timeline\n- 2026-11-01 | owner | msg:a:src-msg | Keeps secret bees.\n".to_vec();
+    let other_v1 = b"---\ntype: person\ntitle: Other\nperson: owner\n---\n\nOther page.\n\n---\n\n## Timeline\n- 2026-11-01 | Safe fact.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/sourced.md".into(), sourced),
+                ("people/other.md".into(), other_v1),
+            ]),
+            &Author::core(),
+            "Seed sourced bullet and unrelated page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'sourced' AND text = 'Keeps secret bees.'"
+        ),
+        1
+    );
+
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:forget-src",
+        Some("person:owner"),
+        "Forget msg:a:src-msg",
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Message("a:src-msg".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'sourced' AND text = 'Keeps secret bees.'"
+        ),
+        0,
+        "forgetting the cited message must delete the dependent in-file line"
+    );
+
+    // Commit an unrelated edit to another Brain page and sync: the forgotten-message-backed bullet
+    // must NOT be recreated as an unsourced line.
+    let other_v2 = b"---\ntype: person\ntitle: Other\nperson: owner\n---\n\nOther page.\n\n---\n\n## Timeline\n- 2026-11-01 | Safe fact.\n- 2026-11-02 | Another safe fact.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/other.md".into(), other_v2)]),
+            &Author::core(),
+            "Unrelated edit to other page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'sourced' AND text = 'Keeps secret bees.'"
+        ),
+        0,
+        "subsequent sync must not recreate a bullet whose cited message was forgotten"
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE page_slug = 'other' AND text = 'Another safe fact.'"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn forget_page_history_upgrades_prior_item_only_page_forget() {
+    let db = db_init("forget_page_upgrade", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_page_upgrade");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a", "app").await;
+
+    let keep =
+        b"---\ntype: person\ntitle: Keep After Upgrade\nperson: owner\n---\n\nKeep.\n".to_vec();
+    let target =
+        b"---\ntype: person\ntitle: Upgrade Me\nperson: owner\n---\n\nSecret page.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/keep-after-upgrade.md".into(), keep),
+                ("people/upgrade-me.md".into(), target),
+            ]),
+            &Author::core(),
+            "Seed page for item then history forget",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    // 1. Item-only page deletion removes the page from DB and HEAD while leaving Git history intact.
+    let (t1, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:upg-1",
+        Some("person:owner"),
+        "Delete page:upgrade-me.",
+    )
+    .await;
+    let out1 = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t1,
+        &[TargetRef::Page("upgrade-me".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(out1.forgotten, vec!["page:upgrade-me".to_owned()]);
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        t1
+    );
+
+    let log_after_item = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/upgrade-me.md",
+        ],
+    );
+    ok!(
+        !log_after_item.is_empty(),
+        "item-only deletion should leave prior Git history until history purge is requested"
+    );
+
+    // 2. Subsequent PageAndHistory request upgrades the tombstone and purges Git history.
+    let (t2, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:upg-2",
+        Some("person:owner"),
+        "Delete page:upgrade-me and all its history.",
+    )
+    .await;
+    let out2 = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t2,
+        &[TargetRef::Page("upgrade-me".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+    eq!(out2.forgotten, vec!["page:upgrade-me".to_owned()]);
+    ok!(out2.already_forgotten.is_empty());
+
+    let log_after_history = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/upgrade-me.md",
+        ],
+    );
+    eq!(
+        log_after_history,
+        "",
+        "upgrading item-only forget to page_and_history must purge reachable Git history"
+    );
+
+    // 3. Repeating PageAndHistory now reports already_forgotten.
+    let out3 = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t2,
+        &[TargetRef::Page("upgrade-me".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+    eq!(out3.already_forgotten, vec!["page:upgrade-me".to_owned()]);
+}

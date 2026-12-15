@@ -22,7 +22,9 @@ CREATE TABLE memory.forgotten (
     kind text NOT NULL CHECK (kind IN ('msg', 'line', 'source', 'span', 'page', 'page_history', 'rule', 'chan')),
     target_key text NOT NULL,
     source_message_id bigint,
+    page_id bigint,
     page_slug text,
+    page_path text,
     content_sha256 text,
     agent_id text NOT NULL,
     person_ref text NOT NULL,
@@ -279,6 +281,27 @@ BEGIN
                 AND fg.source_message_id IS NULL
                 AND fg.page_slug = f.slug
                 AND fg.content_sha256 = encode(sha256(convert_to(memory.fold(l.line->>'text'), 'UTF8')), 'hex')
+        )
+        AND NOT (
+            l.line->>'ref' LIKE 'msg:%'
+            AND (
+                EXISTS (
+                    SELECT 1 FROM talk.messages AS m
+                    WHERE m.uid = substr(l.line->>'ref', 5) AND m.forgotten_at IS NOT NULL
+                )
+                OR EXISTS (
+                    SELECT 1 FROM memory.forgotten AS fg
+                    WHERE fg.kind = 'msg' AND fg.target_key = substr(l.line->>'ref', 5)
+                )
+                OR EXISTS (
+                    SELECT 1 FROM talk.messages AS m
+                    JOIN memory.forgotten AS fg
+                        ON fg.kind = 'line'
+                        AND fg.source_message_id = m.message_id
+                        AND fg.content_sha256 = encode(sha256(convert_to(memory.fold(l.line->>'text'), 'UTF8')), 'hex')
+                    WHERE m.uid = substr(l.line->>'ref', 5)
+                )
+            )
         )
         ORDER BY f.slug, l.line->>'text', l.n
     ), left_file AS (
@@ -733,8 +756,10 @@ CREATE FUNCTION memory.forget_page(target_slug text, include_history boolean, or
 #variable_conflict use_column
 DECLARE
     row_page record;
+    prev_tomb record;
     ledger_kind text;
     key_name text;
+    upgrade_slug text;
 BEGIN
     IF NOT memory.forget_check_order(order_message, actor_person) THEN
         RETURN QUERY SELECT 'unauthorized'::text, NULL::bigint, NULL::text;
@@ -746,11 +771,50 @@ BEGIN
     WHERE p.slug = target_slug AND p.agent_id IN ('*', public.lina_current_agent())
     FOR UPDATE;
     IF NOT FOUND THEN
-        IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind IN ('page', 'page_history') AND target_key = target_slug) THEN
+        IF EXISTS (
+            SELECT 1 FROM memory.forgotten
+            WHERE kind = 'page_history' AND (target_key = target_slug OR page_slug = target_slug)
+        ) THEN
             RETURN QUERY SELECT 'already_forgotten'::text, NULL::bigint, NULL::text;
-        ELSE
-            RETURN QUERY SELECT 'missing'::text, NULL::bigint, NULL::text;
+            RETURN;
         END IF;
+
+        SELECT f.* INTO prev_tomb
+        FROM memory.forgotten AS f
+        WHERE f.kind = 'page' AND (f.target_key = target_slug OR f.page_slug = target_slug)
+        ORDER BY f.forget_id DESC
+        LIMIT 1;
+        IF NOT FOUND THEN
+            RETURN QUERY SELECT 'missing'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
+
+        IF NOT include_history THEN
+            RETURN QUERY SELECT 'already_forgotten'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
+
+        IF (prev_tomb.agent_id = '*' OR prev_tomb.page_path IS NOT NULL)
+            AND actor_person NOT IN ('owner', 'person:owner')
+        THEN
+            RETURN QUERY SELECT 'unauthorized'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
+
+        upgrade_slug := coalesce(prev_tomb.page_slug, target_slug);
+        key_name := coalesce(prev_tomb.page_path, upgrade_slug);
+
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES ('page_history', key_name, NULL, prev_tomb.page_id, upgrade_slug, prev_tomb.page_path, NULL, prev_tomb.agent_id, actor_person, order_message)
+        ON CONFLICT DO NOTHING;
+
+        IF prev_tomb.page_path IS NOT NULL AND prev_tomb.page_path <> upgrade_slug THEN
+            INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, content_sha256, agent_id, person_ref, order_message_id)
+            VALUES ('page_history', upgrade_slug, NULL, prev_tomb.page_id, upgrade_slug, prev_tomb.page_path, NULL, prev_tomb.agent_id, actor_person, order_message)
+            ON CONFLICT DO NOTHING;
+        END IF;
+
+        RETURN QUERY SELECT 'forgotten'::text, prev_tomb.page_id, prev_tomb.page_path;
         RETURN;
     END IF;
 
@@ -762,15 +826,15 @@ BEGIN
     ledger_kind := CASE WHEN include_history THEN 'page_history' ELSE 'page' END;
     key_name := coalesce(row_page.path, row_page.slug);
 
-    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
-    VALUES (ledger_kind, key_name, NULL,
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES (ledger_kind, key_name, NULL, row_page.page_id, row_page.slug, row_page.path,
         CASE WHEN include_history THEN NULL ELSE row_page.content_sha256 END,
         row_page.agent_id, actor_person, order_message)
     ON CONFLICT DO NOTHING;
 
     IF row_page.path IS NOT NULL AND row_page.path <> row_page.slug THEN
-        INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
-        VALUES (ledger_kind, row_page.slug, NULL,
+        INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, content_sha256, agent_id, person_ref, order_message_id)
+        VALUES (ledger_kind, row_page.slug, NULL, row_page.page_id, row_page.slug, row_page.path,
             CASE WHEN include_history THEN NULL ELSE row_page.content_sha256 END,
             row_page.agent_id, actor_person, order_message)
         ON CONFLICT DO NOTHING;
