@@ -174,7 +174,7 @@ pub struct Request {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Change {
-    Usage(Request),
+    Usage(Box<Request>),
     Recorded(Uuid),
     Line(String),
     Rewrite {
@@ -309,13 +309,13 @@ impl Records {
 impl Journal {
     fn keep(&mut self, event: &Event) -> io::Result<()> {
         let change = match event {
-            Event::Usage(usage) => Change::Usage(Request {
+            Event::Usage(usage) => Change::Usage(Box::new(Request {
                 request_id: usage.request.unwrap_or_else(Uuid::new_v4),
                 usage: Usage {
                     request: None,
                     ..usage.clone()
                 },
-            }),
+            })),
             Event::Line(line) => Change::Line(line.clone()),
             Event::Rewrite { from, lines, size } => Change::Rewrite {
                 from: usize::try_from(*from).map_err(|_| invalid())?,
@@ -346,7 +346,7 @@ impl Records {
                 if !self.safe(&serde_json::to_value(&request.usage)?) {
                     return Err(invalid());
                 }
-                self.pending.push_back(request.clone());
+                self.pending.push_back(Request::clone(request));
                 return Ok(());
             }
             Change::Recorded(id) => {
