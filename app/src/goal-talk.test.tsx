@@ -122,6 +122,59 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(back.queryByTestId("talk-target")).toBeNull();
   });
 
+  test("closing a goal blocks both retry and the next draft until another goal is chosen", async () => {
+    class ClosingGoal extends SyntheticSource {
+      closeGoal(id: string) {
+        this.scene.rows.find(row => row.id === id)!.state = "done";
+        this.changed({ source: "goals", kind: "goal", id });
+      }
+    }
+    const source = new ClosingGoal({ todoList: true });
+    source.scene.rows.find(row => row.id === "G4")!.state = "running";
+    const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
+    const agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "변경 목록을 확인해 주세요");
+    await talk.findByTestId("talk-resend");
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    typeText(field(talk), "일정도 확인해 주세요");
+    source.closeGoal("G1");
+    await act(async () => { await view.store.refresh(); });
+    fireEvent.click(talk.getByTestId("talk-resend"));
+    fireEvent.keyDown(field(talk), { key: "Enter" });
+    expect(item).toHaveBeenCalledTimes(1);
+    expect(agent).not.toHaveBeenCalled();
+    expect(talk.getByTestId("talk-resend").hasAttribute("disabled")).toBe(true);
+    expect(talk.getByRole("button", { name: "보내기" }).hasAttribute("disabled")).toBe(true);
+    expect(field(talk).value).toBe("일정도 확인해 주세요");
+    fireEvent.click(talk.getByTestId("choose-goal"));
+    fireEvent.click(within(talk.getByTestId("goal-options")).getByRole("button", { name: "온보딩 문서 갱신" }));
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(2));
+    expect(item.mock.calls[1][0]).toBe("G4");
+    expect(agent).not.toHaveBeenCalled();
+  });
+
+  test("a goal draft needs an explicit choice of ordinary chat after switching agents", async () => {
+    const source = new SyntheticSource({ todoList: true });
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    const { talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    typeText(field(talk), "일정을 알려 주세요");
+    await act(async () => navigate({ name: "talk", id: "ag-2" }));
+    await act(async () => navigate({ name: "talk", id: "ag-1" }));
+    const back = within(await screen.findByTestId("agent-talk"));
+    await waitFor(() => expect(field(back).value).toBe("일정을 알려 주세요"));
+    fireEvent.keyDown(field(back), { key: "Enter" });
+    expect(agent).not.toHaveBeenCalled();
+    expect(back.queryByTestId("talk-target")).toBeNull();
+    fireEvent.click(back.getByRole("button", { name: "일반 대화 선택" }));
+    fireEvent.click(back.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    expect(item).not.toHaveBeenCalled();
+  });
+
   test("clearing a goal before its source loads never restores that goal or moves the source", async () => {
     const source = new SyntheticSource({ todoList: true });
     const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
