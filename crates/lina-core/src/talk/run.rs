@@ -76,7 +76,7 @@ const READ_ROW: &str = "SELECT message_id FROM talk.messages
 const REPEATED_READ: &str = "UPDATE talk.messages SET native = jsonb_set(coalesce(native, '{}'),
     '{repeated_sources}', coalesce(native -> 'repeated_sources', '[]') || jsonb_build_array($2::bigint))
     WHERE message_id = $1";
-const SAID: &str = "SELECT uid, content FROM talk.messages
+const SAID: &str = "SELECT message_id, uid, content, tool_calls IS NULL FROM talk.messages
     WHERE turn_id = $1 AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
 const WAITS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(4)];
@@ -986,6 +986,9 @@ async fn setup(
         notes.extend(super::awaiting::carry(tx, turn, &timezone).await?);
     }
     let final_record = kind == Kind::Goal && session::final_record(tx, turn).await?;
+    if !final_record {
+        notes.extend(super::figures::carry_unlinked(tx, turn).await?);
+    }
     let (prompt, prompt_rules) = if final_record {
         (
             "Write the final record from the supplied goal digest. Your answer goes into the record. Use the person's language. Do not call tools or ask to continue.".to_owned(),
@@ -1646,12 +1649,14 @@ async fn completed(
                 }
                 events::append(tx, &turn.agent).await?;
             }
-            let said: Vec<(String, String)> = tx
-                .query(SAID, &[&turn.id])
-                .await?
+            let rows = tx.query(SAID, &[&turn.id]).await?;
+            let final_answers: Vec<(i64, String)> = rows
                 .iter()
-                .map(|r| (r.get(0), r.get(1)))
+                .filter(|r| r.get::<_, bool>(3))
+                .map(|r| (r.get(0), r.get(2)))
                 .collect();
+            super::figures::check_turn(tx, turn, &final_answers).await?;
+            let said: Vec<(String, String)> = rows.iter().map(|r| (r.get(1), r.get(2))).collect();
             Ok((said, super::last(tx, turn).await?))
         })
         .await;

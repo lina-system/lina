@@ -7,6 +7,7 @@ pub(crate) mod cold;
 mod compact;
 pub(crate) mod desk_notice;
 pub mod failure;
+pub mod figures;
 pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod input;

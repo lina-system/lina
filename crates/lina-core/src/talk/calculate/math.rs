@@ -38,7 +38,7 @@ pub enum Operation {
     DiscountedCashFlow,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quantity {
     pub value: String,
     pub unit: String,
@@ -113,6 +113,15 @@ fn base_unit(text: &str) -> Result<String, &'static str> {
         "%" | "percent" | "pct" | "\u{d37c}\u{c13c}\u{d2b8}" => "%",
         "ratio" => "ratio",
         "$" | "usd" => "USD",
+        "eur" => "EUR",
+        "gbp" => "GBP",
+        "jpy" => "JPY",
+        "cny" => "CNY",
+        "chf" => "CHF",
+        "cad" => "CAD",
+        "aud" => "AUD",
+        "hkd" => "HKD",
+        "sgd" => "SGD",
         _ => text,
     }
     .to_owned())
@@ -186,6 +195,12 @@ pub fn parse_quantity(value: &str, unit: &str) -> Result<Quantity, &'static str>
         unit: amount.unit,
         step: decimal(&amount.step, MAX_FRACTION_DIGITS),
     })
+}
+
+pub fn compare_quantities(source: &Quantity, printed: &Quantity) -> Option<Comparison> {
+    let source_scaled = normalized(&source.value)?;
+    let exact = Exact::Fraction(source_scaled, power(MAX_FRACTION_DIGITS));
+    exact.compare_printed(&source.unit, printed)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
