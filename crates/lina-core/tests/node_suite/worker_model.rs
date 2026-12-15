@@ -419,8 +419,14 @@ async fn a_cancel_leaves_one_failed_row_for_each_request_that_went_out_and_had_n
         (StatusCode::CONFLICT, "stale_claim".to_owned())
     );
     assert_eq!(chat_requests(&t.h).len(), 3);
-    tokio::time::sleep(Duration::from_secs(11)).await;
-    assert_eq!(rows(&t).await.len(), 3);
+    // A second settling of the same request, as after a lost answer of the store, adds nothing.
+    let run: Uuid = t.run.parse().unwrap();
+    let again =
+        json!({whole.to_string(): {"model": "model-a", "by": "subagent", "at": 1, "sent": true}});
+    let sql = "UPDATE goals.runs SET requests = requests || $2 WHERE run_id = $1";
+    t.h.shared(async |tx| Ok(tx.execute(sql, &[&run, &again]).await?))
+        .await;
+    assert_eq!(settled(&t, 3).await.len(), 3);
 }
 
 #[tokio::test]
@@ -482,7 +488,7 @@ async fn a_core_that_restarts_settles_what_went_out_and_leaves_what_nobody_saw_g
 
 #[tokio::test]
 async fn a_run_that_waits_for_a_limit_keeps_its_requests_for_its_next_claim_to_report() {
-    let t = taken("requests_limit_wait").await;
+    let mut t = taken("requests_limit_wait").await;
     let id = Uuid::new_v4();
     ask(&t, id, "limited").await.text().await.unwrap();
     seen_going_out(&t, id).await;
@@ -493,4 +499,17 @@ async fn a_run_that_waits_for_a_limit_keeps_its_requests_for_its_next_claim_to_r
     tokio::time::sleep(Duration::from_secs(11)).await;
     assert!(rows(&t).await.is_empty());
     assert_eq!(on_the_way(&t).await[id.to_string()]["status"], 429);
+    let next = Uuid::new_v4();
+    let sql = "UPDATE goals.runs SET state = 'running', claim = $2, claim_generation = claim_generation + 1,
+        lease_until = now() + interval '90 seconds' WHERE run_id = $1";
+    t.h.shared(async |tx| Ok(tx.execute(sql, &[&run, &next]).await?))
+        .await;
+    assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
+    t.claim = next.to_string();
+    for _ in 0..2 {
+        assert_eq!(report(&t, id, "model-a").await, StatusCode::NO_CONTENT);
+    }
+    assert_eq!(on_the_way(&t).await, json!({}));
+    let want: Row = (Some(id), "subagent".into(), false, None, None, true);
+    assert_eq!(rows(&t).await, [want]);
 }

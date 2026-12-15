@@ -144,7 +144,7 @@ impl Payload {
             compaction: self.compaction,
             cache: None,
             request: None,
-            response_model: self.response_model.clone(),
+            response_model: self.response_model.as_deref().map(Into::into),
             failure: self.failure,
             status: self.status,
             reasoning_effort: self.reasoning_effort.clone(),

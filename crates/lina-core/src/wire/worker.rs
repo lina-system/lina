@@ -310,7 +310,11 @@ impl Journal {
     fn keep(&mut self, event: &Event) -> io::Result<()> {
         let change = match event {
             Event::Usage(usage) => Change::Usage(Box::new(Request {
-                request_id: usage.request.unwrap_or_else(Uuid::new_v4),
+                request_id: usage
+                    .request
+                    .as_deref()
+                    .copied()
+                    .unwrap_or_else(Uuid::new_v4),
                 usage: Usage {
                     request: None,
                     ..usage.clone()

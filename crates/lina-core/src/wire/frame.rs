@@ -431,11 +431,11 @@ pub struct Usage {
     /// The id the engine sent the HTTP request under, only with `request_ids`. The node's journal takes it as the
     /// request's id, so it is never written beside that.
     #[serde(default, skip_serializing)]
-    pub request: Option<uuid::Uuid>,
+    pub request: Option<Box<uuid::Uuid>>,
     /// The model the gateway's response named, only when it named one: what the gateway says answered, which may be
     /// the requested `model` echoed back, never a model the engine put in its place (lina#166).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_model: Option<String>,
+    pub response_model: Option<Box<str>>,
     /// How a failed request failed, as the engine sorted it; none for a request that did not fail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<FailureKind>,

@@ -170,7 +170,8 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 				return;
 			}
 
-			const ended = terminal?.type === "done" ? terminal.message : terminal?.type === "error" ? terminal.error : undefined;
+			const ended =
+				terminal?.type === "done" ? terminal.message : terminal?.type === "error" ? terminal.error : undefined;
 			if (ended && prior.length > 0) ended.priorRequests = [...prior, ...(ended.priorRequests ?? [])];
 
 			const completedMessage = terminal?.type === "done" ? terminal.message : undefined;
