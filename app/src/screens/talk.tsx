@@ -1026,7 +1026,10 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         setError(quote?.gone && !boxNow.draft.quote ? null : line);
         const next = afterRefusal(boxNow.draft, message, kept, quote, !!overPrior, talkTarget(store, agent));
         // A saved page goes only to the agent, so a quote that comes back takes the place of a goal chosen meanwhile.
-        if (next !== boxNow.draft) { edit(() => ({ ...next, question })); if (goal || question || next.quote || overPrior) setTalkTarget(store, agent, goal ?? null); }
+        if (next !== boxNow.draft) {
+          edit(() => ({ ...next, question }));
+          if (goal || question || next.quote || overPrior) setTalkTarget(store, agent, next.needsTarget ? null : goal ?? null);
+        }
       },
     };
     boxNow.window = open; tellRows(); opened.current += 1;
@@ -1142,7 +1145,10 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     <TalkField agent={agent} className="agent-talk-form glass" text={text} onText={setText} onEnter={() => void send()} attached={attached} onAttached={setAttached} onRefuse={setError} posting={posting || !!needsTarget} streaming={streaming} open={posting || streaming || queued} afterThis={afterThis} onAfterThis={() => edit((was) => ({ ...was, afterThis: !was.afterThis }))} quote={target ? undefined : quote} onSend={() => void send()} onStop={stop} card={card} goalPicker={!target && !quoted && !prior && !box.draft.question ? <GoalPicker key={agent} agent={agent} choose={quoteGoal} /> : null}>
       {needsTarget ? <>
         <span class="sub" role="status">{W.chooseDestination}</span>
-        <button type="button" class="text-button" onClick={() => edit(draft => ({ ...draft, needsTarget: false }))}>{W.chooseOrdinaryChat}</button>
+        <button type="button" class="text-button" onClick={() => {
+          setTalkTarget(store, agent, null);
+          edit(draft => ({ ...draft, needsTarget: false }));
+        }}>{W.chooseOrdinaryChat}</button>
       </> : target ? <TargetLine agent={agent} target={target} /> : <DoingLine agent={agent} turn={streaming ? doingWord(box.turns) : posting ? W.sendWhyBusy : null} />}
       {outcome?.kind === "todo" && outcome.todo.answer && <p class="sub" role="status">{outcome.title}{SEP}{answerLabel(outcome, outcome.todo.answer)}</p>}
       <ErrorLine line={error ?? undefined} />

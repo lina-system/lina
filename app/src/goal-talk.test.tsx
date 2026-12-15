@@ -122,13 +122,39 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     expect(back.queryByTestId("talk-target")).toBeNull();
   });
 
-  test("closing a goal blocks both retry and the next draft until another goal is chosen", async () => {
-    class ClosingGoal extends SyntheticSource {
-      closeGoal(id: string) {
-        this.scene.rows.find(row => row.id === id)!.state = "done";
-        this.changed({ source: "goals", kind: "goal", id });
-      }
+  class ClosingGoal extends SyntheticSource {
+    closeGoal(id: string) {
+      this.scene.rows.find(row => row.id === id)!.state = "done";
+      this.changed({ source: "goals", kind: "goal", id });
     }
+  }
+
+  test("choosing ordinary chat clears the goal restored by a late refusal", async () => {
+    const source = new ClosingGoal({ todoList: true }), gate = openGate();
+    source.scene.rows.find(row => row.id === "G4")!.state = "running";
+    const item = vi.spyOn(source, "talk").mockImplementationOnce(async () => { await gate.promise; return { ok: false, status: 429, code: null }; });
+    const agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    send(talk, "첫 번째 초안");
+    await waitFor(() => expect(item).toHaveBeenCalledTimes(1));
+    fireEvent.click(await quote(talk, "온보딩 문서 갱신"));
+    typeText(field(talk), "두 번째 초안");
+    source.closeGoal("G4");
+    await act(async () => { await view.store.refresh(); });
+    await talk.findByRole("button", { name: "일반 대화 선택" });
+    typeText(field(talk), "");
+    await act(async () => gate.open());
+    await waitFor(() => expect(field(talk).value).toBe("첫 번째 초안"));
+    fireEvent.click(talk.getByRole("button", { name: "일반 대화 선택" }));
+    expect(talk.queryByTestId("talk-target")).toBeNull();
+    fireEvent.click(talk.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    expect(agent.mock.calls[0][1].parts).toEqual([{ type: "text", text: "첫 번째 초안" }]);
+    expect(item).toHaveBeenCalledTimes(1);
+  });
+
+  test("closing a goal blocks both retry and the next draft until another goal is chosen", async () => {
     const source = new ClosingGoal({ todoList: true });
     source.scene.rows.find(row => row.id === "G4")!.state = "running";
     const item = vi.spyOn(source, "talk").mockResolvedValueOnce({ ok: false, status: 0, code: null });
