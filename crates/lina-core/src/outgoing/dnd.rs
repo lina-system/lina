@@ -108,6 +108,29 @@ impl DndState {
             .unwrap_or(Tz::UTC)
     }
 
+    fn next_daily_start(&self, now: DateTime<Utc>, default_zone: &str) -> Option<DateTime<Utc>> {
+        let start = parse_clock(self.daily_start.as_deref()?)?;
+        if self.daily_start == self.daily_end {
+            return None;
+        }
+        let zone = self.resolved_zone(default_zone);
+        let local = now.with_timezone(&zone);
+        let today = local.date_naive();
+        let date = if local.time() < start {
+            today
+        } else {
+            today.succ_opt()?
+        };
+        let next = date.and_time(start);
+        let starts = zone.from_local_datetime(&next);
+        starts
+            .earliest()
+            .filter(|at| *at > now)
+            .or_else(|| starts.latest())
+            .or_else(|| chrono_tz::GapInfo::new(&next, &zone)?.end)
+            .map(|at| at.with_timezone(&Utc))
+    }
+
     /// True if DND is active at `now`.
     pub fn is_active(&self, now: DateTime<Utc>, default_zone: &str) -> bool {
         if let Some(until) = self.until.as_deref().and_then(parse_rfc3339) {
@@ -263,6 +286,16 @@ pub async fn write_dnd(
     default_zone: &str,
 ) -> Result<DndWriteResult, OutgoingError> {
     state.validate().map_err(OutgoingError::InvalidDnd)?;
+    let mut state = state.clone();
+    if let Some(release) = state
+        .override_until_next_window
+        .as_deref()
+        .and_then(parse_rfc3339)
+        && let Some(start) = state.next_daily_start(now, default_zone)
+        && release > start
+    {
+        state.override_until_next_window = Some(format_rfc3339(start));
+    }
 
     let current = settings::settings_revision(tx, None)
         .await?
@@ -285,7 +318,7 @@ pub async fn write_dnd(
         SettingsWrite::Written {
             revision, changes, ..
         } => {
-            let changed = !changes.is_empty() || current_state != *state;
+            let changed = !changes.is_empty() || current_state != state;
             Ok(DndWriteResult {
                 status: state.status(now, default_zone),
                 revision: revision.rev,
