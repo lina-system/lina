@@ -195,6 +195,20 @@ async fn check(model: &Magpie, mut input: String) {
     assert out.count("loop: fn check:") == 1
 
 
+def test_a_cast_ends_before_the_next_operand(tmp_path: Path) -> None:
+    for condition in ("size > min as usize && count < max", "bits as u32 & mask < limit",
+                      "scale as usize * count < max"):
+        source = f"""
+async fn check(model: &Magpie, mut input: String) {{
+    while {condition} {{
+        input = model.complete(request(&input)).await.unwrap().text;
+    }}
+}}
+"""
+        code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+        assert code == 1 and "loop: fn check:" in out, condition
+
+
 def test_a_review_retry_cannot_feed_back_the_answer(tmp_path: Path) -> None:
     review = """
 async fn review(model: &Magpie, mut text: String) {

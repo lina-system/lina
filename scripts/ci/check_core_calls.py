@@ -29,6 +29,7 @@ GATE = re.compile(r"(?P<chat>\.\s*complete\s*\()|\bMagpie\s*::\s*complete\s*\(|"
                   r"\brefine\s*::\s*ask(?:_night)?\s*\(|(?<!fn )\bask_night\s*\(")
 LOOP = re.compile(r"\b(?:loop|while|for)\b")
 HEADER_TOKEN = re.compile(r"\w+|::|->|\S")
+TYPE_PREFIX = re.compile(r"\s*(?:[&*]|'\w+|(?:mut|const|dyn)\b)")
 CLOSURE_LOOP = re.compile(r"\.\s*(?:map|for_each|then|filter_map|flat_map|fold|try_for_each|try_fold)\s*\(")
 FN = re.compile(r"\bfn\s+(\w+)")
 REVIEWERS = {(f"{SRC}/voice.rs", "ask"), (f"{SRC}/grade.rs", "review")}
@@ -115,7 +116,12 @@ def loop_body(code: str, loop: re.Match[str]) -> int:
             break
         if part == "<" and (type_depth or in_cast or previous == "::"):
             type_depth += 1
-        in_cast = part == "as" or (in_cast and (part.isidentifier() or part in ("::", "&", "*", "'")))
+        if part == "as":
+            while prefix := TYPE_PREFIX.match(code, pos):
+                pos = prefix.end()
+            in_cast = True
+        elif part != "::" and not part.isidentifier():
+            in_cast = False
         previous = part
         if part == "{" and not type_depth and pattern_end is None and not needs_value:
             if not pending_blocks:
