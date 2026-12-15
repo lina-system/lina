@@ -2,7 +2,9 @@
 
 `lina-core goals grade <set folder> <runs folder> <output folder>` grades finished runs of hard goals from the files they left. It runs the real checks itself, has a blind reviewer mark each done-when item, and writes one table. It answers whether the work was finished and whether it is good. Tokens and time are recorded and decide nothing.
 
-It grades runs and does not start them. It is run by hand, is not a required check, and needs `MAGPIE_API_KEY` and `MAGPIE_BASE_URL` for the reviewer. The runs folder and the output folder must sit outside every Git checkout, since real runs hold real values. `crates/lina-core/tests/fixtures/grade` holds an invented set of three goals that the tests grade against a mock reviewer and a local web server.
+Run the grader by hand on finished runs. Set `MAGPIE_API_KEY` and `MAGPIE_BASE_URL` for the reviewer and `LINA_STORE_DSN` for the app role on a migrated store. The grader connects before it asks for a review. Each request leaves a `comparison` row in `public.model_calls` with no agent, turn or run ID. If the first review cannot be read, the grader sends the same request once more and records both calls before it exits.
+
+The grader is optional. Keep the runs and output folders outside every Git checkout because real runs hold real values. `crates/lina-core/tests/fixtures/grade` holds an invented set of three goals that the tests grade against a mock reviewer and a local web server.
 
 ## The set
 
