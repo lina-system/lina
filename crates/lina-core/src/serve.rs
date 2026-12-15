@@ -133,7 +133,7 @@ struct App {
     stops: broadcast::Sender<AgentId>,
     tickets: Tickets,
     token: String,
-    /// Turns waiting per conversation in `seq` order; entries exist exactly while their task lives.
+    driving: Mutex<()>,
     waiting: Mutex<talk::Queues>,
 }
 
@@ -304,6 +304,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: Tickets::new(core.ticket_life),
         token: core.token,
+        driving: Mutex::default(),
         waiting: Mutex::default(),
     });
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
