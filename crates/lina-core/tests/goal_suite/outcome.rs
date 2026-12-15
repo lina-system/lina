@@ -236,6 +236,23 @@ async fn a_polite_korean_title_change_opens_one_linked_goal_on_a_fresh_item() {
 }
 
 #[tokio::test]
+async fn a_korean_question_ending_in_na_on_a_closed_goal_opens_no_goal() {
+    let (_db, s, _m, core, goal) = closed("outcome_ko_na_question").await;
+    let before = goal_count(&s).await;
+    for (id, words) in [(FIRST, "이거 뭐였나"), (SECOND, "담당자가 누구였나")] {
+        correct(&core, goal, id, words).await;
+        settle(&s, goal).await;
+        assert_eq!(
+            followed_by(&core, goal).await,
+            Vec::<Value>::new(),
+            "{words}"
+        );
+    }
+    assert_eq!(goal_count(&s).await, before);
+    assert_eq!(goal_state(&s, goal).await, "done");
+}
+
+#[tokio::test]
 async fn a_korean_instruction_with_an_indefinite_word_opens_one_linked_goal_on_a_fresh_item() {
     let (_db, s, _m, core, goal) = closed("outcome_ko_anyone").await;
     let before = goal_count(&s).await;
