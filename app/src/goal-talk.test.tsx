@@ -129,6 +129,33 @@ describe("a message to one goal, by quoting its card in the chat", () => {
     }
   }
 
+  test.each([false, true])("a picture still loading when its goal closes needs a fresh choice and Send (queued: %s)", async queued => {
+    const source = new ClosingGoal({ todoList: true });
+    const item = vi.spyOn(source, "talk"), agent = vi.spyOn(source, "agentTalk");
+    const { view, talk } = await chat(source);
+    fireEvent.click(await quote(talk, "릴리스 노트 정리"));
+    const read = FileReader.prototype.readAsDataURL, gate = openGate();
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(function (this: FileReader, file) {
+      void gate.promise.then(() => read.call(this, file));
+    });
+    fireEvent.change(talk.getByTestId("talk-picker"), { target: { files: [png()] } });
+    const sendButton = talk.getByRole("button", { name: "보내기" });
+    expect(sendButton.hasAttribute("disabled")).toBe(false);
+    if (queued) fireEvent.click(sendButton);
+    source.closeGoal("G1");
+    await act(async () => { await view.store.refresh(); });
+    gate.open();
+    await talk.findByTestId("attach-picture");
+    expect(sendButton.hasAttribute("disabled")).toBe(true);
+    expect(agent).not.toHaveBeenCalled();
+    expect(item).not.toHaveBeenCalled();
+    fireEvent.click(talk.getByRole("button", { name: "일반 대화 선택" }));
+    expect(agent).not.toHaveBeenCalled();
+    fireEvent.click(sendButton);
+    await waitFor(() => expect(agent).toHaveBeenCalledTimes(1));
+    expect(agent.mock.calls[0][1].parts.map(part => part.type)).toEqual(["image"]);
+  });
+
   test("choosing ordinary chat clears the goal restored by a late refusal", async () => {
     const source = new ClosingGoal({ todoList: true }), gate = openGate();
     source.scene.rows.find(row => row.id === "G4")!.state = "running";
