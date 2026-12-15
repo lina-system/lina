@@ -1231,6 +1231,35 @@ const drivers = {
       await page.getByTestId("screen-nodes").waitFor();
       return "back on #/nodes";
     });
+    const tool = page.getByTestId("machine-tool").filter({ hasText: "글결" });
+    const captureLogin = (state) => page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `login-${state}-${page.viewportSize().width}.png`) });
+    await step("only the checked tool shows signed in", async () => {
+      await rows().filter({ has: page.getByText("연결됨", { exact: true }) }).getByRole("link").click();
+      await tool.getByText(/로그인 여부 미확인/).waitFor();
+      await page.getByTestId("machine-tool").filter({ hasText: "탐색" }).getByText(/로그인됨/).waitFor();
+      await captureLogin("results");
+      return (await page.getByTestId("machine-tool").allInnerTexts()).join(" | ");
+    });
+    const requestLogin = async () => {
+      await tool.getByRole("button", { name: "글결 로그인", exact: true }).click();
+      await tool.getByText(/로그인 요청됨/).waitFor();
+      await tool.getByRole("button", { name: "글결 로그인 취소" }).waitFor();
+      return text(tool);
+    };
+    await step("request a tool sign-in", requestLogin);
+    await step("cancellation ends the request without restarting it", async () => {
+      await tool.getByRole("button", { name: "글결 로그인 취소" }).click();
+      await tool.getByText(/로그인 취소됨/).waitFor();
+      await captureLogin("cancelled");
+      return text(tool);
+    });
+    await step("retry only on a new click", async () => {
+      const pending = await requestLogin();
+      await captureLogin("retry");
+      await page.goBack();
+      await page.getByTestId("detail-frame").waitFor({ state: "detached" });
+      return pending;
+    });
     await step("a name a node already has is refused in words, and the sheet stays on the name", async () => {
       const taken = (await rows().first().locator(".title").innerText()).trim();
       await page.getByTestId("node-join").click();

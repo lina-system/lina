@@ -938,8 +938,23 @@ export class SyntheticSource implements Source {
     const machine = this.scene.devices.nodes.find((e) => e.name === name), found = machine?.tools.find((e) => e.name === tool);
     if (!machine) return fail(404, "no work machine has this name");
     if (!found) return fail(404, "the machine reports no tool of this name");
-    found.signingIn = true; this.changed(work("machine", name));
+    if (found.signingIn) return fail(409, "a sign-in of this tool on this machine is already running");
+    found.signingIn = true;
+    found.signInRequest = crypto.randomUUID();
+    delete found.signInChecked;
+    this.changed(work("machine", name));
     return okData({ ok: true, device: name, action: "sign-in", state: "started" });
+  }
+
+  async cancelDeviceSignIn(name: string, ask: string): Promise<WriteResult<null>> {
+    const machine = this.scene.devices.nodes.find(node => node.name === name);
+    const tool = machine?.tools.find(row => row.signingIn && row.signInRequest === ask);
+    if (!tool) return fail(409, "this sign-in is no longer pending", "stale_sign_in");
+    tool.signingIn = false;
+    tool.signIn = "cancelled";
+    delete tool.signInRequest;
+    this.changed(work("machine", name));
+    return okData(null);
   }
 
   async inviteNode(name: string): Promise<WriteResult<NodeInvite>> {

@@ -90,6 +90,8 @@ struct Held {
 struct Answer {
     #[serde(skip_serializing_if = "Option::is_none")]
     sign_in: Option<nodes::SignIn>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_sign_ins: Option<Vec<Uuid>>,
     run: Option<Given>,
     stop: Vec<Uuid>,
     notes: Vec<Note>,
@@ -779,10 +781,7 @@ async fn sign_in_end(
     report: Result<Json<nodes::SignInReport>, axum::extract::rejection::JsonRejection>,
 ) -> Res<StatusCode> {
     let Json(report) = report.map_err(|_| {
-        Refusal::bad_request(
-            "invalid_sign_in",
-            "send only signed_in, cancelled or failed as the outcome",
-        )
+        Refusal::bad_request("invalid_sign_in", "send only a supported sign-in outcome")
     })?;
     let token = bearer(&headers)?;
     let accepted = app
@@ -812,7 +811,7 @@ async fn poll(
     Json(poll): Json<Poll>,
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
-    let (stop, notes, run, probe, sign_in) = app
+    let (stop, notes, run, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
                 return Ok(None);
@@ -880,7 +879,12 @@ async fn poll(
                 None => None,
             };
             let sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
-            Ok(Some((stop, notes, run, probe, sign_in)))
+            let active_sign_ins = if poll.accepts_sign_in {
+                Some(nodes::active_sign_ins(tx, machine).await?)
+            } else {
+                None
+            };
+            Ok(Some((stop, notes, run, probe, sign_in, active_sign_ins)))
         })
         .await?
         .ok_or_else(unauthorized)?;
@@ -907,6 +911,7 @@ async fn poll(
         lease: app.lease.as_secs_f64(),
         probe,
         sign_in,
+        active_sign_ins,
     }))
 }
 

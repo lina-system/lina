@@ -86,6 +86,19 @@ paths:
       parameters: [{name: name, in: path, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [tool], properties: {tool: {type: string}}}}}}
       responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAsk'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/sign-in/{ask}/cancel:
+    post:
+      operationId: cancelDeviceSignIn
+      description: Cancel this pending sign-in request. The node stops the command on its next poll. This does not sign out an account.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: ask, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '204': {description: Request cancelled}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /quota:
     get: {operationId: getQuota, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/QuotaView'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}}}
   /usage:
@@ -299,7 +312,7 @@ components:
         seenAt: {type: integer, nullable: true}
         cap: {type: integer, minimum: 0}
         running: {type: integer, minimum: 0}
-        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true}, signingIn: {type: boolean}}}}
+        tools: {type: array, items: {type: object, additionalProperties: false, required: [name, state, failure, signIn, signingIn], properties: {name: {type: string}, state: {type: string, enum: [passing, failing]}, failure: {type: object, nullable: true, additionalProperties: false, required: [kind, exitCode, tail, since], properties: {kind: {type: string, enum: [no_start, version, timeout, no_token, sandbox, unknown]}, exitCode: {type: integer, nullable: true}, tail: {type: string}, since: {type: integer}}}, signIn: {type: string, nullable: true, description: 'Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired.'}, signingIn: {type: boolean}, signInChecked: {type: boolean, description: 'True only for a session confirmed by the tool status command.'}, signInRequest: {type: string, format: uuid, description: 'Pending request that the owner may cancel.'}}}}
         os: {type: string, nullable: true, enum: [linux, macos, null]}
         arch: {type: string, nullable: true}
         cpus: {type: integer, minimum: 0, nullable: true}

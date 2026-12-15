@@ -250,6 +250,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{name}/sign-in/{ask}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Cancel this pending sign-in request. The node stops the command on its next poll. This does not sign out an account. */
+        post: operations["cancelDeviceSignIn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/invites": {
         parameters: {
             query?: never;
@@ -1217,8 +1234,16 @@ export interface components {
                     tail: string;
                 } | null;
                 name: string;
+                /** @description Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired. */
                 signIn: string | null;
+                /** @description True only for a session confirmed by the tool status command. */
+                signInChecked?: boolean;
                 signingIn: boolean;
+                /**
+                 * Format: uuid
+                 * @description Pending request that the owner may cancel.
+                 */
+                signInRequest?: string;
                 /** @enum {string} */
                 state: "passing" | "failing";
             }[];
@@ -1976,6 +2001,31 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    cancelDeviceSignIn: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                ask: string;
+                name: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Request cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };

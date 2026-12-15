@@ -248,8 +248,20 @@ function RunnerPage({ name, field }: { name: string; field?: string }) {
 
 function MachineToolRow({ machine, tool }: { machine: string; tool: MachineTool }) {
   const { store, now, locked } = useSettings(), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const signIn = async () => { setBusy(true); setError(undefined); const result = await store.write((source) => source.signInDevice(machine, tool.name)); if (!result.ok) setError(writeError("signIn", result)); setBusy(false); };
-  return <SettingRow title={tool.name} sub={machineToolLine(tool, now)} error={error} testid="machine-tool" control={<button type="button" class="text-button" aria-label={`${tool.name} ${tool.signingIn ? W.loginRequested : W.signIn}`} disabled={locked || tool.signingIn || busy} onClick={() => void signIn()}>{tool.signingIn ? W.loginRequested : W.signIn}</button>} />;
+  const ask = tool.signingIn && tool.signInRequest;
+  const label = ask ? W.cancelLogin : tool.signingIn ? W.loginRequested : W.signIn;
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    const result = ask
+      ? await store.write(source => source.cancelDeviceSignIn(machine, ask))
+      : await store.write(source => source.signInDevice(machine, tool.name));
+    if (!result.ok) setError(writeError("signIn", result));
+    setBusy(false);
+  };
+  return <SettingRow title={tool.name} sub={machineToolLine(tool, now)} error={error} testid="machine-tool" control={
+    <button type="button" class="text-button" aria-label={`${tool.name} ${label}`} disabled={locked || busy || (tool.signingIn && !ask)} onClick={() => void submit()}>{label}</button>
+  } />;
 }
 
 function DevicePage({ name }: { name: string }) {
