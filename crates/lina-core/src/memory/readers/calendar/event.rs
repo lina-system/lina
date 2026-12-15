@@ -4,6 +4,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone as _, U
 use chrono_tz::Tz;
 use serde::Deserialize;
 
+use super::exceptions::{Cancellation, Change};
 use crate::memory::keep::channels::ChannelMessage;
 use crate::memory::readers::ReadError;
 
@@ -12,9 +13,12 @@ const SENDER: &str = "events";
 const CANCELLED: &str = "cancelled";
 
 #[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Event {
     id: String,
     status: Option<String>,
+    recurring_event_id: Option<String>,
+    original_start_time: Option<RawWhen>,
     updated: Option<String>,
     summary: Option<String>,
     location: Option<String>,
@@ -39,17 +43,19 @@ enum When {
 }
 
 impl Event {
-    pub(super) fn missing_from_snapshot(calendar: &str, id: String) -> ChannelMessage {
-        Self::row(calendar, id, DateTime::UNIX_EPOCH, "unavailable".to_owned())
+    pub(super) fn missing_from_snapshot(calendar: &str, id: String) -> Change {
+        Change {
+            message: Self::row(calendar, id, DateTime::UNIX_EPOCH, "unavailable".to_owned()),
+            cancellation: None,
+        }
     }
 
-    /// A cancelled item may carry only its id, so it becomes a tombstone that replaces the stored text.
     pub(super) fn message(
         self,
         calendar: &str,
         zone: Tz,
         now: DateTime<Utc>,
-    ) -> Result<ChannelMessage, ReadError> {
+    ) -> Result<Change, ReadError> {
         if self.id.trim().is_empty() {
             return Err(bad("event id is blank"));
         }
@@ -62,20 +68,37 @@ impl Event {
                     .map_err(|_| bad("event updated is not an RFC 3339 time"))
             })
             .transpose()?;
-        let (ts, text) = if self.status.as_deref() == Some(CANCELLED) {
-            (
-                updated.unwrap_or(DateTime::UNIX_EPOCH),
-                CANCELLED.to_owned(),
-            )
+        let (ts, text, cancellation) = if self.status.as_deref() == Some(CANCELLED) {
+            let cancellation = match (self.recurring_event_id, self.original_start_time) {
+                (None, None) => None,
+                (Some(series), Some(start)) if !series.trim().is_empty() && series != self.id => {
+                    Some(Cancellation {
+                        series,
+                        start: start.original()?,
+                    })
+                }
+                _ => return Err(bad("incomplete recurring cancellation")),
+            };
+            let text = cancellation
+                .as_ref()
+                .map_or_else(|| CANCELLED.to_owned(), Cancellation::label);
+            (updated.unwrap_or(DateTime::UNIX_EPOCH), text, cancellation)
         } else {
             let ts = updated.ok_or_else(|| bad("event updated is missing"))?;
-            let text = self.text(zone)?;
-            (ts, text)
+            (ts, self.text(zone)?, None)
         };
-        Ok(Self::row(calendar, self.id, ts, text))
+        Ok(Change {
+            message: Self::row(calendar, self.id, ts, text),
+            cancellation,
+        })
     }
 
-    fn row(calendar: &str, id: String, ts: DateTime<Utc>, text: String) -> ChannelMessage {
+    pub(super) fn row(
+        calendar: &str,
+        id: String,
+        ts: DateTime<Utc>,
+        text: String,
+    ) -> ChannelMessage {
         ChannelMessage {
             channel: CHANNEL.to_owned(),
             account: calendar.to_owned(),
@@ -154,6 +177,16 @@ impl Event {
 }
 
 impl RawWhen {
+    fn original(self) -> Result<String, ReadError> {
+        self.parse()?;
+        match (self.date, self.date_time, self.time_zone) {
+            (Some(day), _, _) => Ok(day),
+            (_, Some(time), Some(zone)) => Ok(format!("{time} ({zone})")),
+            (_, Some(time), None) => Ok(time),
+            _ => Err(bad("missing occurrence time")),
+        }
+    }
+
     fn parse(&self) -> Result<When, ReadError> {
         let named = self
             .time_zone

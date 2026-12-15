@@ -1,6 +1,7 @@
 mod event;
+mod exceptions;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -13,6 +14,7 @@ use super::{REQUEST_TIMEOUT, ReadError};
 use crate::memory::keep::channels::ChannelMessage;
 use crate::permissions::secrets::Secret;
 use event::Event;
+use exceptions::{Cancellation, Change};
 
 pub const DEFAULT_API: &str = "https://www.googleapis.com";
 
@@ -22,6 +24,8 @@ pub struct CalendarState {
     completed: Option<Checkpoint>,
     drain: Option<Drain>,
     last_gap: Option<Gap>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cancellations: BTreeMap<String, Cancellation>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -82,7 +86,7 @@ enum Next {
 }
 
 struct Page {
-    messages: Vec<ChannelMessage>,
+    changes: Vec<Change>,
     next: Next,
 }
 
@@ -166,12 +170,12 @@ impl<'a> Reader<'a> {
             (None, Some(s)) if !s.trim().is_empty() => Next::Complete(s),
             _ => return Err(ReadError::decode("invalid calendar continuation")),
         };
-        let messages = events
+        let changes = events
             .items
             .into_iter()
             .map(|e| e.message(self.calendar, zone, now))
             .collect::<Result<_, _>>()?;
-        Ok(Some(Page { messages, next }))
+        Ok(Some(Page { changes, next }))
     }
 }
 
@@ -242,29 +246,30 @@ pub async fn read_pass(
         None => None,
     };
     let mut page = drain.map(|d| d.page.clone());
-    let mut messages = Vec::new();
+    let mut changes = Vec::new();
+    let mut checkpoint = None;
+    let mut gap = previous.and_then(|s| s.last_gap.clone());
     for _ in 0..max_calls {
         let sync = completed
             .filter(|_| missing.is_none())
             .map(|c| c.sync.as_str());
         let Some(batch) = reader.list(100, sync, page.as_deref(), now).await? else {
-            messages.clear();
+            changes.clear();
             page = None;
             missing = Some(existing(owner, room).await?);
             started = now.timestamp();
             continue;
         };
         if let Some(ids) = &mut missing {
-            for m in &batch.messages {
-                ids.remove(&m.id);
+            for change in &batch.changes {
+                ids.remove(&change.message.id);
             }
         }
-        messages.extend(batch.messages);
+        changes.extend(batch.changes);
         match batch.next {
             Next::Page(p) => page = Some(p),
             Next::Complete(sync) => {
-                let mut gap = previous.and_then(|s| s.last_gap.clone());
-                if let Some(ids) = missing {
+                if let Some(ids) = missing.take() {
                     if let Some(c) = completed {
                         gap = Some(Gap {
                             after: c.started,
@@ -272,34 +277,39 @@ pub async fn read_pass(
                         });
                     }
                     for id in ids {
-                        messages.push(Event::missing_from_snapshot(calendar, id));
+                        changes.push(Event::missing_from_snapshot(calendar, id));
                     }
                 }
-                *state = CalendarState {
-                    calendar: Some(key),
-                    completed: Some(Checkpoint { sync, started }),
-                    drain: None,
-                    last_gap: gap,
-                };
-                return Ok(messages);
+                checkpoint = Some(Checkpoint { sync, started });
+                break;
             }
         }
     }
-    let page = page
-        .filter(|_| max_calls > 0)
-        .ok_or_else(|| ReadError::Failed {
-            code: "read_incomplete",
-            detail: "no event page read".to_owned(),
-        })?;
-    *state = CalendarState {
-        calendar: Some(key),
-        completed: completed.cloned(),
-        drain: Some(Drain {
+    let drain = if checkpoint.is_none() {
+        let page = page
+            .filter(|_| max_calls > 0)
+            .ok_or_else(|| ReadError::Failed {
+                code: "read_incomplete",
+                detail: "no event page read".to_owned(),
+            })?;
+        Some(Drain {
             started,
             page,
             missing,
-        }),
-        last_gap: previous.and_then(|s| s.last_gap.clone()),
+        })
+    } else {
+        None
+    };
+    let mut cancellations = previous
+        .map(|s| s.cancellations.clone())
+        .unwrap_or_default();
+    let messages = exceptions::apply(owner, room, calendar, changes, &mut cancellations).await?;
+    *state = CalendarState {
+        calendar: Some(key),
+        completed: checkpoint.or_else(|| completed.cloned()),
+        drain,
+        last_gap: gap,
+        cancellations,
     };
     Ok(messages)
 }

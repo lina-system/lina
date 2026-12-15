@@ -192,7 +192,8 @@ async fn collect(
 }
 
 fn restart(state: &ReaderState) -> ReaderState {
-    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("calendar-state.json");
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("calendar-{}.json", uuid::Uuid::new_v4()));
     state.save(&path).unwrap();
     let bytes = std::fs::read_to_string(&path).unwrap();
     assert!(!bytes.contains(TOKEN) && !bytes.contains(CAL) && !bytes.contains("synthetic-hidden"));
@@ -557,4 +558,140 @@ async fn scheduled_empty_read_preserves_last_success_on_failure_and_resumes() {
         "maxResults=100&showDeleted=true&syncToken=empty",
         "maxResults=100&showDeleted=true&syncToken=recovered",
     ]);
+}
+
+#[cfg(feature = "engine")]
+#[tokio::test]
+async fn a_cancelled_occurrence_updates_the_same_series_and_instance_quotes() {
+    use harness::{alpha_db, call1, done, parsed, run, say, says};
+    let db = alpha_db("calendar_exception");
+    let mut c = owner(&db).await;
+    let mut series = event("parent1", "Orchard");
+    series["recurrence"] = json!(["RRULE:FREQ=DAILY;COUNT=4"]);
+    let instance = |id: &str, day: u8, title: &str| {
+        let mut item = event(id, title);
+        item["recurringEventId"] = json!("parent1");
+        item["start"]["dateTime"] = json!(format!("2027-03-{day:02}T23:00:00-05:00"));
+        item["end"]["dateTime"] = json!(format!("2027-03-{:02}T00:00:00-05:00", day + 1));
+        item["originalStartTime"] = item["start"].clone();
+        item
+    };
+    let second = instance("second1", 5, "Withdrawn meeting");
+    let third = instance("third1", 6, "Neighbour");
+    let cancelled = json!({"id":"second1","status":"cancelled","recurringEventId":"parent1",
+        "originalStartTime":second["originalStartTime"]});
+    let provider = Provider::start(vec![
+        complete(json!([series, second, third]), "first"),
+        complete(json!([cancelled]), "second"),
+    ])
+    .await;
+    let mut state = ReaderState::default();
+    collect(&provider, &mut c, &mut state, 1, 0).await.unwrap();
+    let refs: Vec<String> = c
+        .query(
+            "SELECT 'chan:' || message_id FROM memory.channel_messages ORDER BY key",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    let [parent, occurrence, neighbour] = refs.as_slice() else {
+        panic!("expected the parent and two instances");
+    };
+    let mut resumed = restart(&state);
+    collect(&provider, &mut c, &mut resumed, 1, 1)
+        .await
+        .unwrap();
+    provider.check(&[
+        "maxResults=100&showDeleted=true",
+        "maxResults=100&showDeleted=true&syncToken=first",
+    ]);
+    let (m, core) = run(
+        &db,
+        vec![
+            call1(
+                "series_find",
+                "search",
+                json!({"channel":"calendar","query":"Orchard"}),
+            ),
+            call1(
+                "date_find",
+                "search",
+                json!({"channel":"calendar","query":"2027-03-05"}),
+            ),
+            call1("parent_open", "open", json!({"ref":parent})),
+            call1("occurrence_open", "open", json!({"ref":occurrence})),
+            call1("neighbour_open", "open", json!({"ref":neighbour})),
+            says("Checked."),
+        ],
+    );
+    done(&say(&core, "Check the cancelled occurrence.").await);
+    for (id, reference) in [
+        ("series_find", parent),
+        ("date_find", occurrence),
+        ("parent_open", parent),
+        ("occurrence_open", occurrence),
+        ("neighbour_open", neighbour),
+    ] {
+        let result = parsed(&m, id);
+        let quote = result["external"].as_str().unwrap();
+        assert!(quote.contains(&format!("source: {reference} |")));
+        assert!(!quote.contains(CAL) && !quote.contains("parent1") && !quote.contains("second1"));
+        if id.ends_with("open") {
+            assert_eq!(result["grade"], "external");
+            assert_eq!(result["ref"].as_str(), Some(reference.as_str()));
+        }
+        if reference == neighbour {
+            assert!(quote.contains("Neighbour") && !quote.contains("cancelled"));
+            continue;
+        }
+        assert!(!quote.contains("Withdrawn meeting"));
+        assert!(
+            quote.contains("cancelled occurrence: 2027-03-05T23:00:00-05:00"),
+            "{id} lost the cancellation or its original start"
+        );
+        if reference == parent {
+            assert!(quote.contains("Orchard") && quote.contains("RRULE:FREQ=DAILY;COUNT=4"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_all_day_exception_can_arrive_before_its_series_and_be_restored() {
+    let db = support::database("calendar_all_day_exception");
+    let mut c = owner(&db).await;
+    let series = json!({"id":"series1","updated":"2026-02-14T01:00:00Z","summary":"Camp",
+        "start":{"date":"2027-06-01"},"end":{"date":"2027-06-02"},"recurrence":["RRULE:FREQ=DAILY;COUNT=3"]});
+    let exception = json!({"id":"instance1","recurringEventId":"series1","status":"cancelled",
+        "originalStartTime":{"date":"2027-06-02"}});
+    let restored = json!({"id":"instance1","recurringEventId":"series1","status":"confirmed",
+        "originalStartTime":{"date":"2027-06-02"},"updated":"2026-02-15T01:00:00Z",
+        "start":{"date":"2027-06-02"},"end":{"date":"2027-06-03"}});
+    let provider = Provider::start(vec![
+        list(json!([exception]), "nextPageToken", "more"),
+        complete(json!([series]), "first"),
+        complete(json!([restored]), "second"),
+    ])
+    .await;
+    let mut state = ReaderState::default();
+    for pass in 0..3 {
+        collect(&provider, &mut c, &mut state, 1, pass)
+            .await
+            .unwrap();
+        state = restart(&state);
+        if pass > 0 {
+            let text: String = c
+                .query_one(
+                    "SELECT text FROM memory.channel_messages WHERE key='series1'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert!(text.contains("Camp") && text.contains("RRULE:FREQ=DAILY;COUNT=3"));
+            assert_eq!(text.contains("cancelled occurrence: 2027-06-02"), pass == 1);
+        }
+    }
 }
