@@ -19,6 +19,7 @@ async fn upload_twice(name: &str, existing: bool) {
     let local = h.dir("local").join(keep::FOLDER);
     let work = h.dir("work");
     fs::create_dir(&work).unwrap();
+    lina_node::git(&work, &["init", "-q"]);
     let note = work.join("note");
     fs::write(&note, b"sample").unwrap();
     let mut handle = keep::files(
