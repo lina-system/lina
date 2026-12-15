@@ -277,8 +277,9 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     if (!scroller || !seen.current.lines.length) return;
     // Only a move up counts as the owner reading up: a move down is the layout's, and the anchor below brings it back.
     if (scroller.scrollTop < lastTop.current) moved(scroller);
-    if (atEnd.current && !springing.current) pin(scroller);
-    else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
+    if (atEnd.current) {
+      if (!springing.current) pin(scroller);
+    } else if (topMessage.current?.element.isConnected) scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
   });
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
