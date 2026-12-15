@@ -240,11 +240,35 @@ test.describe("turn controls, approvals and secret writes", () => {
   test.describe("mocked card items", () => {
     test.use({ serviceWorkers: "block" });
 
+    const base = { kind: "todo" as const, state: "not_started" as const, detail: [] as string[], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null };
+    const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
+    const make = (id: string, title: string, approval: NonNullable<TodoItem["todo"]["approval"]>): TodoItem => ({ ...base, id, title, todo: { ...asked, approval } });
+
+    for (const fixture of ["mcp-cost", "mcp-unknown"] as const) {
+      for (const view of ["talk/ag-1", "todos"]) {
+        test(`MCP connection ${fixture} in ${view}`, async ({ page }, info) => {
+          const item = make("ap-mcp", "MCP", approvalOf(fixture));
+          await serveCore(page, {
+            mutate: (_s, bodies) => { (bodies.get(routePath("items")) as Items).items.push(item); },
+            talk: { agent: "ag-1", session_id: "s", messages: [{ id: "m", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: item.id } }] } as AgentTalkHistory,
+          });
+          await page.goto(`/app/#/${view}`);
+          if (view === "todos") await page.locator('[data-id="ap-mcp"] .todo-decision').click();
+          const card = page.locator('[data-testid="item-card"][data-item="ap-mcp"]:visible');
+          await expect(card).toBeVisible();
+          await expect(card.locator(".item-card-tile")).toHaveText(["거절", "승인"]);
+          await card.screenshot({ path: info.outputPath("connection.png"), animations: "disabled" });
+          const visible = await card.innerText();
+          for (const field of ["https://reports.example.invalid/mcp", "reports 연결", "ag-1만 사용", "OAuth 로그인 필요", "계정 work", "신뢰하지 않음", "지원 권한 rows.read, sheets.read", "요청 권한 미지정", "제공자 기본 권한 알 수 없음", fixture === "mcp-cost" ? "0.05 USD" : "비용 알 수 없음"]) {
+            expect(visible).toContain(field);
+          }
+          expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+        });
+      }
+    }
+
     test("the approvals' to-do cards read what is being approved, in words", async ({ page }, info) => {
       const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
-      const base = { kind: "todo" as const, state: "not_started" as const, detail: [] as string[], since: 0, line: "", agent: "ag-1", doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null };
-      const asked = { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent" as const, judgement: true, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["approve", "reject"], reason: "", recommend: "" };
-      const make = (id: string, title: string, approval: NonNullable<TodoItem["todo"]["approval"]>): TodoItem => ({ ...base, id, title, todo: { ...asked, approval } });
       const TODOS = [
         make("ap-del", "secret_delete", approvalOf("secret-delete")),
         make("ap-share", "secret_share", approvalOf("secret-share")),

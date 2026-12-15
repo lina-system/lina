@@ -1019,6 +1019,7 @@ async fn start(
             given,
             prepared.continued,
             account_tmp,
+            disk,
             &mut before,
         )
         .await;
@@ -1867,7 +1868,13 @@ pub async fn drive(
             };
             match snapshot {
                 Ok(save) => report.checkpoint = Some(save),
-                Err(_) => report.resume_error = Some(lina_core::goals::resume::Failure::Snapshot),
+                Err(error) => {
+                    use lina_core::goals::resume::Failure;
+                    report.resume_error = Some(match error {
+                        Failure::LargeFileMismatch => error,
+                        _ => Failure::Snapshot,
+                    });
+                }
             }
         }
         let result = tokio::select! {

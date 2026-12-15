@@ -16,6 +16,8 @@ use crate::wire::worker::Journal;
 #[serde(rename_all = "snake_case")]
 pub enum Failure {
     Workspace,
+    LargeFileMismatch,
+    LargeFileUnavailable,
     Journal,
     MissingJournal,
     SessionFiles,
@@ -25,6 +27,8 @@ pub enum Failure {
 impl Failure {
     pub fn cause(self) -> &'static str {
         match self {
+            Self::LargeFileMismatch => "resume: large file failed integrity verification",
+            Self::LargeFileUnavailable => "resume: could not retrieve the large file",
             Self::Workspace => "resume: workspace manifest mismatch",
             Self::Journal => "resume: journal digest mismatch",
             Self::MissingJournal => "resume: missing journal",
@@ -76,6 +80,8 @@ pub struct Pair {
     pub parent: Option<i64>,
     pub files: BTreeMap<String, SavedFile>,
     pub local: BTreeMap<String, SavedFile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub large: BTreeMap<String, String>,
     pub deleted: Vec<String>,
     pub journal: String,
     pub journal_size: usize,
@@ -159,6 +165,25 @@ impl Save {
         }
         if p.journal_size > MAX_UNENCODED_BYTES || p.deleted.windows(2).any(|w| w[0] >= w[1]) {
             return Err("resume: invalid snapshot size or deletion list");
+        }
+        for (name, text) in &p.large {
+            let Some(under) = name.strip_prefix("large/") else {
+                return Err("resume: invalid large file path");
+            };
+            let pointer = crate::large_files::Pointer::parse(text.as_bytes())
+                .ok_or("resume: invalid large file pointer")?;
+            if !allowed(name)
+                || p.files.contains_key(name)
+                || p.deleted.binary_search(name).is_ok()
+                || pointer.size > crate::large_files::LARGEST
+                || (under != pointer.sha256.to_string()
+                    && !p
+                        .files
+                        .get(under)
+                        .is_some_and(|file| file.bytes == text.as_bytes()))
+            {
+                return Err("resume: inconsistent large file reference");
+            }
         }
         let mut total = p.journal_size;
         if p.local.iter().any(|(name, file)| {

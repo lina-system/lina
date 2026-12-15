@@ -181,7 +181,7 @@ impl Registration {
             text: &format!("Supported scopes: {scopes}\nDeclared costs: {costs}"),
         }]);
         Question::Approval {
-            target: format!("MCP server {}", self.route),
+            target: format!("MCP {} 연결 · {agent}만 사용", self.route),
             summary: format!(
                 "Connect {} ({}) via OAuth as {} for {} only. Untrusted. Sign-in required.\nRequested scopes: none specified. The default scopes are unknown.\n{details}",
                 self.route, self.url, self.account, agent

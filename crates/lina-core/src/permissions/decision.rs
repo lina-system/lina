@@ -324,16 +324,36 @@ pub async fn sweep_within(
         } else {
             continue;
         };
-        let room = match &handle {
-            CopyLocation::Local(local) => keep::room(kept, local),
-            CopyLocation::Node(copy) => copy.bytes,
-        };
         let what = format!("the kept snapshot of decision {decision}");
+        let mut measuring = None;
         let written = store
             .shared(async |tx| {
                 if tx.query_opt(CLAIM, &[&decision]).await?.is_none() {
                     return Ok(None);
                 }
+                // An undo of a different decision can free space while the claim waits.
+                if at >= oldest {
+                    let dir = kept.to_owned();
+                    let measured = tokio::task::spawn_blocking(move || {
+                        let lock = keep::hold(&dir, false)?;
+                        Ok::<_, std::io::Error>((lock, keep::store_size(&dir)))
+                    })
+                    .await;
+                    match measured {
+                        Ok(Ok((lock, bytes))) if bytes + remote > most_room => {
+                            measuring = Some(lock)
+                        }
+                        Ok(Ok(_)) => return Ok(None),
+                        error => {
+                            eprintln!("lina-core: measuring kept copies for removal: {error:?}");
+                            return Ok(None);
+                        }
+                    }
+                }
+                let room = match &handle {
+                    CopyLocation::Local(local) => keep::room(kept, local),
+                    CopyLocation::Node(copy) => copy.bytes,
+                };
                 spend(
                     tx,
                     decision,
@@ -346,6 +366,7 @@ pub async fn sweep_within(
                 .map(Some)
             })
             .await;
+        drop(measuring);
         match written {
             Ok(by) => {
                 if by.is_some() {

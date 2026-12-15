@@ -8,6 +8,7 @@ use lina_core::goals::resume::{
     Assignment, Failure, MAX_UNENCODED_BYTES, Pair, Restored, Save, SavedFile, allowed, hash,
     local_name,
 };
+use lina_core::large_files::{LARGEST, Pointer};
 use lina_core::permissions::redact;
 use rustix::fs::Mode;
 
@@ -29,7 +30,7 @@ fn inventory(root: &Path, rel: &Path, paths: &mut BTreeSet<String>) -> Result<()
         let kind = item.file_type().map_err(|_| Failure::Workspace)?;
         if kind.is_dir() {
             inventory(root, &path, paths)?
-        } else if kind.is_file() {
+        } else if kind.is_file() || kind.is_symlink() && name.starts_with("large/") {
             paths.insert(name.to_owned());
         } else {
             return Err(Failure::Workspace);
@@ -63,15 +64,95 @@ fn read_file(f: File, budget: &mut usize, given: &Given) -> Result<(Vec<u8>, boo
     Ok((data, m.mode() & 0o111 != 0))
 }
 
+fn checked_pointer(folder: &Folder, name: &str, given: &Given) -> Result<String, Failure> {
+    use sha2::{Digest, Sha256};
+    let bad = Failure::LargeFileMismatch;
+    let target = fs::read_link(folder.work.join(name)).map_err(|_| bad)?;
+    let digest = target.file_name().and_then(|s| s.to_str()).ok_or(bad)?;
+    let sha256 = digest
+        .parse::<lina_core::large_files::Sha256>()
+        .map_err(|_| bad)?;
+    let cache = &folder.shared()[1];
+    if digest != sha256.to_string() || target != cache.join(digest) {
+        return Err(bad);
+    }
+    let mut file = Dir::open(cache.parent().ok_or(bad)?, "files")
+        .and_then(|d| d.open_file(digest))
+        .map_err(|_| bad)?;
+    let meta = file.metadata().map_err(|_| bad)?;
+    if !meta.is_file() || meta.mode() & 0o7777 != 0o444 || meta.nlink() != 1 || meta.len() > LARGEST
+    {
+        return Err(bad);
+    }
+    let mut hash = Sha256::new();
+    let mut search = Search::new(&given.secrets);
+    let mut buf = vec![0u8; 65536];
+    let mut size = 0;
+    loop {
+        let n = file.read(&mut buf).map_err(|_| bad)?;
+        if n == 0 {
+            break;
+        }
+        size += n as u64;
+        if size > meta.len() || search.feed(&buf[..n]).is_some() {
+            return Err(bad);
+        }
+        hash.update(&buf[..n]);
+    }
+    if size != meta.len() || hash.finalize()[..] != sha256.0 {
+        return Err(bad);
+    }
+    String::from_utf8(Pointer { sha256, size }.bytes()).map_err(|_| bad)
+}
+
+async fn restore_large(
+    folder: &Folder,
+    pair: &Pair,
+    disk: u64,
+    continued: bool,
+) -> Result<(), Failure> {
+    let bad = Failure::LargeFileMismatch;
+    let cache = &folder.shared()[1];
+    let work = Dir::open(&folder.work, "").map_err(|_| bad)?;
+    for (name, text) in &pair.large {
+        let pointer = Pointer::parse(text.as_bytes()).ok_or(bad)?;
+        let path = Path::new(name);
+        let target = cache.join(pointer.sha256.to_string());
+        if continued && fs::read_link(folder.work.join(path)).map_err(|_| bad)? != target {
+            return Err(bad);
+        }
+        crate::fetch::restore_cache(cache.parent().ok_or(bad)?, pointer, disk)
+            .await
+            .map_err(|error| match error {
+                crate::fetch::FetchError::Differs => bad,
+                _ => Failure::LargeFileUnavailable,
+            })?;
+        if !continued {
+            work.at(path.parent().ok_or(bad)?)
+                .map_err(|_| bad)?
+                .symlink(&target, path.file_name().ok_or(bad)?)
+                .map_err(|_| bad)?;
+        }
+    }
+    Ok(())
+}
+
 fn files(
     folder: &Folder,
     given: &Given,
     budget: &mut usize,
+    large: &mut BTreeMap<String, String>,
 ) -> Result<BTreeMap<String, SavedFile>, Failure> {
     let mut names = BTreeSet::new();
     inventory(&folder.work, Path::new(""), &mut names)?;
+    for name in &names {
+        if name.starts_with("large/") && folder.work.join(name).is_symlink() {
+            large.insert(name.clone(), checked_pointer(folder, name, given)?);
+        }
+    }
     names
         .into_iter()
+        .filter(|name| !large.contains_key(name))
         .map(|name| {
             let (bytes, executable) = read(&folder.work.join(&name), budget, given)?;
             if let Ok(s) = std::str::from_utf8(&bytes)
@@ -197,11 +278,12 @@ pub(super) async fn snapshot(
     };
     let mut budget = MAX_UNENCODED_BYTES;
     let journal = journal(folder, given, &mut budget)?;
-    let files = files(folder, given, &mut budget)?;
+    let mut large = BTreeMap::new();
+    let files = files(folder, given, &mut budget, &mut large)?;
     let local = local_files(&local_dir(folder, given, account_tmp)?, given, &mut budget)?;
     let deleted = before
         .iter()
-        .filter(|n| !files.contains_key(*n))
+        .filter(|n| !files.contains_key(*n) && !large.contains_key(*n))
         .cloned()
         .collect();
     let pair = Pair {
@@ -211,6 +293,7 @@ pub(super) async fn snapshot(
         parent: assignment.revision,
         files,
         local,
+        large,
         deleted,
         journal_size: journal.len(),
         journal_digest: hash(journal.as_bytes()),
@@ -298,6 +381,7 @@ pub(super) async fn prepare(
     given: &Given,
     continued: bool,
     account_tmp: Option<&Path>,
+    disk: u64,
     before: &mut BTreeSet<String>,
 ) -> Result<(), Failure> {
     let Some(Assignment {
@@ -336,7 +420,9 @@ pub(super) async fn prepare(
     if journal(folder, given, &mut budget)? != p.journal {
         return Err(Failure::Journal);
     }
-    if files(folder, given, &mut budget)? != p.files {
+    restore_large(folder, p, disk, continued).await?;
+    let mut large = BTreeMap::new();
+    if files(folder, given, &mut budget, &mut large)? != p.files || large != p.large {
         return Err(Failure::Workspace);
     }
     let dir = local_dir(folder, given, account_tmp)?;
@@ -365,6 +451,7 @@ pub(super) async fn prepare(
         return Err(Failure::SessionFiles);
     }
     before.extend(p.files.keys().cloned());
+    before.extend(p.large.keys().cloned());
     before.extend(p.deleted.iter().cloned());
     core.restored(
         Held {
@@ -457,6 +544,7 @@ mod tests {
             parent: None,
             files: BTreeMap::from([("reports".into(), file)]),
             local: BTreeMap::new(),
+            large: BTreeMap::new(),
             deleted: vec!["reports/b".into(), "reports/old/a".into()],
             journal: String::new(),
             journal_size: 0,

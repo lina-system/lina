@@ -117,6 +117,10 @@ impl Dir {
         at::renameat(&self.0, &tmp, &self.0, name.as_ref()).map_err(Into::into)
     }
 
+    pub fn symlink(&self, from: &Path, name: &OsStr) -> io::Result<()> {
+        Ok(at::symlinkat(from, &self.0, name)?)
+    }
+
     pub fn link(&self, from: &Path, name: impl AsRef<OsStr>) -> io::Result<()> {
         match at::linkat(CWD, from, &self.0, name.as_ref(), AtFlags::empty()) {
             Ok(()) | Err(Errno::EXIST) => Ok(()),
