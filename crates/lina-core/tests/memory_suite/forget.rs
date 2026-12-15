@@ -712,7 +712,7 @@ async fn forget_batch_refusal_rolls_back_earlier_deletions() {
     let db = db_init("forget_batch_rollback", &["a"]);
     let c = owner(&db).await;
     let s = store(&db, 1).await;
-    let conv = open_conv(&c, "a").await;
+    let conv = open_conv(&c, "a", "app").await;
 
     let line_valid: i64 = q1!(
         c,
@@ -773,7 +773,7 @@ async fn forget_repo_failure_persists_pending_purge_and_retries() {
     let s = store(&db, 1).await;
     let root = tmp_dir("forget_repo_retry");
     let forge = repository(&root);
-    let conv = open_conv(&c, "a").await;
+    let conv = open_conv(&c, "a", "app").await;
 
     let page_body = b"---\ntype: person\ntitle: Secret Retry\nperson: owner\n---\n\nTemporary note.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret retry fact\n".to_vec();
     forge
@@ -869,7 +869,7 @@ async fn forget_in_file_line_matches_complete_timeline_entries_including_multili
     let s = store(&db, 1).await;
     let root = tmp_dir("forget_in_file_exact");
     let forge = repository(&root);
-    let conv = open_conv(&c, "a").await;
+    let conv = open_conv(&c, "a", "app").await;
 
     let page_body = b"---\ntype: person\ntitle: Bees\nperson: owner\n---\n\nNotes about bees.\n\n---\n\n## Timeline\n- 2026-11-01 | Keeps bees.\n- 2026-11-02 | Keeps bees. Also keeps hens.\n- 2026-11-03 | Keeps bees\n  on the roof.\n- 2026-11-04 | Likes tea.\n".to_vec();
     forge
