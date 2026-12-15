@@ -50,6 +50,7 @@ const FORGET_PAGE: &str =
     "SELECT outcome, page_id, page_path FROM memory.forget_page($1, $2, $3, $4)";
 const FORGET_RULE: &str = "SELECT memory.forget_rule($1, $2, $3)";
 const FORGET_CHAN: &str = "SELECT outcome, affected_pages FROM memory.forget_channel($1, $2, $3)";
+const ENQUEUE_REPO_PURGE: &str = "SELECT memory.enqueue_repo_purge($1, $2, $3, $4, $5)";
 
 const STOPWORDS: &[&str] = &[
     "a",
@@ -282,6 +283,7 @@ pub struct Outcome {
 #[derive(Debug)]
 pub enum ForgetError {
     Refused { message: String, clarify: bool },
+    Repo(String),
     Store(StoreError),
 }
 
@@ -336,17 +338,26 @@ pub async fn run(
     }
 
     let mut refusal: Option<ForgetError> = None;
-    let mut repo_work = RepoWork {
-        purged_pages: Vec::new(),
-        in_file_lines: Vec::new(),
-        sync_refinements: false,
-    };
     let res = store
         .scoped(agent, async |tx| {
-            match run_tx(tx, turn, &unique_refs, scope, &mut repo_work).await {
-                Ok(out) => Ok(Some(out)),
+            tx.batch_execute("SAVEPOINT forget_batch").await?;
+            match run_tx(tx, turn, &unique_refs, scope).await {
+                Ok(out) => {
+                    tx.batch_execute("RELEASE SAVEPOINT forget_batch").await?;
+                    Ok(Some(out))
+                }
                 Err(ForgetError::Refused { message, clarify }) => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT forget_batch")
+                        .await?;
+                    tx.batch_execute("RELEASE SAVEPOINT forget_batch").await?;
                     refusal = Some(ForgetError::Refused { message, clarify });
+                    Ok(None)
+                }
+                Err(ForgetError::Repo(message)) => {
+                    tx.batch_execute("ROLLBACK TO SAVEPOINT forget_batch")
+                        .await?;
+                    tx.batch_execute("RELEASE SAVEPOINT forget_batch").await?;
+                    refusal = Some(ForgetError::Repo(message));
                     Ok(None)
                 }
                 Err(ForgetError::Store(e)) => Err(e),
@@ -364,26 +375,13 @@ pub async fn run(
     };
 
     if let Some(forge) = forge {
-        for (page_id, page_path, include_history) in repo_work.purged_pages {
-            if let Err(error) =
-                pages::forget_page(store, forge, page_id, page_path.as_deref(), include_history)
-                    .await
-            {
-                eprintln!("lina-core: brain forget_page failed: {error}");
-            }
-        }
-        for (page_path, line_text) in repo_work.in_file_lines {
-            if let Err(error) =
-                pages::forget_in_file_line(store, forge, &page_path, &line_text).await
-            {
-                eprintln!("lina-core: brain forget_in_file_line failed: {error}");
-            }
-        }
-        if repo_work.sync_refinements
-            && let Err(error) = pages::sync(store, forge).await
-        {
-            eprintln!("lina-core: brain sync after forget failed: {error}");
-        }
+        pages::drain_pending_repo_purges(store, forge)
+            .await
+            .map_err(|error| {
+                ForgetError::Repo(format!(
+                    "brain repository cleanup is pending retry: {error}"
+                ))
+            })?;
     }
 
     Ok(outcome)
@@ -394,8 +392,12 @@ async fn run_tx(
     turn: Uuid,
     refs: &[TargetRef],
     scope: Scope,
-    repo_work: &mut RepoWork,
 ) -> Result<Outcome, ForgetError> {
+    let mut repo_work = RepoWork {
+        purged_pages: Vec::new(),
+        in_file_lines: Vec::new(),
+        sync_refinements: false,
+    };
     let order = load_order(tx, turn).await?;
     validate_order(&order, refs, scope)?;
 
@@ -420,7 +422,9 @@ async fn run_tx(
                         let page_path: Option<String> = row.get(2);
                         let line_text: Option<String> = row.get(5);
                         if in_file && let (Some(path), Some(text)) = (page_path, line_text) {
-                            repo_work.in_file_lines.push((path, text));
+                            repo_work
+                                .in_file_lines
+                                .push((path, pages::line_digest(&text)));
                         }
                         repo_work.sync_refinements = true;
                         forgotten.push(target.display());
@@ -614,6 +618,46 @@ async fn run_tx(
                 }
             }
         }
+    }
+
+    for (page_id, page_path, include_history) in repo_work.purged_pages {
+        tx.execute(
+            ENQUEUE_REPO_PURGE,
+            &[
+                &"page",
+                &Some(page_id),
+                &page_path,
+                &include_history,
+                &None::<String>,
+            ],
+        )
+        .await?;
+    }
+    for (page_path, line_digest) in repo_work.in_file_lines {
+        tx.execute(
+            ENQUEUE_REPO_PURGE,
+            &[
+                &"line",
+                &None::<i64>,
+                &Some(page_path),
+                &false,
+                &Some(line_digest),
+            ],
+        )
+        .await?;
+    }
+    if repo_work.sync_refinements {
+        tx.execute(
+            ENQUEUE_REPO_PURGE,
+            &[
+                &"sync",
+                &None::<i64>,
+                &None::<String>,
+                &false,
+                &None::<String>,
+            ],
+        )
+        .await?;
     }
 
     Ok(Outcome {

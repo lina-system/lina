@@ -706,3 +706,250 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
     let fresh_after_compiled = sc! { &s, "a", |tx| briefing::fresh(tx, &agent, &stored).await };
     ok!(!fresh_after_compiled);
 }
+
+#[tokio::test]
+async fn forget_batch_refusal_rolls_back_earlier_deletions() {
+    let db = db_init("forget_batch_rollback", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a").await;
+
+    let line_valid: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+         VALUES ('*', current_date, 'owner', 'Valid line that must survive rollback.', 'person:owner')
+         RETURNING line_id"
+    );
+    let missing_id: i64 = line_valid + 99_999;
+
+    let (turn_id, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:batch-1",
+        Some("person:owner"),
+        &format!("Forget line:{line_valid} and line:{missing_id}"),
+    )
+    .await;
+
+    let res = forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn_id,
+        &[TargetRef::Line(line_valid), TargetRef::Line(missing_id)],
+        Scope::Item,
+    )
+    .await;
+    ok!(matches!(res, Err(ForgetError::Refused { .. })));
+
+    let state: String = q1!(
+        c,
+        "SELECT state FROM memory.lines WHERE line_id = $1",
+        line_valid
+    );
+    eq!(
+        state,
+        "current",
+        "earlier target must remain current after later refusal"
+    );
+    eq!(
+        cnt!(c, "memory.forgotten"),
+        0,
+        "refused batch must not commit any forget ledger rows"
+    );
+    eq!(
+        cnt!(c, "memory.pending_repo_purges"),
+        0,
+        "refused batch must not enqueue any repo purges"
+    );
+}
+
+#[tokio::test]
+async fn forget_repo_failure_persists_pending_purge_and_retries() {
+    let db = db_init("forget_repo_retry", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_repo_retry");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a").await;
+
+    let page_body = b"---\ntype: person\ntitle: Secret Retry\nperson: owner\n---\n\nTemporary note.\n\n---\n\n## Timeline\n- 2026-11-01 | Secret retry fact\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/secret-retry.md".into(), page_body)]),
+            &Author::core(),
+            "Seed secret retry page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    let (purge_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:retry-1",
+        Some("person:owner"),
+        "Delete page:secret-retry and all its history.",
+    )
+    .await;
+
+    // Make the bare Brain repository unreachable so the initial repo purge fails.
+    let live_repo = root.join("brain.git");
+    let offline_repo = root.join("brain.git.offline");
+    std::fs::rename(&live_repo, &offline_repo).unwrap();
+
+    let first = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        purge_turn,
+        &[TargetRef::Page("secret-retry".into())],
+        Scope::PageAndHistory,
+    )
+    .await;
+    ok!(
+        matches!(first, Err(ForgetError::Repo(_))),
+        "repo failure must not claim success"
+    );
+    eq!(
+        cnt!(c, "memory.pending_repo_purges"),
+        1,
+        "failed repo purge must remain queued for retry"
+    );
+
+    // Restore repository reachability and retry the forget call.
+    std::fs::rename(&offline_repo, &live_repo).unwrap();
+    let retry = forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        purge_turn,
+        &[TargetRef::Page("secret-retry".into())],
+        Scope::PageAndHistory,
+    )
+    .await
+    .unwrap();
+    eq!(
+        retry.already_forgotten,
+        vec!["page:secret-retry".to_owned()]
+    );
+    eq!(
+        cnt!(c, "memory.pending_repo_purges"),
+        0,
+        "pending purge must clear once retry succeeds"
+    );
+
+    let log_secret = git_cfg(
+        &root,
+        &[],
+        &[
+            "--git-dir=brain.git",
+            "log",
+            "--all",
+            "--",
+            "people/secret-retry.md",
+        ],
+    );
+    eq!(
+        log_secret,
+        "",
+        "retry must purge the page from all reachable Git history"
+    );
+}
+
+#[tokio::test]
+async fn forget_in_file_line_matches_complete_timeline_entries_including_multiline() {
+    let db = db_init("forget_in_file_exact", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let root = tmp_dir("forget_in_file_exact");
+    let forge = repository(&root);
+    let conv = open_conv(&c, "a").await;
+
+    let page_body = b"---\ntype: person\ntitle: Bees\nperson: owner\n---\n\nNotes about bees.\n\n---\n\n## Timeline\n- 2026-11-01 | Keeps bees.\n- 2026-11-02 | Keeps bees. Also keeps hens.\n- 2026-11-03 | Keeps bees\n  on the roof.\n- 2026-11-04 | Likes tea.\n".to_vec();
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("people/bees.md".into(), page_body)]),
+            &Author::core(),
+            "Seed bees page",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+
+    let line_short: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'bees' AND text = 'Keeps bees.'"
+    );
+    let line_multi: i64 = q1!(
+        c,
+        "SELECT line_id FROM memory.lines WHERE page_slug = 'bees' AND text = 'Keeps bees on the roof.'"
+    );
+
+    let (t1, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:bees-1",
+        Some("person:owner"),
+        &format!("Forget line:{line_short}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t1,
+        &[TargetRef::Line(line_short)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    ex!(
+        c,
+        "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+        t1
+    );
+
+    let after_short =
+        String::from_utf8(forge.read(BRAIN, None, "people/bees.md").await.unwrap()).unwrap();
+    ok!(!after_short.contains("- 2026-11-01 | Keeps bees."));
+    ok!(after_short.contains("- 2026-11-02 | Keeps bees. Also keeps hens."));
+    ok!(after_short.contains("- 2026-11-03 | Keeps bees\n  on the roof."));
+    ok!(after_short.contains("- 2026-11-04 | Likes tea."));
+
+    let (t2, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:bees-2",
+        Some("person:owner"),
+        &format!("Forget line:{line_multi}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        t2,
+        &[TargetRef::Line(line_multi)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let after_multi =
+        String::from_utf8(forge.read(BRAIN, None, "people/bees.md").await.unwrap()).unwrap();
+    ok!(!after_multi.contains("2026-11-03"));
+    ok!(!after_multi.contains("on the roof."));
+    ok!(after_multi.contains("- 2026-11-02 | Keeps bees. Also keeps hens."));
+    ok!(after_multi.contains("- 2026-11-04 | Likes tea."));
+}

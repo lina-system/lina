@@ -68,6 +68,10 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                     "error": message,
                     "clarify": clarify,
                 })),
+                Err(ForgetError::Repo(message)) => Ok(json!({
+                    "error": message,
+                    "retryable": true,
+                })),
                 Err(ForgetError::Store(e)) => Ok(super::store_err(e)),
             }
         },

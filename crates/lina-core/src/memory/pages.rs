@@ -21,6 +21,8 @@ macro_rules! area_records {
 pub(crate) use area_records;
 
 const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*'";
+const LIST_PENDING_PURGES: &str = "SELECT purge_id, kind, page_id, page_path, include_history, line_digest FROM memory.list_pending_repo_purges()";
+const COMPLETE_PENDING_PURGE: &str = "SELECT memory.complete_repo_purge($1)";
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
@@ -30,12 +32,108 @@ pub enum IndexError {
     Store(#[from] StoreError),
 }
 
+pub(crate) fn line_digest(text: &str) -> String {
+    page::line_digest(text)
+}
+
 pub async fn sync(store: &Store, forge: &Git) -> Result<(), IndexError> {
+    let synced = drain_pending(store, forge).await?;
+    if !synced {
+        sync_inner(store, forge).await?;
+    }
+    Ok(())
+}
+
+/// Executes any persisted Brain repository purges left pending by earlier forget calls.
+pub async fn drain_pending_repo_purges(store: &Store, forge: &Git) -> Result<(), IndexError> {
+    let _ = drain_pending(store, forge).await?;
+    Ok(())
+}
+
+async fn sync_inner(store: &Store, forge: &Git) -> Result<(), IndexError> {
     let head = forge.head(BRAIN).await?;
     if let Some(head) = &head {
         index(store, forge, head).await?;
     }
     history::publish(store, forge, head.as_deref()).await
+}
+
+struct PendingPurge {
+    purge_id: i64,
+    kind: String,
+    page_id: Option<i64>,
+    page_path: Option<String>,
+    include_history: bool,
+    line_digest: Option<String>,
+}
+
+async fn drain_pending(store: &Store, forge: &Git) -> Result<bool, IndexError> {
+    let pending: Vec<PendingPurge> = store
+        .shared(async |tx| {
+            let rows = tx.query(LIST_PENDING_PURGES, &[]).await?;
+            Ok(rows
+                .into_iter()
+                .map(|r| PendingPurge {
+                    purge_id: r.get(0),
+                    kind: r.get(1),
+                    page_id: r.get(2),
+                    page_path: r.get(3),
+                    include_history: r.get(4),
+                    line_digest: r.get(5),
+                })
+                .collect())
+        })
+        .await?;
+    if pending.is_empty() {
+        return Ok(false);
+    }
+
+    let mut sync_ids = Vec::new();
+    for item in pending {
+        match item.kind.as_str() {
+            "page" => {
+                if let Some(page_id) = item.page_id {
+                    forget_page(
+                        store,
+                        forge,
+                        page_id,
+                        item.page_path.as_deref(),
+                        item.include_history,
+                    )
+                    .await?;
+                }
+                complete_purge(store, item.purge_id).await?;
+            }
+            "line" => {
+                if let (Some(path), Some(digest)) =
+                    (item.page_path.as_deref(), item.line_digest.as_deref())
+                {
+                    forget_in_file_line(store, forge, path, digest).await?;
+                }
+                complete_purge(store, item.purge_id).await?;
+            }
+            "sync" => sync_ids.push(item.purge_id),
+            _ => complete_purge(store, item.purge_id).await?,
+        }
+    }
+
+    if !sync_ids.is_empty() {
+        sync_inner(store, forge).await?;
+        for purge_id in sync_ids {
+            complete_purge(store, purge_id).await?;
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+async fn complete_purge(store: &Store, purge_id: i64) -> Result<(), StoreError> {
+    store
+        .shared(async |tx| {
+            tx.execute(COMPLETE_PENDING_PURGE, &[&purge_id]).await?;
+            Ok(())
+        })
+        .await
 }
 
 async fn index(store: &Store, forge: &Git, head: &str) -> Result<(), IndexError> {
@@ -95,8 +193,10 @@ pub async fn forget_page(
     } else {
         let mut to_remove = Vec::new();
         for p in &paths {
-            if let Ok(bytes) = forge.read(BRAIN, None, p).await {
-                to_remove.push((p.clone(), bytes));
+            match forge.read(BRAIN, None, p).await {
+                Ok(bytes) => to_remove.push((p.clone(), bytes)),
+                Err(ForgeError::Missing) => {}
+                Err(e) => return Err(e.into()),
             }
         }
         if !to_remove.is_empty() {
@@ -124,36 +224,26 @@ pub async fn forget_page(
     Ok(())
 }
 
-/// Removes one forgotten in-file timeline bullet from an owner Brain page while preserving all other lines
+/// Removes one forgotten in-file timeline entry from an owner Brain page while preserving all other entries
 /// and unrelated pages.
 pub async fn forget_in_file_line(
     store: &Store,
     forge: &Git,
     page_path: &str,
-    line_text: &str,
+    target_digest: &str,
 ) -> Result<(), IndexError> {
-    let Ok((bytes, oid)) = forge.read_version(BRAIN, None, page_path).await else {
-        return Ok(());
+    let (bytes, oid) = match forge.read_version(BRAIN, None, page_path).await {
+        Ok(pair) => pair,
+        Err(ForgeError::Missing) => return Ok(()),
+        Err(e) => return Err(e.into()),
     };
     let Ok(body) = std::str::from_utf8(&bytes) else {
         return Ok(());
     };
-    let target = line_text.trim();
-    if target.is_empty() {
+    if target_digest.is_empty() {
         return Ok(());
     }
-    let kept: Vec<&str> = body
-        .lines()
-        .filter(|l| {
-            let trimmed = l.trim();
-            let is_bullet = trimmed.starts_with("- ") || trimmed.starts_with("* ");
-            !(is_bullet && trimmed.contains(target))
-        })
-        .collect();
-    let mut updated = kept.join("\n");
-    if body.ends_with('\n') && !updated.ends_with('\n') {
-        updated.push('\n');
-    }
+    let updated = page::remove_timeline_entry(body, target_digest);
     if updated.as_bytes() == bytes.as_slice() {
         return Ok(());
     }

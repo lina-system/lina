@@ -210,7 +210,8 @@ fn rule_body(line: &str) -> Option<&str> {
 
 /// Checks whether a stored briefing prompt is still fresh for `agent` in this agent-scoped transaction:
 /// every card line id must still be readable and in `current | contested` state, compiled sections must
-/// match the current page rows byte for byte, and every stored fixed rule must still be active.
+/// match the current page rows byte for byte, and every stored fixed rule must still exist in
+/// `memory.standing_rules` (not deleted by forgetting).
 pub async fn fresh(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -236,10 +237,10 @@ pub async fn fresh(
         return Ok(false);
     }
     if let Some(section) = prompt_section(stored, RULES_HEADING) {
-        let active = query_rules(tx, agent, &["active"]).await?;
+        let present = query_rules(tx, agent, &["active", "replaced", "ended"]).await?;
         for line in section.lines() {
             if let Some(body) = rule_body(line)
-                && !active
+                && !present
                     .iter()
                     .any(|(_, receipt)| one_line(&receipt.words) == body)
             {

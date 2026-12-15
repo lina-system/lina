@@ -6,6 +6,8 @@
 --     DROP TRIGGER messages_forgotten_cascade ON talk.messages;
 --     DROP TRIGGER line_sources_prevent_forgotten ON memory.line_sources;
 --     DROP FUNCTION memory.forget_order_context(uuid), memory.forget_message_meta(text),
+--         memory.enqueue_repo_purge(text, bigint, text, boolean, text),
+--         memory.list_pending_repo_purges(), memory.complete_repo_purge(bigint),
 --         memory.forget_line(bigint, bigint, text),
 --         memory.forget_message(text, bigint, text), memory.forget_source(bigint, bigint, text),
 --         memory.forget_span(bigint, bigint, text), memory.forget_page(text, boolean, bigint, text),
@@ -13,7 +15,7 @@
 --         memory.messages_forgotten_cascade(), memory.messages_prevent_forgotten_reinsert(),
 --         memory.line_sources_prevent_forgotten(), memory.clear_compiled_forgotten(text);
 --     recreate talk.messages_drop_summaries() and memory.index(text, jsonb) as in 0206_domain_schemas.sql;
---     DROP TABLE memory.forgotten.
+--     DROP TABLE memory.pending_repo_purges, memory.forgotten.
 
 CREATE TABLE memory.forgotten (
     forget_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -82,7 +84,7 @@ BEGIN
             AND t.seq BETWEEN s.from_turn AND s.to_turn;
         UPDATE talk.conversations AS c
         SET summary = CASE WHEN c.after_turn IS NOT NULL AND t.seq <= c.after_turn THEN NULL ELSE c.summary END,
-            stale = true
+            stale = CASE WHEN c.after_turn IS NOT NULL AND t.seq <= c.after_turn THEN true ELSE c.stale END
         FROM talk.turns AS t
         WHERE t.turn_id = NEW.turn_id AND c.conversation_id = t.conversation_id;
     END IF;
@@ -560,8 +562,9 @@ BEGIN
     DELETE FROM memory.sources WHERE message_id = row_msg.message_id;
     DELETE FROM memory.line_sources WHERE message_id = row_msg.message_id;
 
-    -- Scrub session_lines copies of the forgotten message and any compaction line in its conversation.
+    -- Scrub session_lines copies of the forgotten message and mark its conversation stale.
     IF msg_conv IS NOT NULL THEN
+        UPDATE talk.conversations SET stale = true WHERE conversation_id = msg_conv;
         hex_id := lpad(to_hex(row_msg.message_id), 8, '0');
         IF EXISTS (SELECT 1 FROM talk.turns AS t WHERE t.conversation_id = msg_conv AND t.state = 'running') THEN
             DELETE FROM talk.session_lines AS sl
@@ -901,3 +904,59 @@ BEGIN ATOMIC
 END;
 REVOKE ALL ON FUNCTION memory.forget_message_meta(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.forget_message_meta(text) TO lina_app;
+
+-- Pending Brain repository cleanups persisted in the same transaction as DB deletion so failed
+-- repository operations are retried without storing deleted content.
+CREATE TABLE memory.pending_repo_purges (
+    purge_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    kind text NOT NULL CHECK (kind IN ('page', 'line', 'sync')),
+    page_id bigint,
+    page_path text,
+    include_history boolean NOT NULL DEFAULT false,
+    line_digest text,
+    agent_id text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON memory.pending_repo_purges FROM lina_app;
+
+CREATE FUNCTION memory.enqueue_repo_purge(
+    p_kind text,
+    p_page_id bigint,
+    p_page_path text,
+    p_include_history boolean,
+    p_line_digest text
+) RETURNS bigint
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    INSERT INTO memory.pending_repo_purges (kind, page_id, page_path, include_history, line_digest, agent_id)
+    VALUES (p_kind, p_page_id, p_page_path, p_include_history, p_line_digest, '*')
+    RETURNING purge_id;
+END;
+REVOKE ALL ON FUNCTION memory.enqueue_repo_purge(text, bigint, text, boolean, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.enqueue_repo_purge(text, bigint, text, boolean, text) TO lina_app;
+
+CREATE FUNCTION memory.list_pending_repo_purges()
+    RETURNS TABLE (
+        purge_id bigint,
+        kind text,
+        page_id bigint,
+        page_path text,
+        include_history boolean,
+        line_digest text
+    )
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT p.purge_id, p.kind, p.page_id, p.page_path, p.include_history, p.line_digest
+    FROM memory.pending_repo_purges AS p
+    ORDER BY p.purge_id;
+END;
+REVOKE ALL ON FUNCTION memory.list_pending_repo_purges() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.list_pending_repo_purges() TO lina_app;
+
+CREATE FUNCTION memory.complete_repo_purge(p_purge_id bigint) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    DELETE FROM memory.pending_repo_purges WHERE purge_id = p_purge_id;
+END;
+REVOKE ALL ON FUNCTION memory.complete_repo_purge(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.complete_repo_purge(bigint) TO lina_app;
