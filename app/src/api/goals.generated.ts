@@ -730,6 +730,11 @@ export interface components {
             seq: components["schemas"]["ActivitySeq"];
         };
         ActivityStep: {
+            /**
+             * Format: int64
+             * @description Only on the start of an explicitly declared long bash command with null intent and failed fields. Exclusive Unix time in seconds, bounded by the run deadline. Omit unless the core supports this field.
+             */
+            command_until?: number;
             /** @description Null until the step ends. */
             failed: boolean | null;
             id: string;

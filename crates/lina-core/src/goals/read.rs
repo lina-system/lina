@@ -127,7 +127,7 @@ macro_rules! item_select {
                     'branch_holder', t.branch_holder, 'repo', t.repo, 'branch_n', t.branch_n, 'branch_start', t.branch_start,
                     'branch_pushing', t.branch_pushing,
                     'runs', coalesce((SELECT json_agg(json_build_object(
-                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', r.line,
+                                'run', r.run_id, 'attempt', r.attempt, 'state', r.state, 'line', RUN_LINE,
                                 'no_node', NO_NODE_PREDICATE, 'result', r.result, 'node', m.name,
                                 'silent_since', CASE WHEN r.state = 'running' AND r.node_id IS NOT NULL
                                         AND r.lease_until < now() - make_interval(secs => ",
@@ -258,6 +258,7 @@ fn goal_progress() -> String {
 
 fn filled(sql: &str) -> String {
     sql.replace("NO_NODE_PREDICATE", no_node())
+        .replace("RUN_LINE", super::activity::RUN_LINE)
         .replace("GOAL_PROGRESS", &goal_progress())
 }
 

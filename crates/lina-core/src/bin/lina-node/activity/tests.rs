@@ -162,6 +162,26 @@ fn stored_frames_become_typed_rows_in_order() {
 }
 
 #[test]
+fn a_tool_request_alone_never_announces_a_live_command() {
+    for arguments in [
+        json!({"command":"build"}),
+        json!({"command":"build","timeout":301}),
+        json!({"command":"build","timeout":0}),
+    ] {
+        let (mut r, mut s, base) = (reducer(), engine(), Instant::now());
+        for event in events(&mut s, &[call(1, "b", "bash", arguments)]) {
+            r.event(&event, at(base, 10));
+        }
+        let sent = r.take(at(base, 2_000), 100);
+        assert_eq!(kinds(&sent), ["text", "step"]);
+        assert_eq!(
+            rows(&sent)[1]["data"],
+            json!({"id":"b","name":"bash","phase":"start","intent":null,"failed":null})
+        );
+    }
+}
+
+#[test]
 fn deltas_are_batched_into_one_text_row_per_window() {
     let (mut r, base) = (reducer(), Instant::now());
     for (ms, text) in [(0, "hello "), (100, "big "), (200, "world ")] {

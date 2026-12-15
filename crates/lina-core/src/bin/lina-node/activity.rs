@@ -573,6 +573,7 @@ impl Reducer {
                 id,
                 name,
                 phase: Phase::Start,
+                command_until: None,
                 intent: args["intent"]
                     .as_str()
                     .and_then(|text| text.lines().next())
@@ -596,6 +597,7 @@ impl Reducer {
                 id,
                 name: name.clone(),
                 phase: Phase::End,
+                command_until: None,
                 intent: None,
                 failed: Some(failed),
             },
