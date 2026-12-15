@@ -127,3 +127,21 @@ async fn revoke_grant(
     })?;
     Ok(Json(json!({"grant_id": id, "revoked": revoked})))
 }
+
+pub(super) async fn install(
+    app: &App,
+    agent: &crate::store::AgentId,
+    approval: Uuid,
+    data: Value,
+) -> Result<(), Refusal> {
+    let registration: crate::permissions::mcp_oauth::registration::Registration =
+        serde_json::from_value(data).map_err(|_| {
+            Refusal::conflict("connection_changed", "The connection request changed.")
+        })?;
+    registration
+        .install(runtime(app)?, &app.owner_store, agent, approval)
+        .await
+        .map_err(|message| Refusal::conflict("connection_not_saved", message))?;
+    app.services.store.notify();
+    Ok(())
+}

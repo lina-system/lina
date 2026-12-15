@@ -24,6 +24,7 @@ mod clarify;
 mod goal_open;
 mod goal_set;
 mod goal_tell;
+mod mcp;
 mod notebook;
 mod notice;
 mod open;
@@ -342,6 +343,9 @@ impl Tools {
                     routine_outcome::register(&mut t, needs);
                 }
                 if app == AppTools::All {
+                    if !needs.turn.routine {
+                        mcp::register(&mut t, needs);
+                    }
                     reg!(t, needs; goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }

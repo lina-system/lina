@@ -277,9 +277,14 @@ pub async fn serve_with_readers(
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
-    let mcp_oauth = Arc::new(permissions::mcp_oauth::McpOAuthRuntime::new(
-        core.home.clone(),
-    ));
+    let mcp_oauth = Arc::new(
+        permissions::mcp_oauth::McpOAuthRuntime::serving(
+            core.home.clone(),
+            core.store.clone(),
+            core.owner_store.clone(),
+        )
+        .await?,
+    );
     mcp_oauth.proxy.start().await?;
     let app = Arc::new(App {
         engine: Engine {

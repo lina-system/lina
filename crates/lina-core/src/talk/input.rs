@@ -140,6 +140,7 @@ pub(crate) struct DeskSource {
 
 #[derive(Clone)]
 pub struct Input {
+    pub(crate) owner_device: bool,
     pub(crate) source: Option<DeskSource>,
     client: Client,
     words: String,
@@ -230,13 +231,18 @@ impl Input {
     }
 
     pub fn native(&self) -> Value {
-        json!({"input": {"client": self.client.as_str(), "parts": self.parts}})
+        let mut native = json!({"input": {"client": self.client.as_str(), "parts": self.parts}});
+        if self.owner_device {
+            native["owner_device"] = json!(true);
+        }
+        native
     }
 
     /// One text, masked and otherwise as it is: the words the core writes for the owner, such as a to-do's answer.
     pub fn from_words(client: Client, text: &str) -> Self {
         let words = redact::stored(text);
         Self {
+            owner_device: false,
             client,
             parts: vec![json!({"type": "text", "text": words})],
             words,
@@ -307,6 +313,7 @@ impl Input {
         let words = taken.words(scope).await?;
         let pin = taken.pin(large_files).await?;
         let input = Self {
+            owner_device: false,
             client,
             words: redact::stored(&words),
             images: taken.images,
@@ -605,6 +612,20 @@ fn is_image(url: &str) -> bool {
         .is_some_and(|(kind, data)| {
             !kind.is_empty() && !kind.contains([';', ',']) && !data.is_empty()
         })
+}
+
+pub(crate) async fn owner_instruction(
+    tx: &crate::store::Transaction<'_>,
+    agent: &str,
+    turn: uuid::Uuid,
+    message: &str,
+) -> Result<Option<(String, std::time::SystemTime)>, crate::store::StoreError> {
+    let sql = "SELECT m.native#>>'{input,parts,0,text}',t.created_at FROM talk.turns t JOIN talk.messages m USING(turn_id)
+        WHERE t.turn_id=$1 AND t.agent_id=$2 AND m.uid=$3 AND m.speaker='owner'
+        AND m.native->'owner_device'='true'::jsonb AND jsonb_array_length(m.native#>'{input,parts}')=1
+        AND m.native#>>'{input,parts,0,type}'='text'";
+    let row = tx.query_opt(sql, &[&turn, &agent, &message]).await?;
+    Ok(row.and_then(|r| r.get::<_, Option<String>>(0).map(|words| (words, r.get(1)))))
 }
 
 #[cfg(test)]

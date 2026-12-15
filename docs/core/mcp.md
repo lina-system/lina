@@ -23,6 +23,14 @@ A lookup grants no permission. The engine asks the core about every call. Only t
 
 At each session open, the engine skips tool names containing a known credential. It also skips tools whose input schema exceeds 64 KiB of serialized UTF-8 JSON or 32 nested objects and arrays. `$ref`, `$dynamicRef`, `$recursiveRef` and `$schema` values must be local fragments starting with `#`. The engine never fetches them. Skipped tools are unavailable to the session and its subagents, including direct calls. Other tools on the same server remain available.
 
+## Connect in chat
+
+On an owner device, send the exact public HTTPS server URL as a separate word in a text message. For example, ask “Connect https://example.com/mcp as calendar for work.” The core reads public OAuth metadata without credentials. The server must name one issuer and support dynamic client registration.
+
+Check the server, agent and account label on the card. LINA sends no explicit scope list at sign-in. The provider's default scopes are unknown. The supported scopes on the card describe what the server offers. Check what the provider asks you to grant before you sign in. Treat server claims, including any declared tool costs, as untrusted. Missing costs are unknown. Approval saves a registration in `permissions.mcp_registrations` and adds its name to that agent's list in the same transaction. Chat leaves `mcp.json` unchanged. A manual entry with the same name cannot replace a chat registration. Complete [remote sign-in](#remote-sign-in) for the account. You can then look up tools in the same conversation. Each call still follows the [approval rules](#discovery-and-calls).
+
+To remove that connection and revoke local access, send “Remove calendar at https://example.com/mcp for work” on an owner device in the agent's chat. For the default account, “Remove calendar” also works. Use the exact registered name. Chat removal only applies to a connection created in chat and used by one agent. Removal revokes the registration and removes its name from the list together. A new registration with the same name needs a new sign-in. The core clears any leftover credentials for revoked registrations before it serves requests after a restart.
+
 ## Configure a connection
 
 Add an entry under `mcpServers` and allow its name on the agent. Two entries can point at the same URL. Use distinct names to make both accounts available at once.

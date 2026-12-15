@@ -115,6 +115,7 @@ const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND NOT starts_with(coalesce(once_key, ''), 'spend:')
         AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
+        AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
         AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
     RETURNING goal_id";
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
@@ -1098,4 +1099,18 @@ async fn person_close(
         }
     }
     Ok(None)
+}
+
+pub(crate) async fn approved_mcp(
+    tx: &Transaction<'_>,
+    id: Uuid,
+    agent: &AgentId,
+    data: &Value,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT 1 FROM goals.todos WHERE todo_id=$1 AND keeper=$2 AND answer='approve' AND state='done'
+        AND approval->>'code'='mcp_connect' AND approval->'data'=$3 FOR SHARE";
+    Ok(tx
+        .query_opt(sql, &[&id, &agent.as_str(), data])
+        .await?
+        .is_some())
 }

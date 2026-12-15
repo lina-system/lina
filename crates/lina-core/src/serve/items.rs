@@ -601,7 +601,7 @@ async fn answer(
         ));
     }
     if let Some(keeper) = keeper.filter(|_| !spend) {
-        return answer_todo(&app, todo, given, &keeper, client).await;
+        return answer_todo(&app, todo, given, &keeper, client, device).await;
     }
     let items = app
         .shared(async |tx| {
@@ -863,15 +863,25 @@ async fn answer_todo(
     given: Given<'_>,
     keeper: &AgentId,
     client: Client,
+    device: Option<Device>,
 ) -> JsonRes {
     let Given {
         kept: answer,
         typed,
     } = given;
     let mut waiting = app.waiting.lock().await;
-    let (items, turns, settings) = app
+    let (items, turns, settings, registration) = app
         .scoped(keeper, async |tx| {
             let row = crate::talk::agent(tx, keeper).await?;
+            let proposal = tx.query_opt(
+                "SELECT approval->'data' FROM goals.todos
+                 WHERE todo_id=$1 AND keeper=$2 AND approval->>'code'='mcp_connect'",
+                &[&todo.0, &keeper.as_str()],
+            ).await?;
+            if proposal.is_some() && device.is_none() {
+                return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
+            }
+            let mut registration = None;
             if let Answer::Text(_) = answer
                 && let Some(told) = goals::todo_told(tx, todo).await?
                 && let Some(once_key) = told.once_key.as_deref()
@@ -910,7 +920,15 @@ async fn answer_todo(
                     Answer::Option(APPROVE),
                 ) = (ended == todo, &key, answer)
                 {
-                    grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
+                    if let Some(p) = &proposal {
+                        let data: Value = p.get(0);
+                        if *content_version != crate::permissions::ask::todo::content_version("mcp_connection", &data) {
+                            return Ok(Err(Refusal::conflict("connection_changed", "The connection request changed.")));
+                        }
+                        registration = Some(data);
+                    } else {
+                        grant::grant(tx, keeper, *conversation, content_version, &told.what).await?;
+                    }
                 }
                 // A yes to a question that named an act grants that act once (lina#610).
                 if let Some(Key::Question { kind: Kind::Clarify, conversation, content_version, .. }) = &key
@@ -943,6 +961,9 @@ async fn answer_todo(
                     "My answer to \"{}\": {said}\n\nThe to-do is done. Say nothing about the to-do itself; act on the answer.",
                     told.what
                 );
+                let words = if ended == todo && proposal.is_some() {
+                    format!("My answer to the MCP connection request: {said}.")
+                } else { words };
                 let input = Input::from_words(client, &words);
                 let native = Some(json!({"answers": ended.0}));
                 // Goal sessions start with no stored lines, so goal turns carry the goal digest.
@@ -953,15 +974,21 @@ async fn answer_todo(
                 turns.push(turn);
             }
             let items = load_items(tx, &todos, app.hold).await?;
-            Ok(Ok((items, turns, settings)))
+            Ok(Ok((items, turns, settings, registration)))
         })
         .await??;
+    let installed = if let Some(data) = registration {
+        super::oauth::install(app, keeper, todo.0, data).await
+    } else {
+        Ok(())
+    };
     for setting in settings {
         setting.set(&app.services.shells);
     }
     for turn in turns {
         talk::push_quiet(app, &mut waiting, turn);
     }
+    installed?;
     Ok(Json(json!({"items": items})))
 }
 
