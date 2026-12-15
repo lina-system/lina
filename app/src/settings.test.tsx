@@ -345,6 +345,17 @@ describe("work kinds", () => {
   });
 });
 
+test("a missing runner keeps its last failed sign-in without offering another login", async () => {
+  const source = new SyntheticSource();
+  const [tool] = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools;
+  Object.assign(tool, { state: "failing", missing: true, signIn: "failed", failure: null });
+  const { view } = await openSet("#/settings/device/모래톱", { source });
+  const row = view.getAllByTestId("machine-tool")[0];
+  expect(row.textContent).toContain("도구 없음");
+  expect(row.textContent).toContain(W.loginFailed);
+  expect(within(row).getByRole("button").hasAttribute("disabled")).toBe(true);
+});
+
 test("only an identified pending sign-in can be cancelled and retry is a separate action", async () => {
   const source = new SyntheticSource();
   const [tool, legacy] = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools;

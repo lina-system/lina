@@ -260,7 +260,7 @@ function MachineToolRow({ machine, tool }: { machine: string; tool: MachineTool 
     setBusy(false);
   };
   return <SettingRow title={tool.name} sub={machineToolLine(tool, now)} error={error} testid="machine-tool" control={
-    <button type="button" class="text-button" aria-label={`${tool.name} ${label}`} disabled={locked || busy || (tool.signingIn && !ask)} onClick={() => void submit()}>{label}</button>
+    <button type="button" class="text-button" aria-label={`${tool.name} ${label}`} disabled={locked || busy || (!ask && (tool.signingIn || tool.missing))} onClick={() => void submit()}>{label}</button>
   } />;
 }
 

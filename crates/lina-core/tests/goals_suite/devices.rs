@@ -367,8 +367,10 @@ exit {exit}
             assert_eq!(target, tool);
             let (tools, _) = s.tools().await;
             let row = tools.as_array().unwrap().iter().find(|r| r["name"] == tool);
-            if state != "started" && row.is_some() == exit.is_some() {
-                break row.cloned();
+            if state != "started"
+                && let Some(row) = row
+            {
+                break row.clone();
             }
             assert!(Instant::now() < until, "{case}: {tool} {state} {tools}");
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -378,17 +380,18 @@ exit {exit}
         ok! { !errors.contains(ADDRESS) };
         eq! { s.asks().await[0].2.as_str(), outcome, "{errors}" };
         assert_eq!(folder.join(tool).is_file(), exit.is_some());
+        assert_eq!(row["missing"] == true, exit.is_none());
+        if outcome == "verified" {
+            assert_eq!(row["signIn"], "signed_in");
+            assert_eq!(row["signInChecked"], true);
+        } else {
+            assert_eq!(row["signIn"], outcome);
+            assert!(row.get("signInChecked").is_none());
+        }
         if exit.is_none() {
             ok! { !folder.join("calls").exists() };
+            assert_eq!(row["state"], "failing");
         } else {
-            let row = row.unwrap();
-            if outcome == "verified" {
-                assert_eq!(row["signIn"], "signed_in");
-                assert_eq!(row["signInChecked"], true);
-            } else {
-                assert_eq!(row["signIn"], outcome);
-                assert!(row.get("signInChecked").is_none());
-            }
             let calls = if exit == Some(0) && case != "none" {
                 "login\nstatus\n"
             } else {
@@ -586,4 +589,113 @@ async fn runner_expiry_does_not_wait_for_another_node_poll() {
         assert!(Instant::now() < until, "core left an expired sign-in open");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+#[tokio::test]
+async fn missing_runner_keeps_its_failed_request_until_the_owner_retries() {
+    use std::os::unix::fs::PermissionsExt;
+    let s = Served::start("devices_runner_missing").await;
+    sh! { &s.s, |tx| nodes::machine_join(tx, "code-1", "synthetic-node").await }.unwrap();
+    let start = async || {
+        s.post(
+            "/nodes/box/sign-in",
+            Some(OWNER_ADDRESS),
+            &json!({"tool":"codex"}),
+        )
+        .await
+        .0
+    };
+    let folder = s.dir.join("node");
+    fs::create_dir_all(&folder).unwrap();
+    let base = s.core.agents.strip_suffix("/api/lina/agents").unwrap();
+    fs::write(
+        folder.join("state.json"),
+        json!({"core":base,"token":"synthetic-node","room":1}).to_string(),
+    )
+    .unwrap();
+    let launch = || {
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+            .arg("run")
+            .arg(&folder)
+            .env_clear()
+            .env("HOME", &folder)
+            .env("PATH", &folder)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap()
+    };
+    let finish = async || {
+        let mut node = launch();
+        let until = Instant::now() + WAIT;
+        while s.asks().await.last().unwrap().2 == "started"
+            || !s
+                .tools()
+                .await
+                .0
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["name"] == "codex")
+        {
+            assert!(Instant::now() < until);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        node.kill().await.unwrap();
+    };
+    assert_eq!(start().await, 202);
+    finish().await;
+    assert_eq!(s.asks().await[0].2, "failed");
+    let (missing, _) = s.tools().await;
+    assert_eq!(
+        missing,
+        json!([{"name":"codex","state":"failing","failure":null,"missing":true,"signIn":"failed","signingIn":false}])
+    );
+    assert_eq!(s.tools().await.0, missing);
+    assert_eq!(start().await, 400);
+    let advertised: Vec<String> = sh! { &s.s, |tx| Ok(tx.query_one("SELECT ARRAY(SELECT jsonb_object_keys(tools)) FROM public.nodes WHERE name='box'",&[]).await?.get(0)) };
+    assert!(advertised.is_empty());
+    let binary = folder.join("codex");
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+case "$*" in
+--version) echo 1 ;;
+update|login|'login status') exit 0 ;;
+exec\ *)
+    read -r title
+    read -r action format value redirect file
+    [ "$action" = printf ] && [ "$file" = proof.txt ] || exit 1
+    printf '%s\n' "$value" > proof.txt ;;
+*) exit 1 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut restored = launch();
+    let until = Instant::now() + WAIT;
+    while s.tools().await.0[0]["state"] != "passing" {
+        assert!(Instant::now() < until);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    restored.kill().await.unwrap();
+    assert_eq!(
+        s.tools().await.0,
+        json!([r_row("codex", Some("failed"), false)])
+    );
+    assert_eq!(start().await, 202);
+    let (pending, _) = s.tools().await;
+    assert_eq!(pending[0]["signingIn"], true);
+    assert!(pending[0]["signInRequest"].is_string());
+    finish().await;
+    let (completed, _) = s.tools().await;
+    assert_eq!(completed[0]["signingIn"], false);
+    assert_eq!(completed[0]["signIn"], "signed_in");
+    assert_eq!(completed[0]["signInChecked"], true);
+    let goal = open_goal(&s.s, "alpha", "Verify runner availability", None).await;
+    let task = plan(&s.s, goal, &[new_task("Use the requested runner", &[])]).await[0];
+    let queued = queue(&s.s, task, Some("codex")).await.unwrap();
+    let claim = async |tools: &[String]| sh! { &s.s, |tx| goals::run_claim(tx, s.m, tools, &[], Duration::from_secs(60)).await };
+    assert!(claim(&advertised).await.is_none());
+    assert_eq!(claim(&["codex".into()]).await.unwrap().run, queued);
 }
