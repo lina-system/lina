@@ -153,8 +153,7 @@ pub struct Session {
     unsettled: Unsettled,
     calls: BTreeSet<String>,
     asks: BTreeSet<String>,
-    /// Values from `open.env`, longest first so longer secrets are masked before substrings.
-    given: Vec<String>,
+    secrets: Vec<String>,
     /// The next say or retry may end its turn with no words ([`Self::may_end_empty`]).
     empty_ok: bool,
 }
@@ -163,9 +162,10 @@ impl Session {
     #[rustfmt::skip]
     pub fn start(open: Open, lines: Vec<String>) -> (Self, Vec<Act>) {
         let mut given: Vec<String> = open.env.0.values().cloned().collect();
+        given.extend(super::servers::connector_secrets(&open.mcp_servers));
         given.sort_by_key(|v| Reverse(v.len()));
         let phase = Phase::Starting { open: Box::new(open), lines, said: Vec::new() };
-        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), given, empty_ok: false };
+        let s = Self { phase, unsettled: Unsettled::default(), calls: BTreeSet::new(), asks: BTreeSet::new(), secrets: given, empty_ok: false };
         (s, vec![Act::Arm(Timer::Start)])
     }
 
@@ -188,8 +188,8 @@ impl Session {
             FromEngine::Rewrite { from, lines, size } => emit(Event::Rewrite { from, lines, size }),
             FromEngine::Piece { answer, text } => emit(Event::Piece { answer, text }),
             FromEngine::ReportCard(mut card) => {
-                card.title = draft_text(&self.given, &card.title);
-                card.line = draft_text(&self.given, &card.line);
+                card.title = draft_text(&self.secrets, &card.title);
+                card.line = draft_text(&self.secrets, &card.line);
                 emit(Event::ReportCard(card))
             }
             FromEngine::Usage(usage) => emit(Event::Usage(usage)),
@@ -197,8 +197,8 @@ impl Session {
             FromEngine::Subagent(part) => emit(Event::Subagent(part)),
             FromEngine::Retry(retry) => emit(Event::Retry(retry)),
             FromEngine::Read(mut read) => {
-                read.source = redact::exact(&self.given, &read.source);
-                if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.given, text); }
+                read.source = redact::exact(&self.secrets, &read.source);
+                if let Body::Text { text } = &mut read.body { *text = redact::exact(&self.secrets, text); }
                 emit(Event::Read(read))
             }
             FromEngine::ToolCall(call) => { self.calls.insert(call.id.clone()); emit(Event::ToolCall(call)) }
@@ -208,9 +208,9 @@ impl Session {
             FromEngine::Mask { id, texts, quote, held, .. } => {
                 let quoted = quote.as_ref().map_or(0, |q| q.count);
                 let texts = texts.iter().enumerate().map(|(n, t)| {
-                    let text = masked(&self.given, &held, t);
+                    let text = masked(&self.secrets, &held, t);
                     match &quote {
-                        Some(q) if n < quoted => outside(&q.source, &text),
+                        Some(q) if n < quoted => outside(&redact::exact(&self.secrets, &q.source), &text),
                         _ => text,
                     }
                 });

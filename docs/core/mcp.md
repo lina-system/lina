@@ -10,11 +10,18 @@ MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITEC
   - Stdio: `command`, optional `args` (`string[]`), optional `env` (`map<string, string>`).
   - HTTP: `url`, optional `headers` (`map<string, string>`), optional `auth: "oauth"`.
 - **OAuth**. Set `auth` to `"oauth"` and give each account a stable `account` label (default `default`). The [owner signs in](#remote-sign-in) once per agent, exact server name and account. The core supplies a local URL and a session bearer to the engine. Configured HTTP headers stay in the core for these servers.
-- **Secret masking**. The core masks environment and header values on cards. [OAuth masks](secrets.md#mcp-oauth-grants) include encoded values and follow token rotation.
-- **`trust`:** `"full"` (default when omitted) or `"untrusted"` (case-insensitive, trimmed). Any other value logs a warning and fails safe to `"untrusted"`.
+- **Secret masking**. Put credentials in environment variables or HTTP headers. The core masks their values in tool output, model requests, session records, approval cards and engine diagnostics. [OAuth masks](secrets.md#mcp-oauth-grants) include encoded values and follow token rotation.
 - **`timeout`:** optional positive number in seconds, converted with `ceil(timeout * 1000)` to `timeout_ms` and capped at `2,147,483,646` ms (`i32::MAX - 1`). Values `<= 0` are ignored.
-- **Ignored legacy keys:** `connect_timeout`, `tool_costs`, `spend_limit`, and `cost_unit` log a warning and are not applied.
+- **Ignored legacy keys:** `trust`, `connect_timeout`, `tool_costs`, `spend_limit`, and `cost_unit` log a warning and are not applied.
 - **Built-in web search:** legacy seeded `exa` (`https://mcp.exa.ai/mcp`) and `parallel` (`https://search.parallel.ai/mcp`) entries are skipped because web search runs through `lina-engine`'s built-in `web_search`.
+
+## Discovery and calls
+
+Remove `trust` from existing entries. No value changes access or how the core treats a response. The core quotes every line of connector text as untrusted `<external-data>`, including errors and search results that contain a connector name, description or schema. Searches that return only host tools stay unquoted.
+
+A lookup grants no permission. The engine asks the core about every call. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
+
+At each session open, the engine skips tool names containing a known credential. It also skips tools whose input schema exceeds 64 KiB of serialized UTF-8 JSON or 32 nested objects and arrays. `$ref`, `$dynamicRef`, `$recursiveRef` and `$schema` values must be local fragments starting with `#`. The engine never fetches them. Skipped tools are unavailable to the session and its subagents, including direct calls. Other tools on the same server remain available.
 
 ## Configure a connection
 
@@ -26,7 +33,6 @@ Add an entry under `mcpServers` and allow its name on the agent. Two entries can
     "url": "https://mail.example.org/mcp",
     "auth": "oauth",
     "account": "work",
-    "trust": "untrusted",
     "oauth": {
       "client_id": "example-client",
       "authorization_endpoint": "https://login.example.org/authorize",
