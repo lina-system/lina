@@ -28,6 +28,8 @@ mod container_slot;
 #[cfg(target_os = "linux")]
 #[path = "node_suite/gpu_proof.rs"]
 mod gpu_proof;
+#[path = "node_suite/kept.rs"]
+mod kept;
 #[path = "node_suite/large_files.rs"]
 mod large_files;
 #[cfg(feature = "engine")]

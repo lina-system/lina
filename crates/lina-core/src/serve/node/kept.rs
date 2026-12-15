@@ -101,7 +101,8 @@ async fn upload(
         digest,
         bytes: body.len() as u64,
     };
-    let path = copy.path(&app.services.home.join(keep::FOLDER));
+    let kept = app.services.home.join(keep::FOLDER);
+    let path = copy.path(&kept);
     app.shared(async |tx| {
         let Some(node) = tx.query_opt(KEEPER, &[&machine.0]).await? else {
             return Ok(StatusCode::UNAUTHORIZED);
@@ -116,6 +117,7 @@ async fn upload(
             }
         }
         let written = tokio::task::spawn_blocking(move || {
+            keep::private_dir(&kept)?;
             std::fs::create_dir_all(path.parent().unwrap())?;
             archive::save(&path, &body)
         })
