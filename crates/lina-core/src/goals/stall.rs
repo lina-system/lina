@@ -24,9 +24,6 @@ pub const STALL: Stall = Stall {
     stop: Duration::from_secs(40 * 60),
 };
 
-/// The latest a declared command holds the clock, from the claim that declared it: the node's default wall time, and
-/// the cap on how long the core waits for a claim it lost.
-const RUN_MOST: Duration = Duration::from_secs(12 * 60 * 60);
 const LINES: i64 = 5;
 const LINE_CHARS: usize = 300;
 
@@ -36,16 +33,17 @@ const LINE_CHARS: usize = 300;
 ///
 /// A long command holds the clock only as the core recorded it for the current claim (lina#1350): a `bash` start with
 /// null `intent` and `failed`, a `command_until` after its own time and `claim_at_us` equal to the claim's start. It
-/// holds until its end in the same claim, its `command_until`, or the claim's start plus [`RUN_MOST`], whichever comes
-/// first, and the quiet time starts again there. Every bound is a stored time, so a renewed lease, a poll or a replayed
-/// row moves none of them. Any other unfinished step holds nothing.
+/// holds until its end in the same claim or its `command_until`, whichever comes first, and the quiet time starts again
+/// there. The node sends the earlier of the shell's and the run's own deadlines as `command_until`; the core keeps no
+/// run deadline of its own to bound it. Both bounds are stored, so a renewed lease, a poll or a replayed row moves
+/// neither. Any other unfinished step holds nothing.
 const QUIET: &str = "SELECT r.run_id, r.claim, t.goal_id, r.task_id,
         floor(extract(epoch FROM $1::timestamptz - q.since))::bigint AS quiet,
         (extract(epoch FROM q.since) * 1000000)::bigint AS since
     FROM goals.runs r JOIN goals.tasks t USING (task_id),
     LATERAL (SELECT greatest(r.activity_at, r.state_at,
         (SELECT max(w.state_at) FROM goals.todos w WHERE w.task_id = r.task_id),
-        (SELECT max(least(to_timestamp((s.data->>'command_until')::bigint), r.state_at + make_interval(secs => $3)))
+        (SELECT max(to_timestamp((s.data->>'command_until')::bigint))
             FROM goals.run_activity s
             WHERE s.run_id = r.run_id AND s.kind = 'step' AND s.data->>'name' = 'bash' AND s.data->>'phase' = 'start'
               AND jsonb_typeof(s.data->'intent') = 'null' AND jsonb_typeof(s.data->'failed') = 'null'
@@ -72,8 +70,8 @@ pub async fn runs_stall(
     stall: Stall,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
-    let (wake, most) = (stall.wake.as_secs_f64(), RUN_MOST.as_secs_f64());
-    for row in tx.query(QUIET, &[&now, &wake, &most]).await? {
+    let wake = stall.wake.as_secs_f64();
+    for row in tx.query(QUIET, &[&now, &wake]).await? {
         let quiet: i64 = row.get("quiet");
         if quiet >= i64::try_from(stall.stop.as_secs()).unwrap_or(i64::MAX) {
             let cause = format!("{STALLED}: no activity for {} minutes", quiet / 60);

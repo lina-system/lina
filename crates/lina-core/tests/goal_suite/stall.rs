@@ -390,26 +390,71 @@ async fn a_declared_command_holds_the_clock_until_its_deadline_and_no_replay_mov
     assert_eq!(ended, "rejected stalled: no activity for 40 minutes");
 }
 
+/// The node sends the earlier of the shell's and the run's own deadlines. A run's wall time may pass 12 hours and starts
+/// only after the node prepared the run, so a deadline 13 hours after the claim still holds the clock.
 #[tokio::test]
-async fn a_declared_command_holds_no_longer_than_the_claim_s_twelve_hours() {
-    let mut q = Quiet::new("stall_command_cap").await;
+async fn a_declared_command_holds_past_twelve_hours_after_the_claim_until_its_own_deadline() {
+    let mut q = Quiet::new("stall_command_long").await;
     let m = keyed(Vec::new());
     let core = Core::start(&q.db, &m);
     let at = unix(SystemTime::now());
-    let start = bash(1, "build", "start", at, Some(at + 24 * 3600));
+    let until = at + 13 * 3600;
+    let start = bash(1, "build", "start", at, Some(until));
     assert_eq!(q.post(&core, json!([start])).await, StatusCode::NO_CONTENT);
-    let cap = q.claimed_at().await + Duration::from_secs(12 * 3600);
-    q.sweep_at(cap - Duration::from_secs(1)).await;
-    assert_eq!(q.marks().await, 0);
-    q.at = cap;
+    let twelve = q.claimed_at().await + Duration::from_secs(12 * 3600);
+    q.sweep_at(twelve + STALL.stop).await;
+    let deadline = at_unix(until);
+    q.sweep_at(deadline - Duration::from_secs(1)).await;
+    assert_eq!(
+        (q.marks().await, q.state().await),
+        (0, "running".into()),
+        "held 12 hours and 40 minutes after the claim, up to its own deadline"
+    );
+    q.at = deadline;
     q.sweep(19).await;
     assert_eq!(q.marks().await, 0);
     q.sweep(20).await;
     assert_eq!(
-        (q.marks().await, q.state().await),
-        (1, "running".into()),
-        "the cap ends the hold before the declared deadline"
+        q.marks().await,
+        1,
+        "first stall 20 minutes after the deadline"
     );
+}
+
+/// A short deadline, as a node with a short wall time sends, ends the hold early, and nothing posted after it moves it.
+#[tokio::test]
+async fn a_short_declared_deadline_ends_the_hold_and_no_later_row_reopens_it() {
+    let mut q = Quiet::new("stall_command_short").await;
+    let m = keyed(Vec::new());
+    let core = Core::start(&q.db, &m);
+    let at = unix(SystemTime::now());
+    let until = at + 120;
+    let start = bash(1, "build", "start", at, Some(until));
+    assert_eq!(
+        q.post(&core, json!([start.clone()])).await,
+        StatusCode::NO_CONTENT
+    );
+    let mut later = start.clone();
+    later["data"]["command_until"] = json!(at + 6 * 3600);
+    assert_eq!(
+        q.post(&core, json!([later.clone()])).await,
+        StatusCode::NO_CONTENT
+    );
+    later["seq"] = json!(2);
+    assert_eq!(q.post(&core, json!([later])).await, StatusCode::BAD_REQUEST);
+    q.renew().await;
+    let deadline = at_unix(until);
+    q.at = deadline;
+    q.sweep(19).await;
+    assert_eq!(q.marks().await, 0);
+    q.sweep(20).await;
+    assert_eq!(
+        q.marks().await,
+        1,
+        "two minutes of hold, then the usual quiet time"
+    );
+    q.sweep(40).await;
+    assert_eq!(q.state().await, "rejected");
 }
 
 #[tokio::test]
