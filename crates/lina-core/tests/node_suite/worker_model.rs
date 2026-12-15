@@ -732,6 +732,7 @@ async fn a_run_not_yet_started_or_restored_may_not_ask_and_leaves_no_request_nor
         t.h.shared(async |tx| Ok(tx.execute(sql, &[&run]).await?))
             .await
     };
+    // Each returns the id it was refused for.
     let refused_with_nothing = async |why: &str| {
         let id = Uuid::new_v4();
         assert_eq!(
@@ -741,17 +742,16 @@ async fn a_run_not_yet_started_or_restored_may_not_ask_and_leaves_no_request_nor
         );
         assert_eq!(on_the_way(&t).await, json!({}), "{why}");
         assert!(rows(&t).await.is_empty(), "{why}");
-        assert_eq!(
-            report(&t, id, "model-a").await,
-            StatusCode::CONFLICT,
-            "{why}"
-        );
+        id
     };
     set("UPDATE goals.runs SET start_accepted = false, started_runtime = NULL, runtime_offer = '{}' WHERE run_id = $1")
         .await;
-    refused_with_nothing("a start the core has not accepted").await;
+    let id = refused_with_nothing("a start the core has not accepted").await;
+    assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
+    assert!(rows(&t).await.is_empty());
     set("UPDATE goals.runs SET runtime_offer = NULL WHERE run_id = $1").await;
     set("UPDATE goals.runs SET resume_revision = 1, restored_claim = NULL WHERE run_id = $1").await;
+    // A usage report has no restore gate, on dev as with #1442: a node replays reports it holds from before the wait.
     refused_with_nothing("a resume the node has not restored").await;
     set("UPDATE goals.runs SET resume_revision = NULL WHERE run_id = $1").await;
     let id = Uuid::new_v4();
