@@ -1,9 +1,15 @@
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
+use std::sync::mpsc;
+use std::time::Duration;
+
+use lina_core::goals::{self, RunId};
+use uuid::Uuid;
+
 use super::magpie::{Magpie, Reply};
 use super::server::{Core, KEY};
-use super::{Harness, Scratch, TaskOpts, env, lina_node};
+use super::{Harness, Scratch, TaskOpts, env, eventually, lina_node};
 
 const ENDED: &str = "result: done\nstands: It is shipped.\nnext: Nothing.\n";
 
@@ -14,6 +20,8 @@ async fn harness(name: &str) -> Harness {
         Magpie::answering(
             |request| match request.body["messages"][0]["content"].as_str() {
                 Some("limited") => Reply::Limited(7),
+                Some("overloaded") => Reply::Status(529, "overloaded".into()),
+                Some("half") => Reply::Hold(vec!["pears ".into()]),
                 Some("long") => Reply::Status(
                     400,
                     json!({"error": {"message": "maximum context length exceeded"}}).to_string(),
@@ -262,4 +270,227 @@ async fn the_claim_stops_working_when_the_run_ends() {
         (StatusCode::CONFLICT, "stale_claim".to_owned())
     );
     assert_eq!(chat_requests(&t.h).len(), 1);
+}
+
+/// One HTTP request of an engine that names it, as engine/lina/host.ts sends it.
+async fn ask(t: &Taken, id: Uuid, content: &str) -> reqwest::Response {
+    t.node
+        .client
+        .post(format!("{}{}", t.node.base, documented_relay(&t.run)))
+        .bearer_auth(&t.claim)
+        .header("x-lina-request", id.to_string())
+        .header("x-lina-request-by", "subagent")
+        .json(&request(content))
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn report(t: &Taken, id: Uuid, model: &str) -> StatusCode {
+    let body = json!({
+        "claim": t.claim, "request_id": id, "model": model, "subagent": true,
+        "input": 120, "output": 30, "cache_read": 0, "cache_write": 0, "prompt_tokens": 120,
+        "started_at": 1_700_000_000_000_u64, "duration_ms": 25, "first_token_ms": null,
+        "failed": false, "measured": true, "provided": ["input", "output"],
+    });
+    t.node
+        .client
+        .post(format!("{}/runs/{}/usage", t.node.base, t.run))
+        .bearer_auth(&t.token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+/// The run's reservations, by request id.
+async fn on_the_way(t: &Taken) -> Value {
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "SELECT requests FROM goals.runs WHERE run_id = $1";
+    t.h.shared(async |tx| Ok(tx.query_one(sql, &[&run]).await?.get(0)))
+        .await
+}
+
+type Row = (
+    Option<Uuid>,
+    String,
+    bool,
+    Option<String>,
+    Option<i16>,
+    bool,
+);
+
+/// Each row of the run: its request, purpose, whether it failed, its kind, its status and whether it has a usage.
+async fn rows(t: &Taken) -> Vec<Row> {
+    let run: Uuid = t.run.parse().unwrap();
+    let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let sql = "SELECT request_id, purpose, failed, failure, status, usage IS NOT NULL
+        FROM public.model_calls WHERE run_id = $1 ORDER BY call_id";
+    let rows = db.query(sql, &[&run]).await.unwrap();
+    let row =
+        |r: &tokio_postgres::Row| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5));
+    rows.iter().map(row).collect()
+}
+
+async fn stop(t: &Taken) {
+    let run = RunId(t.run.parse().unwrap());
+    assert!(
+        t.h.shared(async |tx| goals::run_cancel(tx, run).await)
+            .await
+    );
+}
+
+async fn seen_going_out(t: &Taken, id: Uuid) {
+    eventually("the relay did not note the request", async || {
+        (on_the_way(t).await[id.to_string()]["sent"] == true).then_some(())
+    })
+    .await;
+}
+
+async fn settled(t: &Taken, count: usize) -> Vec<Row> {
+    eventually("the ended run's requests were not settled", async || {
+        let rows = rows(t).await;
+        (rows.len() >= count && on_the_way(t).await == json!({})).then_some(rows)
+    })
+    .await
+}
+
+fn cut_off(id: Uuid, status: Option<i16>) -> Row {
+    (Some(id), "subagent".into(), true, None, status, false)
+}
+
+#[tokio::test]
+async fn a_request_reported_before_a_cancel_keeps_its_one_row() {
+    let t = taken("requests_reported").await;
+    let id = Uuid::new_v4();
+    ask(&t, id, "count").await.text().await.unwrap();
+    assert_eq!(on_the_way(&t).await[id.to_string()]["model"], "model-a");
+    assert_eq!(report(&t, id, "model-b").await, StatusCode::CONFLICT);
+    assert!(rows(&t).await.is_empty());
+    assert_eq!(report(&t, id, "model-a").await, StatusCode::NO_CONTENT);
+    assert_eq!(on_the_way(&t).await, json!({}));
+    stop(&t).await;
+    assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let want: Row = (Some(id), "subagent".into(), false, None, None, true);
+    assert_eq!(rows(&t).await, [want]);
+}
+
+#[tokio::test]
+async fn a_cancel_leaves_one_failed_row_for_each_request_that_went_out_and_had_no_report() {
+    let t = taken("requests_cut_off").await;
+    let [whole, refused, half] = [(); 3].map(|()| Uuid::new_v4());
+    ask(&t, whole, "count").await.text().await.unwrap();
+    assert_eq!(
+        ask(&t, refused, "overloaded").await.status(),
+        StatusCode::BAD_GATEWAY
+    );
+    let open = ask(&t, half, "half").await;
+    assert_eq!(open.status(), StatusCode::OK);
+    let again = ask(&t, half, "half").await;
+    assert_eq!(
+        self::refused(again).await,
+        (StatusCode::CONFLICT, "request_repeated".to_owned())
+    );
+    for id in [whole, refused, half] {
+        seen_going_out(&t, id).await;
+    }
+    stop(&t).await;
+    drop(open);
+    for id in [whole, refused, half] {
+        assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
+    }
+    let mut got = settled(&t, 3).await;
+    let mut want = vec![
+        cut_off(whole, None),
+        cut_off(refused, Some(529)),
+        cut_off(half, None),
+    ];
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+    let late = ask(&t, Uuid::new_v4(), "count").await;
+    assert_eq!(
+        self::refused(late).await,
+        (StatusCode::CONFLICT, "stale_claim".to_owned())
+    );
+    assert_eq!(chat_requests(&t.h).len(), 3);
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert_eq!(rows(&t).await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_request_the_gateway_has_but_has_not_answered_is_kept_when_the_run_is_cancelled() {
+    let mut t = taken("requests_unanswered").await;
+    let (open, gate) = mpsc::channel::<()>();
+    let mut gate = Some(gate);
+    let magpie = Magpie::answering(move |_| Reply::GatedCalls(vec![], gate.take().unwrap()));
+    t.h.core = {
+        drop(t.h.core);
+        Core::start(&t.h.db, &magpie)
+    };
+    t.h.magpie = magpie;
+    t.node = t.h.scripted(&t.token);
+    let id = Uuid::new_v4();
+    {
+        let asking = ask(&t, id, "count");
+        tokio::pin!(asking);
+        tokio::select! {
+            _ = &mut asking => panic!("the gateway answered"),
+            () = seen_going_out(&t, id) => {}
+        }
+        assert_eq!(chat_requests(&t.h).len(), 1);
+        stop(&t).await;
+    }
+    assert_eq!(settled(&t, 1).await, [cut_off(id, None)]);
+    drop(open);
+}
+
+#[tokio::test]
+async fn a_core_that_restarts_settles_what_went_out_and_leaves_what_nobody_saw_go_out_uncounted() {
+    let mut t = taken("requests_restart").await;
+    let (went, unseen) = (Uuid::new_v4(), Uuid::new_v4());
+    let open = ask(&t, went, "half").await;
+    seen_going_out(&t, went).await;
+    // As the store stands when a core stops between the reservation and the send.
+    let reserved =
+        json!({unseen.to_string(): {"model": "model-a", "by": "run", "at": 1, "generation": 1}});
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "UPDATE goals.runs SET requests = requests || $2 WHERE run_id = $1";
+    t.h.shared(async |tx| Ok(tx.execute(sql, &[&run, &reserved]).await?))
+        .await;
+    t.h.core = {
+        drop(t.h.core);
+        Core::start(&t.h.db, &t.h.magpie)
+    };
+    drop(open);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(rows(&t).await.is_empty(), "the run still runs");
+    stop(&t).await;
+    let got = eventually("the request that went out has no row", async || {
+        Some(rows(&t).await).filter(|rows| !rows.is_empty())
+    })
+    .await;
+    assert_eq!(got, [cut_off(went, None)]);
+    assert_eq!(on_the_way(&t).await, reserved);
+    assert_eq!(chat_requests(&t.h).len(), 1, "nothing is sent again");
+}
+
+#[tokio::test]
+async fn a_run_that_waits_for_a_limit_keeps_its_requests_for_its_next_claim_to_report() {
+    let t = taken("requests_limit_wait").await;
+    let id = Uuid::new_v4();
+    ask(&t, id, "limited").await.text().await.unwrap();
+    seen_going_out(&t, id).await;
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "UPDATE goals.runs SET state = 'queued', claim = NULL, lease_until = NULL WHERE run_id = $1";
+    t.h.shared(async |tx| Ok(tx.execute(sql, &[&run]).await?))
+        .await;
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(rows(&t).await.is_empty());
+    assert_eq!(on_the_way(&t).await[id.to_string()]["status"], 429);
 }

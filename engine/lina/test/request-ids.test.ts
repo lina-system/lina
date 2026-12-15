@@ -62,6 +62,16 @@ describe("a session opened with request_ids", () => {
 			[false, 11],
 		]);
 	}, 60_000);
+
+	test("the relay is told who asked: the run itself or its subagent", async () => {
+		const part = { agent: "task", name: "A", task: "Look A.", solutionSpace: "one look" };
+		const asks: ScriptedReply = { toolCall: { name: "task", arguments: { context: "Check.", tasks: [part] } } };
+		const engine = await turn([asks, { text: "Looked." }, { text: "Done." }], { request_ids: true });
+		const by = h.recorder.requests.filter(r => r.url.endsWith("/chat/completions")).map(r => r.by);
+		expect(by).toEqual(["run", "subagent", "run"]);
+		expect(engine.framesOf("usage").map(f => f.subagent === true)).toEqual([false, true, false]);
+		expect(engine.framesOf("usage").map(f => f.request)).toEqual(sent());
+	}, 60_000);
 });
 
 test("a session opened without request_ids sends no id and reports a message once, as before", async () => {

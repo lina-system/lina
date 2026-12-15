@@ -945,10 +945,10 @@ async fn a_worker_resumed_after_a_limit_asks_the_model_it_started_on() {
     assert_eq!(models, [json!(MODEL), json!(MODEL), json!(MODEL)]);
 }
 
-/// The cancel ends the claim, and a report without a live claim is refused: the request it breaks off adds no row.
+/// The node reports nothing once the run is cancelled: the core writes the row of the request the stop broke off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cancel_from_the_app_keeps_the_rows_before_it_and_adds_none_for_the_request_it_breaks_off()
- {
+async fn a_cancel_from_the_app_keeps_the_rows_before_it_and_writes_the_request_it_breaks_off_once()
+{
     let steps = vec![
         at_once(Reply::Asked(
             vec![call("c1", "bash", json!({"command": "true"}))],
@@ -982,8 +982,24 @@ async fn a_cancel_from_the_app_keeps_the_rows_before_it_and_adds_none_for_the_re
         groups.iter().all(|g| group_gone(*g)).then_some(())
     })
     .await;
-    assert_eq!(calls_of(&db, run).await, before);
-    assert_eq!(attempts_of(&db, run).await, [(None, None, None, false)]);
+    let rows = wait("the broken-off request has no row", async || {
+        Some(calls_of(&db, run).await).filter(|rows| rows.len() > 1)
+    })
+    .await;
+    assert_eq!((rows.len(), &rows[..1]), (2, &before[..]));
+    assert_eq!((rows[1].0.as_str(), rows[1].1.as_str()), (MODEL, "worker"));
+    assert!(rows[1].2.is_some_and(|id| Some(id) != before[0].2));
+    let want = [(None, None, None, false), (None, None, None, true)];
+    assert_eq!(attempts_of(&db, run).await, want);
+    let left: Value = db
+        .query_one(
+            "SELECT requests FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(left, json!({}));
     assert_eq!(asks(&h).len(), 2);
 }
 

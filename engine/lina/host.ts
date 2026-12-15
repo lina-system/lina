@@ -1,7 +1,8 @@
 /** One session driven by wire frames (docs/core/engine.md). */
 import * as path from "node:path";
 import { ThinkingLevel } from "@lina-engine/agent-core";
-import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage, type PriorRequest, REQUEST_ID_HEADER } from "@lina-engine/ai";
+import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage, type Context, type Model, type PriorRequest, REQUEST_ID_HEADER, type StreamOptions } from "@lina-engine/ai";
+import { streamOpenAICompletions } from "@lina-engine/ai/providers/openai-completions";
 import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
 import { getBundledModel, getBundledProviders } from "@lina-engine/catalog/models";
 import { extractRetryHint, logger, prompt } from "@lina-engine/utils";
@@ -98,6 +99,11 @@ type Turn =
 
 /** A model id as the core keeps it (`serve/node/usage.rs`). */
 const MODEL_ID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
+
+/** Who in the run made a request, as the core's relay keeps it beside the request's id. */
+const REQUEST_BY_HEADER = "x-lina-request-by";
+const requestBy = (options: StreamOptions, lead: string | undefined): "run" | "subagent" | "summary" =>
+	options.initiatorOverride === "agent" ? "summary" : options.sessionId === undefined || options.sessionId === lead ? "run" : "subagent";
 
 type UsageMarks = { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true };
 
@@ -238,6 +244,13 @@ export class Engine {
 						maxTokens: spec.max_output,
 					},
 				],
+				...(open.request_ids && {
+					stream: (model: Model<Api>, context: Context, options: StreamOptions) =>
+						streamOpenAICompletions(model as Model<"openai-completions">, context, {
+							...options,
+							headers: { ...options.headers, [REQUEST_BY_HEADER]: requestBy(options, session.agent.sessionId) },
+						}),
+				}),
 			});
 		});
 		const model = index < 0 ? undefined : modelRegistry.find(`lina-${index}`, open.model);

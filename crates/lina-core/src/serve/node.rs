@@ -7,6 +7,8 @@ mod model;
 mod probe;
 mod usage;
 
+pub(super) use model::settling as requests_settling;
+
 use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};

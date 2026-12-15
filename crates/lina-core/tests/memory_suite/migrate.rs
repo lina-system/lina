@@ -1262,7 +1262,7 @@ async fn the_attempt_migration_keeps_every_call_and_only_a_failed_run_request_ta
     for (failed, run, model, kind, status) in [
         (false, run, None, Some("transient"), None),
         (true, run, None, Some("cheaper"), None),
-        (true, run, None, None, Some(529_i16)),
+        (false, run, None, None, Some(529_i16)),
         (true, run, None, Some("transient"), Some(42)),
         (false, run, Some(""), None, None),
         (true, none, None, Some("transient"), None),

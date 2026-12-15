@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
@@ -15,10 +17,11 @@ use uuid::Uuid;
 
 use super::{AGENT, TICK};
 use crate::goals::recovery::{Cause, classify};
+use crate::goals::requests::{self, asks_under_claim};
 use crate::goals::worker::Engine;
-use crate::model::{Magpie, Refused};
+use crate::model::{Magpie, Refused, WorkerCall};
 use crate::serve::{App, AppState, Refusal};
-use crate::store::AgentId;
+use crate::store::{AgentId, Store};
 use crate::wire::frame::{Effort, Subagents, UnknownEffort};
 
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
@@ -54,10 +57,15 @@ const FIELDS: [&str; 27] = [
 const LEAD: usize = 1;
 const SUMMARY: usize = 1;
 
-const HELD: &str = "SELECT EXISTS (SELECT FROM goals.runs r
-    WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND r.lease_until > clock_timestamp()
-      AND r.tool = 'lina-engine' AND (r.limit_waited <= interval '0' OR
-        (r.restored_claim=r.claim AND EXISTS (SELECT FROM goals.resume_points p WHERE p.run_id=r.run_id AND p.revision=r.resume_revision AND p.state='committed' AND p.pins=r.resume_pins))))";
+const HELD: &str = concat!(
+    "SELECT EXISTS (SELECT FROM goals.runs r WHERE ",
+    asks_under_claim!(),
+    ")"
+);
+/// The engine's id for one HTTP request, and who in the run made it (engine/lina/host.ts). They end here: the gateway
+/// is sent neither. An engine that names no id sends neither.
+const REQUEST: &str = "x-lina-request";
+const REQUEST_BY: &str = "x-lina-request-by";
 const RESUMES: &str = "SELECT limit_waited > interval '0' FROM goals.runs WHERE run_id = $1";
 /// The model the run's own first request named. A run that resumes after a usage limit stays on it, though the agent's
 /// model changed while it waited.
@@ -143,6 +151,22 @@ pub(super) struct Held {
     run: Uuid,
     claim: Uuid,
     engine: Engine,
+    request: Option<(Uuid, WorkerCall)>,
+}
+
+fn named_request(headers: &HeaderMap) -> Result<Option<(Uuid, WorkerCall)>, Refusal> {
+    let Some(id) = headers.get(REQUEST) else {
+        return Ok(None);
+    };
+    let id = id.to_str().ok().and_then(|v| v.parse().ok());
+    let by = headers
+        .get(REQUEST_BY)
+        .and_then(|v| v.to_str().ok())
+        .and_then(requests::by);
+    match (id, by) {
+        (Some(id), Some(by)) => Ok(Some((id, by))),
+        _ => Err(invalid("the request's id or who made it is malformed")),
+    }
 }
 
 impl FromRequestParts<Arc<App>> for Held {
@@ -163,7 +187,12 @@ impl FromRequestParts<Arc<App>> for Held {
             return Err(super::stale_claim());
         }
         match engine(app, run).await? {
-            Ok(engine) => Ok(Self { run, claim, engine }),
+            Ok(engine) => Ok(Self {
+                run,
+                claim,
+                engine,
+                request: named_request(&parts.headers)?,
+            }),
             Err(cause) => Err(Refusal::conflict("model_unavailable", cause)),
         }
     }
@@ -201,7 +230,7 @@ fn invalid(message: impl Into<String>) -> Refusal {
     Refusal::unprocessable("invalid_model_request", message)
 }
 
-fn checked(body: &[u8], engine: &Engine) -> Result<Vec<u8>, Refusal> {
+fn checked(body: &[u8], engine: &Engine) -> Result<(Vec<u8>, String), Refusal> {
     let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
         return Err(Refusal::bad_request(
             "invalid_model_request",
@@ -252,13 +281,79 @@ fn checked(body: &[u8], engine: &Engine) -> Result<Vec<u8>, Refusal> {
             )));
         }
     }
+    let model = allowed.id.clone();
     fields.insert("stream_options".to_owned(), json!({"include_usage": true}));
-    serde_json::to_vec(&Value::Object(fields)).map_err(|_| invalid("the request is not JSON"))
+    let body = serde_json::to_vec(&Value::Object(fields))
+        .map_err(|_| invalid("the request is not JSON"))?;
+    Ok((body, model))
+}
+
+/// One reserved request on its way. Dropping it, however the request ends, leaves what the relay saw of it with the
+/// reservation, or takes the reservation off when the request never went out.
+struct Sent {
+    store: Store,
+    run: Uuid,
+    id: Uuid,
+    began: Instant,
+    out: Arc<AtomicBool>,
+    status: Option<u16>,
+}
+
+impl Sent {
+    /// Called when the request goes out: kept at once, so a core that stops here still knows it.
+    fn going_out(&self) -> impl FnOnce() + Send + 'static {
+        let (store, run, id) = (self.store.clone(), self.run, self.id);
+        let out = Arc::clone(&self.out);
+        move || {
+            out.store(true, Ordering::SeqCst);
+            tokio::spawn(async move { keep(&store, run, id, Some(json!({"sent": true}))).await });
+        }
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        let (store, run, id) = (self.store.clone(), self.run, self.id);
+        let seen = self
+            .out
+            .load(Ordering::SeqCst)
+            .then(|| requests::seen(self.began.elapsed(), self.status));
+        tokio::spawn(async move { keep(&store, run, id, seen).await });
+    }
+}
+
+async fn keep(store: &Store, run: Uuid, id: Uuid, seen: Option<Value>) {
+    let kept = store
+        .shared(async |tx| match &seen {
+            Some(seen) => requests::note(tx, run, id, seen).await,
+            None => requests::take_off(tx, run, id).await,
+        })
+        .await;
+    if let Err(error) = kept {
+        eprintln!("lina-core: a worker request's reservation was not updated: {error}");
+    }
+}
+
+/// Writes the rows of the requests that runs left behind when they ended, at the start and then every [`TICK`].
+pub(in crate::serve) async fn settling(app: Arc<App>) {
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        if let Err(error) = requests::settle(&app.services.store).await {
+            eprintln!("lina-core: the requests of ended runs were not settled: {error}");
+        }
+    }
 }
 
 async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response, Refusal> {
-    let Held { run, claim, engine } = held;
-    let body = checked(&body, &engine)?;
+    let Held {
+        run,
+        claim,
+        engine,
+        request,
+    } = held;
+    let (body, model) = checked(&body, &engine)?;
     let most = usize::try_from(engine.subagents.at_once)
         .unwrap_or(0)
         .saturating_add(LEAD + SUMMARY);
@@ -269,12 +364,48 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
             "the run has the most model requests it may have open",
         ));
     };
-    if !holds(&app, run, claim).await? {
+    let reserved = match request {
+        Some((id, by)) => {
+            app.shared(async |tx| requests::reserve(tx, run, claim, id, &model, by).await)
+                .await?
+        }
+        None => holds(&app, run, claim).await?,
+    };
+    if !reserved {
+        if request.is_some() && holds(&app, run, claim).await? {
+            return Err(Refusal::conflict(
+                "request_repeated",
+                "a request with this id is on its way",
+            ));
+        }
         return Err(super::stale_claim());
     }
-    let upstream = match app.services.model.relay(body, &run.to_string()).await {
+    let mut sent = request.map(|(id, _)| Sent {
+        store: app.services.store.clone(),
+        run,
+        id,
+        began: Instant::now(),
+        out: Arc::default(),
+        status: None,
+    });
+    let going_out = sent.as_ref().map(Sent::going_out);
+    let relayed = app
+        .services
+        .model
+        .relay(body, &run.to_string(), move || {
+            if let Some(going_out) = going_out {
+                going_out();
+            }
+        })
+        .await;
+    let upstream = match relayed {
         Ok(upstream) => upstream,
-        Err(e) => return Ok(refused(e)),
+        Err(e) => {
+            if let Some(sent) = &mut sent {
+                sent.status = e.gateway.map(|g| g.status);
+            }
+            return Ok(refused(e));
+        }
     };
     if !holds(&app, run, claim).await? {
         return Err(super::stale_claim());
@@ -292,6 +423,7 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
         claim,
         done: false,
         _slot: slot,
+        _sent: sent,
     };
     let mut response = Response::new(Body::from_stream(watched(watch)));
     let headers = response.headers_mut();
@@ -353,6 +485,7 @@ struct Watch {
     claim: Uuid,
     done: bool,
     _slot: Slot,
+    _sent: Option<Sent>,
 }
 
 fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
@@ -426,11 +559,14 @@ mod tests {
 
     #[test]
     fn a_request_goes_on_streamed_with_usage_and_its_own_fields() {
-        let sent = checked(request().to_string().as_bytes(), &engine(&["model-a"]))
+        let (sent, model) = checked(request().to_string().as_bytes(), &engine(&["model-a"]))
             .unwrap_or_else(|error| panic!("{}", error.message));
         let sent: Value = serde_json::from_slice(&sent).unwrap();
         assert_eq!(sent["stream_options"], json!({"include_usage": true}));
-        assert_eq!(sent["model"], "model-a");
+        assert_eq!(
+            (sent["model"].as_str(), model.as_str()),
+            (Some("model-a"), "model-a")
+        );
         assert_eq!(sent["messages"][0]["content"], "hi");
     }
 

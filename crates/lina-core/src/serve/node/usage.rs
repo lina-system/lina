@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use super::{AGENT, Machine, stale_claim};
 use crate::events;
+use crate::goals::requests;
 use crate::model::{self, Attempt, Course, Purpose, Recorded, WorkerCall};
 use crate::serve::{AppState, Refusal, Res};
 use crate::store::AgentId;
@@ -200,6 +201,10 @@ pub(super) async fn record(
             {
                 return Ok(None);
             }
+            let sent_for = requests::model_of(tx, run, call.request_id).await?;
+            if sent_for.is_some_and(|model| model != call.model) {
+                return Ok(Some(Recorded::Differs));
+            }
             let purpose = Purpose::Worker {
                 agent: &owner,
                 run,
@@ -211,9 +216,12 @@ pub(super) async fn record(
                 failure: call.failure,
                 status: call.status,
             };
-            model::record_worker(tx, purpose, &call.model, &course, choice, attempt)
-                .await
-                .map(Some)
+            let recorded =
+                model::record_worker(tx, purpose, &call.model, &course, choice, attempt).await?;
+            if !matches!(recorded, Recorded::Differs) {
+                requests::take_off(tx, run, call.request_id).await?;
+            }
+            Ok(Some(recorded))
         })
         .await?;
     match recorded {

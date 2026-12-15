@@ -339,13 +339,25 @@ impl Magpie {
         }
     }
 
-    pub async fn relay(&self, body: Vec<u8>, session: &str) -> Result<Response, Refused> {
+    /// Sends a worker's request on. `sent` is called once the client reads the body to write it to an open connection:
+    /// the gateway may or may not have received the request after that; before it, it has not.
+    pub async fn relay(
+        &self,
+        body: Vec<u8>,
+        session: &str,
+        sent: impl FnOnce() + Send + 'static,
+    ) -> Result<Response, Refused> {
         let session = session_header(session).map_err(|_| Refused {
             status: 500,
             retry_after: None,
             message: "the session id is not a valid header value".to_owned(),
             gateway: None,
         })?;
+        let length = body.len();
+        let read = futures_util::stream::once(async move {
+            sent();
+            Ok::<_, std::convert::Infallible>(body)
+        });
         let mut response = self
             .http
             .post(self.endpoint.clone())
@@ -353,7 +365,8 @@ impl Magpie {
             .header("session-id", session)
             .header(CONTENT_TYPE, "application/json")
             .header(reqwest::header::ACCEPT, "text/event-stream")
-            .body(body)
+            .header(CONTENT_LENGTH, length)
+            .body(Body::wrap_stream(read))
             .send()
             .await
             .map_err(|error| Refused {
