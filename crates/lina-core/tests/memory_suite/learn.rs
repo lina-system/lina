@@ -1026,7 +1026,7 @@ async fn forget_passage(name: &str, delayed: bool) {
 #[tokio::test]
 async fn span_forget_after_upgrade_withdraws_existing_learning_evidence() {
     use lina_core::memory::forget::{self, Scope, TargetRef};
-    let (db, o) = crate::migrate::store_below("0296").await;
+    let (db, o) = crate::migrate::store_below("0297").await;
     batch!(
         o,
         "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model')"
