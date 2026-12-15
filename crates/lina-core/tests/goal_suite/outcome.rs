@@ -236,6 +236,27 @@ async fn a_polite_korean_title_change_opens_one_linked_goal_on_a_fresh_item() {
 }
 
 #[tokio::test]
+async fn a_korean_instruction_with_an_indefinite_word_opens_one_linked_goal_on_a_fresh_item() {
+    let (_db, s, _m, core, goal) = closed("outcome_ko_anyone").await;
+    let before = goal_count(&s).await;
+    let words = "누구나 읽기 쉽게 바꿔 주세요";
+    for _ in 0..2 {
+        correct(&core, goal, FIRST, words).await;
+        settle(&s, goal).await;
+    }
+    let after = followed_by(&core, goal).await;
+    assert_eq!(after.len(), 1, "{after:?}");
+    let next = next_goal(&core, &after[0]).await;
+    assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
+    assert!(
+        next["direction"].as_str().unwrap().contains(words),
+        "{next}"
+    );
+    assert_eq!(goal_count(&s).await, before + 1);
+    assert_eq!(goal_state(&s, goal).await, "done");
+}
+
+#[tokio::test]
 async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
     let (_db, s, _m, core, goal) = closed("outcome_asked").await;
     let before = goal_count(&s).await;
