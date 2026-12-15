@@ -26,6 +26,9 @@ async fn list(
     if req["method"] != "resources/list" || req["params"]["cursor"] != "saved-position" {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    if req["id"] == 5 && headers["authorization"] == "Bearer initial-value" {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     if req["id"] == 4 {
         let ready = stream::once(async {
             Event::default().json_data(json!({"method":"notifications/progress"}))
@@ -33,7 +36,7 @@ async fn list(
         let result = stream::once(async move {
             c.release.notified().await;
             Event::default()
-                .json_data(json!({"id":4,"result":{"resources":[],"nextCursor":"stale-position"}}))
+                .json_data(json!({"id":4,"result":{"resources":[],"nextCursor":"stream-position"}}))
         });
         return Sse::new(ready.chain(result)).into_response();
     }
@@ -156,8 +159,19 @@ async fn renew_before_reading_and_preserve_the_provider_outcome() {
 }
 
 #[tokio::test]
-async fn a_delayed_read_cannot_advance_a_replaced_login() {
-    for switch_account in [false, true] {
+async fn only_the_same_login_can_finish_pending_reads_after_a_grant_change() {
+    enum Change {
+        Refresh,
+        SignIn,
+        Account,
+        Revoke,
+    }
+    for change in [
+        Change::Refresh,
+        Change::SignIn,
+        Change::Account,
+        Change::Revoke,
+    ] {
         let mut p = Provider::start().await;
         p.rt.store.commit(&p.record).unwrap();
         let route = p.route().await;
@@ -172,15 +186,26 @@ async fn a_delayed_read_cannot_advance_a_replaced_login() {
         tokio::time::timeout(Duration::from_secs(5), p.calls.started.notified())
             .await
             .unwrap();
-        if switch_account {
-            let config = json!({"mcpServers":{"library":{
-                "url":p.record.upstream_url,"auth":"oauth","account":"another"
-            }}});
-            fs::write(p.home.join("mcp.json"), config.to_string()).unwrap();
-        } else {
-            p.record.generation += 1;
-            p.record.tokens.access_token = "replacement-value".into();
-            p.rt.proxy.publish(p.record, 1).await.unwrap();
+        match change {
+            Change::Refresh => {
+                let renewal = read(&route, 5).send().await.unwrap();
+                assert_eq!(renewal.status(), StatusCode::OK);
+                assert_eq!(p.calls.refresh.load(SeqCst), 1);
+            }
+            Change::Revoke => {
+                assert!(p.rt.proxy.revoke_grant(p.record.grant_id).await.unwrap());
+            }
+            Change::Account => {
+                let config = json!({"mcpServers":{"library":{
+                    "url":p.record.upstream_url,"auth":"oauth","account":"another"
+                }}});
+                fs::write(p.home.join("mcp.json"), config.to_string()).unwrap();
+            }
+            Change::SignIn => {
+                p.record.generation += 1;
+                p.record.tokens.access_token = "replacement-value".into();
+                p.rt.proxy.publish(p.record, 1).await.unwrap();
+            }
         }
         p.calls.release.notify_waiters();
         let reply = pending
@@ -190,6 +215,18 @@ async fn a_delayed_read_cannot_advance_a_replaced_login() {
             .json::<Value>()
             .await
             .unwrap();
+        if matches!(change, Change::Refresh) {
+            let stream = streaming.text().await;
+            assert_eq!(
+                reply["result"]["nextCursor"],
+                "new-position",
+                "stream completed: {}",
+                stream.is_ok()
+            );
+            assert!(stream.unwrap().contains("stream-position"));
+            fs::remove_dir_all(p.home).unwrap();
+            continue;
+        }
         assert!(reply.get("result").is_none());
         assert_eq!(reply["error"]["code"], -32001);
         assert_eq!(

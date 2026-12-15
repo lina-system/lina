@@ -574,7 +574,7 @@ async fn handle_proxy_request(
     let grant = ResponseGrant {
         coord,
         store: Arc::clone(&proxy.store),
-        generation: record.generation,
+        session: Arc::downgrade(&masks),
     };
     if !grant.current().await {
         return changed();
@@ -585,14 +585,17 @@ async fn handle_proxy_request(
 struct ResponseGrant {
     coord: Arc<GrantCoordinator>,
     store: Arc<GrantStore>,
-    generation: u64,
+    session: std::sync::Weak<SecretMasker>,
 }
 
 impl ResponseGrant {
     async fn current(&self) -> bool {
         let state = self.coord.pub_lock.lock().await;
         state.active
-            && self.generation == state.record.generation
+            && state
+                .bearers
+                .iter()
+                .any(|(session, _)| session.ptr_eq(&self.session))
             && self.store.enabled(&state.record).await
     }
 }
