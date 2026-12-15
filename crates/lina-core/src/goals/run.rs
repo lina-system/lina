@@ -93,7 +93,7 @@ fn claim_sql() -> &'static str {
         task.skills, task.secrets, r.gpu, r.branch_n,
         CASE WHEN r.started_by = 'person' AND task.branch_holder = 'owner' THEN task.handed_head END,
         r.pin IS NULL OR r.limit_waited <= interval '0' OR r.tool IS DISTINCT FROM 'lina-engine',
-        task.brief"
+        task.brief, CASE WHEN r.started_by = 'person' THEN task.branch_start END"
         )
     });
     SQL.as_str()
@@ -399,6 +399,7 @@ pub struct Claimed {
     pub branch_pushed: bool,
     /// The commit the person handed their branch back at: the run starts only when origin's branch is there.
     pub branch_at: Option<String>,
+    pub(crate) branch_start: Option<String>,
     /// The one path outside its folder the person allowed this run to write on this node (lina#403).
     pub write: Option<String>,
 }
@@ -906,6 +907,7 @@ async fn granted(
         branch: None,
         branch_pushed: false,
         branch_at: row.get(12),
+        branch_start: row.get(15),
         write,
     };
     let n: i32 = row.get(11);

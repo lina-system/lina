@@ -120,6 +120,8 @@ struct Given {
     checkpoint: Option<goals::resume::Assignment>,
     #[serde(skip)]
     original_input: String,
+    #[serde(skip)]
+    branch_start: Option<String>,
     run: Uuid,
     claim: Uuid,
     supports_command_until: bool,
@@ -440,6 +442,7 @@ async fn give(
         branch: claimed.branch,
         branch_pushed: claimed.branch_pushed,
         branch_at: claimed.branch_at,
+        branch_start: claimed.branch_start,
         preview,
         write: claimed.write,
         outbound: outbound::Outbound {
@@ -932,7 +935,7 @@ async fn poll(
                 given.repo,
                 given.base,
                 given.branch,
-                given.branch_at,
+                given.branch_at.as_ref().or(given.branch_start.as_ref()),
                 given.after
             ]);
             let scope = serde_json::json!([

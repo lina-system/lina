@@ -18,6 +18,8 @@ use super::magpie::{Magpie, Reply, Request};
 use super::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
 use super::{Harness, Store, TaskOpts, support};
 
+#[path = "hand_back.rs"]
+mod hand_back;
 #[path = "resume.rs"]
 mod resume;
 
