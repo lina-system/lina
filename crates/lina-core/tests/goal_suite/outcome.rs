@@ -315,6 +315,15 @@ async fn a_correction_asked_as_a_question_opens_one_linked_goal_once() {
     correct(&core, goal, MORE[11], regenerate).await;
     settle(&s, goal).await;
     assert_eq!(followed_by(&core, goal).await.len(), 14);
+
+    correct(&core, goal, MORE[12], "몇몇 오류를 고쳐 주세요").await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 15);
+
+    let anyone = "누구나 읽기 쉽게 바꿔 주실 수 있어요?";
+    correct(&core, goal, MORE[13], anyone).await;
+    settle(&s, goal).await;
+    assert_eq!(followed_by(&core, goal).await.len(), 16);
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
     assert_eq!(goal_state(&s, goal).await, "done");
