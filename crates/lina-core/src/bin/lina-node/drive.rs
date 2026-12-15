@@ -793,6 +793,7 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 }
 
 struct RunDirs<'a> {
+    wall: Instant,
     node_root: &'a Path,
     folder: &'a Folder,
     temp: &'a RunTemp,
@@ -1494,6 +1495,7 @@ pub async fn drive(
         res = start(
             core,
             RunDirs {
+                wall,
                 node_root: &node_root,
                 folder: &folder,
                 temp: &run_temp,

@@ -46,6 +46,7 @@ async fn activity_follows_the_claim_and_cursor() {
     let second = json!({"seq":2,"at":1800000000,"kind":"test","data":{"passed":4,"failed":0}});
     let third = json!({"seq":3,"at":1800000001,"kind":"text","data":{"message":"a","text":"Reading the results."}});
     let batch = json!([first, second]);
+    assert_eq!(given["run"]["supports_command_until"], true);
     assert_eq!(given["run"]["activity_after"], 0);
     assert!(given["run"].get("activity_usage").is_none());
     for invalid in [
@@ -325,6 +326,28 @@ async fn a_quiet_command_shows_only_the_current_wait() {
     let resumed = node.poll(1, &[]).await;
     assert_eq!(resumed["run"]["activity_after"], 4);
     assert_eq!(line().await, "Working.");
+    let active = resumed["run"]["claim"].as_str().unwrap();
+    let mut rejected = step(5, "rejected", "end");
+    rejected["data"]["failed"] = json!(true);
+    assert_eq!(
+        append(&node, run.0, active, &json!([rejected]))
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(line().await, "A command failed.");
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.runs SET state_at = now() - interval '7 minutes', activity_at = now() - interval '6 minutes' WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await?;
+        Ok(())
+    }).await;
+    assert_eq!(
+        line().await,
+        "A command failed, last activity 6 minutes ago."
+    );
 }
 
 #[tokio::test]

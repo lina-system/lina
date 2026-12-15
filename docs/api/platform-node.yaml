@@ -266,6 +266,7 @@ components:
         repo: {type: string, nullable: true}
         base: {type: string, nullable: true}
         gpu: {type: integer, nullable: true, minimum: 0}
+        supports_command_until: {type: boolean, default: false, description: 'Only true permits the node to send command_until for this claim.'}
         activity_after: {type: integer, format: int64, minimum: 0, default: 0, description: 'The seq of the last activity row the core holds for the run. A resumed run sends its next rows from the seq after it. Absent means 0.'}
         activity_usage: {type: object, additionalProperties: {type: integer, format: int64, minimum: 0}, description: Token totals by model at the last saved activity row. A new run starts at zero.}
         branch: {type: string, nullable: true, description: 'The branch a code task''s run works on and pushes to (lina#600): lina/<task id>, then lina/<task id>-<n> after the person took it over n-1 times.'}

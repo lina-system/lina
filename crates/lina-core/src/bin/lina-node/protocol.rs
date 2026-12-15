@@ -84,6 +84,8 @@ pub struct Noted {
 
 #[derive(Deserialize)]
 pub struct Given {
+    #[serde(default)]
+    pub supports_command_until: bool,
     /// The last activity sequence number the core has for the run; the next row is one more.
     #[serde(default)]
     pub activity_after: i64,

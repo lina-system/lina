@@ -110,7 +110,7 @@ impl Session {
         port: Option<&preview::Port>,
     ) -> io::Result<Self> {
         let folder = dirs.folder;
-        let reducer = Reducer::for_run(given);
+        let reducer = Reducer::for_run(given, dirs.wall.into_std());
         let package = given
             .worker
             .take()
@@ -156,6 +156,7 @@ impl Session {
             // A run is one long turn, which the core cannot compact between turns (docs/core/engine.md#compaction).
             compaction: true,
             worker_activity: true,
+            worker_commands: given.supports_command_until,
             models: config.models,
             model: config.model,
             effort: config.effort,

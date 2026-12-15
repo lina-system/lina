@@ -127,6 +127,12 @@ impl Activity {
             Self::Source { .. } => "Read a source.".into(),
             Self::Retry { .. } => "Trying again with another model.".into(),
             Self::Step {
+                name,
+                phase: Phase::End,
+                failed: Some(true),
+                ..
+            } if name == "bash" => "A command failed.".into(),
+            Self::Step {
                 failed: Some(true), ..
             } => "A step failed.".into(),
             Self::Step {

@@ -172,6 +172,8 @@ The [node API](../api/platform-node.yaml) accepts `POST /api/lina/node/runs/{run
 | 400 `invalid_activity` | Check the row shape and the sequence numbers. The batch added no rows. |
 | 409 `stale_claim` | Stop sending rows for this claim. |
 
+With `supports_command_until: true`, the node waits for the engine to observe a running external process before it sends a foreground `bash` start. Short commands and shell builtins may finish without an observed start. Only a call that declared `timeout: 0` carries `command_until`, the earlier of the effective shell deadline and the run deadline. A retry of the same batch keeps its original deadline. A missing or false capability keeps the previous step format and timing.
+
 Mask sensitive values before sending rows. Omit raw frames. Send `null` for the pull request in an `end` row. The core discards any address the sender supplies and looks up its own record. The [app reads the stored activity](goals.md#run-activity) with its own token.
 
 ## A tool that breaks after an update

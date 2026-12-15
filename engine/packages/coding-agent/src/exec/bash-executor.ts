@@ -149,6 +149,7 @@ export interface BashExecutorOptions {
 	 * user-shell paths.
 	 */
 	onStart?: (pids: () => readonly number[]) => void;
+	onProcessObserved?: ((until: number | null) => void) | undefined;
 	/**
 	 * Asked once the run settles: `false` means the agent session that owns
 	 * `sessionKey` was left (new, fork, switch, branch) while the command ran,
@@ -977,6 +978,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 						handler: request => commandGuardLease.runCallback(() => options.commands!.handler(request)),
 					}
 				: options?.commands;
+		let processCheck: NodeJS.Timeout | undefined;
 		let runPromise: Promise<ShellRunResult>;
 		let winner: { kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" };
 		try {
@@ -1001,6 +1003,16 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 				},
 			);
 			options?.onStart?.(() => executionShell.pids());
+			const onProcessObserved = options?.onProcessObserved;
+			if (onProcessObserved) {
+				const remaining = options.deadline?.remainingMs() ?? deadlineTimeoutMs;
+				const until = remaining === undefined ? null : Math.floor((Date.now() + remaining) / 1000);
+				processCheck = setInterval(() => {
+					if (!executionShell.pids().length) return;
+					clearInterval(processCheck);
+					onProcessObserved(until);
+				}, 100);
+			}
 
 			winner = await Promise.race<
 				{ kind: "result"; result: ShellRunResult } | { kind: "timeout" } | { kind: "abort" }
@@ -1010,6 +1022,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 				abortDeferred.promise.then(kind => ({ kind })),
 			]);
 		} finally {
+			clearInterval(processCheck);
 			commandGuardLease?.release();
 		}
 

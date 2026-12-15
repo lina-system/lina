@@ -317,6 +317,9 @@ export class Engine {
 		};
 		try {
 			({ session } = await createAgentSession({
+				onCommandStarted: open.worker_commands
+					? (call, until) => sendFrame({ type: "command_started", call, until })
+					: undefined,
 				cwd,
 				agentDir,
 				settings,
@@ -335,7 +338,7 @@ export class Engine {
 					createAskExtension(hostToolNames, verdicts, gate),
 					createDepthExtension(open.subagents.depth),
 					createScratchNoteExtension(open.write),
-					createToolLimitExtension(open.tool_limit),
+					createToolLimitExtension(open.tool_limit, open.worker_commands),
 					createMaskExtension(hostToolNames, masks, searched, kept, guard),
 				],
 				sessionManager,
