@@ -1634,7 +1634,7 @@ async fn approval_interruption_before_use_revokes_the_answer() {
 
 #[tokio::test]
 async fn approval_ref_must_match_the_current_registered_answer() {
-    use lina_core::permissions::ask::grant::{self, ApprovalRef};
+    use lina_core::permissions::{self as grant, ApprovalRef};
     use lina_core::store::{AgentId, Store};
     let mut c = TurnCtx::new("bound_answer").await;
     c.core.terminate();
