@@ -1,4 +1,6 @@
-import { cleanup, fireEvent, render } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render } from "@testing-library/preact";
+import type { Source } from "./data/source";
+import { openGate } from "./test/helpers";
 import { afterEach, expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
 import { OAuthForm } from "./screens/oauth";
@@ -55,6 +57,50 @@ test.each(["completed", "cancelled"] as const)("on browser return the owner sees
   await view.findByText(status === "completed" ? W.loggedIn : W.loginCancelled);
   expect(view.queryByLabelText(W.callback)).toBeNull();
   expect(view.getByText(status === "completed" ? W.signOutMcp : W.signIn)).toBeTruthy();
+});
+
+test("a failed cancellation stops status reads and ignores a late completion until an explicit retry", async () => {
+  const source: Source = new SyntheticSource(), gate = openGate();
+  const start = vi.spyOn(source, "startOAuth"), read = source.oauthStatus.bind(source);
+  const cancel = vi.spyOn(source, "cancelOAuth").mockResolvedValueOnce({ ok: false, status: 500, detail: null });
+  const status = vi.spyOn(source, "oauthStatus").mockImplementation(async (id, signal) => { await gate.promise; return read(id, signal); });
+  const view = render(<OAuthForm source={source} agents={[{ id: "alpha", name: "Alpha" }]} />);
+  fireEvent.input(view.getByLabelText(W.mcpRoute), { target: { value: "mail" } });
+  fireEvent.click(view.getByText(W.signIn));
+  await view.findByLabelText(W.callback);
+  window.dispatchEvent(new Event("focus"));
+  expect(status).toHaveBeenCalledTimes(1);
+  fireEvent.click(view.getByText(W.cancel));
+  await view.findByRole("alert");
+  await act(async () => {
+    await source.completeOAuth("demo", "state=demo&code=example");
+    gate.open();
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(status).toHaveBeenCalledTimes(1);
+  expect(view.queryByText(W.loggedIn)).toBeNull();
+  expect(view.queryByText(W.loginCancelled)).toBeNull();
+  fireEvent.click(view.getByRole("button", { name: "취소 다시 시도" }));
+  await view.findByText(W.loginCancelled);
+  expect(cancel.mock.calls).toEqual([["demo"], ["demo"]]);
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+test("only a cancelled response for this flow confirms cancellation", async () => {
+  const source: Source = new SyntheticSource();
+  const cancel = vi.spyOn(source, "cancelOAuth").mockResolvedValueOnce({ ok: true, data: { flow_id: "other", status: "cancelled" } })
+    .mockResolvedValueOnce({ ok: true, data: { flow_id: "demo", status: "expired" } });
+  const view = render(<OAuthForm source={source} agents={[{ id: "alpha", name: "Alpha" }]} />);
+  fireEvent.input(view.getByLabelText(W.mcpRoute), { target: { value: "mail" } });
+  fireEvent.click(view.getByText(W.signIn));
+  fireEvent.click(await view.findByText(W.cancel));
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    await view.findByRole("alert");
+    expect(view.queryByText(W.loginCancelled)).toBeNull();
+    await act(async () => { fireEvent.click(view.getByRole("button", { name: "취소 다시 시도" })); });
+  }
+  await view.findByText(W.loginCancelled);
+  expect(cancel.mock.calls).toEqual([["demo"], ["demo"], ["demo"]]);
 });
 
 test("a provider denial cancels the flow without sending the pasted address", async () => {
