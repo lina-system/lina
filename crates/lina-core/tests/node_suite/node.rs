@@ -316,6 +316,191 @@ async fn a_lost_machine_s_next_attempt_starts_from_the_branch_it_pushed() {
 }
 
 #[tokio::test]
+async fn only_a_clean_checkout_reaches_forge_review_for_the_same_pushed_tree() {
+    let local = Scratch::new("checkout_forge");
+    let origin = lina_node::origin(&local.0);
+    let url = format!("file://{}/{{repo}}.git", local.0.display());
+    let forge = lina_core::forge::Git::new(&url, &local.0);
+    let h = Harness::with_args("checkout_review", &["--lease", LEASE, "--forge", &url]).await;
+    h.shared(async |tx| {
+        Ok(tx
+            .execute("INSERT INTO goals.area_repos (area) VALUES ('origin')", &[])
+            .await?)
+    })
+    .await;
+    let (_, token) = h.join("here").await;
+    let gate = h.gate().await;
+    gate.open();
+    let _runner = Runner::start_at(&h.dir("here"), &gate.base, &token, 1, &h.bin, &[]);
+    let mut tree = None;
+    for (name, edit) in [
+        ("tracked", "echo edit >> work.txt"),
+        ("untracked", "echo loose > loose.txt"),
+        ("clean", "true"),
+    ] {
+        let dirty = name != "clean";
+        let script = format!(
+            "set -e; echo same > work.txt; git add work.txt; git commit -qm {name}; {edit}; printf 'result: done\\nstands: It is written.\\nnext: Read the files.\\n\\nSee the branch.' > RESULT.md"
+        );
+        let kind = TaskKind::Code {
+            repo: format!("file://{}", origin.display()),
+            base: Some("main".into()),
+        };
+        let report = gate.reject_next_end();
+        let (_, task, run) = queued_task(&h, kind, &script).await;
+        let bytes = tokio::time::timeout(Duration::from_secs(30), report)
+            .await
+            .unwrap()
+            .unwrap();
+        let sent: Value = serde_json::from_slice(&bytes).unwrap();
+        let head = lina_node::tip(&origin, &format!("lina/{}", task.0)).unwrap();
+        let pushed = git(&origin, &["rev-parse", &format!("{head}^{{tree}}")]);
+        assert_eq!(tree.get_or_insert_with(|| pushed.clone()), &pushed);
+        assert_eq!(sent["head"], head);
+        assert_eq!(sent["exit_code"], 0);
+        assert_eq!(sent["cause"], if dirty { "stopped" } else { "exit" });
+        assert_eq!(
+            sent.get("incomplete_checkout"),
+            dirty.then_some(&Value::Bool(true))
+        );
+        let mut failed = std::collections::HashMap::new();
+        let info = eventually("no Forge verdict", async || {
+            lina_core::forge::pulls::drive(&h.store, &forge, &mut failed).await;
+            let info = run_info(&h.store, run).await;
+            matches!(info.0.as_str(), "rejected" | "unverified").then_some(info)
+        })
+        .await;
+        assert_eq!(info.2, Some(0));
+        assert_eq!(info.4.as_ref(), Some(&head));
+        if dirty {
+            assert_eq!(info.0, "rejected");
+            assert_eq!(
+                info.1,
+                "could not verify a clean task folder at the pushed commit"
+            );
+            let reviewer = AgentId::new("alpha");
+            assert!(
+                !h.shared(async |tx| goals::run_verdict(
+                    tx,
+                    run,
+                    &reviewer,
+                    Verdict::Accepted,
+                    "review"
+                )
+                .await)
+                    .await
+            );
+            assert_eq!(run_info(&h.store, run).await, info);
+        } else {
+            assert_eq!(info.0, "unverified");
+            assert_eq!(
+                info.1,
+                "exit: the pushed branch passed its checks and needs review"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pushed_commit_cannot_cover_work_left_in_the_task_folder() {
+    let h = Harness::with_args("runner_leftover", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let (_, token) = h.join("here").await;
+    let _runner = h.runner("here", &token, 1, &[]);
+    for leftover in [
+        "echo edited >> work.txt; printf 'result: blocked\\nstands: Ready\\nnext: Ask\\nneeds: help\\n' > RESULT.md",
+        "echo staged >> work.txt; git add work.txt",
+        "git checkout -q --detach; echo local >> work.txt; git commit -qam local",
+    ] {
+        let script = format!(
+            "set -e; git branch --show-current > work.txt; git add work.txt; git commit -qm work; {leftover}"
+        );
+        let kind = TaskKind::Code {
+            repo: origin.to_str().unwrap().into(),
+            base: None,
+        };
+        let (_, task, run) = queued_task(&h, kind, &script).await;
+        let (state, cause, code, _, _) = eventually("no verdict", async || {
+            let info = run_info(&h.store, run).await;
+            matches!(info.0.as_str(), "rejected" | "unverified").then_some(info)
+        })
+        .await;
+        assert_eq!(code, Some(0), "{leftover}: {cause}");
+        assert!(
+            lina_node::tip(&origin, &format!("lina/{}", task.0)).is_some(),
+            "{leftover}: {cause}"
+        );
+        assert_eq!(state, "rejected", "{leftover}: {cause}");
+        assert!(cause.contains("clean task folder"), "{cause}");
+    }
+}
+
+#[tokio::test]
+async fn a_blocked_run_without_a_push_needs_a_clean_base_for_review() {
+    let h = Harness::with_args("runner_blocked_base", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let (_, token) = h.join("here").await;
+    let gate = h.gate().await;
+    gate.open();
+    let runner = Runner::start_at(&h.dir("here"), &gate.base, &token, 1, &h.bin, &[]);
+    let mut rejected = None;
+    for (action, state) in [
+        ("true", "unverified"),
+        ("echo loose > loose.txt", "rejected"),
+    ] {
+        let script = format!(
+            "{action}; printf 'result: blocked\\nstands: Ready\\nnext: Ask\\nneeds: help\\n' > RESULT.md"
+        );
+        let kind = TaskKind::Code {
+            repo: origin.to_str().unwrap().into(),
+            base: None,
+        };
+        let refused = (state == "rejected").then(|| gate.reject_next_end());
+        let (_, task, run) = queued_task(&h, kind, &script).await;
+        if let Some(report) = refused {
+            let bytes = tokio::time::timeout(Duration::from_secs(30), report)
+                .await
+                .unwrap()
+                .unwrap();
+            let sent: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(sent["cause"], "stopped");
+            assert_eq!(sent["exit_code"], 0);
+            assert_eq!(sent["incomplete_checkout"], true);
+            rejected = Some(task);
+        }
+        let (cause, code, _, head) = h.reaches(run, state).await;
+        assert_eq!((code, head), (Some(0), None), "{cause}");
+        assert!(
+            cause.contains(if state == "rejected" {
+                "clean task folder"
+            } else {
+                "blocked"
+            }),
+            "{cause}"
+        );
+    }
+    drop(runner);
+    drop(h.core);
+    let _driver = Core::start_with_args(&h.db, &h.magpie, super::server::GOAL_DRIVER_ON);
+    let task = rejected.unwrap();
+    eventually("no follow-up", async || {
+        second_attempt(&h.store, task).await
+    })
+    .await;
+    let attempts = shared(&h.store, async |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT count(*) FROM goals.runs WHERE task_id=$1",
+                &[&task.0],
+            )
+            .await?
+            .get::<_, i64>(0))
+    })
+    .await;
+    assert_eq!(attempts, 2);
+}
+
+#[tokio::test]
 async fn a_code_task_starts_from_its_base_and_its_next_run_continues_in_its_folder() {
     let h = Harness::with_args("runner_code", &["--lease", LEASE]).await;
     let origin = lina_node::origin(&h.scratch.0);

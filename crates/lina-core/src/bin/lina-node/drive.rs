@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{NaiveDate, NaiveTime};
 use lina_core::goals::node_tools::{Brief, ENGINE, Mode, SHELL, Tool};
 use lina_core::goals::recovery::{Cause as Failure, classify};
-use lina_core::goals::run_result::RunResult;
+use lina_core::goals::run_result::{Outcome, RunResult};
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
@@ -743,6 +743,7 @@ fn failed(cause: Cause) -> Report {
         exit_code: None,
         result: None,
         head: None,
+        incomplete_checkout: false,
         limit_until: None,
         leak: None,
         line: None,
@@ -1348,6 +1349,26 @@ async fn watch(
     }
     if report.leak.is_some() {
         (report.result, report.limit_until) = (None, None);
+    } else if let Some(checkout) = checkout
+        && report.cause == Cause::Exit
+        && report.exit_code == Some(0)
+        && report.limit_until.is_none()
+        && (before.is_some()
+            || report.head.is_some()
+            || report
+                .result
+                .as_deref()
+                .and_then(RunResult::parse)
+                .is_some_and(|r| r.result == Outcome::Blocked))
+    {
+        let clean = tokio::select! {
+            _ = &mut *stop => return None,
+            result = time::timeout(PUSH_LIMIT, checkout.clean_at_push(&folder.log)) => result,
+        };
+        if !matches!(clean, Ok(Ok(true))) {
+            report.cause = Cause::Stopped;
+            report.incomplete_checkout = true;
+        }
     }
     Some((report, updates))
 }

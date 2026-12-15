@@ -192,6 +192,7 @@ pub struct Checkout {
     branch: String,
     /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
     repo: String,
+    excludes: Vec<u8>,
 }
 
 pub struct Prepared {
@@ -273,6 +274,15 @@ async fn read_git(dir: &Path, args: &[&str]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+async fn ahead_of_origin(dir: &Path, rev: &str) -> Option<bool> {
+    read_git(
+        dir,
+        &["rev-list", "--count", rev, "--not", "--remotes=origin"],
+    )
+    .await
+    .map(|count| count != "0")
 }
 
 async fn origin_tips(dir: &Path, log: &File) -> io::Result<String> {
@@ -491,7 +501,7 @@ impl Folder {
         answers: &Answers,
     ) -> Result<Prepared, SetUp> {
         let mut continued = self.work.exists();
-        let checkout = match &given.repo {
+        let mut checkout = match &given.repo {
             None => {
                 fs::create_dir_all(&self.work)?;
                 None
@@ -499,6 +509,7 @@ impl Folder {
             Some(repo) => {
                 let checkout = Checkout {
                     work: self.work.clone(),
+                    excludes: Vec::new(),
                     branch: given
                         .branch
                         .clone()
@@ -563,6 +574,11 @@ impl Folder {
             brief.push_str(&secrets::brief_note(&given.secrets));
             brief.push_str(&fetch::brief_note(disk, in_container)?);
             brief.push_str(&answers.brief_note());
+        }
+        if let Some(checkout) = &mut checkout {
+            checkout.excludes = Dir::open(&self.work, ".git/info")?
+                .read("exclude")?
+                .unwrap_or_default();
         }
         fs::write(self.root.join("brief.md"), &brief)?;
         Ok(Prepared {
@@ -654,12 +670,7 @@ impl Checkout {
             .map_err(|e| note(log, e))
             .ok()?;
         let local = format!("refs/heads/{}", self.branch);
-        let ahead = read_git(
-            seal.dir(),
-            &["rev-list", "--count", &local, "--not", "--remotes=origin"],
-        )
-        .await;
-        if ahead.is_none_or(|c| c == "0") {
+        if ahead_of_origin(seal.dir(), &local).await != Some(true) {
             return None;
         }
         let (commit, tags) = if secrets.is_empty() {
@@ -698,6 +709,41 @@ impl Checkout {
             note(log, e);
         }
         None
+    }
+
+    pub async fn clean_at_push(&self, log: &File) -> Result<bool, SetUp> {
+        let seal = sealed(&self.work, &self.repo, log).await?;
+        let git_dir = seal.git_dir();
+        let Some(head) = seal::sha(&git_dir, "HEAD") else {
+            return Ok(false);
+        };
+        if seal::sha(&git_dir, &format!("refs/heads/{}", self.branch)).as_ref() != Some(&head) {
+            return Ok(false);
+        }
+        let on_origin = match seal::sha(&git_dir, &format!("refs/remotes/origin/{}", self.branch)) {
+            Some(pushed) => pushed == head,
+            None => ahead_of_origin(seal.dir(), "HEAD").await == Some(false),
+        };
+        if !on_origin {
+            return Ok(false);
+        }
+        fs::write(git_dir.join("info/exclude"), &self.excludes)?;
+        let out = wait_git_output(
+            command(seal.dir())
+                .arg("--work-tree")
+                .arg(fs::canonicalize(&self.work)?)
+                .args([
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=normal",
+                    "--ignore-submodules=none",
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn(),
+        )
+        .await?;
+        Ok(out.status.success() && out.stdout.is_empty())
     }
 
     pub fn pushed(&self) -> Option<String> {

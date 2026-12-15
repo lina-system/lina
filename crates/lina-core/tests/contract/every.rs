@@ -29,6 +29,9 @@ use super::{
     plan, queue_run, seed, send, seq, setup_store, sh, stream_reply, task, todo, url,
 };
 
+#[path = "mail_recovery.rs"]
+mod mail_recovery;
+
 const NOT_YET: &[(&str, &str, u32)] = &[];
 const LENS: &str = "synthetic-token-lens";
 const PUSH_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
@@ -599,6 +602,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
             .iter()
             .map(|(f, o, _)| ((*f).to_owned(), (*o).to_owned())),
     );
+    named.extend(mail_recovery::OPERATIONS.map(|(file, op)| (file.to_owned(), op.to_owned())));
     let unique: BTreeSet<_> = named.iter().cloned().collect();
     let mut answers = Vec::new();
     seq! {

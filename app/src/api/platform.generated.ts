@@ -1233,6 +1233,8 @@ export interface components {
                     since: number;
                     tail: string;
                 } | null;
+                /** @description The last sign-in failed and the node no longer reports the tool. This row is for display only. */
+                missing?: boolean;
                 name: string;
                 /** @description Last result: signed_in, signed_out, unverified, check_failed, cancelled, failed or expired. */
                 signIn: string | null;
@@ -1436,6 +1438,10 @@ export interface components {
             at: number;
             checks: components["schemas"]["StatusCheck"][];
             core_version: string;
+            engines: {
+                running: number;
+                waiting: number;
+            };
             /** @enum {integer} */
             version: 1;
         };

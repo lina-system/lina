@@ -170,6 +170,8 @@ pub struct Report {
     pub exit_code: Option<i32>,
     pub result: Option<String>,
     pub head: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete_checkout: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit_until: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -471,7 +473,6 @@ impl Core {
         }
     }
 
-    /// Delivers the end report; 4xx (stale claim) is treated as finished so the node moves on.
     pub async fn end(
         &self,
         held: Held,
@@ -504,6 +505,9 @@ impl Core {
             req.json(&end)
         };
         let response = check_status(req, true).await?;
+        if response.status() == StatusCode::UNPROCESSABLE_ENTITY {
+            return Err(CallError::Status(response.status()));
+        }
         if response.status() == StatusCode::OK && checks {
             return Ok(Some(response.json().await?));
         }
