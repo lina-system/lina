@@ -312,7 +312,9 @@ async fn retained_frozen_rules_and_startup_compaction_record_delivered_receipts(
     // Turn 1 freezes the prompt with rule v1 and line_1.
     done(&say(&core, "First turn.").await);
 
-    // Update the standing rule to v2, end line_1, and add line_2 while the conversation is still warm.
+    // Update the standing rule to v2 and add line_2 while the conversation is still warm.
+    // line_1 stays current until Turn 3 so Turn 2 exercises frozen-prompt retention under lina#95
+    // (where ending a rendered card line must invalidate the cached briefing immediately).
     app_store
         .scoped(&alpha_id, async |tx| {
             tx.execute(
@@ -324,12 +326,6 @@ async fn retained_frozen_rules_and_startup_compaction_record_delivered_receipts(
         })
         .await
         .unwrap();
-    own.execute(
-        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'changed' WHERE line_id = $1",
-        &[&line_1],
-    )
-    .await
-    .unwrap();
     let line_2: i64 = own
         .query_one(
             "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
@@ -350,7 +346,13 @@ async fn retained_frozen_rules_and_startup_compaction_record_delivered_receipts(
     // Turn 2 retains the frozen prompt, so it must still record rule v1 ("Use tables.") and line_1.
     done(&say(&core, "Second turn.").await);
 
-    // Mark the conversation stale so Turn 3 triggers startup compaction and re-renders the briefing.
+    // End line_1 and mark the conversation stale so Turn 3 triggers startup compaction and re-renders the briefing.
+    own.execute(
+        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'changed' WHERE line_id = $1",
+        &[&line_1],
+    )
+    .await
+    .unwrap();
     own.execute(
         "UPDATE talk.conversations SET stale = true WHERE kind = 'app'",
         &[],
