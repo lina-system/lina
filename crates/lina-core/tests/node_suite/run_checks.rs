@@ -431,3 +431,94 @@ printf 'result: done\nstands: File written.\nnext: Review it.\n' > RESULT.md
     assert_eq!(observation["json_matches"], true);
     assert!(!observation.to_string().contains("local only"));
 }
+
+fn resources() -> Value {
+    json!({"class_key": "cargo test", "peak_anon_mib": 1732, "cpu_secs": 4.25, "wall_secs": 2.5})
+}
+
+async fn measured(h: &Harness, run: RunId) -> Option<Value> {
+    h.shared(async |tx| {
+        let sql = "SELECT to_jsonb(u) - 'run_id' - 'finished_at' FROM goals.run_usage u WHERE run_id = $1";
+        Ok(tx.query_opt(sql, &[&run.0]).await?.map(|row| row.get(0)))
+    }).await
+}
+
+#[tokio::test]
+async fn run_usage_follows_the_first_end_independently_of_checkout_rejection() {
+    let h = Harness::new("run_usage_checkout").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    for (incomplete, measured_run) in [(false, false), (true, false), (false, true), (true, true)] {
+        let opts = TaskOpts {
+            kind: goals::TaskKind::Code {
+                repo: "example/repo".into(),
+                base: None,
+            },
+            done_when: COMMAND,
+            ..TaskOpts::default()
+        };
+        let (_, _, run) = h.queue_one("Build", opts).await;
+        let mut end = report(&node, run, MATCHING).await;
+        end["head"] = json!("c".repeat(40));
+        if incomplete {
+            end["incomplete_checkout"] = json!(true);
+            end["cause"] = json!("stopped");
+        }
+        if measured_run {
+            end["resources"] = resources();
+        }
+        if incomplete {
+            post(&node, run, "end", &end, StatusCode::NO_CONTENT).await;
+            let (reason, exit, _, _) = h.reaches(run, "rejected").await;
+            assert_eq!(
+                reason,
+                "could not verify a clean task folder at the pushed commit"
+            );
+            assert_eq!(exit, Some(0));
+            post(&node, run, "end", &end, StatusCode::CONFLICT).await;
+        } else {
+            let (first, second) = tokio::join!(
+                request(&node, run, &end, COMMAND),
+                request(&node, run, &end, COMMAND)
+            );
+            assert_eq!(first, second);
+            end["resources"] = resources();
+            end["resources"]["peak_anon_mib"] = json!(9999);
+            assert_eq!(request(&node, run, &end, COMMAND).await, first);
+        }
+        assert_eq!(measured(&h, run).await, measured_run.then(resources));
+    }
+}
+
+#[tokio::test]
+async fn run_usage_and_the_end_are_committed_together() {
+    let h = Harness::new("run_usage_retry").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let (_, run) = command_run(&h.store).await;
+    let mut end = report(&node, run, MATCHING).await;
+    end["resources"] = resources();
+    let mut stale = end.clone();
+    stale["claim"] = json!(Uuid::new_v4());
+    post(&node, run, "end", &stale, StatusCode::CONFLICT).await;
+    let mut invalid = end.clone();
+    invalid["resources"]["wall_secs"] = json!(0);
+    post(&node, run, "end", &invalid, StatusCode::BAD_REQUEST).await;
+    let (owner, connection) = tokio_postgres::connect(&h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner
+        .batch_execute("REVOKE INSERT ON goals.run_usage FROM lina_app")
+        .await
+        .unwrap();
+    post(&node, run, "end", &end, StatusCode::INTERNAL_SERVER_ERROR).await;
+    assert_eq!(h.run_state(run).await, "running");
+    assert_eq!(measured(&h, run).await, None);
+    owner
+        .batch_execute("GRANT INSERT ON goals.run_usage TO lina_app")
+        .await
+        .unwrap();
+    request(&node, run, &end, COMMAND).await;
+    assert_eq!(measured(&h, run).await, Some(resources()));
+}
