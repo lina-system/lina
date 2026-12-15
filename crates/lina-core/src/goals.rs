@@ -109,7 +109,6 @@ pub use run::{
 };
 pub(crate) use run::{machine_can_take, run_round_limit, runs_recover_revoked};
 pub use stall::{STALL, Stall, runs_stall};
-pub(crate) use todo::todo_lock_reply;
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
     Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,
@@ -118,6 +117,7 @@ pub use todo::{
     todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
     went_ahead,
 };
+pub(crate) use todo::{approved_mcp, todo_lock_reply};
 
 macro_rules! id_types {
     ($($name:ident $(($($extra:ident),+))?),* $(,)?) => {

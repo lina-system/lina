@@ -614,6 +614,20 @@ fn is_image(url: &str) -> bool {
         })
 }
 
+pub(crate) async fn owner_instruction(
+    tx: &crate::store::Transaction<'_>,
+    agent: &str,
+    turn: uuid::Uuid,
+    message: &str,
+) -> Result<Option<(String, std::time::SystemTime)>, crate::store::StoreError> {
+    let sql = "SELECT m.native#>>'{input,parts,0,text}',t.created_at FROM talk.turns t JOIN talk.messages m USING(turn_id)
+        WHERE t.turn_id=$1 AND t.agent_id=$2 AND m.uid=$3 AND m.speaker='owner'
+        AND m.native->'owner_device'='true'::jsonb AND jsonb_array_length(m.native#>'{input,parts}')=1
+        AND m.native#>>'{input,parts,0,type}'='text'";
+    let row = tx.query_opt(sql, &[&turn, &agent, &message]).await?;
+    Ok(row.and_then(|r| r.get::<_, Option<String>>(0).map(|words| (words, r.get(1)))))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;

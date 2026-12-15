@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+pub(crate) mod mcp;
+
 use crate::forge::Git;
 use crate::model::{Embedding, Magpie};
 use crate::permissions::mcp_oauth::McpOAuthRuntime;

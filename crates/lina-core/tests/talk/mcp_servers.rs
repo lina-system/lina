@@ -420,6 +420,13 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
         says("Sign in again."),
         search("unsigned16"),
         says("No previous access."),
+        remove("shared16"),
+        says("Still in use."),
+        remove("off16"),
+        says("Removed."),
+        connect("reuse16"),
+        says("Waiting."),
+        says("New registration."),
     ]);
     let m = Magpie::start_with_background(replies, |req| {
         source_facts(req).or_else(|| {
@@ -777,5 +784,80 @@ async fn oauth_tools_follow_the_grant_in_one_conversation() {
         serde_json::from_slice::<Value>(&fs::read(&pair).unwrap()).unwrap()["active"],
         false
     );
+    db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "work"]);
+    db.lina_core(&["agent", "set", "beta", "--mcp-servers", "fixture"]);
+    let remove = || {
+        auth(&restarted, "/agents/alpha/talk")
+            .json(&typed("Remove fixture"))
+            .send()
+    };
+    done(&frames(&whole(remove().await.unwrap()).await));
+    assert!(parsed(&m, "shared16")["error"].is_string());
+    assert_eq!(
+        db_cnt(
+            &db,
+            "permissions.mcp_registrations WHERE revoked_at IS NULL"
+        )
+        .await,
+        1
+    );
+    db.lina_core(&["agent", "set", "beta", "--mcp-servers", ""]);
+    done(&frames(&whole(remove().await.unwrap()).await));
+    assert_eq!(parsed(&m, "off16")["removed"], true);
+    assert_eq!(
+        db_cnt(
+            &db,
+            "permissions.mcp_registrations WHERE revoked_at IS NULL"
+        )
+        .await,
+        0
+    );
+    assert!(
+        db_one::<bool>(
+            &db,
+            "SELECT mcp_servers=ARRAY['work'] FROM world.agents WHERE agent_id='alpha'"
+        )
+        .await
+    );
+    request["id"] = json!(uuid::Uuid::new_v4());
+    done(&frames(
+        &whole(
+            auth(&restarted, "/agents/alpha/talk")
+                .json(&request)
+                .send()
+                .await
+                .unwrap(),
+        )
+        .await,
+    ));
+    let cards = on_person(&restarted).await;
+    assert_eq!(cards.len(), 1);
+    let fresh = vs(&cards[0], "id");
+    assert_ne!(fresh, id);
+    auth(&restarted, &format!("/goals/items/{fresh}/answer"))
+        .json(&json!({"option":"approve"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    ended_turns(&db, ids.len() + 7).await;
+    assert_eq!(
+        db_cnt(
+            &db,
+            "permissions.mcp_registrations WHERE revoked_at IS NULL"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        db_cnt(
+            &db,
+            "permissions.mcp_registrations WHERE revoked_at IS NOT NULL"
+        )
+        .await,
+        2
+    );
+    assert_eq!(calls.load(SeqCst), 1);
     server.abort();
 }

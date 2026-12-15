@@ -24,7 +24,7 @@ pub struct McpOAuthRuntime {
     pub store: Arc<GrantStore>,
     pub proxy: Arc<McpOAuthProxy>,
     pub relay: Arc<OAuthRelay>,
-    removal: Option<crate::store::OwnerStore>,
+    pub(crate) removal: Option<crate::store::OwnerStore>,
 }
 
 impl McpOAuthRuntime {
@@ -38,7 +38,7 @@ impl McpOAuthRuntime {
         owner: crate::store::OwnerStore,
     ) -> std::io::Result<Self> {
         let mut store = GrantStore::new(home);
-        store.registry = Some(registry);
+        store.registry = Some(crate::services::mcp::Registry(registry));
         store.recover().await?;
         Ok(Self::from_store(store, Some(owner)))
     }

@@ -193,32 +193,20 @@ impl Registration {
 }
 
 use super::{GrantKey, McpOAuthRuntime};
-use crate::store::{AgentId, OwnerStore};
+use crate::store::{AgentId, StoreError, Transaction};
 
-async fn lock_agent_settings(
-    db: &mut deadpool_postgres::Object,
-) -> Result<crate::store::Transaction<'_>, &'static str> {
-    let tx = db.transaction().await.map_err(|_| FAILED)?;
-    tx.execute(crate::events::LOCK, &[])
-        .await
-        .map_err(|_| FAILED)?;
-    Ok(tx)
-}
-
-const CONFLICT: &str =
+pub(crate) const CONFLICT: &str =
     "This server name or connection is already in use. Check the existing connection.";
-const FAILED: &str = "Could not save the MCP connection.";
+pub(crate) const FAILED: &str = "Could not save the MCP connection.";
 
 impl Registration {
-    pub(crate) async fn install(
+    pub(crate) async fn save(
         &self,
+        tx: &Transaction<'_>,
         runtime: &McpOAuthRuntime,
-        owner: &OwnerStore,
         agent: &AgentId,
         approval: uuid::Uuid,
-    ) -> Result<(), &'static str> {
-        let mut db = owner.client().await.map_err(|_| FAILED)?;
-        let tx = lock_agent_settings(&mut db).await?;
+    ) -> Result<&str, &'static str> {
         let key = GrantKey::new(agent.as_str(), &self.route, &self.account);
         if runtime
             .store
@@ -239,28 +227,13 @@ impl Registration {
         }
         let saved = tx.execute(
             "INSERT INTO permissions.mcp_registrations (registration_id,agent_id,route,url,account,oauth)
-             SELECT todo_id,keeper,$4,$5,$6,$7 FROM goals.todos
-             WHERE todo_id=$1 AND keeper=$2 AND answer='approve' AND state='done'
-             AND approval->>'code'='mcp_connect' AND approval->'data'=$3
-             ON CONFLICT DO NOTHING",
-            &[&approval, &agent.as_str(), &json!(self), &self.route, &self.url, &self.account, &json!(self.oauth)],
+             VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING",
+            &[&approval, &agent.as_str(), &self.route, &self.url, &self.account, &json!(self.oauth)],
         ).await.map_err(|_| FAILED)?;
         if saved != 1 {
             return Err(CONFLICT);
         }
-        let changed = tx
-            .execute(
-                "UPDATE world.agents SET mcp_servers=array_append(mcp_servers,$2)
-            WHERE agent_id=$1 AND deleted_at IS NULL AND NOT EXISTS
-            (SELECT FROM world.agents WHERE $2=ANY(mcp_servers))",
-                &[&agent.as_str(), &self.route],
-            )
-            .await
-            .map_err(|_| FAILED)?;
-        if changed != 1 {
-            return Err(CONFLICT);
-        }
-        tx.commit().await.map_err(|_| FAILED)
+        Ok(&self.route)
     }
 }
 
@@ -276,58 +249,29 @@ fn removal_order(words: &str, key: &GrantKey, url: &str) -> bool {
                 || words == format!("Remove {route}")))
 }
 
-impl McpOAuthRuntime {
-    pub(crate) async fn remove_connection(
-        &self,
-        mut key: GrantKey,
-        turn: uuid::Uuid,
-        message: &str,
-        url: &str,
-    ) -> Result<(), &'static str> {
-        const DENIED: &str =
-            "Give a direct instruction naming the connection to remove on an owner device.";
-        let mut db = self
-            .removal
-            .as_ref()
-            .ok_or(DENIED)?
-            .client()
-            .await
-            .map_err(|_| FAILED)?;
-        let tx = lock_agent_settings(&mut db).await?;
-        let row = tx.query_opt(
-            "SELECT m.native#>>'{input,parts,0,text}', r.registration_id
-             FROM talk.turns t JOIN talk.messages m USING(turn_id)
-             JOIN permissions.mcp_registrations r ON r.agent_id=t.agent_id AND r.registered_at<=t.created_at
-                AND r.revoked_at IS NULL AND r.route=$4 AND r.account=$5 AND r.url=$6
-             WHERE t.turn_id=$1 AND t.agent_id=$2 AND m.uid=$3 AND m.speaker='owner'
-             AND m.native->'owner_device'='true'::jsonb AND jsonb_array_length(m.native#>'{input,parts}')=1",
-             &[&turn, &key.agent, &message, &key.route, &key.account, &url]
-        ).await.map_err(|_| FAILED)?.ok_or(DENIED)?;
-        if !removal_order(row.get(0), &key, url) {
-            return Err(DENIED);
-        }
-        let changed = tx
-            .execute(
-                "UPDATE world.agents SET mcp_servers=array_remove(mcp_servers,$2)
-            WHERE agent_id=$1 AND $2=ANY(mcp_servers) AND NOT EXISTS
-            (SELECT FROM world.agents WHERE agent_id<>$1 AND $2=ANY(mcp_servers))",
-                &[&key.agent, &key.route],
-            )
-            .await
-            .map_err(|_| FAILED)?;
-        if changed != 1 {
-            return Err(DENIED);
-        }
-        let approval: uuid::Uuid = row.get(1);
-        tx.execute(
-            "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp() WHERE registration_id=$1",
-            &[&approval],
-        ).await.map_err(|_|FAILED)?;
-        tx.commit().await.map_err(|_| FAILED)?;
-        key.registration = Some(approval);
-        if let Some(id) = self.store.find_grant_id(&key).map_err(|_| FAILED)? {
-            self.proxy.revoke_grant(id).await.map_err(|_| FAILED)?;
-        }
-        Ok(())
+pub(crate) async fn revoke(
+    tx: &Transaction<'_>,
+    key: &GrantKey,
+    url: &str,
+    words: &str,
+    at: std::time::SystemTime,
+) -> Result<Option<uuid::Uuid>, StoreError> {
+    if !removal_order(words, key, url) {
+        return Ok(None);
     }
+    Ok(tx
+        .query_opt(
+            "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp()
+        WHERE agent_id=$1 AND route=$2 AND account=$3 AND url=$4 AND registered_at<=$5
+          AND revoked_at IS NULL RETURNING registration_id",
+            &[&key.agent, &key.route, &key.account, &url, &at],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
+
+macro_rules! active_mcp {
+    () => { "SELECT r.registration_id,r.url,r.account,r.oauth FROM allowed a
+        LEFT JOIN permissions.mcp_registrations r ON r.agent_id=a.agent_id AND r.route=$2 AND r.revoked_at IS NULL" };
+}
+pub(crate) use active_mcp;

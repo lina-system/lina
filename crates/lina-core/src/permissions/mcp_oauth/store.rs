@@ -81,7 +81,7 @@ pub type WriteHook = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 /// Coordinates atomic `0600` persistence for MCP OAuth grants under `<LINA_HOME>/mcp-tokens/grants/`.
 pub struct GrantStore {
-    pub(super) registry: Option<crate::store::Store>,
+    pub(super) registry: Option<crate::services::mcp::Registry>,
     grants_dir: PathBuf,
     index_lock: Mutex<()>,
     write_hook: Mutex<Option<WriteHook>>,
@@ -99,31 +99,10 @@ impl GrantStore {
         agent: &str,
         route: &str,
     ) -> Result<Source, crate::store::StoreError> {
-        let Some(store) = &self.registry else {
-            return Ok(Source::File);
-        };
-        store
-            .scoped(&crate::store::AgentId::new(agent), async |tx| {
-                let row = tx
-                    .query_opt(
-                        "SELECT r.registration_id, r.url, r.account, r.oauth FROM world.agents a
-                 LEFT JOIN permissions.mcp_registrations r ON r.agent_id=a.agent_id
-                    AND r.route=$2 AND r.revoked_at IS NULL
-                 WHERE a.agent_id=$1 AND a.deleted_at IS NULL AND $2=ANY(a.mcp_servers)",
-                        &[&agent, &route],
-                    )
-                    .await?;
-                let Some(row) = row else {
-                    return Ok(Source::Disabled);
-                };
-                let Some(id) = row.get::<_, Option<Uuid>>(0) else {
-                    return Ok(Source::File);
-                };
-                let data = serde_json::json!({"auth":"oauth", "url":row.get::<_,String>(1),
-               "account":row.get::<_,String>(2),"oauth":row.get::<_,serde_json::Value>(3)});
-                Ok(Source::Chat(id, data))
-            })
-            .await
+        match &self.registry {
+            Some(registry) => registry.source(agent, route).await,
+            None => Ok(Source::File),
+        }
     }
 
     pub(super) async fn recover(&self) -> io::Result<()> {
