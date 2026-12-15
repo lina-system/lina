@@ -137,6 +137,15 @@ pub fn check_shell_command(command: &str) -> Result<(), String> {
 }
 
 fn command_rule(text: &str, scratch: Option<&Path>, held: bool, own: &[String]) -> Rule {
+    if let Some((host, inner)) = command::ssh(text)
+        && command::own_host(host, own)
+        && command::may_read_node_store(inner)
+    {
+        return Rule::Block(
+            "Refused: this command may read the node's undo copies. Name a specific path outside the node store."
+                .to_owned(),
+        );
+    }
     let verdict = if held && scratch.is_some() {
         command::held_verdict(text, &[])
     } else {
@@ -690,7 +699,37 @@ mod tests {
             let a = asked(text);
             assert!(a.code == Some(hit.code) && a.data.is_none() && a.what == hit.why, "{text}: {a:?}");
         }
-        assert!(matches!(at("ssh build-host 'ls ~/work'"), Rule::Allow));
+        for text in [
+            "ssh build-host 'ls ~/work'",
+            "ssh build-host 'ls ${HOME}/work'",
+            r#"ssh build-host 'cat "$HOME/work/report file"'"#,
+            "ssh build-host 'grep label ~/work/readme'",
+            r#"ssh build-host 'grep "a.*b" ~/work/readme'"#,
+            r#"ssh build-host 'cat "report[1].txt"'"#,
+            "ssh build-host 'grep find ~/work/readme'",
+            "ssh build-host 'git -C ~/work status'",
+            "ssh build-host 'pwd'",
+            "ssh build-host 'uname -s'",
+            "ssh build-host 'ls -l /srv/project'",
+            "ssh build-host 'ls $HOME/work'",
+            "ssh build-host 'cat ~/work/readme'",
+            r#"ssh build-host 'cat "/srv/project/report file"'"#,
+            "ssh build-host 'head -n 3 ~/work/readme'"
+        ] {
+            assert!(matches!(at(text), Rule::Allow), "{text}");
+        }
+        for text in [
+            "ssh build-host 'ls ~/.lina-node'",
+            "ssh build-host 'ls ~/example/kept'",
+            "ssh build-host 'ls ~/example/*'",
+            "ssh build-host 'find ~'",
+            "ssh build-host 'ls ~/work/*.txt'",
+            "ssh build-host 'find ~/work'",
+            "ssh build-host 'rg label ~/work'",
+            "ssh build-host 'grep -r label ~/work'",
+        ] {
+            assert!(matches!(at(text), Rule::Block(_)), "{text}");
+        }
         // Another host, or a form that is not one plain `ssh` call to one host: its rule's card, as before.
         for text in [
             "ssh other 'rm -rf ~/x'", "ssh build-host.example.com 'rm -rf ~/x'", "ssh -p 2201 build-host 'rm -rf ~/x'",

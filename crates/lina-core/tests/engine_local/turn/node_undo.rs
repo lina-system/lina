@@ -7,9 +7,12 @@ use lina_core::{
 #[tokio::test]
 async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
     let c = TurnCtx::with_server("node_undo", &[], crate::server::owner_args).await;
-    let node = c.stand_in.home.parent().unwrap().join("machine");
+    let node = fs::canonicalize(std::env::temp_dir())
+        .unwrap()
+        .join(format!("lina-node-undo-{}", Uuid::new_v4()));
+    fs::create_dir(&node).unwrap();
     let folder = node.join(".lina-node");
-    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir(&folder).unwrap();
     let store = Store::connect(&c.database.app_dsn(), 2).await.unwrap();
     let token = "test-only-node-undo";
     let machine = store
@@ -135,6 +138,7 @@ async fn joined_node_holds_the_copy_and_refuses_to_replace_a_later_edit() {
         c.post(name).await;
         assert_card(&c.stand_in, name);
     }
+    fs::remove_dir_all(&node).unwrap();
     let cards = c.on_person().await;
     assert_eq!(cards.len(), 3, "{cards:?}");
     assert!(

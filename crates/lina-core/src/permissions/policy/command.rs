@@ -151,6 +151,34 @@ pub fn ssh(command: &str) -> Option<(&str, &str)> {
     Some((parts.name("host")?.as_str(), parts.name("inner")?.as_str()))
 }
 
+pub(super) fn may_read_node_store(inner: &str) -> bool {
+    let text = inner.replace("${HOME}/", "~/").replace("$HOME/", "~/");
+    let literal = scan::strip_word_syntax(&text);
+    if literal.contains(".lina-node") || super::KEPT_WORD.is_match(&literal) {
+        return true;
+    }
+    if !scope::read_only(inner) {
+        return false;
+    }
+    let expands = scan::scan(&text, 0, text.len(), 0).any(|step| {
+        step.kind == scan::Kind::Char
+            && match text.as_bytes()[step.i] {
+                b'$' => true,
+                b'*' | b'?' | b'[' | b'{' => step.quote.is_none(),
+                _ => false,
+            }
+    });
+    expands
+        || words::command_words(&literal)
+            .into_iter()
+            .any(|(start, end)| {
+                let program = literal[start..end].rsplit('/').next().unwrap();
+                super::RECURSIVE
+                    .find(&literal[end - program.len()..])
+                    .is_some_and(|m| m.start() == 0)
+            })
+}
+
 pub fn ssh_host(command: &str) -> Option<String> {
     ssh(command).map(|(host, _)| host.to_owned())
 }
