@@ -289,6 +289,9 @@ async fn a_korean_question_with_a_question_word_opens_no_goal() {
         (SECOND, "어디어디 바꿨어"),
         (MORE[0], "뭐뭐 수정했는지 표로 보여 줘"),
         (MORE[1], "왜 이미지가 왜곡됐어"),
+        (MORE[2], "이 결과가 뭐죠"),
+        (MORE[3], "가격이 얼마죠"),
+        (MORE[4], "담당자가 누구세요"),
     ];
     for (id, words) in said {
         correct(&core, goal, id, words).await;
