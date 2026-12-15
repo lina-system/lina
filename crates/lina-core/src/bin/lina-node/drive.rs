@@ -2043,6 +2043,21 @@ mod tests {
         assert!(!run_temp.root.exists(), "whole-device sweep must remove runs/<run_id>");
     }
 
+    fn cache_test_supported(required: bool, missing_sandbox: Option<&str>) -> bool {
+        if let Some(missing) = missing_sandbox {
+            assert!(!required, "LINA_REQUIRE_BUN requires {missing} for confined cache tests");
+            writeln!(io::stderr(), "Cache test skipped: {missing} unavailable").unwrap();
+            return false;
+        }
+        true
+    }
+
+    #[test]
+    #[should_panic(expected = "LINA_REQUIRE_BUN requires Landlock")]
+    fn required_cache_test_rejects_missing_sandbox() {
+        cache_test_supported(true, Some("Landlock"));
+    }
+
     #[tokio::test]
     async fn shell_build_cache_reuses_real_cargo_and_bun_offline_and_concurrently() {
         use std::collections::BTreeMap;
@@ -2052,10 +2067,14 @@ mod tests {
         use base64::Engine as _;
         use sha2::{Digest as _, Sha256, Sha512};
 
-        if cfg!(target_os = "linux") && !lina_core::wire::landlock::available() {
-            return;
-        }
-        if cfg!(target_os = "macos") && !Path::new("/usr/bin/sandbox-exec").is_file() {
+        let required = env::var_os("LINA_REQUIRE_BUN").is_some();
+        let missing_sandbox = match env::consts::OS {
+            "linux" if !lina_core::wire::landlock::available() => Some("Landlock"),
+            "macos" if !Path::new("/usr/bin/sandbox-exec").is_file() => Some("sandbox-exec"),
+            "linux" | "macos" => None,
+            _ => Some("a supported platform"),
+        };
+        if !cache_test_supported(required, missing_sandbox) {
             return;
         }
 
@@ -2213,7 +2232,7 @@ mod tests {
             .expect("run cargo --version");
         assert!(cargo_ver.status.success(), "cargo --version failed");
         let bun_bin = resolve_bun_binary();
-        if env::var_os("LINA_REQUIRE_BUN").is_some() {
+        if required {
             assert!(bun_bin.is_some(), "LINA_REQUIRE_BUN set but `bun` was not found");
         }
         if let Some(ref bun) = bun_bin {
@@ -2230,7 +2249,7 @@ mod tests {
             Uuid::new_v4()
         ));
         fs::create_dir_all(&base).unwrap();
-        let _guard = PathGuard(base.clone());
+        let guard = PathGuard(base.clone());
 
         // Build pinned Cargo crate archive.
         let stage = base.join("stage");
@@ -2508,7 +2527,7 @@ mod tests {
         let before_snapshot = snapshot_tree(&shared_canonical);
         assert!(
             before_snapshot.len() > 4,
-            "seeded shared cache must contain real Cargo and Bun entries"
+            "seeded shared cache must contain package entries"
         );
 
         let node_root = base.join("node");
@@ -2517,11 +2536,11 @@ mod tests {
             .find(|t| t.name == SHELL)
             .expect("shell tool registered");
 
-        let run_confined_shell = |cache_cfg: BuildCacheConfig, script: String| {
+        let fresh = || Folder::open(&node_root, Uuid::new_v4()).unwrap();
+        let run_confined_shell = |folder: Folder, cache_cfg: BuildCacheConfig, script: String| {
             let node_root = node_root.clone();
             let template = seed_work.clone();
             async move {
-                let folder = Folder::open(&node_root, Uuid::new_v4()).unwrap();
                 fs::create_dir_all(&folder.work).unwrap();
                 copy_template(&template, &folder.work);
                 let owner =
@@ -2594,26 +2613,26 @@ mod tests {
         let empty_cfg = BuildCacheConfig::new(empty_cache);
 
         let (_, empty_cargo_run, empty_cargo_report, empty_cargo_log) = run_confined_shell(
-            empty_cfg.clone(),
+            fresh(), empty_cfg.clone(),
             "set -eu\ncargo check --offline --locked\n".to_owned(),
         )
         .await;
-        assert_ne!(
+        assert_eq!(
             empty_cargo_report.exit_code,
-            Some(0),
+            Some(101),
             "empty cache must fail offline cargo check; log:\n{empty_cargo_log}"
         );
 
         let has_bun = bun_bin.is_some();
         let empty_bun_run = if has_bun {
             let (_, run_dir, empty_bun_report, empty_bun_log) = run_confined_shell(
-                empty_cfg,
+                fresh(), empty_cfg,
                 "set -eu\nbun install --offline --frozen-lockfile\n".to_owned(),
             )
             .await;
-            assert_ne!(
+            assert_eq!(
                 empty_bun_report.exit_code,
-                Some(0),
+                Some(1),
                 "empty cache must fail offline bun install; log:\n{empty_bun_log}"
             );
             Some(run_dir)
@@ -2631,26 +2650,40 @@ mod tests {
 
         // 2. Warm cache: 2 fresh working directories succeed offline with real Cargo (and Bun when installed).
         let warm_cfg = BuildCacheConfig::new(shared.clone());
-        let warm_script = |tag: &str| {
+        let warm_script = |tag: &str, peer: Option<&Folder>| {
+            let rendezvous = |tool: &str| peer.map_or_else(String::new, |other| {
+                format!(
+                    ": > {tool}.ready\n\
+                     tries=300\n\
+                     while [ ! -f '{}/{tool}.ready' ]; do\n\
+                         tries=$((tries - 1))\n\
+                         [ $tries -gt 0 ] || exit 124\n\
+                         sleep 0.05\n\
+                     done\n",
+                    other.work.display()
+                )
+            });
+            let cargo = rendezvous("cargo");
             if has_bun {
+                let bun = rendezvous("bun");
                 format!(
                     "set -eu\n\
-                     cargo check --offline --locked\n\
-                     bun install --offline --frozen-lockfile\n\
+                     {cargo}cargo check --offline --locked\n\
+                     {bun}bun install --offline --frozen-lockfile\n\
                      bun check.js\n\
                      printf '{tag}\\n' > RESULT.md\n"
                 )
             } else {
                 format!(
                     "set -eu\n\
-                     cargo check --offline --locked\n\
+                     {cargo}cargo check --offline --locked\n\
                      printf '{tag}\\n' > RESULT.md\n"
                 )
             }
         };
 
         let (work_1, run_1, report_1, log_1) =
-            run_confined_shell(warm_cfg.clone(), warm_script("warm-1")).await;
+            run_confined_shell(fresh(), warm_cfg.clone(), warm_script("warm-1", None)).await;
         assert_eq!(report_1.exit_code, Some(0), "warm run 1 failed:\n{log_1}");
         assert_eq!(report_1.result.as_deref(), Some("warm-1\n"));
         if has_bun {
@@ -2658,7 +2691,7 @@ mod tests {
         }
 
         let (work_2, run_2, report_2, log_2) =
-            run_confined_shell(warm_cfg.clone(), warm_script("warm-2")).await;
+            run_confined_shell(fresh(), warm_cfg.clone(), warm_script("warm-2", None)).await;
         assert_ne!(work_1, work_2);
         assert_eq!(report_2.exit_code, Some(0), "warm run 2 failed:\n{log_2}");
         assert_eq!(report_2.result.as_deref(), Some("warm-2\n"));
@@ -2675,9 +2708,12 @@ mod tests {
         // 3. Two concurrent overlapping real runs on the same node finish within the deadline.
         let ((work_a, run_a, report_a, log_a), (work_b, run_b, report_b, log_b)) =
             tokio::time::timeout(Duration::from_secs(90), async {
+                let (a, b) = (fresh(), fresh());
+                let script_a = warm_script("concurrent-a", Some(&b));
+                let script_b = warm_script("concurrent-b", Some(&a));
                 tokio::join!(
-                    run_confined_shell(warm_cfg.clone(), warm_script("concurrent-a")),
-                    run_confined_shell(warm_cfg.clone(), warm_script("concurrent-b")),
+                    run_confined_shell(a, warm_cfg.clone(), script_a),
+                    run_confined_shell(b, warm_cfg.clone(), script_b),
                 )
             })
             .await
@@ -2713,5 +2749,14 @@ mod tests {
             after_snapshot, before_snapshot,
             "shared build cache files must remain completely immutable"
         );
+        drop(guard);
+        assert!(!base.try_exists().unwrap());
+        let tools = if has_bun { "Cargo + Bun" } else { "Cargo only" };
+        // Keep the coverage visible even when the test harness captures successful output.
+        writeln!(io::stderr(),
+            "{tools}: offline empty cache failed, two fresh warm runs passed, \
+             two jobs rendezvoused before each tool and passed within 90s, \
+             shared cache unchanged, temporary trees removed"
+        ).unwrap();
     }
 }
