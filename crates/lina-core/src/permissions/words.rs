@@ -143,6 +143,50 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
             ],
         );
     }
+    if code == Some("mcp_connect")
+        && let (Some(url), Some(account)) = (text("url"), text("account"))
+    {
+        let scopes = data["scopes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let supported = if scopes.is_empty() {
+            "알 수 없음"
+        } else {
+            &scopes
+        };
+        let costs = text("costs")
+            .and_then(|s| serde_json::from_str(s).ok())
+            .map(|value| shown(&value))
+            .unwrap_or_default();
+        let cost = if costs.is_empty() {
+            "비용 알 수 없음".to_owned()
+        } else {
+            let prices = costs
+                .iter()
+                .map(|(tool, price)| format!("{tool} {price}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("서버가 밝힌 비용 {}", prices.trim())
+        };
+        return laid_out(
+            target.to_owned(),
+            Some(url.to_owned()),
+            false,
+            vec![
+                "OAuth 로그인 필요".to_owned(),
+                format!("계정 {account}"),
+                "신뢰하지 않음".to_owned(),
+                format!("지원 권한 {supported}"),
+                "요청 권한 미지정".to_owned(),
+                "제공자 기본 권한 알 수 없음".to_owned(),
+                cost,
+            ],
+        );
+    }
     let title = text("title");
     // An outward act's card (crate::permissions::outward) shows the masked draft it would send: where it goes, then
     // the rest of its fields.
