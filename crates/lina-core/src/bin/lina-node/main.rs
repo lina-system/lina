@@ -1036,7 +1036,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
     let runner = Runner {
-        folder: folder.to_owned(),
+        folder: folder.canonicalize()?,
         core: Arc::new(Core::new(&state.core, state.token)?),
         facts: read_facts(
             state.room,
