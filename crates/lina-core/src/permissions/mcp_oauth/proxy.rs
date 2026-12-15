@@ -27,7 +27,7 @@ use super::redact::SecretMasker;
 use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
-const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(60);
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Scoped proxy credentials handed to an engine session instead of raw OAuth tokens.
 pub struct ProxyRouteGrant {
@@ -68,7 +68,7 @@ impl McpOAuthProxy {
         getrandom::fill(&mut hmac_key).expect("OS randomness for MCP proxy HMAC key");
         let http = reqwest::Client::builder()
             .no_proxy()
-            .timeout(UPSTREAM_TIMEOUT)
+            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("MCP proxy reqwest client");

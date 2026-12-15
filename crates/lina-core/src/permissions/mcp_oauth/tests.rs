@@ -3,9 +3,10 @@ use crate::wire::servers::read_for_agent;
 use axum::{
     Json, Router,
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{IntoResponse, Sse, sse::Event},
     routing::post,
 };
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -33,10 +34,24 @@ async fn engine_routes_and_refresh_lifetime() {
     let mock = Router::new()
         .route(
             "/mcp",
-            post(move |headers: HeaderMap| {
+            post(move |headers: HeaderMap, Json(request): Json<Value>| {
                 let c = c.clone();
                 let pair = pair.clone();
                 async move {
+                    if request["method"] == "tools/call" {
+                        let events = stream::once(async {
+                            json!({
+                                "jsonrpc": "2.0", "method": "notifications/progress",
+                                "params": {"progressToken": 7, "progress": 1}
+                            })
+                        })
+                        .chain(stream::once(async {
+                            tokio::time::sleep(std::time::Duration::from_secs(61)).await;
+                            json!({"jsonrpc":"2.0","id":7,"result":{"content":[]}})
+                        }))
+                        .map(|value| Event::default().json_data(value));
+                        return Sse::new(events).into_response();
+                    }
                     let n = c.calls.fetch_add(1, SeqCst);
                     if n < 2 {
                         pair.wait().await;
@@ -140,6 +155,28 @@ async fn engine_routes_and_refresh_lifetime() {
     let view =
         prepared.access["my mail"].card("first-access first-refresh next-access next-refresh");
     assert_eq!(view.matches(crate::permissions::redact::SECRET).count(), 4);
+
+    let mut long_call = http
+        .post(a)
+        .header("Authorization", auth)
+        .json(&json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "slow", "_meta": {"progressToken": 7}}
+        }))
+        .send()
+        .await
+        .unwrap();
+    let progress = long_call.chunk().await.unwrap().unwrap();
+    assert!(
+        std::str::from_utf8(&progress)
+            .unwrap()
+            .contains("notifications/progress")
+    );
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(62)).await;
+    tokio::time::resume();
+    assert!(long_call.text().await.unwrap().contains("\"result\""));
+
     let pending = tokio::spawn(request(a).send());
     tokio::time::timeout(std::time::Duration::from_secs(5), calls.started.notified())
         .await
