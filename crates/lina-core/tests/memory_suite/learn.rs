@@ -438,3 +438,208 @@ async fn input_is_bounded_with_fixed_rules_first_and_rules_changed_or_bad_json_a
     eq!(changed.reason_code, "rules_changed");
     assert!(changed.reached_model);
 }
+
+#[tokio::test]
+async fn forgetting_before_claim_keeps_only_independent_live_evidence() {
+    source_review("learn_before", ForgetAt::Queued).await;
+}
+
+#[tokio::test]
+async fn forgetting_during_review_discards_the_late_answer() {
+    source_review("learn_during", ForgetAt::InFlight).await;
+}
+
+#[tokio::test]
+async fn forgetting_after_review_removes_the_snapshot_and_finding() {
+    source_review("learn_after", ForgetAt::Settled).await;
+}
+
+#[derive(PartialEq)]
+enum ForgetAt {
+    Queued,
+    InFlight,
+    Settled,
+}
+
+async fn source_review(name: &str, when: ForgetAt) {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+    let db = db_init(name, &["a"]);
+    let o = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    batch!(o, "SET lina.agent_id = 'a';
+        SELECT memory.set_compiled(memory.page_for('organization', 'Acme', '{}', false, true), 'Earlier summary');
+        SELECT memory.set_compiled(memory.page_for('organization', 'Other', '{}', false, true), 'Independent summary');");
+    let source = {
+        let (id, _model, _core) = crate::turn_extraction::extract_report(&db, &o).await;
+        crate::turn_extraction::wait_for(&o, "SELECT EXISTS (SELECT FROM learning.evidence WHERE summary LIKE '%Acme sent 72 crates%')").await;
+        id
+    };
+    batch!(o, "SELECT memory.set_compiled(page_slug, 'Acme sent 72 crates') FROM learning.evidence;
+        SELECT memory.set_compiled(page_slug, 'New summary of 72 crates') FROM learning.evidence;
+        INSERT INTO learning.evidence (agent_id, kind, event_key, session_id, sources, subjects, summary)
+        SELECT 'a', 'goal_end', 'goal:report', session_id, sources, subjects, 'Goal based on report' FROM learning.evidence;
+        INSERT INTO learning.reviews (agent_id, status, reason_code, rationale, finding)
+        VALUES ('a', 'kept', 'prior', 'Unrelated outcome', '{\"title\":\"Unrelated\"}');");
+    for key in ["first", "second"] {
+        add_evidence(&s, "a", key, key, &[key], &[key], key).await;
+    }
+    let conv: Uuid = q1!(
+        o,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'a' AND kind = 'app'"
+    );
+    let (turn, _, _) = crate::forget::insert_turn_msg(
+        &o,
+        conv,
+        "a",
+        "running",
+        "a:withdraw",
+        Some("person:owner"),
+        &format!("Forget source:{source}."),
+    )
+    .await;
+    let withdraw = async || {
+        forget::run(
+            &s,
+            None,
+            &agent,
+            turn,
+            &[TargetRef::Source(source)],
+            Scope::Item,
+        )
+        .await
+        .unwrap();
+    };
+    if when == ForgetAt::Queued {
+        withdraw().await;
+    }
+    let (release, gate) = mpsc::channel();
+    let text = if when == ForgetAt::Queued {
+        "Live finding"
+    } else {
+        "Acme sent 72 crates"
+    };
+    let magpie = Magpie::start(vec![Reply::Gated(
+        vec![
+            json!({
+                "outcome":"kept", "reason_code":"pattern_kept", "rationale":text,
+                "finding":{"title":"Check", "summary":text}
+            })
+            .to_string(),
+        ],
+        gate,
+    )]);
+    let gateway =
+        lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key").unwrap();
+    let review = learn::step(&s, &gateway, &agent);
+    let interrupt = async {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while magpie.requests().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        if when == ForgetAt::InFlight {
+            withdraw().await;
+        }
+        release.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(review, interrupt);
+    let StepOutcome::Settled(record) = result.unwrap() else {
+        panic!("missing review outcome")
+    };
+    if when == ForgetAt::Settled {
+        assert_eq!(record.status, ReviewStatus::Kept);
+        withdraw().await;
+    }
+    let prompt = user_prompt(&magpie.requests()[0].body);
+    assert_eq!(
+        prompt.contains("Goal based on report"),
+        when != ForgetAt::Queued
+    );
+    assert_eq!(
+        prompt.contains("Acme sent 72 crates"),
+        when != ForgetAt::Queued
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "learning.reviews r WHERE to_jsonb(r)::text LIKE '%Acme sent 72 crates%'"
+        ),
+        0
+    );
+    assert_eq!(cnt!(o, "learning.evidence"), 2);
+    assert_eq!(
+        cnt!(
+            o,
+            "memory.line_events WHERE before LIKE '%72 crates%' OR after LIKE '%72 crates%'"
+        ),
+        0
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "memory.line_events WHERE after IN ('Earlier summary', 'Independent summary')"
+        ),
+        2
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "memory.line_events WHERE before = 'Earlier summary' AND kind = 'replaced'"
+        ),
+        1
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "learning.reviews WHERE status = 'kept' AND rationale = 'Unrelated outcome' AND finding->>'title' = 'Unrelated'"
+        ),
+        1
+    );
+    assert_eq!(cnt!(o, "memory.spans WHERE source_id = $1", source), 0);
+    assert_eq!(
+        cnt!(
+            o,
+            "memory.lines WHERE text = 'Acme sent 72 crates' AND state = 'current'"
+        ),
+        0
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "learning.evidence WHERE event_key IN ('first', 'second') AND shown_in_review_id = $1",
+            record.review_id
+        ),
+        2
+    );
+    assert_eq!(
+        cnt!(
+            o,
+            "learning.reviews WHERE reached_model AND jsonb_array_length(evidence) = 2"
+        ),
+        1
+    );
+    if when == ForgetAt::InFlight {
+        assert_eq!(record.status, ReviewStatus::Deferred);
+        assert!(record.finding.is_none() && record.rationale.is_empty());
+    }
+    if when == ForgetAt::Queued {
+        assert_eq!(record.status, ReviewStatus::Kept);
+        assert_eq!(record.rationale, "Live finding");
+    } else {
+        assert_eq!(
+            cnt!(
+                o,
+                "learning.reviews WHERE status = 'deferred' AND finding IS NULL"
+            ),
+            1
+        );
+    }
+    assert_eq!(
+        learn::step(&s, &gateway, &agent).await.unwrap(),
+        StepOutcome::Idle
+    );
+    assert_eq!(magpie.requests().len(), 1);
+}

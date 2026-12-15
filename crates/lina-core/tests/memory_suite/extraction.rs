@@ -5,7 +5,7 @@ use crate::server::Core;
 use crate::{db_init, open_conv, owner};
 use tokio_postgres::Client;
 
-async fn wait_for(db: &Client, sql: &str) {
+pub(super) async fn wait_for(db: &Client, sql: &str) {
     tokio::time::timeout(Duration::from_secs(30), async {
         while !db.query_one(sql, &[]).await.unwrap().get::<_, bool>(0) {
             tokio::time::sleep(Duration::from_millis(25)).await;
@@ -152,11 +152,11 @@ async fn only_a_committed_success_publishes_a_turn_and_a_span_alone_is_not_a_cit
     assert_eq!(jobs, [id]);
 }
 
-#[tokio::test]
-async fn an_uncited_passage_is_searchable_before_the_nightly_batch() {
-    let db = db_init("extraction_search", &["a"]);
-    let o = owner(&db).await;
-    let conv = open_conv(&o, "a", "app").await;
+pub(super) async fn extract_report(
+    db: &crate::support::Database,
+    o: &Client,
+) -> (i64, Magpie, Core) {
+    let conv = open_conv(o, "a", "app").await;
     ex!(
         o,
         "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort)
@@ -181,7 +181,15 @@ async fn an_uncited_passage_is_searchable_before_the_nightly_batch() {
         ],
         None,
     )]);
-    let _core = Core::start(&db, &model);
+    let core = Core::start(db, &model);
+    (id, model, core)
+}
+
+#[tokio::test]
+async fn an_uncited_passage_is_searchable_before_the_nightly_batch() {
+    let db = db_init("extraction_search", &["a"]);
+    let o = owner(&db).await;
+    let (id, model, _core) = extract_report(&db, &o).await;
     let visible = "SELECT EXISTS(SELECT FROM memory.search(ARRAY['crates'],NULL,NULL,50) h
         JOIN memory.lines l ON h.ref='line:'||l.line_id JOIN memory.line_sources ls USING(line_id)
         JOIN memory.spans p USING(span_id) CROSS JOIN LATERAL memory.read_span(p.span_id) r

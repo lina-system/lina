@@ -4,6 +4,8 @@
 -- forgetting to summaries, session lines, compiled pages, Brain refinement heads, and decisions.
 -- Rollback: DROP TRIGGER messages_prevent_forgotten_reinsert ON talk.messages;
 --     DROP TRIGGER messages_forgotten_cascade ON talk.messages;
+--     DROP TRIGGER withdraw_source_evidence ON memory.sources;
+--     DROP FUNCTION learning.withdraw_source_evidence();
 --     DROP TRIGGER line_sources_prevent_forgotten ON memory.line_sources;
 --     DROP TRIGGER channel_messages_prevent_forgotten_reinsert ON memory.channel_messages;
 --     DROP FUNCTION memory.forget_order_context(uuid), memory.forget_message_meta(text),
@@ -673,6 +675,38 @@ END $$;
 REVOKE ALL ON FUNCTION memory.forget_message(text, bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.forget_message(text, bigint, text) TO lina_app;
 
+-- A source can also disappear when its parent message is forgotten. Keep review timing for rate limits.
+CREATE FUNCTION learning.withdraw_source_evidence() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    withdrawn bigint[];
+    reviews uuid[];
+BEGIN
+    WITH removed AS (
+        DELETE FROM learning.evidence e USING gone s
+        WHERE e.agent_id = s.agent_id AND (
+            (e.kind = 'page_change' AND starts_with(e.event_key, 'extract:source:' || s.source_id || ':'))
+            OR (e.kind = 'goal_end' AND ('source:' || s.kind || ':' || s.sha256) = ANY(e.sources))
+        )
+        RETURNING e.evidence_id, e.shown_in_review_id
+    )
+    SELECT array_agg(evidence_id), array_agg(shown_in_review_id) INTO withdrawn, reviews
+    FROM removed WHERE shown_in_review_id IS NOT NULL;
+
+    UPDATE learning.reviews r
+    SET status = 'deferred', reason_code = 'evidence_withdrawn', rationale = '', finding = NULL,
+        evidence = coalesce((
+            SELECT jsonb_agg(item ORDER BY pos)
+            FROM jsonb_array_elements(r.evidence) WITH ORDINALITY AS shown(item, pos)
+            WHERE NOT (item->>'evidence_id')::bigint = ANY(withdrawn)
+        ), '[]'::jsonb)
+    WHERE r.review_id = ANY(reviews);
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION learning.withdraw_source_evidence() FROM PUBLIC;
+CREATE TRIGGER withdraw_source_evidence AFTER DELETE ON memory.sources
+    REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION learning.withdraw_source_evidence();
+
 -- Forget a kept source (memory.sources) and cascade to its spans, citing lines, reads, and decisions.
 CREATE FUNCTION memory.forget_source(target_source bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, affected_pages bigint[])
@@ -683,6 +717,7 @@ DECLARE
     owner_person text;
     pages bigint[];
     affected_slug text;
+    first_event bigint;
 BEGIN
     IF NOT memory.forget_check_order(order_message, actor_person) THEN
         RETURN QUERY SELECT 'unauthorized'::text, '{}'::bigint[];
@@ -717,16 +752,27 @@ BEGIN
     JOIN memory.pages AS p ON p.slug = l.page_slug
     WHERE sp.source_id = row_src.source_id;
 
-    FOR affected_slug IN
-        SELECT DISTINCT l.page_slug
+    FOR affected_slug, first_event IN
+        SELECT l.page_slug, min(e.event_id)
         FROM memory.spans AS sp
         JOIN memory.line_sources AS ls ON ls.span_id = sp.span_id
         JOIN memory.lines AS l ON l.line_id = ls.line_id
+        LEFT JOIN memory.line_events e ON e.line_id = l.line_id
         WHERE sp.source_id = row_src.source_id
             AND l.page_slug IS NOT NULL
             AND l.state IN ('current', 'contested')
+        GROUP BY l.page_slug
     LOOP
         PERFORM memory.clear_compiled_forgotten(affected_slug);
+        -- The first rewrite after the fact still has the independent, earlier summary on its left.
+        WITH rewrites AS (
+            SELECT event_id, row_number() OVER (ORDER BY event_id) AS seq
+            FROM memory.line_events
+            WHERE page_slug = affected_slug AND kind = 'replaced' AND event_id > coalesce(first_event, 0)
+        )
+        UPDATE memory.line_events e
+        SET before = CASE WHEN r.seq = 1 AND first_event IS NOT NULL THEN e.before END, after = NULL
+        FROM rewrites r WHERE e.event_id = r.event_id;
     END LOOP;
 
     INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)

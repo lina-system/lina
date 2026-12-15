@@ -21,7 +21,7 @@ fn repository(root: &std::path::Path) -> Git {
     Git::new(&format!("file://{}/{{repo}}.git", root.display()), root)
 }
 
-async fn insert_turn_msg(
+pub(super) async fn insert_turn_msg(
     c: &Client,
     conv: Uuid,
     agent: &str,
@@ -1897,6 +1897,20 @@ async fn forget_pending_compilation_cannot_restore_a_deleted_line() {
     );
     let job = Consolidate::default();
     let pending = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+    let mock = crate::magpie::Magpie::start(
+        ["Private fact", "Kept fact"]
+            .map(|text| {
+                crate::magpie::Reply::Stream(
+                    vec![serde_json::json!({"compiled_truth":text}).to_string()],
+                    None,
+                )
+            })
+            .into(),
+    );
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let agent = AgentId::new("a");
+    let stale = job.refine(&gateway, &agent, &pending).await.unwrap();
+    assert_eq!(stale.as_deref(), Some("Private fact"));
     let (turn, _, _) = insert_turn_msg(
         &c,
         conv,
@@ -1917,9 +1931,7 @@ async fn forget_pending_compilation_cannot_restore_a_deleted_line() {
     )
     .await
     .unwrap();
-    sc!(&s, "a", |tx| job
-        .store(tx, pending, Some("Private fact".into()))
-        .await);
+    sc!(&s, "a", |tx| job.store(tx, pending, stale).await);
     eq!(
         cnt!(
             c,
@@ -1937,9 +1949,12 @@ async fn forget_pending_compilation_cannot_restore_a_deleted_line() {
     );
     let next_night = Consolidate::default();
     let fresh = sc!(&s, "a", |tx| next_night.next(tx).await).unwrap();
-    sc!(&s, "a", |tx| next_night
-        .store(tx, fresh, Some("Kept fact".into()))
-        .await);
+    let live = next_night.refine(&gateway, &agent, &fresh).await.unwrap();
+    let requests = mock.requests();
+    assert!(requests[0].body.to_string().contains("Private fact"));
+    assert!(!requests[1].body.to_string().contains("Private fact"));
+    assert!(requests[1].body.to_string().contains("Kept fact"));
+    sc!(&s, "a", |tx| next_night.store(tx, fresh, live).await);
     eq!(
         cnt!(
             c,
@@ -1981,9 +1996,10 @@ async fn pending_summary(name: &str, depth: i32) {
         if depth == 1 {
             ex!(
                 c,
-                "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, 'Child summary')",
+                "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, $3)",
                 conv,
-                seq
+                seq,
+                if i == 0 { "Private fact" } else { "Kept fact" }
             );
         }
     }
@@ -1998,7 +2014,12 @@ async fn pending_summary(name: &str, depth: i32) {
     )
     .await;
     let job = Summary::compressing(conv, 1);
+    let mock = crate::magpie::Magpie::start(vec![]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let agent = AgentId::new("a");
     let pending = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+    let stale = job.refine(&gateway, &agent, &pending).await.unwrap();
+    assert!(stale.contains("Private fact"));
     forget::run(
         &s,
         None,
@@ -2018,21 +2039,24 @@ async fn pending_summary(name: &str, depth: i32) {
             seqs[0]
         );
     }
-    sc!(&s, "a", |tx| job
-        .store(tx, pending, "Private fact".into())
-        .await);
+    sc!(&s, "a", |tx| job.store(tx, pending, stale).await);
     eq!(
         cnt!(c, "talk.summaries WHERE depth = $1", depth),
         0,
         "late summary restored deleted input"
     );
     let fresh = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
-    sc!(&s, "a", |tx| job.store(tx, fresh, "Kept fact".into()).await);
+    let live = job.refine(&gateway, &agent, &fresh).await.unwrap();
+    assert!(!live.contains("Private fact"));
+    assert!(live.contains("Kept fact"));
+    assert!(mock.requests().is_empty());
+    sc!(&s, "a", |tx| job.store(tx, fresh, live.clone()).await);
     eq!(
         cnt!(
             c,
-            "talk.summaries WHERE depth = $1 AND text = 'Kept fact'",
-            depth
+            "talk.summaries WHERE depth = $1 AND text = $2",
+            depth,
+            live
         ),
         1
     );
