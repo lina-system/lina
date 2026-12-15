@@ -705,6 +705,68 @@ async fn todos_times_silent_digest_and_drop_on_view_or_close() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn replaying_an_answer_from_another_client_keeps_the_other_held_card_open() {
+    let db = db_init("outgoing_held_replay", &["alpha"]);
+    let s = store(&db, 2).await;
+    let now = outgoing::now_utc();
+    let until = now + TimeDelta::hours(1);
+    let dnd = DndState {
+        enabled: true,
+        until: Some(outgoing::dnd::format_rfc3339(until)),
+        ..Default::default()
+    };
+    sh!(&s, |tx| {
+        outgoing::write_dnd(tx, &dnd, &json!({"kind": "app"}), now, "UTC")
+            .await
+            .unwrap();
+        Ok(())
+    });
+    let options = ["Blue".to_owned(), "Green".to_owned()];
+    let card = |what| NewTodo {
+        options: &options,
+        recommend: "Blue",
+        opened_by: OpenedBy::Agent,
+        ..crate::new_todo(None, None, what)
+    };
+    let a = open_todo(&s, "alpha", card("Cover color")).await.unwrap();
+    let b = open_todo(&s, "alpha", card("Spine color")).await.unwrap();
+    let during = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC", None).await);
+    eq!(during.held.len(), 2);
+
+    let magpie = Magpie::start(Vec::new());
+    let core = Core::start(&db, &magpie);
+    let path = format!("/goals/items/{}/answer", a.0);
+    let answer = json!({"option": "Green"});
+    let first = crate::api_req(Method::POST, &core, &path, Some(crate::server::TOKEN), None)
+        .header("X-Lina-Client", "mobile")
+        .json(&answer)
+        .send()
+        .await
+        .unwrap();
+    eq!(first.status().as_u16(), 200);
+    let (status, _) = api_json(&core, Method::POST, &path, None, Some(&answer)).await;
+    eq!(status, 409);
+
+    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, until, "UTC", None)
+        .await);
+    let [Released::DndSummary { titles, .. }] = after.released.as_slice() else {
+        panic!("expected one summary, got {:?}", after.released);
+    };
+    eq!(titles.as_slice(), ["Spine color"]);
+    let (status, item) = api_json(
+        &core,
+        Method::GET,
+        &format!("/goals/items/{}", b.0),
+        None,
+        None,
+    )
+    .await;
+    eq!(status, 200);
+    eq!(item["state"], "waiting");
+    eq!(item["todo"]["answer"], serde_json::Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn held_row_promoted_to_due_today_is_reevaluated_and_released_during_active_dnd() {
     let db = db_init("outgoing_held_reeval_dnd", &["alpha"]);
     let s = store(&db, 2).await;
