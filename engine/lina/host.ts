@@ -674,7 +674,7 @@ export class Engine {
 			duration_ms: durationMs,
 			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }),
 			failed: message.stopReason === "error",
-			...(message.requestId !== undefined && { request: message.requestId }),
+			...(message.sentRequestId !== undefined && { request: message.sentRequestId }),
 			// The core refuses a report that names anything but a model id, which would end the run: such a name is left out.
 			...(message.responseModel !== undefined &&
 				MODEL_ID.test(message.responseModel) && { response_model: message.responseModel }),

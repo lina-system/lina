@@ -107,7 +107,7 @@ export function journalCompletion(
 					errorId: message.errorId,
 					gatewayStatus: message.gatewayStatus,
 					gatewayCode: message.gatewayCode,
-					requestId: message.requestId,
+					sentRequestId: message.sentRequestId,
 					priorRequests: message.priorRequests,
 					duration: message.duration,
 					ttft: message.ttft,

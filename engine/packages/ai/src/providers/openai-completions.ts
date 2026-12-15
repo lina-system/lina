@@ -1129,12 +1129,12 @@ const streamOpenAICompletionsOnce = (
 					);
 				}
 				if (headers[REQUEST_ID_HEADER] !== undefined) {
-					output.requestId = crypto.randomUUID();
+					output.sentRequestId = crypto.randomUUID();
 					sentAt = Date.now();
 				}
 				try {
 					const headersWithTimeout = withStainlessTimeout(
-						output.requestId === undefined ? headers : { ...headers, [REQUEST_ID_HEADER]: output.requestId },
+						output.sentRequestId === undefined ? headers : { ...headers, [REQUEST_ID_HEADER]: output.sentRequestId },
 						options?.omitStainlessTimeoutHeader ? undefined : requestTimeoutMs,
 					);
 					const { events, response, requestId } = await postOpenAIStream<ChatCompletionChunk>({
@@ -1181,7 +1181,7 @@ const streamOpenAICompletionsOnce = (
 			} catch (error) {
 				const capturedErrorResponse = error instanceof OpenAIHttpError ? error.captured : undefined;
 				const sendAgain = async (toolStrictModeOverride?: ToolStrictModeOverride) => {
-					if (output.requestId !== undefined) {
+					if (output.sentRequestId !== undefined) {
 						const rejected = { ...output, timestamp: sentAt, duration: Date.now() - sentAt };
 						const { api, provider, id } = model;
 						applyFinalizeResult(

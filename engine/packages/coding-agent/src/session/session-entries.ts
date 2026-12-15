@@ -281,7 +281,7 @@ export interface ModelUsageEntry extends SessionEntryBase {
 	errorId?: number;
 	gatewayStatus?: number;
 	gatewayCode?: string;
-	requestId?: string;
+	sentRequestId?: string;
 	priorRequests?: PriorRequest[];
 	/**
 	 * A cache-warm refresh that answered for the conversation as it stood: when it was sent (a hit restarts

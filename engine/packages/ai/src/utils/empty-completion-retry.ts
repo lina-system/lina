@@ -58,10 +58,10 @@ function isMeaningfulCompletionEvent(event: AssistantMessageEvent): boolean {
 }
 
 export function priorRequest(message: AssistantMessage): PriorRequest {
-	const { requestId, model, usage, stopReason, timestamp, duration, responseModel } = message;
+	const { sentRequestId, model, usage, stopReason, timestamp, duration, responseModel } = message;
 	const { errorStatus, errorCode, errorId, gatewayStatus, gatewayCode } = message;
 	return {
-		requestId,
+		sentRequestId,
 		model,
 		usage,
 		stopReason,
@@ -224,7 +224,7 @@ export function withReplaySafeStreamRetry<M, O extends StreamRetryOptions>(
 					if (discarded && ((discarded.usage?.totalTokens ?? 0) > 0 || discarded.usage?.aiu !== undefined))
 						options?.onDiscardedAttempt?.(discarded, retryEmpty ? "empty-completion" : "provider-error");
 				} catch {}
-				if (discarded?.requestId !== undefined)
+				if (discarded?.sentRequestId !== undefined)
 					prior.splice(0, prior.length, ...(discarded.priorRequests ?? []), priorRequest(discarded));
 				continue;
 			}

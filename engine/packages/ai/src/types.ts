@@ -548,7 +548,7 @@ export const REQUEST_ID_HEADER = "x-lina-request";
 /** One HTTP request of a message that another request replaced: what it was, what it used and how it went. */
 export type PriorRequest = Pick<
 	AssistantMessage,
-	| "requestId"
+	| "sentRequestId"
 	| "model"
 	| "usage"
 	| "stopReason"
@@ -1559,8 +1559,11 @@ export interface AssistantMessage {
 	 */
 	gatewayStatus?: number;
 	gatewayCode?: string;
-	/** The id this message's HTTP request was sent under; only when its provider's headers hold {@link REQUEST_ID_HEADER}. */
-	requestId?: string;
+	/**
+	 * The id this message's HTTP request was sent under; only when its provider's headers hold {@link REQUEST_ID_HEADER}.
+	 * Not `requestId`, the id the provider answered with.
+	 */
+	sentRequestId?: string;
 	/** Requests sent for this message before that one, whose answer made the provider send again. Oldest first. */
 	priorRequests?: PriorRequest[];
 	/** Structured machine-readable error classifier; see `utils/error-id.ts` for bit layout and helpers. */
