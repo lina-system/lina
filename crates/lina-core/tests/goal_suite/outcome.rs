@@ -253,10 +253,12 @@ async fn a_korean_question_ending_in_na_on_a_closed_goal_opens_no_goal() {
 }
 
 #[tokio::test]
-async fn a_korean_instruction_with_an_indefinite_word_opens_one_linked_goal_on_a_fresh_item() {
+async fn a_korean_request_with_a_look_alike_question_word_opens_one_linked_goal() {
     let said = [
         ("outcome_ko_anyone", "누구나 읽기 쉽게 바꿔 주세요"),
         ("outcome_ko_some", "몇몇 오류를 고쳐 주세요"),
+        ("outcome_ko_distorted", "왜곡된 이미지를 고쳐 줄 수 있어요?"),
+        ("outcome_ko_distortion", "왜곡을 제거해 주실 수 있습니까?"),
     ];
     for (name, words) in said {
         let (_db, s, _m, core, goal) = closed(name).await;
@@ -279,13 +281,14 @@ async fn a_korean_instruction_with_an_indefinite_word_opens_one_linked_goal_on_a
 }
 
 #[tokio::test]
-async fn a_korean_question_with_a_doubled_question_word_opens_no_goal() {
+async fn a_korean_question_with_a_question_word_opens_no_goal() {
     let (_db, s, _m, core, goal) = closed("outcome_ko_doubled").await;
     let before = goal_count(&s).await;
     let said = [
         (FIRST, "뭐뭐 수정했어"),
         (SECOND, "어디어디 바꿨어"),
         (MORE[0], "뭐뭐 수정했는지 표로 보여 줘"),
+        (MORE[1], "왜 이미지가 왜곡됐어"),
     ];
     for (id, words) in said {
         correct(&core, goal, id, words).await;
