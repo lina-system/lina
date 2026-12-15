@@ -29,6 +29,8 @@ pub enum RoutineError {
     Secret,
     #[error("give a single public condition separately from the action")]
     Condition,
+    #[error("check_script must be a single filename with no path or arguments")]
+    CheckScript,
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.

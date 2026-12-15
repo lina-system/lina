@@ -56,7 +56,8 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
         id: "00000000-0000-4000-8000-0000000a0002", kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
         fires: [
           { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
-          { ...fired(next - 2 * DAY_S, 3), outcome: "quiet" },
+          { at: next - 2 * DAY_S, missed: 0, slot: next - 2 * DAY_S, outcome: "skipped_by_check" },
+          { ...fired(next - 3 * DAY_S, 3), outcome: "quiet" },
         ],
       },
     ] : [];

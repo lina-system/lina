@@ -772,7 +772,22 @@ async fn the_platform_migration_moves_the_scheduler_and_node_tables_to_public_wi
         WHERE indrelid = 'public.nodes'::regclass AND indexrelid = 'public.nodes_name_key'::regclass
           AND indisunique AND indisvalid AND indnkeyatts = 1 AND pg_get_indexdef(indexrelid, 1, false) = 'name'" };
     eq! { predicate, "(removed_at IS NULL)" };
-    eq! { platform_tables(&c, "public", &columns).await, before };
+    let mut expected = before;
+    expected[0] = expected[0]
+        .replace("turn_id:true", "turn_id:false")
+        .replace(
+            "fires_pkey p",
+            "fire_dispatch c, fires_check_id_key u, fires_pkey p",
+        )
+        .replace(
+            "| fires_pkey |",
+            "| fires_check_id_key, fires_checking, fires_pkey, fires_queued |",
+        );
+    eq! { platform_tables(&c, "public", &columns).await, expected };
+    let legacy: i64 = q1! { c, "SELECT count(*) FROM public.fires f JOIN public.routines r USING (routine_id)
+        WHERE f.turn_id = '00000000-0000-4000-8000-000000000005' AND f.dispatch IS NULL
+            AND f.check_id IS NULL AND r.check_script IS NULL AND r.routine_revision = 1" };
+    eq! { legacy, 1 };
     let unchanged: i64 =
         q1! { c, "SELECT count(*) FROM public.fires WHERE outcome IS NULL AND reason IS NULL" };
     eq! { unchanged, 1 };

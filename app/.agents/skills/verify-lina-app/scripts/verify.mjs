@@ -989,7 +989,12 @@ const drivers = {
       await pause.waitFor();
       await side().getByTestId("side-back").click();
       await side().getByRole("button", { name: /아침 요약.*사용 중/ }).waitFor();
-      return `G1 before G4, opened G4, ran the paused routine once (${count} to ${count + 1} runs), resumed`;
+      await side().getByRole("button", { name: /Stock below 10/ }).click();
+      await fires.nth(1).getByText(/사전 확인으로 건너뜀/).waitFor();
+      const history = await fires.allTextContents();
+      check(history[0].includes("Inventory unavailable") && history[2].includes("변경 없음"), "monitor history out of order");
+      await side().getByTestId("side-back").click();
+      return `G1 before G4, opened G4, ran the paused routine once (${count} to ${count + 1} runs), resumed, saw ${history.join(", ")}`;
     });
     await step("the status line opens the activity; a goal stacks on top and back returns to the activity", async () => {
       await openChat();
