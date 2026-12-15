@@ -547,6 +547,32 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
 }
 
 #[tokio::test]
+async fn a_stale_approval_view_cannot_issue_a_grant() {
+    let c = TurnCtx::new("stale_approval").await;
+    c.post(&awaiting(&json!([command(
+        "original",
+        "chmod 777 example"
+    )])))
+    .await;
+    let cards = c.on_person().await;
+    let id = cards[0]["id"].as_str().unwrap();
+    c.owner.execute(
+        "UPDATE goals.todos SET approval = approval || jsonb_build_object('data', jsonb_build_object('valid_until', extract(epoch FROM now()) - 1)) WHERE todo_id = $1",
+        &[&Uuid::parse_str(id).unwrap()],
+    ).await.unwrap();
+    let url = format!("{}/goals/items/{id}/answer", api(&c.core));
+    let (status, _) = exchange(client().post(url).json(&json!({"option":"approve"}))).await;
+    assert_eq!(status, 409);
+    assert_eq!(
+        c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
+            .await,
+        0
+    );
+    assert_eq!(c.turns().await.len(), 1);
+    assert_eq!(c.on_person().await[0]["id"], id);
+}
+
+#[tokio::test]
 async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_through() {
     let c = TurnCtx::new("approval_race").await;
     let ask = |id| command(id, "chmod 777 example");

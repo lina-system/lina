@@ -356,6 +356,29 @@ describe("endable checkboxes, reopen, approvals, agent order, held goals and dec
     expect(vDone.queryAllByTestId("finished-row").some((e) => e.dataset.id === "T3")).toBe(false);
   });
 
+  test("an open approval counts down to its request deadline and stops accepting approval", async () => {
+    const now = nowSeconds();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now * 1000);
+    const source = new SyntheticSource({ now, layout: true });
+    const row = todoOf(source, "l-waiting");
+    const approval = approvalOf("history-request");
+    row.todo.approval = { ...approval, data: { ...approval.data, valid_until: now + 30 } };
+    const v = await openApp(`#/talk/${row.agent}`, { source });
+    const card = await waitFor(() => {
+      const button = within(v.getByTestId("agent-talk")).getByRole("button", { name: "승인" });
+      expect(button.closest(".item-card")?.textContent).toContain("30초 남음");
+      return button;
+    });
+    const text = card.closest(".item-card")?.textContent;
+    expect(text).toContain("page:design, page:notes");
+    expect(text).toContain("페이지와 전체 Git 이력");
+    expect(text).toContain("실행 전 원요청, 대상, 삭제 권한 재확인");
+    expect(card.hasAttribute("disabled")).toBe(false);
+    clock.mockReturnValue((now + 30) * 1000);
+    await waitFor(() => expect(card.hasAttribute("disabled")).toBe(true), { timeout: 5000 });
+    expect(card.closest(".item-card")?.textContent).toContain("승인 기한 만료");
+  }, 8000);
+
   test("approval cards translate codes without exposing secret fields and submit approve option", async () => {
     const COMMAND = "find . -maxdepth 1 -name no-such-file -delete; echo approved-run";
     const DEL = approvalOf("secret-delete");
