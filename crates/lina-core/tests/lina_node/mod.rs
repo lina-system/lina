@@ -202,7 +202,18 @@ pub struct Gate {
     passage: Arc<Passage>,
 }
 
+pub enum PollLoss {
+    Request,
+    Response,
+}
+struct LostRelease {
+    loss: PollLoss,
+    unblock: PathBuf,
+    polls: tokio::sync::mpsc::UnboundedSender<serde_json::Value>,
+}
+
 struct Passage {
+    release: std::sync::Mutex<Option<LostRelease>>,
     core: String,
     client: reqwest::Client,
     open: watch::Sender<bool>,
@@ -216,6 +227,7 @@ struct Passage {
 impl Gate {
     pub async fn start(core: &Core) -> Self {
         let passage = Arc::new(Passage {
+            release: std::sync::Mutex::new(None),
             core: base(core).to_owned(),
             client: reqwest::Client::new(),
             open: watch::Sender::new(false),
@@ -233,6 +245,19 @@ impl Gate {
         Self { base, passage }
     }
 
+    pub fn lose_release(
+        &self,
+        loss: PollLoss,
+        unblock: PathBuf,
+    ) -> tokio::sync::mpsc::UnboundedReceiver<serde_json::Value> {
+        let (polls, rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.passage.release.lock().unwrap() = Some(LostRelease {
+            loss,
+            unblock,
+            polls,
+        });
+        rx
+    }
     pub async fn waiting(&self) {
         self.passage
             .waiting
@@ -294,7 +319,20 @@ async fn pass(
             );
         }
     }
-    let lost = lose(&p, uri.path());
+    let mut lost = lose(&p, uri.path());
+    if uri.path().ends_with("/poll")
+        && let Some(fault) = p.release.lock().unwrap().as_ref()
+    {
+        let poll: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        if poll.get("release").is_some() && fault.unblock.is_file() {
+            fs::remove_file(&fault.unblock).unwrap();
+            lost = match fault.loss {
+                PollLoss::Request => 1,
+                PollLoss::Response => 2,
+            };
+        }
+        let _ = fault.polls.send(poll);
+    }
     if lost == 1 {
         return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
     }

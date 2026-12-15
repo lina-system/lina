@@ -2106,6 +2106,80 @@ async fn a_rejected_snapshot_does_not_replace_the_previous_pair() {
 }
 
 #[tokio::test]
+async fn lost_release_request_stops_renewal_and_recovers_the_slot() {
+    recover_preparation("lost_request", lina_node::PollLoss::Request).await;
+}
+
+#[tokio::test]
+async fn lost_release_response_leaves_the_replacement_claim_intact() {
+    recover_preparation("lost_response", lina_node::PollLoss::Response).await;
+}
+
+async fn recover_preparation(name: &str, loss: lina_node::PollLoss) {
+    let h = Harness::with_args(name, &["--lease", LEASE, "--hold", "0"]).await;
+    let count = h.dir("starts");
+    let (_, task, run) = queued_task(
+        &h,
+        other(),
+        &format!("echo started >> '{}'; echo finished", count.display()),
+    )
+    .await;
+    let (_, token) = h.join("only").await;
+    let blocked = h.task_dir("slot", task);
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    fs::write(&blocked, b"blocked").unwrap();
+    let gate = h.gate().await;
+    let request_lost = matches!(loss, lina_node::PollLoss::Request);
+    let mut polls = gate.lose_release(loss, blocked);
+    let _runner = Runner::start_at(&h.dir("slot"), &gate.base, &token, 1, &h.bin, &[]);
+    let next = async |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Value>| {
+        tokio::time::timeout(Duration::from_secs(15), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let old = loop {
+        let body = next(&mut polls).await;
+        assert!(body.get("start").is_none());
+        if body.get("release").is_some() {
+            break body;
+        }
+    };
+    assert_eq!(old["release"]["run"], json!(run.0));
+    let mut free = false;
+    let started = loop {
+        let body = next(&mut polls).await;
+        if let Some(start) = body.get("start") {
+            break start.clone();
+        }
+        assert_eq!(body["claims"], json!([]));
+        assert_eq!(body["room"], 1);
+        free = true;
+    };
+    assert!(free);
+    assert_ne!(started["claim"], old["release"]["claim"]);
+    assert_eq!(started["run"] != json!(run.0), request_lost);
+    let node = h.scripted(&token);
+    node.client
+        .post(format!("{}/poll", node.base))
+        .bearer_auth(&token)
+        .json(&old)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let replacement = RunId(text(&started["run"]).parse().unwrap());
+    tokio::time::timeout(Duration::from_secs(15), gate.waiting())
+        .await
+        .unwrap();
+    assert_eq!(h.run_state(replacement).await, "running");
+    gate.open();
+    h.reaches(replacement, "unverified").await;
+    assert_eq!(fs::read_to_string(count).unwrap(), "started\n");
+}
+
+#[tokio::test]
 async fn runtime652_released_preparation_keeps_the_approved_write_on_its_node() {
     let h = Harness::with_args("runtime652_write", &["--lease", "90"]).await;
     let (_, task, id) = queued_task(&h, other(), "approved").await;

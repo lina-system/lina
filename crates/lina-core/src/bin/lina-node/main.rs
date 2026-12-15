@@ -251,7 +251,7 @@ struct Runner {
     full: bool,
     drives: HashMap<Uuid, JoinHandle<()>>,
     sign_ins: HashMap<Uuid, JoinHandle<()>>,
-    reported: mpsc::UnboundedSender<Uuid>,
+    reported: mpsc::UnboundedSender<Held>,
     notes: mpsc::UnboundedSender<(usize, Note)>,
 }
 
@@ -490,7 +490,6 @@ impl Runner {
             }
             let ties = drive::Ties {
                 led: &led,
-                reported: &reported,
                 notes: noted,
                 gpu: assigned_gpu,
                 container: container.as_ref(),
@@ -502,6 +501,7 @@ impl Runner {
             drop(guard);
             run_sweep(folder, container, mac_account, active_runs, sweep_gate).await;
             let Some(pending) = pending else {
+                let _ = reported.send(held);
                 return;
             };
             // Deliver in a detached task so a slow core does not block the task's next run.
@@ -519,7 +519,7 @@ impl Runner {
                         () = tokio::time::sleep(PAUSE) => {}
                     }
                 }
-                let _ = reported.send(held.run);
+                let _ = reported.send(held);
             });
         });
         if let Some(gpu) = gpu {
@@ -535,7 +535,7 @@ impl Runner {
 
     async fn serve(
         mut self,
-        mut reported: mpsc::UnboundedReceiver<Uuid>,
+        mut reported: mpsc::UnboundedReceiver<Held>,
         mut notes: mpsc::UnboundedReceiver<(usize, Note)>,
     ) {
         self.sweep().await;
@@ -566,8 +566,11 @@ impl Runner {
             loop {
                 tokio::select! {
                     () = &mut sleep => break,
-                    Some(run) = reported.recv() => {
-                        self.held.remove(&run);
+                    Some(done) = reported.recv() => {
+                        if self.held.get(&done.run).is_none_or(|h| h.claim != done.claim) {
+                            continue;
+                        }
+                        self.held.remove(&done.run);
                         self.sweep().await;
                         break;
                     }

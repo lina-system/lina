@@ -1549,7 +1549,6 @@ async fn watch(
 
 pub struct Ties<'a> {
     pub led: &'a OnceLock<Pid>,
-    pub reported: &'a mpsc::UnboundedSender<Uuid>,
     pub notes: mpsc::UnboundedReceiver<Noted>,
     pub gpu: Option<AssignedGpu>,
     pub container: Option<&'a ContainerConfig>,
@@ -1782,7 +1781,6 @@ pub async fn drive(
         }
     });
     let led = ties.led;
-    let reported = ties.reported;
     let wall = Instant::now() + limits.wall;
     let started = tokio::select! {
         // Check stop first so a run cancelled while waiting on the previous drive starts no tool.
@@ -1936,7 +1934,6 @@ pub async fn drive(
                 {
                     note(&folder.log, e);
                 }
-                let _ = reported.send(held.run);
                 return None;
             }
             Err(error) => note(&folder.log, error),
