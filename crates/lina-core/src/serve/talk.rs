@@ -190,6 +190,7 @@ async fn talk(
     State(app): AppState,
     Extension(caller): Extension<Caller>,
     client: Client,
+    device: Option<Device>,
     Path(agent): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Res {
@@ -207,7 +208,7 @@ async fn talk(
         AgentId::new(agent),
         target,
         client,
-        None,
+        device,
         body,
     )
     .await
@@ -404,6 +405,7 @@ async fn said(
                 && request.source_quote.is_none()
                 && input.is_plain_text()
             {
+                input.owner_device = device.is_some();
                 let typed = input.typed();
                 if typed.trim().is_empty() {
                     None

@@ -140,6 +140,7 @@ pub(crate) struct DeskSource {
 
 #[derive(Clone)]
 pub struct Input {
+    pub(crate) owner_device: bool,
     pub(crate) source: Option<DeskSource>,
     client: Client,
     words: String,
@@ -230,13 +231,18 @@ impl Input {
     }
 
     pub fn native(&self) -> Value {
-        json!({"input": {"client": self.client.as_str(), "parts": self.parts}})
+        let mut native = json!({"input": {"client": self.client.as_str(), "parts": self.parts}});
+        if self.owner_device {
+            native["owner_device"] = json!(true);
+        }
+        native
     }
 
     /// One text, masked and otherwise as it is: the words the core writes for the owner, such as a to-do's answer.
     pub fn from_words(client: Client, text: &str) -> Self {
         let words = redact::stored(text);
         Self {
+            owner_device: false,
             client,
             parts: vec![json!({"type": "text", "text": words})],
             words,
@@ -307,6 +313,7 @@ impl Input {
         let words = taken.words(scope).await?;
         let pin = taken.pin(large_files).await?;
         let input = Self {
+            owner_device: false,
             client,
             words: redact::stored(&words),
             images: taken.images,

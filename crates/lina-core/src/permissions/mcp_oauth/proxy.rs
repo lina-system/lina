@@ -124,7 +124,8 @@ impl McpOAuthProxy {
         let coord = self.coordinator_for(&record);
         let mut state = coord.pub_lock.lock().await;
         let current = self.store.get_by_key(&record.key)?;
-        if current.as_ref().map_or(0, |r| r.generation) != previous || !self.store.enabled(&record)
+        if current.as_ref().map_or(0, |r| r.generation) != previous
+            || !self.store.enabled(&record).await
         {
             return Err(io::Error::other("sign-in changed"));
         }
@@ -163,7 +164,7 @@ impl McpOAuthProxy {
             if !state.active
                 || state.record != *record
                 || self.store.get_by_key(&record.key).ok().flatten().as_ref() != Some(record)
-                || !self.store.enabled(record)
+                || !self.store.enabled(record).await
             {
                 return Err("sign in again".into());
             }
@@ -284,7 +285,7 @@ impl McpOAuthProxy {
     ) -> RefreshResult {
         let snapshot = {
             let state = coord.pub_lock.lock().await;
-            if !state.active {
+            if !state.active || !self.store.enabled(&state.record).await {
                 return Err("grant is signed out or disabled".to_owned());
             }
             if state.record.generation != expected_gen {
@@ -377,7 +378,7 @@ impl McpOAuthProxy {
         let mut state = coord.pub_lock.lock().await;
         if !state.active
             || state.record.generation != expected_gen
-            || !self.store.enabled(&state.record)
+            || !self.store.enabled(&state.record).await
         {
             return Err(self.record_diagnostic(
                 "grant was signed out or rotated during refresh; discarding stale tokens",
@@ -411,9 +412,12 @@ impl McpOAuthProxy {
         body: &Replay,
     ) -> Result<reqwest::Response, String> {
         let mut req = self.http.request(method.clone(), &record.upstream_url);
-        if let Some(config) = self.store.config(&record.key.route)
-            && let Some(extra) = config["headers"].as_object()
-        {
+        let config = self
+            .store
+            .active_config(record)
+            .await
+            .ok_or("grant is signed out or disabled")?;
+        if let Some(extra) = config["headers"].as_object() {
             for (name, value) in extra {
                 if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
                     && !is_proxy_managed_header(&header)
@@ -472,7 +476,7 @@ async fn handle_proxy_request(
     };
     let authorize = async || {
         let mut state = coord.pub_lock.lock().await;
-        if !proxy.store.enabled(&state.record) {
+        if !proxy.store.enabled(&state.record).await {
             state.bearers.clear();
             return None;
         }

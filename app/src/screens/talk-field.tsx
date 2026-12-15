@@ -44,6 +44,11 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
   const current = useRef(attached);
   current.current = attached;
+  const clipboard = useRef<string | null>(null);
+  const attachText = (pasted: string) => {
+    current.current = withPasted(current.current, pasted, "clipboard");
+    onAttached(current.current);
+  };
   const caretTo = useRef<number | null>(null);
   const mention: Mention | null = mentionAt(text, caret), entries = useReferenceEntries(agent, mention?.query ?? null);
   // The highlighted entry starts at the first whenever the word or what is offered for it changes.
@@ -134,9 +139,22 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
         const pasted = event.clipboardData?.getData("text/plain") ?? "";
         if (pasted.trim()) {
           event.preventDefault();
-          current.current = withPasted(current.current, pasted, "clipboard");
-          onAttached(current.current);
+          clipboard.current = pasted;
+          attachText(pasted);
+          setTimeout(() => { clipboard.current = null; }, 0);
         }
+      }}
+      onInputCapture={(event) => {
+        const area = event.target;
+        if (!(area instanceof HTMLTextAreaElement) || !event.inputType?.startsWith("insertFromPaste")) return;
+        event.stopPropagation();
+        const end = area.selectionStart, start = end - (area.value.length - text.length);
+        const inserted = event.data || event.dataTransfer?.getData("text/plain") ||
+          (start >= 0 && area.value.slice(0, start) + area.value.slice(end) === text ? area.value.slice(start, end) : area.value);
+        area.value = text;
+        area.setSelectionRange(Math.max(0, end - inserted.length), Math.max(0, end - inserted.length));
+        if (inserted.trim() && inserted !== clipboard.current) attachText(inserted);
+        clipboard.current = null;
       }}
       onDragOver={(event) => { if (hasFiles(event.dataTransfer)) { event.preventDefault(); setDropping(true); } }}
       onDragLeave={(event) => { if (!form.current?.contains(event.relatedTarget as Node | null)) setDropping(false); }}

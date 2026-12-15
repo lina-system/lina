@@ -1,4 +1,4 @@
-//! File-based atomic `0600` OAuth grant store keyed by unique `grant_id` per `GrantKey { agent, route, account }`.
+//! File-based atomic `0600` OAuth grant store keyed by unique `grant_id` per `GrantKey`.
 //! Credentials resolve only through core-selected grant bindings, never by normalizing server names.
 
 use std::collections::BTreeMap;
@@ -19,6 +19,8 @@ pub struct GrantKey {
     pub agent: String,
     pub route: String,
     pub account: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) registration: Option<Uuid>,
 }
 
 impl GrantKey {
@@ -31,6 +33,7 @@ impl GrantKey {
             agent: agent.into(),
             route: route.into(),
             account: account.into(),
+            registration: None,
         }
     }
 }
@@ -78,25 +81,109 @@ pub type WriteHook = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
 
 /// Coordinates atomic `0600` persistence for MCP OAuth grants under `<LINA_HOME>/mcp-tokens/grants/`.
 pub struct GrantStore {
+    pub(super) registry: Option<crate::store::Store>,
     grants_dir: PathBuf,
     index_lock: Mutex<()>,
     write_hook: Mutex<Option<WriteHook>>,
 }
 
+pub(crate) enum Source {
+    File,
+    Chat(Uuid, serde_json::Value),
+    Disabled,
+}
+
 impl GrantStore {
+    pub(crate) async fn source(
+        &self,
+        agent: &str,
+        route: &str,
+    ) -> Result<Source, crate::store::StoreError> {
+        let Some(store) = &self.registry else {
+            return Ok(Source::File);
+        };
+        store
+            .scoped(&crate::store::AgentId::new(agent), async |tx| {
+                let row = tx
+                    .query_opt(
+                        "SELECT r.registration_id, r.url, r.account, r.oauth FROM world.agents a
+                 LEFT JOIN permissions.mcp_registrations r ON r.agent_id=a.agent_id
+                    AND r.route=$2 AND r.revoked_at IS NULL
+                 WHERE a.agent_id=$1 AND a.deleted_at IS NULL AND $2=ANY(a.mcp_servers)",
+                        &[&agent, &route],
+                    )
+                    .await?;
+                let Some(row) = row else {
+                    return Ok(Source::Disabled);
+                };
+                let Some(id) = row.get::<_, Option<Uuid>>(0) else {
+                    return Ok(Source::File);
+                };
+                let data = serde_json::json!({"auth":"oauth", "url":row.get::<_,String>(1),
+               "account":row.get::<_,String>(2),"oauth":row.get::<_,serde_json::Value>(3)});
+                Ok(Source::Chat(id, data))
+            })
+            .await
+    }
+
+    pub(super) async fn recover(&self) -> io::Result<()> {
+        for entry in self.read_index_locked()?.entries {
+            let key = entry.key;
+            let Some(id) = key.registration else { continue };
+            let Some(record) = self.get_by_id(entry.grant_id)? else {
+                continue;
+            };
+            if !record.active || record.key != key {
+                continue;
+            }
+            let source = self
+                .source(&key.agent, &key.route)
+                .await
+                .map_err(io::Error::other)?;
+            if !matches!(source,Source::Chat(current,_) if current==id) {
+                self.revoke(entry.grant_id)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(home: PathBuf) -> Self {
         Self {
+            registry: None,
             grants_dir: home.join("mcp-tokens").join("grants"),
             index_lock: Mutex::new(()),
             write_hook: Mutex::new(None),
         }
     }
 
-    pub(super) fn config(&self, route: &str) -> Option<serde_json::Value> {
-        let file: serde_json::Value = serde_json::from_slice(
-            &fs::read(self.grants_dir.parent()?.parent()?.join("mcp.json")).ok()?,
-        )
-        .ok()?;
+    pub(super) async fn config(&self, key: &GrantKey) -> Option<serde_json::Value> {
+        match self.source(&key.agent, &key.route).await.ok()? {
+            Source::Chat(id, data) => return (Some(id) == key.registration).then_some(data),
+            Source::File if key.registration.is_none() => (),
+            _ => return None,
+        }
+        self.manual(&key.route)
+    }
+
+    pub(super) fn manual_file(&self) -> io::Result<serde_json::Value> {
+        let path = self
+            .grants_dir
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("mcp.json");
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(serde_json::json!({"mcpServers":{}}))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub(super) fn manual(&self, route: &str) -> Option<serde_json::Value> {
+        let file = self.manual_file().ok()?;
         let item = file.get("mcpServers")?.get(route)?;
         (item["auth"] == "oauth"
             && item["disabled"] != true
@@ -104,12 +191,16 @@ impl GrantStore {
             && item.get("command").is_none())
         .then(|| item.clone())
     }
-    pub(super) fn enabled(&self, record: &GrantRecord) -> bool {
-        self.config(&record.key.route).is_some_and(|c| {
+    pub(super) async fn active_config(&self, record: &GrantRecord) -> Option<serde_json::Value> {
+        self.config(&record.key).await.filter(|c| {
             c["url"] == record.upstream_url
                 && c["account"].as_str().unwrap_or("default") == record.key.account
         })
     }
+    pub(super) async fn enabled(&self, record: &GrantRecord) -> bool {
+        self.active_config(record).await.is_some()
+    }
+
     pub fn grants_dir(&self) -> &Path {
         &self.grants_dir
     }
