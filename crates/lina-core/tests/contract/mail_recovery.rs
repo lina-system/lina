@@ -14,6 +14,7 @@ use lina_core::{
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 use tokio::net::TcpListener;
 
 const GET: &str = "GET /notices/{id}/mail-recovery";
@@ -27,32 +28,63 @@ struct Source {
     lists: usize,
 }
 
-#[tokio::test]
-async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
+const CREDENTIAL: &str = "fixture-mail-recovery-value";
+const SIGN_IN: &str = "https://identity.example.test/authorize";
+const CODE: &str = "fixture-mail-recovery-code";
+
+fn refused() -> axum::response::Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        axum::Json(json!({"login":SIGN_IN,"code":CODE,"detail":CREDENTIAL})),
+    )
+        .into_response()
+}
+
+struct Fixture {
+    _model: Magpie,
+    source: Arc<Mutex<Source>>,
+    store: OwnerStore,
+    root: String,
+    id: String,
+}
+
+fn home() -> std::path::PathBuf {
+    let home = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("mail-recovery-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+async fn launch(
+    db: &support::Database,
+    home: std::path::PathBuf,
+    account: &'static str,
+    initialize: bool,
+) -> Fixture {
     use lina_core::serve;
-    use std::time::{Duration, SystemTime};
-    let db = support::database("owner_mail_retry");
     let s = Store::connect(&db.app_dsn(), 8).await.unwrap();
     let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
         .await
         .unwrap();
     let c = owner_store.client().await.unwrap();
-    let settings =
-        json!({"channels":{"mail":true},"channel_readers":{"mail":{"item":"Mail Reader"}}});
-    c.execute("INSERT INTO public.settings (rev,at,by,base,settings) VALUES (1,now(),'{\"kind\":\"cli\"}',0,$1)",&[&settings]).await.unwrap();
-    db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
-    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
-    db.lina_core(&[
-        "keep",
-        "channels",
-        "failed",
-        "mail",
-        "other",
-        "2026-01-01T00:00:00Z",
-        "grant_refused",
-    ]);
+    if initialize {
+        let settings =
+            json!({"channels":{"mail":true},"channel_readers":{"mail":{"item":"Mail Reader"}}});
+        c.execute("INSERT INTO public.settings (rev,at,by,base,settings) VALUES (1,now(),'{\"kind\":\"cli\"}',0,$1)",&[&settings]).await.unwrap();
+        db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
+        db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+        db.lina_core(&[
+            "keep",
+            "channels",
+            "failed",
+            "mail",
+            "other",
+            "2026-01-01T00:00:00Z",
+            "grant_refused",
+        ]);
+    }
     let source = Arc::new(Mutex::new(Source {
-        account: "a@example.test",
+        account,
         readable: false,
         lists: 0,
     }));
@@ -63,6 +95,9 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
                 let mut state = source.lock().unwrap();
                 match uri.path() {
                     "/gmail/v1/users/me/profile" => {
+                        if state.account.is_empty() {
+                            return refused();
+                        }
                         axum::Json(json!({"emailAddress":state.account})).into_response()
                     }
                     "/gmail/v1/users/me/messages" => {
@@ -74,7 +109,7 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
                         if state.readable {
                             axum::Json(json!({"messages":[]})).into_response()
                         } else {
-                            StatusCode::UNAUTHORIZED.into_response()
+                            refused()
                         }
                     }
                     _ => StatusCode::NOT_FOUND.into_response(),
@@ -85,9 +120,6 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
     let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mail = format!("http://{}", mock.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(mock, app).await.unwrap() });
-    let home = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("mail-recovery-{}", uuid::Uuid::new_v4()));
-    std::fs::create_dir_all(&home).unwrap();
     let args = server::owner_args(&home);
     let model = Magpie::start(vec![]);
     let items = StandIn::default();
@@ -96,7 +128,7 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
             "Mail Reader",
             vec![Field {
                 label: "credential".into(),
-                value: Secret::from("test-reader-value".to_owned()),
+                value: Secret::from(CREDENTIAL.to_owned()),
                 concealed: true,
             }],
         )
@@ -119,7 +151,7 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
         lease: Duration::from_secs(90),
         model: lina_core::model::Magpie::new(&model.base_url(), server::KEY).unwrap(),
         owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone()).unwrap(),
-        owner_store,
+        owner_store: owner_store.clone(),
         secrets: Some(Arc::new(vault)),
         spool: None,
         stall: lina_core::goals::STALL,
@@ -152,6 +184,26 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
     })
     .await
     .unwrap();
+    Fixture {
+        _model: model,
+        source,
+        store: owner_store,
+        root,
+        id,
+    }
+}
+
+#[tokio::test]
+async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
+    let db = support::database("owner_mail_retry");
+    let Fixture {
+        _model,
+        source,
+        store,
+        root,
+        id,
+    } = launch(&db, home(), "a@example.test", true).await;
+    let c = store.client().await.unwrap();
     let other: String = c
         .query_one(
             "SELECT notice_id::text FROM talk.notices WHERE data->>'machine'='other'",
@@ -237,4 +289,122 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
         .await
         .unwrap();
     assert!(!saved.get::<_, String>(0).contains("example.test"));
+}
+
+impl Fixture {
+    async fn call(&self, answer: Option<&Value>) -> crate::Answer {
+        let url = format!("{}/{}/mail-recovery", self.root, self.id);
+        let client = reqwest::Client::new();
+        let request = match answer {
+            None => client.get(url),
+            Some(body) => client.post(url).json(body),
+        };
+        let response = send(
+            request
+                .header("X-Lina-Token", server::TOKEN)
+                .header("X-Forwarded-For", server::OWNER_ADDRESS),
+        )
+        .await;
+        response.conforms("talk", if answer.is_some() { POST } else { GET });
+        assert_private(&response.body);
+        response
+    }
+
+    async fn check_hold(&self) {
+        let client = self.store.client().await.unwrap();
+        let row = client
+            .query_one(
+                "SELECT held_at IS NOT NULL, good_at IS NULL,
+            (SELECT count(*) FROM talk.notices WHERE data->>'machine' = 'core'),
+            (SELECT count(*) FROM goals.todos),
+            (SELECT count(*) FROM public.outgoing WHERE kind = 'question')
+            FROM memory.channel_passes WHERE channel = 'mail' AND node = 'core'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(row.get::<_, bool>(0) && row.get::<_, bool>(1));
+        assert_eq!(row.get::<_, i64>(2), 1);
+        assert_eq!(row.get::<_, i64>(3), 0);
+        assert_eq!(row.get::<_, i64>(4), 0);
+        for table in [
+            "talk.notices",
+            "talk.messages",
+            "public.outgoing",
+            "public.events",
+            "memory.channel_passes",
+            "public.intake_decisions",
+        ] {
+            for row in client
+                .query(&format!("SELECT to_jsonb(r)::text FROM {table} r"), &[])
+                .await
+                .unwrap()
+            {
+                assert_private(row.get(0));
+            }
+        }
+    }
+}
+
+fn assert_private(text: &str) {
+    for marker in [CREDENTIAL, SIGN_IN, CODE, "unlisted@example.test"] {
+        assert!(!text.contains(marker), "mail recovery exposed private data");
+    }
+}
+
+#[test]
+fn unverified_reconfigured_and_restarted_mail_stays_held() {
+    let run = || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    };
+    let db = support::database("mail_restart");
+    let folder = home();
+    let (id, answer) = run().block_on(async {
+        let f = launch(&db, folder.clone(), "unlisted@example.test", true).await;
+        let initial = f.call(None).await;
+        let retry = json!({"retry":true,"attempt":initial.json()["attempt"]});
+        assert_eq!(f.call(Some(&retry)).await.status, 409);
+        assert_eq!(f.source.lock().unwrap().lists, 2);
+        let question = f.call(None).await;
+        assert_eq!(question.status, 200);
+        let answer = json!({"retry":true,"attempt":question.json()["attempt"]});
+        f.check_hold().await;
+        (f.id, answer)
+    });
+    run().block_on(async {
+        let f = launch(&db, folder.clone(), "unlisted@example.test", false).await;
+        assert_eq!(f.id, id);
+        assert_eq!(f.call(Some(&answer)).await.status, 409);
+        assert_eq!(f.call(None).await.status, 409);
+        assert_eq!(f.source.lock().unwrap().lists, 0);
+        f.check_hold().await;
+        if let Ok(state) = std::fs::read_to_string(folder.join("channel-readers-state.json")) {
+            assert_private(&state);
+        }
+    });
+    run().block_on(async {
+        let db = support::database("mail_unverified");
+        let f = launch(&db, home(), "", true).await;
+        assert_eq!(f.call(None).await.status, 409);
+        assert_eq!(f.source.lock().unwrap().lists, 0);
+        f.check_hold().await;
+    });
+    run().block_on(async {
+        let db=support::database("mail_reconfigured");
+        let f=launch(&db,home(),"unlisted@example.test",true).await;
+        let question=f.call(None).await;
+        assert_eq!(question.status,200);
+        let answer=json!({"retry":true,"attempt":question.json()["attempt"]});
+        let c=f.store.client().await.unwrap();
+        c.execute("INSERT INTO public.settings (rev,at,by,base,settings)
+             SELECT rev+1,clock_timestamp(),by,rev,jsonb_set(settings,'{channel_readers,mail,item}',to_jsonb('Replacement'::text))
+             FROM public.settings ORDER BY rev DESC LIMIT 1", &[]).await.unwrap();
+        assert_eq!(f.call(Some(&answer)).await.status,409);
+        assert_eq!(f.call(None).await.status,409);
+        assert_eq!(f.source.lock().unwrap().lists,1);
+        f.check_hold().await;
+    });
 }
