@@ -61,6 +61,14 @@ A mail list response must contain a message array, a zero `resultSizeEstimate`, 
 
 In `channel-readers-state.json`, `mail.watermark` advances only when the reader finishes both labels and all pending messages. If a listed message returns HTTP 404, the reader continues and counts it as unavailable. `mail.last_gap` keeps the latest completed interval with unavailable messages, including its `after` and `before` bounds in Unix seconds and the `unavailable` count. A null `after` means the reader had no lower bound.
 
+### Retry a held mail read (lina#22)
+
+When a profile identifies the account and listing messages returns HTTP 401 or 403, the core can offer a retry on the existing failure notice. A registered owner device calls `GET /notices/{id}/mail-recovery` for the question. The same device can send `POST` to that path with the returned `attempt` and `retry: true` once within five minutes. Reading or dismissing the notice triggers no mail request. This flow creates no additional outgoing notice or to-do.
+
+The core compares the current profile with the account that failed, then requests at most one inbox entry. Only a valid list response releases that specific hold. The next scheduled pass resumes from the saved cursor. A failed retry leaves the hold in place and the owner can request a fresh attempt on the same notice.
+
+The account comparison and attempt live in memory. A core restart, a change to the mail reader configuration, or a missing profile leaves the hold in place without offering a retry. This operation does not sign in, grant access or return login credentials.
+
 ## Identity linking (`roster`)
 
 - `lina-core roster answer <pair> same|different|later` and `lina-core roster split <channel> <account>`: confirm or split external accounts into owner-approved identities (`crates/lina-core/src/memory/people.rs`). Identity linking always waits for owner confirmation. Triggers keep `memory.pages.roster_person` synced (`owner` / `roster:<n>`).
