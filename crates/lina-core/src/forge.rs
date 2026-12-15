@@ -116,6 +116,11 @@ pub struct Hit {
     pub text: Option<String>,
 }
 
+pub enum Purge<'a> {
+    Path(&'a str),
+    Versions(&'a str, &'a HashSet<String>),
+}
+
 pub enum Change<'a> {
     Write(&'a [(String, Vec<u8>)]),
     Add(&'a [(String, Vec<u8>)]),
@@ -482,13 +487,13 @@ impl Git {
         Ok((bytes, version))
     }
 
-    /// Rewrites all reachable history of `repo` to remove `paths` from every commit tree while
+    /// Rewrites reachable history to remove matching file versions from each commit tree while
     /// preserving unrelated files, independent versions, commit metadata, and parent topology.
     /// Force-updates remote branches/tags and prunes unreachable objects when `repo` is local.
     pub async fn purge_path(
         &self,
         repo: &str,
-        paths: &[String],
+        paths: &[Purge<'_>],
     ) -> Result<Option<String>, ForgeError> {
         let _writes = self.lock().await;
         if paths.is_empty() {
@@ -514,12 +519,43 @@ impl Git {
         }
         let idx = scratch.0.join("purge-index");
         let mut map: HashMap<String, String> = HashMap::with_capacity(commits.len());
+        let mut digests = HashMap::new();
         let mut changed_any = false;
         for old in &commits {
             git_idx(&dir, &idx, &["read-tree", old]).await?;
-            let mut rm_args: Vec<&str> = vec!["rm", "-q", "--cached", "--ignore-unmatch", "--"];
-            rm_args.extend(paths.iter().map(String::as_str));
-            git_idx(&dir, &idx, &rm_args).await?;
+            for target in paths {
+                let path = match target {
+                    Purge::Path(path) => path,
+                    Purge::Versions(path, versions) => {
+                        use sha2::Digest as _;
+                        let tree = git(&dir, &["ls-tree", "-z", old, "--", path]).await?;
+                        let Some((mode, _, oid, _, _)) = parse_ls_tree(&tree).next() else {
+                            continue;
+                        };
+                        if !mode.starts_with("100") {
+                            continue;
+                        }
+                        use std::collections::hash_map::Entry;
+                        let digest = match digests.entry(oid) {
+                            Entry::Occupied(entry) => entry.into_mut(),
+                            Entry::Vacant(entry) => {
+                                let bytes = git(&dir, &["cat-file", "blob", entry.key()]).await?;
+                                entry.insert(format!("{:x}", sha2::Sha256::digest(bytes)))
+                            }
+                        };
+                        if !versions.contains(digest) {
+                            continue;
+                        }
+                        path
+                    }
+                };
+                git_idx(
+                    &dir,
+                    &idx,
+                    &["rm", "-q", "--cached", "--ignore-unmatch", "--", path],
+                )
+                .await?;
+            }
             let new_tree = trim_lossy(&git_idx(&dir, &idx, &["write-tree"]).await?);
             let old_tree = line(&dir, &["rev-parse", &format!("{old}^{{tree}}")]).await?;
             let parents_raw = line(&dir, &["show", "-s", "--format=%P", old]).await?;

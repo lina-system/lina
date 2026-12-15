@@ -5,7 +5,7 @@ mod page;
 
 use tokio_postgres::types::Json;
 
-use crate::forge::{Author, BRAIN, Change, Forge, ForgeError, Git};
+use crate::forge::{Author, BRAIN, Change, Forge, ForgeError, Git, Purge};
 use crate::store::{Store, StoreError};
 
 macro_rules! area_records {
@@ -170,20 +170,40 @@ pub async fn forget_page(
     page_path: Option<&str>,
     include_history: bool,
 ) -> Result<(), IndexError> {
-    let mut paths = Vec::new();
-    if let Some(p) = page_path {
-        paths.push(p.to_owned());
+    let versions: std::collections::HashSet<String> = store
+        .shared(async |tx| {
+            let rows = tx
+                .query(
+                    "SELECT content_sha256 FROM memory.forgotten
+                     WHERE kind = 'refinement' AND page_id = $1",
+                    &[&page_id],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+        .await?;
+    let refinement = history::path(page_id);
+    let mut paths: Vec<_> = page_path.into_iter().map(Purge::Path).collect();
+    if !versions.is_empty() && page_path != Some(&refinement) {
+        paths.push(Purge::Versions(&refinement, &versions));
     }
-    paths.push(format!("Refinements/{page_id}.md"));
     if include_history {
         if let Some(head) = forge.purge_path(BRAIN, &paths).await? {
             index(store, forge, &head).await?;
         }
     } else {
         let mut to_remove = Vec::new();
-        for p in &paths {
-            match forge.read(BRAIN, None, p).await {
-                Ok(bytes) => to_remove.push((p.clone(), bytes)),
+        for target in paths {
+            let (path, recorded) = match target {
+                Purge::Path(path) => (path, None),
+                Purge::Versions(path, versions) => (path, Some(versions)),
+            };
+            match forge.read(BRAIN, None, path).await {
+                Ok(bytes) => {
+                    if recorded.is_none_or(|known| known.contains(&history::digest(&bytes))) {
+                        to_remove.push((path.to_owned(), bytes));
+                    }
+                }
                 Err(ForgeError::Missing) => {}
                 Err(e) => return Err(e.into()),
             }

@@ -427,6 +427,176 @@ async fn forget_line_and_message_scope_authority_and_anti_recreation() {
 }
 
 #[tokio::test]
+async fn forget_preserves_owner_revisions_at_the_generated_path() {
+    let db = db_init("forget_owner_versions", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let root = tmp_dir("forget-owner-versions");
+    let forge = repository(&root);
+    let page: i64 = q1!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person) VALUES ('seasons', '*', 'person', 'Seasons', '', 'seasons') RETURNING page_id"
+    );
+    let path = format!("Refinements/{page}.md");
+    ex!(
+        c,
+        "SELECT memory.set_compiled('seasons', 'Generated summer')"
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    let generated = forge.read(BRAIN, None, &path).await.unwrap();
+    let owner = Author {
+        name: "Owner".into(),
+        email: "owner@example.invalid".into(),
+    };
+    let note = b"Owner notes.\n---\n## Timeline\n- Kiwis in August\n";
+    for text in [b"First owner draft".as_slice(), note] {
+        forge
+            .commit(
+                BRAIN,
+                Change::Write(&[(path.clone(), text.to_vec())]),
+                &owner,
+                "Owner edit",
+            )
+            .await
+            .unwrap();
+    }
+    pages::sync(&s, &forge).await.unwrap();
+    let conv = open_conv(&c, "a", "app").await;
+    for (uid, scope, order) in [
+        ("a:item", Scope::Item, "Delete page:seasons."),
+        (
+            "a:history",
+            Scope::PageAndHistory,
+            "Delete page:seasons and all its history.",
+        ),
+    ] {
+        let (turn, _, _) =
+            insert_turn_msg(&c, conv, "a", "running", uid, Some("person:owner"), order).await;
+        forget::run(
+            &s,
+            Some(&forge),
+            &AgentId::new("a"),
+            turn,
+            &[TargetRef::Page("seasons".into())],
+            scope,
+        )
+        .await
+        .unwrap();
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            turn
+        );
+        pages::sync(&s, &forge).await.unwrap();
+        assert_eq!(forge.read(BRAIN, None, &path).await.unwrap(), note);
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE grade = 'owner' AND text = 'Kiwis in August' AND state = 'current'"
+            ),
+            1
+        );
+    }
+    let history = git_cfg(
+        &root,
+        &[],
+        &["--git-dir=brain.git", "log", "--all", "-p", "--", &path],
+    );
+    assert!(
+        history.contains("First owner draft") && history.contains("Kiwis in August"),
+        "{history}"
+    );
+    assert!(!history.contains("Generated summer"));
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[(path.clone(), generated)]),
+            &owner,
+            "Restore generated version",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(cnt!(c, "memory.pages WHERE path = $1", path), 0);
+}
+
+#[tokio::test]
+async fn forget_blocks_baseline_and_published_summary_restoration() {
+    let (db, c) = crate::migrate::store_below("0274").await;
+    batch!(c, "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'test-model');
+        SELECT memory.person_page('owner', false);
+        SELECT memory.set_compiled('person:owner', 'Original secret');
+        INSERT INTO talk.messages (uid, source, agent_id, role, speaker, speaker_ref, scope, content, content_sha256, ts) VALUES ('a:source', 'agent', 'a', 'user', 'owner', 'person:owner', 'agent', 'Private source', 'x', now());
+        INSERT INTO memory.lines (page_slug, at, grade, text) VALUES ('person:owner', current_date, 'agent', 'Secret'), ('person:owner', current_date, 'agent', 'Keep');
+        INSERT INTO memory.line_sources (line_id, message_id) SELECT line_id, message_id FROM memory.lines CROSS JOIN talk.messages WHERE uid = 'a:source';");
+    db.migrate("lina");
+    let s = lina_core::store::Store::connect(&db.app_dsn("lina"), 2)
+        .await
+        .unwrap();
+    let forge = repository(&tmp_dir("forget-summary-restore"));
+    ex!(
+        c,
+        "SELECT memory.set_compiled('person:owner', 'Published secret')"
+    );
+    pages::sync(&s, &forge).await.unwrap();
+    let page: i64 = q1!(
+        c,
+        "SELECT page_id FROM memory.pages WHERE slug = 'person:owner'"
+    );
+    let path = format!("Refinements/{page}.md");
+    let published = forge.read(BRAIN, None, &path).await.unwrap();
+    assert!(published.starts_with(b"Published secret"));
+    let line: i64 = q1!(c, "SELECT line_id FROM memory.lines WHERE text = 'Secret'");
+    let conv = open_conv(&c, "a", "app").await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:forget",
+        Some("person:owner"),
+        &format!("Forget line:{line}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        Some(&forge),
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Line(line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    pages::sync(&s, &forge).await.unwrap();
+    let cleared = forge.read(BRAIN, None, &path).await.unwrap();
+    assert!(!String::from_utf8_lossy(&cleared).contains("secret"));
+    let mut summaries = Vec::<String>::new();
+    for change in [
+        Change::Remove(&[(path.clone(), cleared)]),
+        Change::Write(&[(path, published)]),
+    ] {
+        forge
+            .commit(BRAIN, change, &Author::core(), "Revert refinement")
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            pages::sync(&s, &forge).await.unwrap();
+            summaries.push(q1!(
+                c,
+                "SELECT compiled_truth FROM memory.pages WHERE slug = 'person:owner'"
+            ));
+        }
+    }
+    assert_eq!(summaries, ["", "", "", ""]);
+    assert_eq!(
+        cnt!(c, "memory.lines WHERE text = 'Keep' AND state = 'current'"),
+        1
+    );
+    assert_eq!(cnt!(c, "memory.lines WHERE text = 'Secret'"), 0);
+}
+
+#[tokio::test]
 async fn forget_brain_page_and_history_in_disposable_repository() {
     let db = db_init("forget_brain_repo", &["a"]);
     let c = owner(&db).await;
@@ -471,14 +641,14 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         c,
         "SELECT page_id FROM memory.pages WHERE slug = 'secret-note'"
     );
-    // Also place a Refinements/<page_id>.md file (#762).
+    let latest = b"Refinement summary of secret.\n".to_vec();
+    let prior = b"Old summary.\n\n---\n## Timeline\n- Old private fact.\n".to_vec();
+    ex!(c, "INSERT INTO memory.refinement_versions (page_id, revision, digest, lines, summary_chars)
+        VALUES ($1, 1, encode(sha256($2), 'hex'), '{}', 0), ($1, 2, encode(sha256($3), 'hex'), '{}', 0)", page_id, prior, latest);
     forge
         .commit(
             BRAIN,
-            Change::Write(&[(
-                format!("Refinements/{page_id}.md"),
-                b"Refinement summary of secret.\n".to_vec(),
-            )]),
+            Change::Write(&[(format!("Refinements/{page_id}.md"), latest)]),
             &Author::core(),
             "Add refinement view",
         )
@@ -624,10 +794,7 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
             BRAIN,
             Change::Write(&[
                 ("people/secret-note.md".into(), restored),
-                (
-                    format!("Refinements/{page_id}.md"),
-                    b"Old summary.\n\n---\n## Timeline\n- Old private fact.\n".to_vec(),
-                ),
+                (format!("Refinements/{page_id}.md"), prior),
                 (
                     format!("notes/{page_id}.md"),
                     b"Separate notes.\n\n---\n## Timeline\n- Independent fact.\n".to_vec(),
@@ -684,7 +851,10 @@ async fn forget_history_treats_brackets_as_literal_filename_bytes() {
             .await
             .unwrap();
     }
-    forge.purge_path(BRAIN, &["a[1].md".into()]).await.unwrap();
+    forge
+        .purge_path(BRAIN, &[lina_core::forge::Purge::Path("a[1].md")])
+        .await
+        .unwrap();
     let history = |path: &str| {
         git_cfg(
             &root,

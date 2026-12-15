@@ -23,7 +23,7 @@
 
 CREATE TABLE memory.forgotten (
     forget_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    kind text NOT NULL CHECK (kind IN ('msg', 'line', 'source', 'span', 'page', 'page_history', 'rule', 'chan')),
+    kind text NOT NULL CHECK (kind IN ('msg', 'line', 'source', 'span', 'page', 'page_history', 'refinement', 'rule', 'chan')),
     target_key text NOT NULL,
     source_message_id bigint,
     page_id bigint,
@@ -70,8 +70,11 @@ GRANT EXECUTE ON FUNCTION memory.lock_compilation_page(text) TO lina_app;
 
 CREATE FUNCTION memory.clear_compiled_forgotten(page text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    target_page bigint;
 BEGIN
-    PERFORM FROM memory.pages WHERE slug = clear_compiled_forgotten.page AND path IS NULL FOR NO KEY UPDATE;
+    SELECT page_id INTO target_page FROM memory.pages
+    WHERE slug = clear_compiled_forgotten.page AND path IS NULL FOR NO KEY UPDATE;
     UPDATE memory.pages
     SET compiled_truth = '', compiled_at = now()
     WHERE slug = clear_compiled_forgotten.page AND path IS NULL AND compiled_truth <> '';
@@ -79,6 +82,9 @@ BEGIN
         INSERT INTO memory.line_events (page_slug, kind)
         VALUES (clear_compiled_forgotten.page, 'forgotten');
     END IF;
+    -- The page update can capture the old summary as the baseline for a file deletion.
+    UPDATE memory.refinement_heads SET initial_summary = '' WHERE page_id = target_page AND initial_summary <> '';
+    UPDATE memory.refinement_versions SET summary_chars = 0 WHERE page_id = target_page AND summary_chars <> 0;
     DELETE FROM memory.refine_marks
     WHERE refiner = 'consolidate' AND subject = clear_compiled_forgotten.page;
 END $$;
@@ -899,7 +905,16 @@ BEGIN
         ON CONFLICT DO NOTHING;
     END IF;
 
-    DELETE FROM memory.refinement_versions WHERE memory.refinement_versions.page_id = row_page.page_id;
+    WITH removed AS (
+        DELETE FROM memory.refinement_versions v WHERE v.page_id = row_page.page_id RETURNING v.digest
+    )
+    INSERT INTO memory.forgotten (kind, target_key, page_id, content_sha256, agent_id, person_ref, order_message_id)
+    SELECT 'refinement', row_page.page_id::text, row_page.page_id, digest, row_page.agent_id, actor_person, order_message
+    FROM removed;
+    IF FOUND THEN
+        -- The same Git head can now contain an owner edit previously reserved for this page.
+        DELETE FROM memory.refine_marks WHERE refiner = 'index' AND subject = '*';
+    END IF;
     DELETE FROM memory.refine_marks WHERE refiner = 'consolidate' AND subject = row_page.slug;
     DELETE FROM memory.pages WHERE memory.pages.page_id = row_page.page_id;
 
