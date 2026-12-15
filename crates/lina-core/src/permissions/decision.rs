@@ -57,6 +57,8 @@ const ROW: &str = "SELECT agent_id, what, undo, spent_by, CASE WHEN kind = 'rout
 const SPENT: &str = "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
     SELECT agent_id, NULL, $2, $3, $4, $5 FROM permissions.decisions WHERE decision_id = $1 RETURNING decision_id";
 const SPEND: &str = "UPDATE permissions.decisions SET spent_by = $2 WHERE decision_id = $1";
+const CLAIM: &str =
+    "SELECT 1 FROM permissions.decisions WHERE decision_id = $1 AND spent_by IS NULL FOR UPDATE";
 const UNSPENT: &str =
     "SELECT decision_id, undo, extract(epoch FROM at)::bigint FROM permissions.decisions
     WHERE kind = 'kept' AND undo IS NOT NULL AND spent_by IS NULL ORDER BY at, decision_id";
@@ -253,6 +255,19 @@ pub async fn sweep_within(
     most_age: Duration,
     most_room: u64,
 ) {
+    let folder = kept.to_owned();
+    let _kept_dir_lock = match tokio::task::spawn_blocking(move || {
+        let dir = std::fs::File::open(folder)?;
+        dir.lock()?;
+        Ok::<_, std::io::Error>(dir)
+    })
+    .await
+    {
+        Ok(Ok(dir)) => Some(dir),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(Err(error)) => return eprintln!("lina-core: locking kept copies for removal: {error}"),
+        Err(error) => return eprintln!("lina-core: starting removal of kept copies: {error}"),
+    };
     let rows = match store
         .shared(async |tx| Ok(tx.query(UNSPENT, &[]).await?))
         .await
@@ -282,6 +297,9 @@ pub async fn sweep_within(
         let what = format!("the kept snapshot of decision {decision}");
         let written = store
             .shared(async |tx| {
+                if tx.query_opt(CLAIM, &[&decision]).await?.is_none() {
+                    return Ok(None);
+                }
                 spend(
                     tx,
                     decision,
@@ -291,11 +309,14 @@ pub async fn sweep_within(
                     json!({"decision": decision, "bytes": room}),
                 )
                 .await
+                .map(Some)
             })
             .await;
         match written {
-            Ok(_) => {
-                keep::discard(kept, &handle);
+            Ok(by) => {
+                if by.is_some() {
+                    keep::discard(kept, &handle);
+                }
                 total = keep::store_size(kept);
             }
             Err(error) => crate::store::report(&error),

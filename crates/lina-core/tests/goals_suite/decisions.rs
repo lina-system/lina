@@ -435,6 +435,80 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
     );
 }
 
+#[tokio::test]
+async fn overlapping_sweeps_spend_each_copy_once_and_leave_room_for_the_newer_copy() {
+    let db = db_init("sweep_overlap", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "sweep_overlap");
+    let s = store(&db, 4).await;
+    let work = work("sweep_overlap_work");
+    let dir = core.home.join(keep::FOLDER);
+    let mut copies = Vec::new();
+    for content in ["first", "second", "third"] {
+        fs::write(work.join("notes"), content).unwrap();
+        copies.push(kept(&s, &core, &work, "echo new > notes", "overwrite").await);
+    }
+    let room = keep::store_size(&dir) - keep::room(&dir, &copies[0].1);
+    let sweep = |now| decision::sweep_within(&s, &dir, now, Duration::from_secs(3600), room);
+    tokio::join!(sweep(0), sweep(0));
+    sweep(0).await;
+    assert_eq!(removed(&s).await, [copies[0].0]);
+    assert!(!keep::stored(&dir, copies[0].1.id).exists());
+    for (_, handle) in &copies[1..] {
+        assert!(keep::stored(&dir, handle.id).exists());
+    }
+    tokio::join!(sweep(i64::MAX), sweep(i64::MAX));
+    sweep(i64::MAX).await;
+    assert_eq!(
+        removed(&s).await,
+        copies.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+    let links = "SELECT count(*) FROM permissions.decisions k
+        JOIN permissions.decisions r ON r.decision_id = k.spent_by
+        WHERE k.kind = 'kept' AND r.kind = 'removed'
+          AND (r.evidence->>'decision')::bigint = k.decision_id";
+    let linked = s
+        .shared(async |tx| Ok(tx.query_one(links, &[]).await?.get::<_, i64>(0)))
+        .await
+        .unwrap();
+    assert_eq!(linked, 3);
+}
+
+#[tokio::test]
+async fn a_sweep_and_an_undo_cannot_both_spend_the_same_copy() {
+    let db = db_init("sweep_undo", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "sweep_undo");
+    let s = store(&db, 2).await;
+    let work = work("sweep_undo_work");
+    let dir = core.home.join(keep::FOLDER);
+    let notes = work.join("notes");
+    fs::write(&notes, b"before").unwrap();
+    let (id, handle) = kept(&s, &core, &work, "echo new > notes", "overwrite").await;
+    fs::write(&notes, b"new").unwrap();
+    settle(&s, &core, id, &handle).await;
+    let (undo, ()) = tokio::join!(
+        decision::undo(&s, &dir, id),
+        decision::sweep(&s, &dir, i64::MAX)
+    );
+    let by = match undo.unwrap() {
+        Ok(by) => {
+            assert_eq!(fs::read(&notes).unwrap(), b"before");
+            assert!(removed(&s).await.is_empty());
+            by
+        }
+        Err(decision::Unundone::Spent(by)) => {
+            assert_eq!(fs::read(&notes).unwrap(), b"new");
+            assert_eq!(removed(&s).await, [id]);
+            by
+        }
+        Err(other) => panic!("{}", other.why()),
+    };
+    assert!(
+        matches!(decision::undo(&s, &dir, id).await.unwrap(), Err(decision::Unundone::Spent(again)) if again == by)
+    );
+}
+
 async fn removed(s: &Store) -> Vec<i64> {
     s.shared(async |tx| {
         let r = tx.query("SELECT (evidence->>'decision')::bigint FROM permissions.decisions WHERE kind = 'removed' ORDER BY decision_id", &[]).await?;
