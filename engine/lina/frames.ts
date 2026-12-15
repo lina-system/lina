@@ -5,6 +5,7 @@ import type { ToolLoadMode, ToolTier } from "@lina-engine/agent-core";
 import type { ImageContent } from "@lina-engine/ai";
 import type { TokenField } from "@lina-engine/catalog/types";
 import { stringifyJsonLine } from "@lina-engine/utils";
+import type { FailureKind } from "./failure";
 
 export const PROTOCOL_VERSION = 1;
 export const TOOL_SEARCH = "tool_search";
@@ -224,6 +225,11 @@ export type EngineFrame =
 			reasoning_effort?: string;
 			selection?: string;
 			compaction?: true;
+			/** The model the gateway's response named, only when it named one. */
+			response_model?: string;
+			/** How a failed request failed (`failure.ts`), and the HTTP status the engine received, the core relay's on a worker run. */
+			failure?: FailureKind;
+			status?: number;
 	  }
 	| ReadFrame
 	/** What the model has written so far of the title and the line of the `report` call `call`, never its body: the first is blank, each later one follows a change. */

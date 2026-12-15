@@ -500,6 +500,9 @@ components:
         selection: {type: string, enum: [subagent.S, subagent.M, subagent.L, 'inherit:omitted', 'inherit:unmapped:S', 'inherit:unmapped:M', 'inherit:unmapped:L'], description: The rule that selected the subagent model and reasoning effort.}
         compaction: {type: boolean, default: false, description: A summary cannot also be a subagent call.}
         failed: {type: boolean}
+        response_model: {type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._:/@+-]+$', description: The model id the gateway's response named. Omit it when the response named none; never send the asked model in its place.}
+        failure: {type: string, enum: [not_served, transient, limited, quota, sign_in, refusal, malformed, too_long, unknown], description: How a failed request failed. Only with failed true; a node that does not sort failures omits it.}
+        status: {type: integer, minimum: 100, maximum: 599, description: The HTTP status the engine received for a failed request, which is the status this relay answered. Only with failure.}
     CheckRequest:
       type: object
       required: [check_id, deadline, spec, fingerprint, head]

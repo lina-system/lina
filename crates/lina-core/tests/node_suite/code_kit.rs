@@ -12,9 +12,10 @@ use lina_core::kits;
 use serde_json::json;
 
 use super::{
-    Harness, call, is_worker_ask, origin_with_agents, queue_engine, start_on, texts, usage, wait,
+    Harness, attempts_of, call, is_worker_ask, origin_with_agents, queue_engine, start_on, texts,
+    usage, wait,
 };
-use crate::magpie::{Magpie, Reply, Request};
+use crate::magpie::{Magpie, Part, Reply, Request};
 use crate::{TaskOpts, lina_node, run_info};
 
 const BRIEF: &str = "Count the lemons in the crate list once and keep the label kit-proof-1.";
@@ -418,4 +419,72 @@ async fn a_live_code_run_whose_task_names_arena_gets_arena_and_no_other_gated_sk
     })
     .await;
     assert_eq!(asked(&h).0.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_try_of_a_live_runs_part_and_an_answer_that_broke_off_is_one_row_that_says_how_it_went()
+ {
+    let task_call = json!({"context": "Count the lemons.", "tasks": [
+        {"agent": "code", "name": "Counter", "task": "Say how many lemons the list holds.", "solutionSpace": "one number"}
+    ]});
+    let lead = vec![
+        Reply::Asked(vec![call("c1", "task", task_call)], usage(140, 20)),
+        Reply::Broken(vec!["Half of an answer".into()]),
+    ];
+    let overloaded = || {
+        Reply::Status(
+            529,
+            r#"{"error": {"message": "overloaded synthetic-text"}}"#.into(),
+        )
+    };
+    let answer = vec![Part::Text("Three lemons.".into())];
+    let helper = vec![
+        overloaded(),
+        overloaded(),
+        Reply::Named("model-a-2026-12".into(), answer, Some(usage(60, 5))),
+    ];
+    let (h, _gate) = start_on("live_code_attempts", kit_model(lead, helper)).await;
+    install_library(&h);
+    let origin = origin_with_agents(&h.scratch.0);
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            kind: TaskKind::Code {
+                repo: origin.to_str().unwrap().to_owned(),
+                base: None,
+            },
+            brief: BRIEF,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("the run did not end", async || {
+        ended(&h.run_state(run).await).then_some(())
+    })
+    .await;
+
+    let (lead, helper) = asked(&h);
+    assert_eq!((lead.len(), helper.len()), (2, 3));
+    let db = super::owner(&h).await;
+    let rows = attempts_of(&db, run).await;
+    // The relay answers the gateway's 529 with a 502.
+    let refused = (None, Some("transient".to_owned()), Some(502), true);
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(rows[0], (None, None, None, false));
+    assert_eq!(rows[1..3], [refused.clone(), refused]);
+    assert_eq!(rows[3], (Some("model-a-2026-12".into()), None, None, false));
+    let (named, failure, status, failed) = &rows[4];
+    assert_eq!((named, status, failed), (&None, &None, &true), "{rows:?}");
+    assert!(failure.is_some(), "{rows:?}");
+    let kept: bool = db
+        .query_one(
+            "SELECT bool_or(to_jsonb(c)::text LIKE '%synthetic-text%') FROM public.model_calls c WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!kept, "a row keeps the gateway's error text");
 }

@@ -8,10 +8,10 @@ use uuid::Uuid;
 
 use super::{AGENT, Machine, stale_claim};
 use crate::events;
-use crate::model::{self, Course, Purpose, Recorded, WorkerCall};
+use crate::model::{self, Attempt, Course, Purpose, Recorded, WorkerCall};
 use crate::serve::{AppState, Refusal, Res};
 use crate::store::AgentId;
-use crate::wire::frame::{TokenField, Usage};
+use crate::wire::frame::{FailureKind, TokenField, Usage};
 
 const HELD: &str = "SELECT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
     JOIN goals.goals g USING (goal_id)
@@ -43,6 +43,20 @@ pub(super) struct Payload {
     measured: bool,
     provided: Vec<TokenField>,
     cost: Option<f64>,
+    #[serde(default)]
+    response_model: Option<String>,
+    #[serde(default)]
+    failure: Option<FailureKind>,
+    #[serde(default)]
+    status: Option<u16>,
+}
+
+/// A model id as the core keeps it: 1 to 128 bytes of letters, digits and `._:/@+-`.
+fn model_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
 }
 
 fn invalid() -> Refusal {
@@ -74,11 +88,14 @@ impl Payload {
     }
 
     fn check(&self) -> Result<Course, Refusal> {
-        if !(1..=128).contains(&self.model.len())
-            || !self
-                .model
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:/@+-".contains(&b))
+        if !model_id(&self.model)
+            || self
+                .response_model
+                .as_deref()
+                .is_some_and(|id| !model_id(id))
+            || self.failure.is_some() && !self.failed
+            || self.status.is_some() && self.failure.is_none()
+            || self.status.is_some_and(|s| !(100..=599).contains(&s))
             || self.request_id.is_nil()
             || self.prompt_tokens.is_some() != self.provided.contains(&TokenField::Input)
             || self.prompt_tokens.is_some_and(|n| n > (1 << 53) - 1)
@@ -125,6 +142,9 @@ impl Payload {
             subagent: self.subagent,
             compaction: self.compaction,
             cache: None,
+            response_model: self.response_model.clone(),
+            failure: self.failure,
+            status: self.status,
             reasoning_effort: self.reasoning_effort.clone(),
             selection: self.selection.clone(),
             cost: self.cost,
@@ -185,7 +205,12 @@ pub(super) async fn record(
                 request: call.request_id,
                 call: kind,
             };
-            model::record(tx, purpose, &call.model, &course, choice, None)
+            let attempt = Attempt {
+                response_model: call.response_model.as_deref(),
+                failure: call.failure,
+                status: call.status,
+            };
+            model::record_worker(tx, purpose, &call.model, &course, choice, attempt)
                 .await
                 .map(Some)
         })

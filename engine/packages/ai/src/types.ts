@@ -1499,6 +1499,12 @@ export interface AssistantMessage {
 	 */
 	upstreamModel?: string;
 	/**
+	 * The model id the response itself named (OpenAI `ChatCompletionChunk.model`): what the gateway says it answered
+	 * with, which may be the requested id echoed back. Undefined when no chunk named one, as on a refused request; the
+	 * requested `model` is never copied here.
+	 */
+	responseModel?: string;
+	/**
 	 * Service tier the provider reported serving this turn, when the API echoes
 	 * one (`response.service_tier`), falling back to the tier the request carried
 	 * when the response omits the echo. Absent when the provider reports no tier

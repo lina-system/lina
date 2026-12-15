@@ -36,6 +36,7 @@ import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
+import { type Failed, failureKind } from "./failure";
 import {
 	type CoreFrame,
 	type Effort,
@@ -94,6 +95,9 @@ type Turn =
 	| { phase: "idle" }
 	| { phase: "running"; id: number; hold?: "armed" | "reached" | "sent"; capped?: true }
 	| { phase: "stopping"; id: number; held: Array<SayFrame | RetryFrame> };
+
+/** A model id as the core keeps it (`serve/node/usage.rs`). */
+const MODEL_ID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
 
 export class Engine {
 	readonly #session: AgentSession;
@@ -600,15 +604,15 @@ export class Engine {
 	}
 
 	// A summary request is spent on the turn but is no answer of it: the session journals it, and this reports it as it does.
-	#summarized({ model, usage, stopReason, duration, ttft }: ModelUsageRecord): void {
+	#summarized({ duration, ttft, ...message }: ModelUsageRecord): void {
 		const timestamp = Date.now() - nonNegativeMs(duration ?? 0);
-		this.#sendUsage({ model, usage, stopReason, timestamp }, ttft === undefined ? undefined : nonNegativeMs(ttft), {
+		this.#sendUsage({ ...message, timestamp }, ttft === undefined ? undefined : nonNegativeMs(ttft), {
 			compaction: true,
 		});
 	}
 
 	#sendUsage(
-		message: Pick<AssistantMessage, "model" | "usage" | "stopReason" | "timestamp">,
+		message: Pick<AssistantMessage, "model" | "usage" | "stopReason" | "timestamp" | "responseModel"> & Partial<Failed>,
 		firstTokenMs?: number,
 		marks?: { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true },
 	): void {
@@ -637,6 +641,13 @@ export class Engine {
 			duration_ms: nonNegativeMs(Date.now() - message.timestamp),
 			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }),
 			failed: message.stopReason === "error",
+			// The core refuses a report that names anything but a model id, which would end the run: such a name is left out.
+			...(message.responseModel !== undefined &&
+				MODEL_ID.test(message.responseModel) && { response_model: message.responseModel }),
+			...(message.stopReason === "error" && {
+				failure: failureKind(message, extractRetryHint(undefined, message.errorMessage)),
+				...(message.errorStatus !== undefined && { status: message.errorStatus }),
+			}),
 			...marks,
 		});
 	}

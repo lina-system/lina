@@ -184,6 +184,24 @@ async fn calls_of(owner: &Client, run: RunId) -> Vec<(String, String, Option<Uui
         .collect()
 }
 
+type Attempt = (Option<String>, Option<String>, Option<i16>, bool);
+
+/// What each model request of `run` says of its own attempt: the model its response named, its failure, the status,
+/// and whether it failed.
+async fn attempts_of(owner: &Client, run: RunId) -> Vec<Attempt> {
+    owner
+        .query(
+            "SELECT response_model, failure, status, failed FROM public.model_calls
+             WHERE run_id = $1 AND purpose IN ('worker', 'subagent') ORDER BY call_id",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect()
+}
+
 async fn activity(h: &Harness, run: RunId) -> Vec<Value> {
     let url = format!(
         "{}/api/lina/runs/{}/activity",
@@ -950,6 +968,7 @@ async fn a_worker_stopped_at_its_wall_time_records_the_request_it_broke_off() {
     let rows = calls_of(&owner, run).await;
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!((rows[0].0.as_str(), rows[0].1.as_str()), (MODEL, "worker"));
+    assert_eq!(attempts_of(&owner, run).await, [(None, None, None, false)]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

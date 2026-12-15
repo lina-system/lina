@@ -1594,6 +1594,8 @@ const streamOpenAICompletionsOnce = (
 				// OpenAI documents ChatCompletionChunk.id as the unique chat completion identifier,
 				// and each chunk in a streamed completion carries the same id.
 				output.responseId ||= chunk.id;
+				if (!output.responseModel && typeof chunk.model === "string" && chunk.model.length > 0)
+					output.responseModel = chunk.model;
 
 				// Aggregators (OpenRouter, Vercel AI Gateway, …) report the upstream
 				// provider that actually served the request via a top-level `provider`

@@ -7,7 +7,7 @@ import { readLines } from "@lina-engine/utils/stream";
 export interface RecordedRequest { method: string; url: string; host: string | undefined }
 interface ScriptedCall { name: string; arguments: Record<string, unknown> }
 export type ScriptedReply =
-	| { text: string; promptTokens?: number; usage?: Record<string, unknown> }
+	| { text: string; promptTokens?: number; usage?: Record<string, unknown>; named?: string }
 	| { toolCall: ScriptedCall }
 	| { parts: Array<{ text: string } | { toolCall: ScriptedCall }>; promptTokens?: number }
 	| { neverEnds: string }
@@ -48,7 +48,8 @@ function step(reply: ScriptedReply | undefined): unknown {
 		: USAGE;
 	const usage = "usage" in reply && reply.usage !== undefined ? reply.usage : counted;
 	const parts = "parts" in reply ? reply.parts : [reply];
-	return { parts: { usage, parts: parts.map(p => ("text" in p ? { text: p.text } : { call: p.toolCall })) } };
+	const named = "named" in reply && reply.named !== undefined ? { model: reply.named } : {};
+	return { parts: { usage, ...named, parts: parts.map(p => ("text" in p ? { text: p.text } : { call: p.toolCall })) } };
 }
 
 export async function startRecorder(): Promise<Recorder> {

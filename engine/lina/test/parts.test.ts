@@ -367,6 +367,70 @@ describe("a failed first request is sorted into one kind, and each kind has one 
 	}, 120_000);
 });
 
+describe("each attempt's usage frame says what its response named and how it failed", () => {
+	const attempts = (engine: EngineProcess) =>
+		engine
+			.framesOf("usage")
+			.filter(f => f.subagent === true)
+			.map(f => ({ model: f.model, named: f.response_model, failure: f.failure, status: f.status, failed: f.failed }));
+
+	test("two overloads then an answer naming another id: one frame each, the answer's named model as it named it", async () => {
+		const engine = await opened();
+		play(
+			[() => parts(["code", "A"])],
+			inTurn("code-model", [OVERLOADED, OVERLOADED, { text: HIGH, named: "code-model-2026-12" }]),
+		);
+		await turn(engine);
+		const overloaded = { model: "code-model", named: undefined, failure: "transient", status: 529, failed: true };
+		expect(attempts(engine)).toEqual([
+			overloaded,
+			overloaded,
+			{ model: "code-model", named: "code-model-2026-12", failure: undefined, status: undefined, failed: false },
+		]);
+	}, 120_000);
+
+	test("an answer that names no model leaves the frame without one: the asked model is not put in its place", async () => {
+		const engine = await opened();
+		play([() => parts(["research", "B"])], () => ({ text: HIGH }));
+		await turn(engine);
+		expect(attempts(engine)).toEqual([
+			{ model: "research-model", named: undefined, failure: undefined, status: undefined, failed: false },
+		]);
+	}, 120_000);
+
+	test("a name that is no model id is left out, and the rest of the frame stays", async () => {
+		const engine = await opened();
+		play([() => parts(["research", "B"])], () => ({ text: HIGH, named: "Some Model (free)" }));
+		await turn(engine);
+		expect(attempts(engine)).toEqual([
+			{ model: "research-model", named: undefined, failure: undefined, status: undefined, failed: false },
+		]);
+	}, 120_000);
+
+	test.each([
+		["not served", NOT_SERVED, "not_served", 404],
+		["a quota", waited(error(429, "account_limit"), 1), "quota", 429],
+		["a limit that names no wait", error(429, "rate_limit_exceeded"), "limited", 429],
+		["a refused sign-in", error(401, "invalid_api_key"), "sign_in", 401],
+		["a sign-in the relay refused", error(502, "model_authentication"), "sign_in", 502],
+		["a malformed request", error(400, "invalid_request"), "malformed", 400],
+	] satisfies [string, ScriptedReply, string, number][])("%s is recorded as %s with its status", async (_, reply, kind, status) => {
+		const engine = await opened();
+		play([() => parts(["research", "B"])], body => (body.model === "research-model" ? reply : { text: HIGH }));
+		await turn(engine);
+		expect(attempts(engine)[0]).toEqual({ model: "research-model", named: undefined, failure: kind, status, failed: true });
+	}, 120_000);
+
+	test("a stream cut after its first token is one failed frame, with no status, and nothing is sent again", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], body => (body.model === "code-model" ? { cut: true } : { text: HIGH }));
+		await turn(engine);
+		const frames = attempts(engine);
+		expect(frames).toHaveLength(1);
+		expect(frames[0]).toMatchObject({ model: "code-model", failed: true, status: undefined });
+	}, 120_000);
+});
+
 describe("a part is given again once, on the session's own model", () => {
 	const better = (body: ChatBody): ScriptedReply => ({ text: body.model === "code-model" ? LOW : HIGH });
 

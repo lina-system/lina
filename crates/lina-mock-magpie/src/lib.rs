@@ -32,6 +32,8 @@ pub enum Reply {
     BrokenCalls(Vec<(String, String, Value)>),
     Headed(u16, Vec<(String, String)>, String),
     Mixed(Vec<Part>, Option<Value>),
+    /// A mixed answer whose every chunk names `model`, as a gateway names the model it answered with.
+    Named(String, Vec<Part>, Option<Value>),
     Raw(String),
 }
 
@@ -434,6 +436,11 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         ),
         Reply::Broken(chunks) => sse(&deltas(&chunks), false),
         Reply::Mixed(parts, usage) => sse(&mixed(parts, usage), true),
+        Reply::Named(model, parts, usage) => {
+            let mut events = mixed(parts, usage);
+            events.iter_mut().for_each(|e| e["model"] = json!(model));
+            sse(&events, true)
+        }
         Reply::Stream(chunks, usage) => sse(&text(&chunks, usage), true),
         Reply::Calls(calls) => sse(&asked(calls, None), true),
         Reply::Asked(calls, usage) => sse(&asked(calls, Some(usage)), true),
