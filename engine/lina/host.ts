@@ -1,7 +1,7 @@
 /** One session driven by wire frames (docs/core/engine.md). */
 import * as path from "node:path";
 import { ThinkingLevel } from "@lina-engine/agent-core";
-import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage } from "@lina-engine/ai";
+import { type Api, type AssistantMessage, type AssistantMessageEvent, AuthStorage, type PriorRequest, REQUEST_ID_HEADER } from "@lina-engine/ai";
 import { sendsImageInputOnWire } from "@lina-engine/ai/providers/vision-guard";
 import { getBundledModel, getBundledProviders } from "@lina-engine/catalog/models";
 import { extractRetryHint, logger, prompt } from "@lina-engine/utils";
@@ -36,7 +36,7 @@ import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
-import { type Failed, recordedKind } from "./failure";
+import { recordedKind } from "./failure";
 import {
 	type CoreFrame,
 	type Effort,
@@ -98,6 +98,8 @@ type Turn =
 
 /** A model id as the core keeps it (`serve/node/usage.rs`). */
 const MODEL_ID = /^[A-Za-z0-9._:/@+-]{1,128}$/;
+
+type UsageMarks = { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true };
 
 export class Engine {
 	readonly #session: AgentSession;
@@ -224,7 +226,7 @@ export class Engine {
 				baseUrl: spec.base_url,
 				apiKey,
 				api: spec.api as Api,
-				headers: { "session-id": open.session },
+				headers: { "session-id": open.session, ...(open.request_ids && { [REQUEST_ID_HEADER]: "each" }) },
 				models: [
 					{
 						id: spec.id,
@@ -611,10 +613,28 @@ export class Engine {
 		});
 	}
 
+	/** One frame for each HTTP request of `message`: those another request replaced, then its own. */
 	#sendUsage(
-		message: Pick<AssistantMessage, "model" | "usage" | "stopReason" | "timestamp" | "responseModel"> & Partial<Failed>,
+		message: Omit<PriorRequest, "duration"> & Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails" | "priorRequests">,
 		firstTokenMs?: number,
-		marks?: { subagent: true; selection: string; reasoning_effort?: string } | { compaction: true },
+		marks?: UsageMarks,
+	): void {
+		let sentAt = message.timestamp;
+		for (const prior of message.priorRequests ?? []) {
+			const duration = nonNegativeMs(prior.duration ?? 0);
+			this.#sendRequestUsage(prior, prior.timestamp, duration, undefined, marks);
+			sentAt = Math.max(sentAt, prior.timestamp + duration);
+		}
+		const first = firstTokenMs === undefined ? undefined : nonNegativeMs(firstTokenMs - (sentAt - message.timestamp));
+		this.#sendRequestUsage(message, sentAt, nonNegativeMs(Date.now() - sentAt), first, marks);
+	}
+
+	#sendRequestUsage(
+		message: Omit<PriorRequest, "duration" | "timestamp"> & Pick<Partial<AssistantMessage>, "errorMessage" | "stopDetails">,
+		startedAt: number,
+		durationMs: number,
+		firstTokenMs: number | undefined,
+		marks: UsageMarks | undefined,
 	): void {
 		const { usage } = message;
 		this.#send({
@@ -637,10 +657,11 @@ export class Engine {
 			measured: usage.measured === true,
 			...(usage.promptTokens !== undefined && { prompt_tokens: usage.promptTokens }),
 			...(usage.cost.total > 0 && { cost: usage.cost.total }),
-			started_at: message.timestamp,
-			duration_ms: nonNegativeMs(Date.now() - message.timestamp),
+			started_at: startedAt,
+			duration_ms: durationMs,
 			...(firstTokenMs !== undefined && { first_token_ms: firstTokenMs }),
 			failed: message.stopReason === "error",
+			...(message.requestId !== undefined && { request: message.requestId }),
 			// The core refuses a report that names anything but a model id, which would end the run: such a name is left out.
 			...(message.responseModel !== undefined &&
 				MODEL_ID.test(message.responseModel) && { response_model: message.responseModel }),

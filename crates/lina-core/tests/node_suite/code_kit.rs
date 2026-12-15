@@ -455,7 +455,7 @@ fn parts_model(parts: &'static [&'static str], reply: fn(&str, usize) -> Reply) 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_request_of_a_live_run_is_one_row_with_the_gateways_own_status_and_its_kind() {
     const PARTS: &[&str] = &[
-        "overload", "unserved", "absent", "limited", "spent", "denied", "gone",
+        "overload", "unserved", "absent", "limited", "spent", "denied", "empty", "gone",
     ];
     let magpie = parts_model(PARTS, |name, n| {
         let refusal = |status: u16, code: &str| {
@@ -474,6 +474,11 @@ async fn each_request_of_a_live_run_is_one_row_with_the_gateways_own_status_and_
             "limited" => refusal(429, "slow_down"),
             "spent" => refusal(429, "account_limit"),
             "denied" => refusal(401, "invalid_api_key"),
+            "empty" if n == 1 => Reply::Mixed(
+                vec![],
+                Some(json!({"prompt_tokens": 9, "completion_tokens": 0, "total_tokens": 9})),
+            ),
+            "empty" => Reply::Mixed(vec![Part::Text("Three lemons.".into())], Some(usage(60, 5))),
             _ => Reply::Gone,
         }
     });
@@ -503,6 +508,12 @@ async fn each_request_of_a_live_run_is_one_row_with_the_gateways_own_status_and_
     let db = super::owner(&h).await;
     let mut rows = attempts_of(&db, run).await;
     assert_eq!(rows.len(), lead.len() + helper.len(), "{rows:?}");
+    assert!(
+        lead.iter()
+            .chain(&helper)
+            .all(|r| !r.headers.contains_key("x-lina-request")),
+        "the relay passed the engine's request id on to the gateway"
+    );
     let failed = |kind: &str, status| (None, Some(kind.to_owned()), status, true);
     let led = (None, None, None, false);
     assert_eq!(
@@ -526,10 +537,11 @@ async fn each_request_of_a_live_run_is_one_row_with_the_gateways_own_status_and_
         ("unknown", Some(429)),
         ("quota", Some(429)),
         ("sign_in", Some(401)),
-        ("transient", None),
     ]
     .into_iter()
     .flat_map(|(kind, status)| [led.clone(), failed(kind, status)])
+    // The empty answer and the one after it read as the lead's own rows do.
+    .chain([led.clone(), failed("transient", None)])
     .collect();
     assert_eq!(rest, want);
     let kept: bool = db

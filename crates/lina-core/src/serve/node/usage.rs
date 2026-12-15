@@ -142,6 +142,7 @@ impl Payload {
             subagent: self.subagent,
             compaction: self.compaction,
             cache: None,
+            request: None,
             response_model: self.response_model.clone(),
             failure: self.failure,
             status: self.status,

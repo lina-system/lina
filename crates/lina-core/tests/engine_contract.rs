@@ -82,6 +82,7 @@ fn open(magpie: &Magpie) -> Open {
         compaction: false,
         worker_activity: false,
         worker_commands: false,
+        request_ids: false,
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {

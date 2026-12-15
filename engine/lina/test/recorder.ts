@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import { readLines } from "@lina-engine/utils/stream";
 
-export interface RecordedRequest { method: string; url: string; host: string | undefined }
+export interface RecordedRequest { method: string; url: string; host: string | undefined; id?: string }
 interface ScriptedCall { name: string; arguments: Record<string, unknown> }
 export type ScriptedReply =
 	| { text: string; promptTokens?: number; usage?: Record<string, unknown>; named?: string }
@@ -61,7 +61,8 @@ export async function startRecorder(): Promise<Recorder> {
 
 	const server = http.createServer((req, res) => {
 		const url = req.url ?? "";
-		requests.push({ method: req.method ?? "", url, host: req.headers.host });
+		const id = req.headers["x-lina-request"];
+		requests.push({ method: req.method ?? "", url, host: req.headers.host, ...(typeof id === "string" && { id }) });
 		const modelPost = req.method === "POST" && (url.endsWith("/chat/completions") || url.endsWith("/v1/messages") || url.endsWith("/responses"));
 		if (!modelPost) { req.resume(); res.writeHead(404).end(); return; }
 		const body: Buffer[] = [];

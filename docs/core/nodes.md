@@ -305,7 +305,7 @@ At a usage limit the node stops the worker and sends the working files, deletion
 
 An empty node restores the saved files and deletions. A node with a local copy compares it with the saved revision. Both check the journal and workspace before acknowledging the revision and digest in an empty activity batch. The core requires that acknowledgement from the current claim before it relays another model request or accepts a successful report. A missing or inconsistent pair stops the run with a recorded cause.
 
-The run journal records session lines and replacements, with the same lifetime as the task folder. A line that contains a known secret fails before the write. The journal also keeps the request ID of each unacknowledged usage report. Delivery retries keep the same ID, even after a restart. Two separate calls with the same time and token counts get different IDs.
+The run journal records session lines and replacements, with the same lifetime as the task folder. A line that contains a known secret fails before the write. The journal also keeps the request ID of each unacknowledged usage report. Delivery retries keep the same ID, even after a restart. Two separate calls with the same time and token counts get different IDs. The node opens its engine with `request_ids: true`, so the ID is the one the engine sent the HTTP request under; a frame without one gets an ID from the node.
 
 When the node receives a stop, it sends a `stop` frame. It waits for the engine to settle or reach its deadline and reaps the process group before it reports the end.
 

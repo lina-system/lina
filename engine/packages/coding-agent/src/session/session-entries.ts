@@ -6,6 +6,7 @@ import type {
 import type {
 	ImageContent,
 	MessageAttribution,
+	PriorRequest,
 	ServiceTierByFamily,
 	StopReason,
 	TextContent,
@@ -280,6 +281,8 @@ export interface ModelUsageEntry extends SessionEntryBase {
 	errorId?: number;
 	gatewayStatus?: number;
 	gatewayCode?: string;
+	requestId?: string;
+	priorRequests?: PriorRequest[];
 	/**
 	 * A cache-warm refresh that answered for the conversation as it stood: when it was sent (a hit restarts
 	 * the cache lifetime then) and whether it read the cache. Absent on a failed, replaced or outdated refresh.

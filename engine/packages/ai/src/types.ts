@@ -542,6 +542,26 @@ export type OpenAIResponseInclude =
 /** Why a replay-safe retry discarded an attempt; see {@link StreamOptions.onDiscardedAttempt}. */
 export type DiscardedAttemptReason = "empty-completion" | "provider-error";
 
+/** A provider whose configured headers hold this one gets a fresh id in it on each HTTP request. */
+export const REQUEST_ID_HEADER = "x-lina-request";
+
+/** One HTTP request of a message that another request replaced: what it was, what it used and how it went. */
+export type PriorRequest = Pick<
+	AssistantMessage,
+	| "requestId"
+	| "model"
+	| "usage"
+	| "stopReason"
+	| "timestamp"
+	| "duration"
+	| "responseModel"
+	| "errorStatus"
+	| "errorCode"
+	| "errorId"
+	| "gatewayStatus"
+	| "gatewayCode"
+>;
+
 export interface StreamOptions {
 	temperature?: number;
 	topP?: number;
@@ -1539,6 +1559,10 @@ export interface AssistantMessage {
 	 */
 	gatewayStatus?: number;
 	gatewayCode?: string;
+	/** The id this message's HTTP request was sent under; only when its provider's headers hold {@link REQUEST_ID_HEADER}. */
+	requestId?: string;
+	/** Requests sent for this message before that one, whose answer made the provider send again. Oldest first. */
+	priorRequests?: PriorRequest[];
 	/** Structured machine-readable error classifier; see `utils/error-id.ts` for bit layout and helpers. */
 	errorId?: number;
 	/**

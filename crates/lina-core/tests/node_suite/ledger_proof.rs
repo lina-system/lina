@@ -173,6 +173,7 @@ read -r closing || exit 0
         compaction: false,
         worker_activity: false,
         worker_commands: false,
+        request_ids: false,
     };
     let mut worker =
         Worker::start(&root.join(file), &root, spec.clone(), Start::First("Check")).unwrap();

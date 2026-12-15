@@ -310,8 +310,11 @@ impl Journal {
     fn keep(&mut self, event: &Event) -> io::Result<()> {
         let change = match event {
             Event::Usage(usage) => Change::Usage(Request {
-                request_id: Uuid::new_v4(),
-                usage: usage.clone(),
+                request_id: usage.request.unwrap_or_else(Uuid::new_v4),
+                usage: Usage {
+                    request: None,
+                    ..usage.clone()
+                },
             }),
             Event::Line(line) => Change::Line(line.clone()),
             Event::Rewrite { from, lines, size } => Change::Rewrite {
@@ -399,6 +402,40 @@ impl Drop for Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_usage_frame_is_kept_under_the_id_its_request_was_sent_with_and_under_a_new_one_without_it()
+    {
+        let root = std::env::temp_dir().join(format!("lina-journal-id-{}", Uuid::new_v4()));
+        let run = Uuid::new_v4();
+        fs::create_dir_all(root.join(run.to_string())).unwrap();
+        let mut journal = Journal::open(&root, run, true, Vec::new()).unwrap();
+        let sent = Uuid::new_v4();
+        let frame = |request: Option<Uuid>| {
+            let mut line = serde_json::json!({"type": "usage", "model": "m", "input": 0, "output": 0,
+                "cache_read": 0, "cache_write": 0, "started_at": 1, "duration_ms": 1, "failed": false});
+            if let Some(id) = request {
+                line["request"] = serde_json::json!(id);
+            }
+            match super::super::frame::decode(line.to_string().as_bytes()) {
+                Ok(super::super::frame::FromEngine::Usage(usage)) => Event::Usage(usage),
+                _ => panic!("a usage frame: {line}"),
+            }
+        };
+        journal.keep(&frame(Some(sent))).unwrap();
+        journal.keep(&frame(None)).unwrap();
+        drop(journal);
+        let mut kept = Journal::recover_usage(&root, run).unwrap();
+        let first = kept.pending().unwrap().clone();
+        assert_eq!(first.request_id, sent);
+        let body = serde_json::to_value(&first).unwrap();
+        assert!(body.get("request").is_none(), "{body}");
+        kept.recorded(sent).unwrap();
+        let second = kept.pending().unwrap().request_id;
+        assert!(second != sent && !second.is_nil());
+        drop(kept);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn dropping_a_journal_releases_its_lock_even_with_a_cloned_fd() {

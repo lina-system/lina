@@ -12,9 +12,11 @@ export type FailureKind =
 	| "too_long"
 	| "unknown";
 
-export type Failed = Pick<
-	AssistantMessage,
-	"errorStatus" | "errorCode" | "errorId" | "errorMessage" | "stopDetails" | "gatewayStatus" | "gatewayCode"
+export type Failed = Partial<
+	Pick<
+		AssistantMessage,
+		"errorStatus" | "errorCode" | "errorId" | "errorMessage" | "stopDetails" | "gatewayStatus" | "gatewayCode"
+	>
 >;
 
 /** The one kind of a failed request, by the answer the engine received. A failure nothing here names is `unknown`, never a guess. */

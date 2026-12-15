@@ -56,6 +56,7 @@ fn open() -> Open {
         compaction: false,
         worker_activity: false,
         worker_commands: false,
+        request_ids: false,
     }
 }
 

@@ -1117,6 +1117,7 @@ mod tests {
             selection: None,
             compaction: false,
             cache: None,
+            request: None,
             response_model: None,
             failure: None,
             status: None,

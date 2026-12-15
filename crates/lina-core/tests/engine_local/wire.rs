@@ -105,7 +105,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 }],
                 compaction: false,
                 worker_activity: false,
-                worker_commands: false,
+                worker_commands: false, request_ids: false,
             }),
         },
         "say" => ToEngine::Say {

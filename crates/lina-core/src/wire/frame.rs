@@ -201,6 +201,9 @@ pub struct Open {
     pub worker_activity: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub worker_commands: bool,
+    /// Each HTTP request to a model carries an id of its own, which its `usage` frame says ([`Usage::request`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub request_ids: bool,
 }
 
 /// The engine holds each as a hard stop.
@@ -425,6 +428,10 @@ pub struct Usage {
     /// What the gateway reported of the request's prompt cache, field by field; none when it reported nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<Box<CacheReport>>,
+    /// The id the engine sent the HTTP request under, only with `request_ids`. The node's journal takes it as the
+    /// request's id, so it is never written beside that.
+    #[serde(default, skip_serializing)]
+    pub request: Option<uuid::Uuid>,
     /// The model the gateway's response named, only when it named one: what the gateway says answered, which may be
     /// the requested `model` echoed back, never a model the engine put in its place (lina#166).
     #[serde(default, skip_serializing_if = "Option::is_none")]
