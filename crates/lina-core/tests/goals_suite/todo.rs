@@ -332,3 +332,38 @@ async fn a_prepare_leaves_a_held_to_do_that_went_ahead_held_and_wakes_nobody() {
     eq! { record(&after)["line"], json!("The oak is priced."), "{after}" };
     eq! { stand(&s, todo, goal).await, held, "the to-do stays held, its goal unchanged and nothing pushed" };
 }
+
+#[tokio::test]
+async fn expired_approval_from_an_open_view_cannot_authorize_work() {
+    let db = db_init("expired_approval", &["alpha"]);
+    let (s, m) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let (core, _) = start_gated(&db, &m, "expired-approval");
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            judgement: true,
+            opened_by: OpenedBy::Agent,
+            options: &["approve".into(), "reject".into()],
+            ..new_todo(None, None, "Review the request")
+        },
+    )
+    .await
+    .unwrap();
+    let approval = json!({"target":"two pages", "code":"delete_for_good", "data":{
+        "valid_until": 1, "scope":"page_and_history", "refs":["page:a", "page:b"]
+    }});
+    sc!(&s, "alpha", |tx| cg::todo_approval(tx, todo, &approval)
+        .await);
+    let path = format!("/goals/items/{}/answer", todo.0);
+    let (status, _) = api_json(
+        &core,
+        Method::POST,
+        &path,
+        Some(OWNER_ADDRESS),
+        Some(&json!({"option":"approve"})),
+    )
+    .await;
+    assert_eq!(status, 409);
+    assert_eq!(todo_row(&s, todo).await.1, None);
+}

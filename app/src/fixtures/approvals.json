@@ -114,6 +114,23 @@
       "text": "비밀 정보 공유 · backup-key · home · backup.example.com · 한 번만 열림"
     }
   },
+  "history-request": {
+    "target": "page:design, page:notes",
+    "code": "delete_for_good",
+    "data": {
+      "title": "문서 정리",
+      "action": "forget",
+      "scope": "page_and_history",
+      "refs": ["page:design", "page:notes"]
+    },
+    "words": {
+      "action": "되돌릴 수 없게 삭제",
+      "about": "page:design, page:notes",
+      "command": false,
+      "beside": ["페이지와 전체 Git 이력", "실행 전 원요청, 대상, 삭제 권한 재확인"],
+      "text": "되돌릴 수 없게 삭제 · page:design, page:notes · 페이지와 전체 Git 이력 · 실행 전 원요청, 대상, 삭제 권한 재확인"
+    }
+  },
   "family-mail": {
     "target": "가족",
     "code": "mail_send",

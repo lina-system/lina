@@ -51,6 +51,12 @@ export const W = {
   connecting: "연결 중", stale: "갱신 지연", offline: "연결 끊김",
   unsupportedPreview: "미리보기를 지원하지 않는 형식", missingFileUrl: "파일 주소 없음",
   fileExpired: "파일 주소 만료", fileRefused: "파일 접근 거절",
+  approvalTime: (seconds: number) => {
+    if (seconds <= 0) return "승인 기한 만료";
+    if (seconds < 60) return `${seconds}초 남음`;
+    const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
+    return hours ? `${hours}시간 ${minutes}분 남음` : `${minutes}분 남음`;
+  },
   readFailed: (source?: string) => (source ? `읽기 실패: ${source}` : "읽기 실패"),
   loading: "불러오는 중", notFound: "찾을 수 없음", empty: "없음", send: "보내기", sendWhyBusy: "보내는 중",
   justNow: JUST_NOW, writeFailed: "보내지 못함", answerField: "답 달기", answered: "답함", undo: "되돌리기", cancel: "취소", retry: "다시 시도",
