@@ -45,6 +45,8 @@ export type SettingsPatch = { readonly [key: string]: unknown };
 export type DeskTree = Goals["schemas"]["DeskTree"]; export type DeskRepo = Goals["schemas"]["DeskRepo"];
 export type NodesView = Platform["schemas"]["NodesView"];
 export type MachineTool = Platform["schemas"]["RecordNode"]["tools"][number];
+export type CodexDeviceRequest = Platform["schemas"]["CodexDeviceRequest"];
+export type CodexDevicePrompt = Platform["schemas"]["CodexDevicePrompt"];
 export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
 export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
 export type NodeUpdate = Platform["schemas"]["NodeUpdate"]; export type NodeDetails = Platform["schemas"]["NodeDetails"]; export type NodeChange = Platform["schemas"]["NodeChange"];

@@ -86,6 +86,19 @@ paths:
       parameters: [{name: name, in: path, required: true, schema: {type: string}}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [tool], properties: {tool: {type: string}}}}}}
       responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/DeviceAsk'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/codex-device-sign-in:
+    post:
+      operationId: startCodexDeviceSignIn
+      parameters: [{name: name, in: path, required: true, schema: {type: string}}]
+      responses: {'202': {content: {application/json: {schema: {$ref: '#/components/schemas/CodexDeviceRequest'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /nodes/{name}/sign-in/{ask}/prompt:
+    get:
+      operationId: codexDevicePrompt
+      description: Only the initiating owner device can read this uncached prompt while the request is active.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: ask, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/CodexDevicePrompt'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /nodes/{name}/sign-in/{ask}/cancel:
     post:
       operationId: cancelDeviceSignIn
@@ -389,6 +402,8 @@ components:
             action: {type: string, enum: [renewed]}
             recovered_runs: {type: integer, minimum: 0}
             invite: {$ref: '#/components/schemas/NodeInvite'}
+    CodexDeviceRequest: {type: object, additionalProperties: false, required: [ask], properties: {ask: {type: string, format: uuid}}}
+    CodexDevicePrompt: {type: object, additionalProperties: false, required: [code], properties: {code: {type: string, nullable: true}}}
     DeviceAsk: {type: object, additionalProperties: false, required: [ok, device, action, state], properties: {ok: {type: boolean}, device: {type: string}, action: {type: string, enum: [restart, sign-in]}, state: {type: string, enum: [started]}}}
     QuotaWindow: {type: object, required: [key, percent, left, resetAt, ratePerHour, warn], properties: {key: {type: string}, percent: {type: number}, left: {type: number}, resetAt: {type: number, nullable: true}, ratePerHour: {type: number, nullable: true}, warn: {type: boolean}}}
     QuotaAccount:
