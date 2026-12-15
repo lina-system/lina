@@ -104,9 +104,12 @@ async fn a_decision_row_is_never_deleted_and_only_its_undo_handle_and_spent_by_c
     }
     check! { err_code(o.query_one(q, &[&"forgotten"]).await) => SqlState::CHECK_VIOLATION; }
     let before: String = one(&o, ROWS, &[]).await;
+    refused! { &o, SqlState::FEATURE_NOT_SUPPORTED =>
+        "TRUNCATE permissions.decisions";
+    }
     refused! { &o, SqlState::CHECK_VIOLATION =>
         "DELETE FROM permissions.decisions";
-        "TRUNCATE permissions.decisions";
+        "TRUNCATE permissions.decisions, permissions.call_grants";
         "UPDATE permissions.decisions SET what = 'rm other.txt'";
         "UPDATE permissions.decisions SET choice = 'asked'";
         "UPDATE permissions.decisions SET evidence = '{\"rules\": []}'";

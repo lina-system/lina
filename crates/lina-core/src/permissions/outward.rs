@@ -132,7 +132,7 @@ impl Card {
         conversation: Uuid,
     ) -> Result<Option<bool>, StoreError> {
         let summary = granted(&self.what, &self.digest);
-        let spent = grant::take(tx, conversation, &self.once, &summary).await?;
+        let spent = grant::take(tx, conversation, &self.once, &summary, None).await?;
         Ok(spent.then(|| floor::ground(self.kind.code).is_some()))
     }
 }
@@ -200,7 +200,7 @@ pub async fn approve(
     what: &str,
     digest: &str,
 ) -> Result<(), StoreError> {
-    grant::grant(tx, agent, conversation, once, &granted(what, digest)).await
+    grant::grant(tx, agent, conversation, once, &granted(what, digest), None).await
 }
 
 /// The run and the claim an act's card was asked under, from its once key; `None` for any other to-do.

@@ -5,7 +5,7 @@ import type { TalkTarget } from "../ui/talk-target";
 import { W } from "../words";
 import { type Attached, hasAttached, NO_ATTACHED } from "./talk-attach";
 
-interface Fields { readonly question?: string; readonly text: string; readonly attached: Attached; readonly afterThis: boolean; }
+interface Fields { readonly needsTarget?: boolean; readonly question?: string; readonly text: string; readonly attached: Attached; readonly afterThis: boolean; }
 export interface Quoted { readonly source: TalkSource; readonly gone: boolean; }
 export type Draft = Fields & ({ readonly prior: null; readonly priorTarget?: never; readonly quote: null } | { readonly prior: Draft; readonly priorTarget?: TalkTarget | null; readonly quote: Quoted | null });
 export const EMPTY_DRAFT: Draft = { text: "", attached: NO_ATTACHED, afterThis: false, prior: null, quote: null };

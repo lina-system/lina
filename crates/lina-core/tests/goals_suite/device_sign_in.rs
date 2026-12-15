@@ -10,6 +10,144 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 #[tokio::test]
+async fn failed_poll_commit_leaves_one_device_login_for_concurrent_polls() {
+    check_delivery("device_commit", false).await;
+}
+
+#[tokio::test]
+async fn failed_start_cannot_repeat_a_device_login_from_the_previous_poll() {
+    check_delivery("device_start", true).await;
+}
+
+async fn check_delivery(name: &str, fail_start: bool) {
+    let (table, column) = if fail_start {
+        ("goals.runs", "resume_pins")
+    } else {
+        ("public.nodes", "seen_at")
+    };
+    let db = db_init(name, &["alpha"]);
+    let s = store(&db, 1).await;
+    let magpie = Magpie::start(vec![]);
+    let args = server::owner_args(&tmp_dir(name));
+    let core = Core::start_with_args(
+        &db,
+        &magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    sh! { &s, |tx| {
+        nodes::machine_invite(tx,"box",&AgentId::new("alpha"),"first",Duration::from_secs(60)).await?.unwrap();
+        nodes::machine_join(tx,"first","fixture").await?.unwrap();
+        tx.execute("UPDATE public.nodes SET tools = '{\"codex\": {}}' WHERE name='box'", &[]).await?;
+        Ok(())
+    } };
+    let goal = crate::open_goal(&s, "alpha", "work", None).await;
+    let task = crate::plan(&s, goal, &[crate::new_task("work", &[])]).await[0];
+    let run = crate::queue(&s, task, Some("lina-engine")).await.unwrap();
+    let owner = |path: &str| api_req(Method::POST, &core, path, Some(TOKEN), Some(OWNER_ADDRESS));
+    let ask = owner("/nodes/box/codex-device-sign-in")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap()["ask"]
+        .clone();
+    let poll = |room| {
+        api_req(Method::POST,&core,"/node/poll",None,None).bearer_auth("fixture").json(&json!({
+        "build":lina_core::VERSION,"room":room,"claims":[],"tools":["codex","lina-engine"],"accepts_sign_in":true,"accepts_device_sign_in":true,
+        "facts":{"os":"linux","arch":"x86_64","cpus":1,"memory":1024,"slots":1,"steady":true,"fast_link":true}
+    }))
+    };
+    let admin = crate::owner(&db).await;
+    admin.batch_execute(&format!("CREATE FUNCTION fail_poll() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected poll failure'; END $$;
+        CREATE CONSTRAINT TRIGGER fail_poll AFTER UPDATE OF {column} ON {table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.{column} IS NOT NULL) EXECUTE FUNCTION fail_poll()" )).await.unwrap();
+    let failed = if fail_start {
+        let answer = poll(1)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(answer["sign_in"]["ask"], ask);
+        assert!(answer["run"].is_null());
+        let p = &answer["prepare"];
+        assert_eq!(p["run"], run.0.to_string());
+        api_req(Method::POST,&core,"/node/poll",None,None).bearer_auth("fixture").json(&json!({"start":{
+            "run":p["run"],"claim":p["claim"],"observed":{"node":lina_core::VERSION,"engine":"test-engine","protocol":1,"kit":p["kit"],"setup":p["setup"]}
+        }}))
+    } else {
+        poll(1)
+    };
+    assert_eq!(failed.send().await.unwrap().status(), 500);
+    admin
+        .batch_execute(&format!("DROP TRIGGER fail_poll ON {table}"))
+        .await
+        .unwrap();
+    let running: bool = admin
+        .query_one(
+            "SELECT state='running' FROM goals.runs WHERE run_id=$1",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(running, fail_start);
+    let healthy = async || {
+        poll(0)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let (a, b) = tokio::join!(healthy(), healthy());
+    let delivered: Vec<_> = [a, b]
+        .into_iter()
+        .filter_map(|v| v.get("sign_in").cloned())
+        .collect();
+    assert_eq!(
+        delivered,
+        if fail_start {
+            vec![]
+        } else {
+            vec![json!({"ask":ask,"tool":"codex","device":true})]
+        }
+    );
+    assert!(healthy().await.get("sign_in").is_none());
+    let id = ask.as_str().unwrap();
+    assert_eq!(
+        owner(&format!("/nodes/box/sign-in/{id}/cancel"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        204
+    );
+    let after = healthy().await;
+    assert!(after.get("sign_in").is_none());
+    assert_eq!(after["active_sign_ins"], json!([]));
+    owner("/nodes/box/codex-device-sign-in")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    // Discard the reply before the client reads the login instruction.
+    drop(poll(0).send().await.unwrap().error_for_status().unwrap());
+    let next = healthy().await;
+    assert_eq!(next["active_sign_ins"].as_array().unwrap().len(), 1);
+    assert!(next.get("sign_in").is_none());
+}
+
+#[tokio::test]
 async fn only_the_requesting_owner_device_can_read_a_live_prompt() {
     let db = db_init("device_prompt", &["alpha"]);
     let s = store(&db, 1).await;

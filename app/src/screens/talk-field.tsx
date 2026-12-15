@@ -51,10 +51,13 @@ interface FieldProps {
   readonly posting: boolean; readonly streaming: boolean; readonly open: boolean; readonly afterThis: boolean;
   readonly onAfterThis: () => void; readonly onSend: () => void; readonly onStop: () => void; readonly quote?: QuoteControl; readonly children?: ComponentChildren;
   readonly goalPicker?: ComponentChildren;
+  readonly goal: string | undefined;
+  readonly reading: number;
+  readonly onReading: (change: 1 | -1) => void;
   readonly card?: string;
 }
 
-export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker }: FieldProps) {
+export function TalkField({ agent, className, text, onText, onEnter, attached, onAttached, onRefuse, posting, streaming, open, afterThis, onAfterThis, onSend, onStop, quote, children, card, goalPicker, goal, reading, onReading }: FieldProps) {
   const form = useRef<HTMLDivElement>(null), picker = useRef<HTMLInputElement>(null), focusField = () => form.current?.querySelector("textarea")?.focus();
   const [caret, setCaret] = useState(0), [picked, setPicked] = useState<{ readonly list: string; readonly at: number }>({ list: "", at: 0 }), [dismissed, setDismissed] = useState<string | null>(null), [dropping, setDropping] = useState(false);
   // Pictures are read one file at a time, so what is attached is read from here and not from a render that has gone by.
@@ -111,15 +114,19 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
 
   // A send asked for while a picture is still being read waits for it, so the message never goes out without a
   // picture the person already gave it. It goes out from the render that holds the picture.
-  const [reading, setReading] = useState(0), sendWhenRead = useRef(false);
-  const sendOnce = (send: () => void) => { if (reading > 0) sendWhenRead.current = true; else send(); };
+  const sendWhenRead = useRef(false);
+  useLayoutEffect(() => { sendWhenRead.current = false; }, [agent, goal]);
+  const sendOnce = (send: () => void) => {
+    if (reading > 0) sendWhenRead.current = !posting;
+    else send();
+  };
   useEffect(() => {
     if (reading > 0 || !sendWhenRead.current) return;
     sendWhenRead.current = false;
     onSend();
   }, [reading]);
   const take = async (files: readonly File[]) => {
-    setReading((count) => count + 1);
+    onReading(1);
     try {
       const urls = await readPictures(files);
       if (!urls.length) return;
@@ -128,7 +135,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
       onAttached(next.attached);
       if (next.refused) onRefuse(W.talkPicturesTooLarge);
     } finally {
-      setReading((count) => count - 1);
+      onReading(-1);
     }
   };
   const choose = (reference: Reference) => {

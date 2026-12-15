@@ -458,6 +458,32 @@ async fn the_withdrawn_migration_leaves_the_decision_rows_a_store_holds_as_they_
 }
 
 #[tokio::test]
+async fn approval_answers_preserve_existing_grants_and_decision_access() {
+    let (store, c) = store_below(&number_of("_approval_answers.sql")).await;
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary)
+            SELECT agent_id, conversation_id, 'old', 'original' FROM talk.conversations WHERE agent_id='alpha';
+        INSERT INTO permissions.decisions (agent_id, kind, what, choice) VALUES ('alpha','refused','fixture','refused')" };
+    let snapshot = "SELECT jsonb_build_array(
+        (SELECT to_jsonb(g)-'answer_id'-'revoked_at' FROM permissions.call_grants g WHERE content_version='old'),
+        (SELECT to_jsonb(d) FROM permissions.standing_decisions d WHERE what='fixture'),
+        (SELECT jsonb_agg(jsonb_build_array(relname,relacl,relrowsecurity,reloptions) ORDER BY relname)
+         FROM pg_class WHERE relnamespace='permissions'::regnamespace
+           AND relname IN ('decisions','standing_decisions','call_grants')))";
+    let before: Value = q1! { c, snapshot };
+    for _ in 0..2 {
+        store.migrate("lina");
+        let after: Value = q1! { c, snapshot };
+        assert_eq!(after, before);
+        let unbound: bool = q1! { c, "SELECT answer_id IS NULL AND revoked_at IS NULL FROM permissions.call_grants WHERE content_version='old'" };
+        assert!(unbound);
+    }
+}
+
+#[tokio::test]
 async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_dropped_objects() {
     let store = support::unmigrated();
     let c = connect_pg(&store.owner_dsn("lina")).await;

@@ -22,7 +22,7 @@ use tokio_postgres::types::{Json, ToSql};
 use uuid::Uuid;
 
 use crate::permissions::ask::todo::{self, Todo, content_version};
-use crate::permissions::ask::{Question, act_key, grant};
+use crate::permissions::ask::{Question, act_key};
 use crate::permissions::decision;
 use crate::permissions::floor;
 use crate::permissions::keep::{self, Place, Unkept};
@@ -510,7 +510,7 @@ impl Host<'_> {
         };
         self.scoped(async |tx| {
             for (key, what) in std::iter::once(&exact).chain(&acts) {
-                if grant::take(tx, self.conversation, key, what).await? {
+                if crate::talk::approval::take(tx, self.conversation, key, what, None).await? {
                     let row = tx
                         .query_one(
                             STAGE_APPROVED,

@@ -896,6 +896,8 @@ async fn poll(
     Json(request): Json<RequestPoll>,
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
+    let supports_device = matches!(&request, RequestPoll::Regular(poll) if poll.accepts_sign_in && poll.accepts_device_sign_in);
+    let mut selection = None;
     let (stop, notes, run, prepare, probe, sign_in, active_sign_ins) = app
         .shared(async |tx| {
             if !nodes::poll_authorized(tx, machine, token).await? {
@@ -1044,22 +1046,16 @@ async fn poll(
             } else {
                 None
             };
-            let mut sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
+            let sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
             let mut active = nodes::active_sign_ins(tx, machine).await?;
-            if sign_in.is_none()
-                && let Some(ask) = app.prompts.dispatch(&active)
+            if sign_in.is_none() {
+                selection = app.prompts.select(&active);
+            }
+            if let Some(selected) = &selection
+                && !supports_device
             {
-                if poll.accepts_sign_in && poll.accepts_device_sign_in {
-                    sign_in = Some(nodes::SignIn {
-                        ask,
-                        tool: "codex".into(),
-                        device: true,
-                    });
-                } else {
-                    nodes::sign_in_end(tx, machine, ask, nodes::SignInOutcome::Failed).await?;
-                    app.prompts.remove(ask);
-                    active.retain(|id| *id != ask);
-                }
+                nodes::sign_in_end(tx, machine, selected.id, nodes::SignInOutcome::Failed).await?;
+                active.retain(|id| *id != selected.id);
             }
             let active_sign_ins = poll.accepts_sign_in.then_some(active);
             Ok(Some((
@@ -1074,6 +1070,9 @@ async fn poll(
         })
         .await?
         .ok_or_else(unauthorized)?;
+    if !supports_device && let Some(selected) = selection.take() {
+        app.prompts.remove(selected.id);
+    }
     let run = match run {
         Some((given, entries)) => match fill(&app, given).await? {
             Some(given) => handed(&app, given, &entries).await?,
@@ -1157,6 +1156,14 @@ async fn poll(
         .shared(async |tx| goals::runtime::protected(tx).await)
         .await
         .unwrap_or_default();
+    let sign_in = match selection {
+        Some(selected) => selected.dispatch().map(|ask| nodes::SignIn {
+            ask,
+            tool: "codex".into(),
+            device: true,
+        }),
+        None => sign_in,
+    };
     Ok(Json(Answer {
         prepare,
         protected,
