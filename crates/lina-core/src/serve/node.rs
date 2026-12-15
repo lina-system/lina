@@ -179,6 +179,8 @@ struct Report {
     #[serde(default)]
     checks: bool,
     cause: Cause,
+    #[serde(default)]
+    incomplete_checkout: bool,
     exit_code: Option<i32>,
     result: Option<String>,
     head: Option<String>,
@@ -646,6 +648,12 @@ async fn read_after(
 }
 
 fn recorded_cause(kind: &str, report: &Report) -> String {
+    if kind == "code"
+        && report.incomplete_checkout
+        && matches!(report.cause, Cause::Exit | Cause::Stopped)
+    {
+        return crate::goals::verify::code::INCOMPLETE_CHECKOUT.to_owned();
+    }
     if matches!(
         report.cause,
         Cause::Authentication | Cause::Permission | Cause::MissingBinary
