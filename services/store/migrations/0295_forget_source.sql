@@ -405,7 +405,8 @@ CREATE FUNCTION memory.forget_line(target_line bigint, order_message bigint, act
 #variable_conflict use_column
 DECLARE
     row_line record;
-    row_page record;
+    found_page_id bigint;
+    found_page_path text;
     text_hash text;
     src_id bigint;
     had_source boolean := false;
@@ -459,7 +460,7 @@ BEGIN
     END IF;
 
     IF row_line.page_slug IS NOT NULL THEN
-        SELECT p.page_id, p.path INTO row_page FROM memory.pages AS p WHERE p.slug = row_line.page_slug;
+        SELECT p.page_id, p.path INTO found_page_id, found_page_path FROM memory.pages AS p WHERE p.slug = row_line.page_slug;
     END IF;
 
     DELETE FROM memory.lines WHERE line_id = row_line.line_id;
@@ -468,12 +469,12 @@ BEGIN
         IF row_line.state IN ('current', 'contested') THEN
             PERFORM memory.clear_compiled_forgotten(row_line.page_slug);
         END IF;
-        IF row_page.page_id IS NOT NULL THEN
-            UPDATE memory.refinement_heads SET generation = generation + 1 WHERE memory.refinement_heads.page_id = row_page.page_id;
+        IF found_page_id IS NOT NULL THEN
+            UPDATE memory.refinement_heads SET generation = generation + 1 WHERE memory.refinement_heads.page_id = found_page_id;
         END IF;
     END IF;
 
-    RETURN QUERY SELECT 'forgotten'::text, row_line.page_slug, row_page.path, row_line.in_file, row_page.page_id,
+    RETURN QUERY SELECT 'forgotten'::text, row_line.page_slug, found_page_path, row_line.in_file, found_page_id,
         CASE WHEN row_line.in_file THEN row_line.text ELSE NULL END;
 END $$;
 REVOKE ALL ON FUNCTION memory.forget_line(bigint, bigint, text) FROM PUBLIC;
@@ -954,9 +955,9 @@ REVOKE ALL ON FUNCTION memory.list_pending_repo_purges() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.list_pending_repo_purges() TO lina_app;
 
 CREATE FUNCTION memory.complete_repo_purge(p_purge_id bigint) RETURNS void
-    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp
-BEGIN ATOMIC
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
     DELETE FROM memory.pending_repo_purges WHERE purge_id = p_purge_id;
-END;
+END $$;
 REVOKE ALL ON FUNCTION memory.complete_repo_purge(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.complete_repo_purge(bigint) TO lina_app;

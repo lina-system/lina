@@ -742,7 +742,10 @@ async fn forget_batch_refusal_rolls_back_earlier_deletions() {
         Scope::Item,
     )
     .await;
-    ok!(matches!(res, Err(ForgetError::Refused { .. })));
+    ok!(
+        matches!(res, Err(ForgetError::Refused { .. })),
+        "expected Refused, got {res:?}"
+    );
 
     let state: String = q1!(
         c,
@@ -814,7 +817,7 @@ async fn forget_repo_failure_persists_pending_purge_and_retries() {
     .await;
     ok!(
         matches!(first, Err(ForgetError::Repo(_))),
-        "repo failure must not claim success"
+        "repo failure must not claim success, got {first:?}"
     );
     eq!(
         cnt!(c, "memory.pending_repo_purges"),

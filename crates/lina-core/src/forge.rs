@@ -495,17 +495,11 @@ impl Git {
         let dir = scratch.0.join("mirror");
         let dir_str = dir.to_string_lossy().into_owned();
         let url = self.url(repo);
-        if let Err(error) = git(
+        git(
             &scratch.0,
             &["clone", "--quiet", "--mirror", "--", &url, &dir_str],
         )
-        .await
-        {
-            if repository_absent(&error) {
-                return Ok(None);
-            }
-            return Err(error);
-        }
+        .await?;
         let rev_out = git(&dir, &["rev-list", "--reverse", "--topo-order", "--all"]).await?;
         let commits: Vec<String> = String::from_utf8_lossy(&rev_out)
             .lines()
