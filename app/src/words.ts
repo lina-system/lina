@@ -30,6 +30,8 @@ const JUST_NOW = "방금";
 export const CRUMB = " › ";
 
 export const W = {
+  loginRequested: "로그인 요청됨", loginCancelled: "로그인 취소됨", loginExpired: "로그인 시간 만료", loginFailed: "로그인 실패",
+  mcpLogin: "외부 서비스 로그인", mcpDefault: "기본 계정", mcpRoute: "서버 이름", mcpAccount: "계정", callback: "콜백 URL", openLogin: "브라우저에서 로그인", badCallback: "잘못된 콜백 URL", nextLogin: "다른 방식으로 로그인", loggedIn: "로그인됨", signOutMcp: "로그아웃", finishLogin: "로그인 완료",
   appToken: "앱 토큰", appTokenUnkept: "이 브라우저에는 보관할 수 없음", appTokenRefused: "거절된 토큰",
   lensNoToken: "앱 토큰 없음", lensTokenRefused: "앱 토큰 거절됨", lensNoAgent: "에이전트 없음", enter: "들어가기",
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", forgetDevice: "이 기기에서 잊기",

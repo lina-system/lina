@@ -116,6 +116,12 @@ Every `POST /api/lina/node/poll` reports:
 - `free_gpus`: node-wide GPU indexes with no active batch run or lingering process group. On mixed-vendor Linux hosts, each probed GPU gets a unique node-wide `index` while retaining its vendor-local device index so claimed runs inject `CUDA_DEVICE_ORDER=PCI_BUS_ID` and `CUDA_VISIBLE_DEVICES` for NVIDIA GPUs and `ROCR_VISIBLE_DEVICES=<device_index>` with `HIP_VISIBLE_DEVICES=0` (relative to the single ROCR-filtered device) for AMD GPUs.
 - `failing`: installed tools failing self-proof (`kind`, `exit_code`, `tail`, `since`). Missing binaries or exit `126`/`127` are omitted from both `tools` and `failing`.
 
+## Runner sign-in
+
+An owner can [request a sign-in](../api/platform.yaml) for a tool the node reported. A 202 response means the request is pending. On its next [poll](../api/platform-node.yaml) a node that sets `accepts_sign_in` receives an ID and tool name. The core records delivery before replying. Only that node can finish the request, once, at `POST /api/lina/node/sign-ins/{ask}/end`. A poll closes requests left waiting for delivery or a result for ten minutes as failed. Submit a new request after a lost delivery.
+
+A whole-device node runs `codex login` or `claude auth login` using the executable it found at startup. Complete the tool's browser prompt on that machine. This requires a browser session there. The node discards command output and reports only `signed_in` for exit zero, `cancelled` for an interrupt or exit 130, and `failed` otherwise. The command has nine minutes to finish. Unsupported tools, container slots and separate macOS account slots report failure without launching a login. The [web callback form](mcp.md#remote-sign-in) handles MCP connections only.
+
 ## Changing a node's name, keeper, or OS-only policy
 
 Run `lina-core node set <name> [--name <new-name>] [--keeper <agent>] [--os-only true|false]` on the server. From the owner's device, send `PATCH /api/lina/nodes/{name}` with any non-empty subset of `{"name":"desk","keeper":"alpha","os_only":true}`. Both interfaces return the final `name`, `keeper`, and `os_only` (default `false`). In the app, the node's page (`#/settings/device/<name>`, opened from the nodes screen) edits name and keeper and moves to the new name's address. The node keeps its ID, token and running work. Past runs refer to that same ID and show the new name.

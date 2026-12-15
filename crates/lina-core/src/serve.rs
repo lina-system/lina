@@ -16,6 +16,7 @@ mod large_files;
 mod magpie;
 mod node;
 mod notebook;
+mod oauth;
 mod outgoing;
 mod preview;
 mod push;
@@ -263,6 +264,10 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
+    let mcp_oauth = Arc::new(permissions::mcp_oauth::McpOAuthRuntime::new(
+        core.home.clone(),
+    ));
+    mcp_oauth.proxy.start().await?;
     let app = Arc::new(App {
         engine: Engine {
             program: core.engine,
@@ -283,6 +288,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
             embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
+            mcp_oauth: Some(mcp_oauth),
             model,
             refine: Notify::new(),
             running: Running::default(),
@@ -316,6 +322,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .route("/goals/search", post(work_search::search))
         .merge(magpie::routes())
         .merge(notebook::routes())
+        .merge(oauth::routes())
         .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())

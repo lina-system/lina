@@ -303,6 +303,114 @@ async fn the_worker_package_lists_its_two_reads_and_can_find_another_tool() {
 }
 
 #[tokio::test]
+async fn oauth_turn_sends_only_the_proxy_to_the_real_engine() {
+    use axum::{Json, Router, routing::post};
+    use lina_core::permissions::mcp_oauth::{GrantKey, GrantRecord, McpOAuthRuntime, TokenPair};
+    use lina_core::wire::servers::read_for_agent;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    const ACCESS: &str = "synthetic-upstream-access-676";
+    const REFRESH: &str = "synthetic-upstream-refresh-676";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream = format!("http://{}/fixture", listener.local_addr().unwrap());
+    let initialized = Arc::new(AtomicBool::new(false));
+    let seen = initialized.clone();
+    let mock = Router::new().route("/fixture", post(move |headers: axum::http::HeaderMap, Json(msg): Json<Value>| async move {
+        assert!(headers["authorization"] == format!("Bearer {ACCESS}"));
+        let result = match msg["method"].as_str() {
+            Some("initialize") => {
+                seen.store(true, Ordering::SeqCst);
+                json!({"protocolVersion":msg["params"]["protocolVersion"], "capabilities":{"tools":{}}, "serverInfo":{"name":"fixture","version":"1"}})
+            },
+            Some("tools/list") => json!({"tools":[]}),
+            _ => json!({}),
+        };
+        Json(json!({"jsonrpc":"2.0", "id":msg["id"], "result":result}))
+    }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let mut l = launch("oauth");
+    let dir = l.dir.clone();
+    let core = dir.join("core");
+    fs::create_dir(&core).unwrap();
+    fs::write(
+        core.join("mcp.json"),
+        json!({"mcpServers":{"mail":{"url":upstream,"auth":"oauth"}}}).to_string(),
+    )
+    .unwrap();
+    let rt = McpOAuthRuntime::new(core.clone());
+    rt.proxy.start().await.unwrap();
+    let key = GrantKey::new("alpha", "mail", "default");
+    let grant_id = rt.store.ensure_grant_id(&key).unwrap();
+    rt.store
+        .commit(&GrantRecord {
+            grant_id,
+            key,
+            upstream_url: upstream.clone(),
+            token_endpoint: None,
+            client_id: None,
+            client_secret: None,
+            generation: 1,
+            active: true,
+            tokens: TokenPair {
+                access_token: ACCESS.into(),
+                refresh_token: Some(REFRESH.into()),
+                expires_at: None,
+            },
+        })
+        .unwrap();
+    let granted = read_for_agent(&core, "alpha", &["mail".into()], Some(&rt)).await;
+    let magpie = Magpie::start(vec![stream_ok("Ready.")]);
+    let mut config = open(&magpie);
+    config.mcp_servers = granted.servers;
+    // Observe the bytes crossing the process boundary, including the engine's own diagnostics.
+    l.args = vec![
+        "-c".into(),
+        r#"umask 077; /usr/bin/tee frames.in | "$@" 2>engine.err | /usr/bin/tee frames.out"#.into(),
+        "capture".into(),
+        l.program.into_os_string(),
+        "lina".into(),
+    ];
+    l.program = "/bin/sh".into();
+    let (handle, mut reports) = start(config, Vec::new(), l).unwrap();
+    handle.say("Ready?", When::Now, None);
+    let events = until_settled(&mut reports).await;
+    assert!(events.last() == Some(&settled(Outcome::Completed)));
+    drop(handle);
+    assert_eq!(finish(&mut reports).await.1, "closed");
+    assert!(initialized.load(Ordering::SeqCst));
+    for file in ["frames.in", "frames.out", "engine.err"] {
+        let text = fs::read_to_string(dir.join(file)).unwrap();
+        assert!(
+            !text.contains(ACCESS) && !text.contains(REFRESH),
+            "raw provider value in {file}"
+        );
+        if file == "frames.in" {
+            assert!(!text.contains(&upstream));
+            let frame = text
+                .lines()
+                .map(|line| serde_json::from_str::<Value>(line).unwrap())
+                .find(|f| f["mcp_servers"].is_array())
+                .unwrap();
+            let servers = frame["mcp_servers"].as_array().unwrap();
+            assert_eq!(servers.len(), 1);
+            let url = servers[0]["url"].as_str().unwrap();
+            assert!(
+                url.starts_with("http://127.0.0.1:") && url.ends_with(&format!("/mcp/{grant_id}"))
+            );
+            assert!(
+                servers[0]["headers"]["Authorization"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Bearer lina_mcp_")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_turn_with_a_host_tool_crosses_the_real_engine() {
     let args = json!({"query": "build status"});
     let ask = Reply::Asked(vec![("call_1".into(), "search".into(), args)], usage());

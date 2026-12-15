@@ -109,13 +109,13 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
         return Rule::Allow;
     }
     let args = Value::Object(ask.arguments.clone()).to_string();
-    let masked = redact::card(&redact::url_credentials(&args), &access.secrets);
+    let masked = access.card(&redact::url_credentials(&args));
     let mut shown: String = masked.chars().take(SHOWN_ARGUMENTS).collect();
     if shown.len() < masked.len() {
         shown.push_str("... [arguments truncated]");
     }
     card_of(
-        redact::card(&format!("MCP server '{server}'"), &access.secrets),
+        access.card(&format!("MCP server '{server}'")),
         format!(
             "{} on the untrusted MCP server '{server}' with {shown}",
             ask.tool
@@ -497,7 +497,7 @@ mod tests {
 
     #[test]
     fn mcp_trust_redaction_and_truncation() {
-        let given = |trust, secrets: &[&str]| Access { trust, secrets: secrets.iter().map(|s| (*s).into()).collect() };
+        let given = |trust, secrets: &[&str]| Access { trust, session:None, secrets: secrets.iter().map(|s| (*s).into()).collect() };
         let servers = BTreeMap::from([("open".into(), given(Trust::Full, &[])), ("shut".into(), given(Trust::Untrusted, &["plum-orchard-42"]))]);
         let ask = asked("task", json!({"text": "x".repeat(5_000)}), Tier::Read, None);
         assert!(matches!(served(&ask, "open", &servers), Rule::Allow));

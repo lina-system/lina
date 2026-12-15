@@ -75,6 +75,10 @@ impl Device {
         json!({"kind": "app", "principal": self.login, "device": self.name})
     }
 
+    pub(super) fn owner_identity(&self) -> String {
+        format!("{}/{}", self.login, self.name)
+    }
+
     pub(super) fn author(&self) -> Author {
         if self.login.is_empty() {
             Author::core()

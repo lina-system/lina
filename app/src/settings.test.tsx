@@ -344,3 +344,32 @@ describe("work kinds", () => {
     expect(starts({ worker: { default_runner: "dsh", runners: { dsh: { type: "command", argv: ["dsh", "-"] } } } })).toEqual(WORK_KINDS.map(() => "dsh"));
   });
 });
+
+test("a tool sign-in request shows acceptance without claiming completion", async () => {
+  const { view, synthetic } = await openSet("#/settings/device/모래톱");
+  const sent = vi.spyOn(synthetic, "signInDevice");
+  const row = within(view.getAllByTestId("machine-tool")[0]);
+  fireEvent.click(row.getByText(W.signIn));
+  const button = await row.findByText(W.loginRequested);
+  expect(button.hasAttribute("disabled")).toBe(true);
+  expect(sent).toHaveBeenCalledExactlyOnceWith("모래톱", expect.any(String));
+  expect(row.queryByText(W.loggedIn)).toBeNull();
+});
+
+test.each([["signed_in", W.loggedIn], ["cancelled", W.loginCancelled], ["failed", W.loginFailed]])("a runner result shows %s only after the request ends", async (outcome, label) => {
+  const source = new class extends SyntheticSource {
+    report() { this.changed({ source: "goals", kind: "machine", id: "모래톱" }); }
+  }();
+  const { view, synthetic } = await openSet("#/settings/device/모래톱", { source });
+  const row = view.getAllByTestId("machine-tool")[0];
+  const tool = synthetic.scene.devices.nodes.find(node => node.name === "모래톱")!.tools[0];
+  fireEvent.click(within(row).getByText(W.signIn));
+  await within(row).findByText(W.loginRequested);
+  expect(row.textContent).not.toContain(W.loggedIn);
+  tool.signIn = outcome;
+  tool.signingIn = false;
+  act(() => source.report());
+  await waitFor(() => expect(row.textContent).toContain(label));
+  expect(within(row).getByText(W.signIn).hasAttribute("disabled")).toBe(false);
+  if (outcome !== "signed_in") expect(row.textContent).not.toContain(W.loggedIn);
+});

@@ -283,3 +283,136 @@ fn serve_no_longer_takes_owner_agents() {
     assert!(!out.status.success(), "{said}");
     assert!(!said.contains("owner-agents"), "{said}");
 }
+
+#[tokio::test]
+async fn node_reports_only_the_outcome_of_the_requested_login() {
+    use std::os::unix::fs::PermissionsExt;
+    for (tool, args, exit, outcome) in [
+        ("codex", "login", Some(0), "signed_in"),
+        ("claude", "auth login", Some(130), "cancelled"),
+        ("codex", "login", Some(1), "failed"),
+        ("codex", "login", None, "failed"),
+    ] {
+        let case = exit.map_or_else(|| "missing".to_owned(), |code: i32| code.to_string());
+        let s = Served::start(&format!("devices_login_{case}")).await;
+        sh! { &s.s, |tx| nodes::machine_join(tx, "code-1", "synthetic-node").await }.unwrap();
+        let (status, _) = s
+            .post(
+                "/nodes/box/sign-in",
+                Some(OWNER_ADDRESS),
+                &json!({"tool":tool}),
+            )
+            .await;
+        eq! { status, 202 };
+        let folder = s.dir.join("node");
+        fs::create_dir_all(&folder).unwrap();
+        let base = s.core.agents.strip_suffix("/api/lina/agents").unwrap();
+        fs::write(
+            folder.join("state.json"),
+            json!({"core":base,"token":"synthetic-node","room":1}).to_string(),
+        )
+        .unwrap();
+        if let Some(exit) = exit {
+            let binary = folder.join(tool);
+            fs::write(
+                &binary,
+                format!(
+                    r#"#!/bin/sh
+[ "$*" = "{args}" ] || exit 2
+echo login >> "$HOME/calls"
+echo '{ADDRESS}' >&2
+exit {exit}
+"#
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut node = tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-node"))
+            .arg("run")
+            .arg(&folder)
+            .env_clear()
+            .env("HOME", &folder)
+            .env("PATH", &folder)
+            .kill_on_drop(true)
+            .stderr(File::create(folder.join("errors")).unwrap())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + WAIT;
+        while s.asks().await[0].2 == "started" && Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = node.kill().await;
+        let errors = fs::read_to_string(folder.join("errors")).unwrap();
+        ok! { !errors.contains(ADDRESS) };
+        eq! { s.asks().await[0].2.as_str(), outcome, "{errors}" };
+        if exit.is_none() {
+            ok! { !folder.join("calls").exists() };
+        } else {
+            eq! { fs::read_to_string(folder.join("calls")).unwrap(), "login\n" };
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_the_dispatched_node_can_finish_an_open_sign_in_once() {
+    let s = Served::start("devices_login_owner").await;
+    sh! { &s.s, |tx| {
+        nodes::machine_join(tx, "code-1", "first-node").await?.unwrap();
+        nodes::machine_invite(tx, "other", &AgentId::new("alpha"), "code-2", Duration::from_secs(60)).await?.unwrap();
+        nodes::machine_join(tx, "code-2", "second-node").await?.unwrap();
+        Ok(())
+    } };
+    let request = async || {
+        s.post(
+            "/nodes/box/sign-in",
+            Some(OWNER_ADDRESS),
+            &json!({"tool":"codex"}),
+        )
+        .await
+        .0
+    };
+    let poll = async |token: &str| {
+        api_req(Method::POST, &s.core, "/node/poll", None, None)
+        .bearer_auth(token).json(&json!({"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
+        "facts":{"os":"linux","arch":"x86_64","cpus":1,"memory":1,"slots":1,"steady":true,"fast_link":true}}))
+        .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+    };
+    eq! { request().await, 202 };
+    ok! { poll("second-node").await.get("sign_in").is_none() };
+    let given = poll("first-node").await;
+    let ask = given["sign_in"]["ask"].as_str().unwrap();
+    ok! { poll("first-node").await.get("sign_in").is_none() };
+    let end = async |token: &str, state: &str| {
+        api_req(
+            Method::POST,
+            &s.core,
+            &format!("/node/sign-ins/{ask}/end"),
+            None,
+            None,
+        )
+        .bearer_auth(token)
+        .json(&json!({"outcome":state}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+    };
+    eq! { end("second-node", "signed_in").await, 409 };
+    eq! { end("first-node", ADDRESS).await, 400 };
+    eq! { end("first-node", "cancelled").await, 204 };
+    eq! { request().await, 202 };
+    eq! { end("first-node", "signed_in").await, 409 };
+    let (tools, _) = s.tools().await;
+    eq! { tools, json!([r_row("codex", Some("cancelled"), true)]) };
+    let next = poll("first-node").await;
+    ok! { next["sign_in"]["ask"].as_str().is_some_and(|id| id != ask) };
+    sh! { &s.s, |tx| {
+        tx.execute("UPDATE public.node_asks SET dispatched_at = now() - interval '11 minutes' WHERE ended_at IS NULL", &[]).await?;
+        Ok(())
+    } };
+    ok! { poll("first-node").await.get("sign_in").is_none() };
+    let (tools, _) = s.tools().await;
+    eq! { tools, json!([r_row("codex", Some("failed"), false)]) };
+}
