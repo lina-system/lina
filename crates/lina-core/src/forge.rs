@@ -489,7 +489,7 @@ impl Git {
 
     /// Rewrites reachable history to remove matching file versions from each commit tree while
     /// preserving unrelated files, independent versions, commit metadata, and parent topology.
-    /// Force-updates remote branches/tags and prunes unreachable objects when `repo` is local.
+    /// Retries once from a fresh mirror if a writer moves a branch or tag.
     pub async fn purge_path(
         &self,
         repo: &str,
@@ -499,6 +499,17 @@ impl Git {
         if paths.is_empty() {
             return self.head(repo).await;
         }
+        match self.purge_snapshot(repo, paths).await {
+            Err(ForgeError::Stale(_)) => self.purge_snapshot(repo, paths).await,
+            result => result,
+        }
+    }
+
+    async fn purge_snapshot(
+        &self,
+        repo: &str,
+        paths: &[Purge<'_>],
+    ) -> Result<Option<String>, ForgeError> {
         let scratch = ScratchDir::new(&self.scratch).await?;
         let dir = scratch.0.join("mirror");
         let dir_str = dir.to_string_lossy().into_owned();
@@ -621,8 +632,9 @@ impl Git {
             ],
         )
         .await?;
-        let mut push_specs: Vec<String> = Vec::new();
-        for entry in String::from_utf8_lossy(&refs_out).lines() {
+        let refs = String::from_utf8_lossy(&refs_out);
+        let mut updates = Vec::new();
+        for entry in refs.lines() {
             let mut fields = entry.split(' ');
             let (Some(refname), Some(objtype), Some(old_oid)) =
                 (fields.next(), fields.next(), fields.next())
@@ -630,7 +642,7 @@ impl Git {
                 continue;
             };
             let peeled = fields.next().unwrap_or("");
-            if objtype == "tag" {
+            let new_oid = if objtype == "tag" {
                 let target = if peeled.is_empty() { old_oid } else { peeled };
                 let Some(new_target) = map.get(target) else {
                     continue;
@@ -640,7 +652,7 @@ impl Git {
                 }
                 let raw_tag = git(&dir, &["cat-file", "tag", old_oid]).await?;
                 let rewritten = rewrite_tag_object(&raw_tag, target, new_target);
-                let new_tag_oid = trim_lossy(
+                trim_lossy(
                     &git_in(
                         &dir,
                         &["hash-object", "-t", "tag", "-w", "--stdin"],
@@ -648,20 +660,43 @@ impl Git {
                         &[],
                     )
                     .await?,
-                );
-                git(&dir, &["update-ref", refname, &new_tag_oid]).await?;
-                push_specs.push(format!("+{refname}:{refname}"));
+                )
             } else if let Some(new_oid) = map.get(old_oid)
                 && new_oid != old_oid
             {
-                git(&dir, &["update-ref", refname, new_oid]).await?;
-                push_specs.push(format!("+{refname}:{refname}"));
-            }
+                new_oid.clone()
+            } else {
+                continue;
+            };
+            updates.push((refname, old_oid, new_oid));
         }
-        if !push_specs.is_empty() {
-            let mut push_args: Vec<&str> = vec!["push", "--quiet", "--force", "--", &url];
-            push_args.extend(push_specs.iter().map(String::as_str));
-            git(&dir, &push_args).await?;
+        if !updates.is_empty() {
+            let leases: Vec<_> = updates
+                .iter()
+                .map(|(name, old, _)| format!("--force-with-lease={name}:{old}"))
+                .collect();
+            let specs: Vec<_> = updates
+                .iter()
+                .map(|(name, _, new)| format!("{new}:{name}"))
+                .collect();
+            let mut args = vec!["push", "--quiet", "--atomic"];
+            args.extend(leases.iter().map(String::as_str));
+            args.extend(["--", url.as_str()]);
+            args.extend(specs.iter().map(String::as_str));
+            if let Err(error) = git(&dir, &args).await {
+                let remote = git(&dir, &["ls-remote", "--refs", "--", &url]).await?;
+                let remote = String::from_utf8_lossy(&remote);
+                let tips: HashMap<_, _> = remote
+                    .lines()
+                    .filter_map(|s| s.split_once('\t').map(|(oid, name)| (name, oid)))
+                    .collect();
+                for (name, old, _) in updates {
+                    if tips.get(name).copied() != Some(old) {
+                        return Err(ForgeError::Stale(tips.get(name).map(|oid| oid.to_string())));
+                    }
+                }
+                return Err(error);
+            }
         }
         if let Some(local) = self.local_folder(repo) {
             let local_path = Path::new(&local);

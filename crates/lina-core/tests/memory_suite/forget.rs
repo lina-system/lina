@@ -880,6 +880,99 @@ async fn forget_history_treats_brackets_as_literal_filename_bytes() {
 }
 
 #[tokio::test]
+async fn forget_history_retries_from_a_concurrent_writers_tip_without_partial_updates() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::{env, fs, process::Command};
+    if let Some(dir) = env::var_os("LINA_TEST_PURGE_WRITER") {
+        let root = std::path::Path::new(&dir);
+        let forge = Git::new(&format!("file://{}/{{repo}}.git", root.display()), root);
+        forge
+            .purge_path(BRAIN, &[lina_core::forge::Purge::Path("remove.md")])
+            .await
+            .unwrap();
+        return;
+    }
+    let root = tmp_dir("purge_writer");
+    let forge = repository(&root);
+    let bare = root.join("brain.git");
+    let git = |args: &[&str]| git_cfg(&bare, &[], args);
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("remove.md".into(), b"old".to_vec())]),
+            &Author::core(),
+            "first",
+        )
+        .await
+        .unwrap();
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["tag", "-a", "v1", "-m", "snapshot"]);
+    let tag = git(&["rev-parse", "refs/tags/v1"]);
+    forge
+        .commit(
+            BRAIN,
+            Change::Write(&[("keep.md".into(), b"another writer".to_vec())]),
+            &Author::core(),
+            "second",
+        )
+        .await
+        .unwrap();
+    let newer = git(&["rev-parse", "HEAD"]);
+    git(&["update-ref", "HEAD", &base, &newer]);
+    // Only the child process sees this Git shim. Advance the branch before receive-pack advertises it.
+    let shim = root.join("git");
+    fs::write(
+        &shim,
+        r#"#!/bin/sh
+set -eu
+export PATH="$ORIGINAL_PATH"
+repo="$LINA_TEST_PURGE_WRITER/brain.git"
+first="$LINA_TEST_PURGE_WRITER/first"
+if [ "$1" = push ] && [ ! -f "$first" ]; then
+    git -C "$repo" update-ref HEAD "$NEW_TIP" "$OLD_TIP"
+    code=0
+    git "$@" || code=$?
+    git -C "$repo" rev-parse HEAD refs/tags/v1 > "$first"
+    exit "$code"
+fi
+exec git "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = env::var_os("PATH").unwrap();
+    let result = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "forget::forget_history_retries_from_a_concurrent_writers_tip_without_partial_updates",
+        ])
+        .env("LINA_TEST_PURGE_WRITER", &root)
+        .env("OLD_TIP", &base)
+        .env("NEW_TIP", &newer)
+        .env("ORIGINAL_PATH", &path)
+        .env(
+            "PATH",
+            env::join_paths(std::iter::once(root.clone()).chain(env::split_paths(&path))).unwrap(),
+        )
+        .status()
+        .unwrap();
+    assert!(result.success());
+    assert_eq!(
+        fs::read_to_string(root.join("first")).unwrap(),
+        format!("{newer}\n{tag}\n")
+    );
+    assert_eq!(git(&["show", "HEAD:keep.md"]), "another writer");
+    assert_eq!(
+        git(&["rev-list", "--count", "--all", "--", "remove.md"]),
+        "0"
+    );
+    assert_eq!(
+        git(&["rev-parse", "v1^{commit}"]),
+        git(&["rev-parse", "HEAD^"])
+    );
+}
+
+#[tokio::test]
 async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
     let db = db_init("briefing_fresh_check", &["a"]);
     let c = owner(&db).await;
@@ -888,7 +981,7 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
     ex!(
         c,
         "INSERT INTO memory.pages (slug, agent_id, path, type, title, compiled_truth, content_sha256, marked_person, compiled_at)
-         VALUES ('people/rowan', '*', 'people/rowan.md', 'person', 'Rowan', 'Rowan keeps bees.', 'sha1', 'owner', '2026-11-20 12:00+00')"
+         VALUES ('people/rowan', '*', 'people/rowan.md', 'person', 'Rowan', E'Rowan keeps bees.\n\n## Preferences\nYou are welcome.\n\nYou are reading a note.', 'sha1', 'owner', '2026-11-20 12:00+00')"
     );
     ex!(
         c,

@@ -252,19 +252,27 @@ pub async fn fresh(
 }
 
 fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
-    let rest = if let Some(after) = stored.strip_prefix(&format!("{heading}\n")) {
-        after
-    } else {
-        let needle = format!("\n\n{heading}\n");
-        let start = stored.find(&needle)? + needle.len();
-        &stored[start..]
-    };
-    let end = ["\n\n## ", "\n\nYou are "]
-        .into_iter()
-        .filter_map(|stop| rest.find(stop))
-        .min()
-        .unwrap_or(rest.len());
-    Some(rest[..end].trim_end())
+    let (_, briefing) = stored.split_once(OPENING)?;
+    let mut start = None;
+    let mut end = briefing.len();
+    for (offset, separator) in briefing.match_indices("\n\n") {
+        let body = &briefing[offset + separator.len()..];
+        let first = body.lines().next()?;
+        if first.starts_with("You are ") && first.ends_with(", a LINA agent.") {
+            end = offset;
+            break;
+        }
+        if matches!(first, RULES_HEADING | PERSON_HEADING | RELATIONSHIP_HEADING) {
+            if start.is_some() {
+                end = offset;
+                break;
+            }
+            if first == heading {
+                start = Some(offset + separator.len() + heading.len() + 1);
+            }
+        }
+    }
+    briefing.get(start?..end).map(str::trim_end)
 }
 
 pub fn holds_rules(stored: &str, rules: &str) -> bool {

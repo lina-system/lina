@@ -96,12 +96,13 @@ async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
     // unchanged prompt stays byte-identical.
     const WITHDRAWN_FACT: &str = "Rowan keeps velvet bees on the west roof.";
     const KEPT_FACT: &str = "Rowan prefers jasmine tea in the morning.";
-    const COMPILED: &str = "Rowan lives near the harbor.";
+    const COMPILED: &str = "Rowan lives near the harbor.\n\n## Preferences\nQuiet mornings.";
+    const NEW_FACT: &str = "Rowan grows mint.";
     const MARKED_FILE: &str = "people/rowan-vale";
 
     let (db, m, core) = start_alpha(
         "talk_forget_briefing_fresh",
-        rs! { says("Hello."), says("Still here."), says("Updated."), says("Cleared.") },
+        rs! { says("Hello."), Reply::Cut, says("Still here."), says("Updated."), says("Removed."), says("Cleared.") },
     );
     let own = owner(&db).await;
     db_exec(
@@ -120,10 +121,17 @@ async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
     let first = sys(m.requests().last().unwrap()).to_owned();
     has! { &first; WITHDRAWN_FACT, KEPT_FACT, COMPILED };
 
-    // Turn 2 (within idle hour, nothing withdrawn): byte-identical prompt.
-    say(&core, "same prompt?").await;
-    let second = sys(m.requests().last().unwrap()).to_owned();
-    assert_eq!(second, first, "unchanged briefing must stay byte-identical");
+    let added = line(&db, PAGE, "agent", NEW_FACT).await;
+    say_ok(&core, "same prompt?").await;
+    let sent = m.requests();
+    assert_eq!(sent.len(), 3);
+    for request in &sent[1..] {
+        assert_eq!(
+            sys(request),
+            first,
+            "both attempts must keep the frozen briefing"
+        );
+    }
 
     // Withdraw one line within the idle hour -> pre-dispatch briefing::fresh returns false and re-renders.
     own.execute(
@@ -135,7 +143,7 @@ async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
     say(&core, "after line withdrawn").await;
     let third = sys(m.requests().last().unwrap()).to_owned();
     lacks! { &third; WITHDRAWN_FACT };
-    has! { &third; KEPT_FACT, COMPILED };
+    has! { &third; KEPT_FACT, COMPILED, NEW_FACT };
 
     // Verify prompt-read receipts on this latest turn only include kept_id, not withdrawn_id.
     let read_withdrawn: i64 = q1(
@@ -157,6 +165,14 @@ async fn forget_pre_dispatch_briefing_recheck_within_idle_hour() {
         "withdrawn line must not get a prompt-read receipt"
     );
     assert!(read_kept >= 1, "kept line should get a prompt-read receipt");
+
+    own.execute("DELETE FROM memory.lines WHERE line_id = $1", &[&added])
+        .await
+        .unwrap();
+    say_ok(&core, "after deletion").await;
+    let removed = sys(m.requests().last().unwrap()).to_owned();
+    lacks! { &removed; NEW_FACT, WITHDRAWN_FACT };
+    has! { &removed; KEPT_FACT, COMPILED };
 
     // Compiled-text-only change within the idle hour -> pre-dispatch briefing::fresh returns false and re-renders.
     own.execute(
