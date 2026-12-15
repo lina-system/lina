@@ -180,6 +180,22 @@ impl Turn {
     }
 }
 
+pub(crate) async fn pending_owner_references(
+    tx: &Transaction<'_>,
+    include_failed: bool,
+) -> Result<Vec<Uuid>, StoreError> {
+    const REFERRED: &str = "SELECT DISTINCT native #>> '{ref,id}' FROM talk.messages m
+        WHERE role = 'user' AND speaker = 'owner' AND native ? 'ref'
+        AND (NOT native ? 'told' OR ($1 AND EXISTS (SELECT FROM talk.turns t
+            WHERE t.turn_id::text = m.native ->> 'told' AND t.state = 'failed')))";
+    Ok(tx
+        .query(REFERRED, &[&include_failed])
+        .await?
+        .iter()
+        .filter_map(|r| r.get::<_, Option<&str>>(0)?.parse().ok())
+        .collect())
+}
+
 /// The turn of message `{message}` in `{conversation}` has completed. `{message}` is a SQL expression for the
 /// message id, and `{conversation}` is a bound parameter or expression for the conversation.
 pub(crate) fn turn_of_message_complete(message: &str, conversation: &str) -> String {

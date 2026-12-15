@@ -13,6 +13,8 @@ mod acts;
 mod answer_retry;
 #[path = "goal_suite/common.rs"]
 mod common;
+#[path = "goal_suite/driver.rs"]
+mod driver;
 #[path = "goal_suite/goal.rs"]
 mod goal;
 #[path = "goal_suite/goal_area.rs"]
