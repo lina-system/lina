@@ -34,6 +34,15 @@ describe("colour and font literals stay in tokens.css", () => {
     expect(findings(readApp(), readExceptions())).toEqual([]);
   });
 
+  test("screen styles take nonzero corner radii from the shared radius tokens", () => {
+    for (const [file, text] of readApp()) {
+      if (!file.startsWith("src/screens/") || !file.endsWith(".css")) continue;
+      for (const [, value] of text.matchAll(/\bborder(?:-[a-z]+-[a-z]+)?-radius\s*:\s*([^;}]+)/gi)) {
+        expect(value.trim(), file).toMatch(/^(?:0|var\(--r-[a-z-]+\))$/);
+      }
+    }
+  });
+
   test("a new literal, an undefined var(), a stale exception and one without a reason each fail", () => {
     const sources = new Map([
       ["src/design/tokens.css", ":root { --bg: #ffffff; }"],

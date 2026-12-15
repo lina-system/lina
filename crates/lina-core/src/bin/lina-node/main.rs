@@ -248,6 +248,7 @@ struct Runner {
     batches: Vec<Batch>,
     full: bool,
     drives: HashMap<Uuid, JoinHandle<()>>,
+    sign_ins: HashMap<Uuid, JoinHandle<()>>,
     reported: mpsc::UnboundedSender<Uuid>,
     notes: mpsc::UnboundedSender<(usize, Note)>,
 }
@@ -655,6 +656,13 @@ impl PollDriver for Runner {
         } else {
             false
         };
+        self.sign_ins.retain(|_, task| !task.is_finished());
+        if let Some(active) = &answer.active_sign_ins {
+            for (_, task) in self.sign_ins.extract_if(|ask, _| !active.contains(ask)) {
+                task.abort();
+                let _ = task.await;
+            }
+        }
         if let Some(request) = answer.sign_in {
             let binary = self
                 .tools
@@ -662,7 +670,15 @@ impl PollDriver for Runner {
                 .find(|k| k.tool.name == request.tool)
                 .filter(|_| self.container.is_none() && self.mac_account.is_none())
                 .map(|k| k.binary.clone());
-            tokio::spawn(sign_in::run(Arc::clone(&self.core), request, binary));
+            self.sign_ins.insert(
+                request.ask,
+                tokio::spawn(sign_in::run(
+                    Arc::clone(&self.core),
+                    request,
+                    binary,
+                    answer.active_sign_ins.is_some(),
+                )),
+            );
         }
         if let Some(given) = answer.probe {
             self.run_probe(given);
@@ -1043,6 +1059,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         batches: Vec::new(),
         full: false,
         drives: HashMap::new(),
+        sign_ins: HashMap::new(),
         reported,
         notes,
     };

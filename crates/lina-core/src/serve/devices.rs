@@ -59,6 +59,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/nodes/{name}/probe", post(node_probe))
         .route("/nodes/{name}/restart", post(restart))
         .route("/nodes/{name}/sign-in", post(sign_in))
+        .route("/nodes/{name}/sign-in/{ask}/cancel", post(cancel_sign_in))
         .route("/pairings", get(pairings).post(pair_start))
         .route("/pairings/{id}/remove", post(pair_remove))
         .route("/connections", get(connections))
@@ -210,6 +211,39 @@ async fn restart(
             Refusal::bad_request("invalid_service", "service must be worker or proxy")
         })?;
     ask(&app, name, Ask::Restart { service: &service }).await
+}
+
+pub(super) async fn expire_sign_ins(app: Arc<App>) {
+    let mut timer = tokio::time::interval(Duration::from_secs(5));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        timer.tick().await;
+        if app
+            .shared(async |tx| nodes::expire_sign_ins(tx, None).await)
+            .await
+            .is_err()
+        {
+            eprintln!("lina-core: could not expire node sign-ins");
+        }
+    }
+}
+
+async fn cancel_sign_in(
+    State(app): AppState,
+    _d: Device,
+    Path((name, ask)): Path<(String, Uuid)>,
+) -> Res<StatusCode> {
+    if app
+        .shared(async |tx| nodes::cancel_sign_in(tx, &name, ask).await)
+        .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(Refusal::conflict(
+            "stale_sign_in",
+            "this sign-in is no longer pending",
+        ))
+    }
 }
 
 async fn sign_in(

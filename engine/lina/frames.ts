@@ -94,6 +94,7 @@ export interface OpenFrame {
 	/** The one absolute path outside its folders the person allowed this run to write (lina#403). */
 	write?: string;
 	worker_activity: boolean;
+	worker_commands: boolean;
 	browser?: BrowserSpec;
 	/** The engine compacts the session itself; false leaves the session's length to the core. */
 	compaction: boolean;
@@ -231,6 +232,8 @@ export type EngineFrame =
 	| { type: "subagent"; id: string; agent: string; state: "start" | "end" | "failed"; model: string; tokens: number }
 	/** Sent before the first request to `to`. */
 	| { type: "retry"; id: string; from: string; to: string; reason: RetryReason }
+	| { type: "command_declared"; call: string }
+	| { type: "command_started"; call: string; until: number | null }
 	| { type: "held" }
 	| ({ type: "settled"; says: number } & Ending)
 	| { type: "error"; name: ErrorName; message: string };
@@ -466,6 +469,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		subagents: parseSubagents(frame, models),
 		agents: parseAgents(frame, new Set(models.map(m => m.id))),
 		worker_activity: opt(frame, "worker_activity", isBool, "a boolean") ?? false,
+		worker_commands: opt(frame, "worker_commands", isBool, "a boolean") ?? false,
 		compaction: opt(frame, "compaction", isBool, "a boolean") ?? false,
 		...(round_limit !== undefined && { round_limit }),
 		...(browser && { browser }),

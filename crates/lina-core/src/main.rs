@@ -1159,7 +1159,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None,
-            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false,
+            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false, worker_commands: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();

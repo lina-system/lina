@@ -163,7 +163,10 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_tool_with_no_address
     answers.push(body);
     eq! { s.events().await, evs(2) };
     let (read, body) = s.tools().await;
-    eq! { read, json!([r_row("claude", None, false), r_row("codex", None, true)]) };
+    let mut pending = r_row("codex", None, true);
+    let ask: uuid::Uuid = sh! { &s.s, |tx| Ok(tx.query_one("SELECT ask_id FROM public.node_asks", &[]).await?.get(0)) };
+    pending["signInRequest"] = json!(ask);
+    eq! { read, json!([r_row("claude", None, false), pending]) };
     answers.push(body);
     answers.push(
         s.err(
@@ -182,7 +185,7 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_tool_with_no_address
     ok! { end("signed_in").await };
     eq! { s.events().await, evs(3) };
     let (read, body) = s.tools().await;
-    eq! { read, json!([r_row("claude", None, false), r_row("codex", Some("signed_in"), false)]) };
+    eq! { read, json!([r_row("claude", None, false), r_row("codex", Some("unverified"), false)]) };
     answers.push(body);
     let rows: Vec<String> = sh! { &s.s, |tx| Ok(tx.query("SELECT row_to_json(e)::text FROM public.events e", &[]).await?.iter().map(|r| r.get(0)).collect()) };
     drop(s.core);
@@ -287,13 +290,22 @@ fn serve_no_longer_takes_owner_agents() {
 #[tokio::test]
 async fn node_reports_only_the_outcome_of_the_requested_login() {
     use std::os::unix::fs::PermissionsExt;
-    for (tool, args, exit, outcome) in [
-        ("codex", "login", Some(0), "signed_in"),
-        ("claude", "auth login", Some(130), "cancelled"),
-        ("codex", "login", Some(1), "failed"),
-        ("codex", "login", None, "failed"),
+    for (case, tool, args, exit, check, outcome) in [
+        ("confirmed", "codex", "login", Some(0), 0, "verified"),
+        ("none", "codex", "login", Some(0), 0, "unverified"),
+        ("error", "codex", "login", Some(0), 1, "check_failed"),
+        ("absent", "claude", "auth login", Some(0), 1, "signed_out"),
+        (
+            "interrupt",
+            "claude",
+            "auth login",
+            Some(130),
+            0,
+            "cancelled",
+        ),
+        ("failure", "codex", "login", Some(1), 0, "failed"),
+        ("missing", "codex", "login", None, 0, "failed"),
     ] {
-        let case = exit.map_or_else(|| "missing".to_owned(), |code: i32| code.to_string());
         let s = Served::start(&format!("devices_login_{case}")).await;
         sh! { &s.s, |tx| nodes::machine_join(tx, "code-1", "synthetic-node").await }.unwrap();
         let (status, _) = s
@@ -318,9 +330,18 @@ async fn node_reports_only_the_outcome_of_the_requested_login() {
                 &binary,
                 format!(
                     r#"#!/bin/sh
+if [ "$*" = "login status" ] || [ "$*" = "auth status" ]; then
+    echo status >> "$HOME/calls"
+    echo '{ADDRESS}' >&2
+    exit {check}
+fi
 [ "$*" = "{args}" ] || exit 2
 echo login >> "$HOME/calls"
 echo '{ADDRESS}' >&2
+if [ "{case}" = none ]; then
+    printf '#!%s/missing-interpreter\n' "$HOME" > "$0" || exit 1
+    exit 0
+fi
 exit {exit}
 "#
                 ),
@@ -339,17 +360,41 @@ exit {exit}
             .spawn()
             .unwrap();
         let until = Instant::now() + WAIT;
-        while s.asks().await[0].2 == "started" && Instant::now() < until {
+        let row = loop {
+            let asks = s.asks().await;
+            assert_eq!(asks.len(), 1, "{case}: {asks:?}");
+            let (_, target, state) = &asks[0];
+            assert_eq!(target, tool);
+            let (tools, _) = s.tools().await;
+            let row = tools.as_array().unwrap().iter().find(|r| r["name"] == tool);
+            if state != "started" && row.is_some() == exit.is_some() {
+                break row.cloned();
+            }
+            assert!(Instant::now() < until, "{case}: {tool} {state} {tools}");
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        };
         let _ = node.kill().await;
         let errors = fs::read_to_string(folder.join("errors")).unwrap();
         ok! { !errors.contains(ADDRESS) };
         eq! { s.asks().await[0].2.as_str(), outcome, "{errors}" };
+        assert_eq!(folder.join(tool).is_file(), exit.is_some());
         if exit.is_none() {
             ok! { !folder.join("calls").exists() };
         } else {
-            eq! { fs::read_to_string(folder.join("calls")).unwrap(), "login\n" };
+            let row = row.unwrap();
+            if outcome == "verified" {
+                assert_eq!(row["signIn"], "signed_in");
+                assert_eq!(row["signInChecked"], true);
+            } else {
+                assert_eq!(row["signIn"], outcome);
+                assert!(row.get("signInChecked").is_none());
+            }
+            let calls = if exit == Some(0) && case != "none" {
+                "login\nstatus\n"
+            } else {
+                "login\n"
+            };
+            eq! { fs::read_to_string(folder.join("calls")).unwrap(), calls };
         }
     }
 }
@@ -383,7 +428,7 @@ async fn only_the_dispatched_node_can_finish_an_open_sign_in_once() {
     let given = poll("first-node").await;
     let ask = given["sign_in"]["ask"].as_str().unwrap();
     ok! { poll("first-node").await.get("sign_in").is_none() };
-    let end = async |token: &str, state: &str| {
+    let end = async |token: &str, ask: &str, state: &str| {
         api_req(
             Method::POST,
             &s.core,
@@ -399,20 +444,146 @@ async fn only_the_dispatched_node_can_finish_an_open_sign_in_once() {
         .status()
         .as_u16()
     };
-    eq! { end("second-node", "signed_in").await, 409 };
-    eq! { end("first-node", ADDRESS).await, 400 };
-    eq! { end("first-node", "cancelled").await, 204 };
+    eq! { end("second-node", ask, "signed_in").await, 409 };
+    eq! { end("first-node", ask, ADDRESS).await, 400 };
+    eq! { end("first-node", ask, "cancelled").await, 204 };
     eq! { request().await, 202 };
-    eq! { end("first-node", "signed_in").await, 409 };
+    eq! { end("first-node", ask, "signed_in").await, 409 };
     let (tools, _) = s.tools().await;
-    eq! { tools, json!([r_row("codex", Some("cancelled"), true)]) };
     let next = poll("first-node").await;
+    let mut pending = r_row("codex", Some("cancelled"), true);
+    pending["signInRequest"] = next["sign_in"]["ask"].clone();
+    eq! { tools, json!([pending]) };
     ok! { next["sign_in"]["ask"].as_str().is_some_and(|id| id != ask) };
     sh! { &s.s, |tx| {
         tx.execute("UPDATE public.node_asks SET dispatched_at = now() - interval '11 minutes' WHERE ended_at IS NULL", &[]).await?;
         Ok(())
     } };
+    let late = next["sign_in"]["ask"].as_str().unwrap();
+    eq! { end("first-node", late, "codex_verified").await, 409 };
     ok! { poll("first-node").await.get("sign_in").is_none() };
+    eq! { end("first-node", late, "codex_verified").await, 409 };
     let (tools, _) = s.tools().await;
-    eq! { tools, json!([r_row("codex", Some("failed"), false)]) };
+    eq! { tools, json!([r_row("codex", Some("expired"), false)]) };
+}
+
+#[tokio::test]
+async fn runner_evidence_and_owner_cancellation_are_bound_to_one_request() {
+    let s = Served::start("devices_runner_evidence").await;
+    sh! { &s.s, |tx| nodes::machine_join(tx, "code-1", "fixture-node").await }.unwrap();
+    let start = async || {
+        s.post(
+            "/nodes/box/sign-in",
+            Some(OWNER_ADDRESS),
+            &json!({"tool":"codex"}),
+        )
+        .await
+        .0
+    };
+    let poll = async || {
+        api_req(Method::POST, &s.core, "/node/poll", None, None)
+        .bearer_auth("fixture-node").json(&json!({"room":0,"tools":["codex"],"claims":[],"accepts_sign_in":true,
+        "facts":{"os":"linux","arch":"x86_64","cpus":1,"memory":1,"slots":1,"steady":true,"fast_link":true}}))
+        .send().await.unwrap().error_for_status().unwrap().json::<Value>().await.unwrap()
+    };
+    let report = async |id: &str, outcome: &str| {
+        api_req(
+            Method::POST,
+            &s.core,
+            &format!("/node/sign-ins/{id}/end"),
+            None,
+            None,
+        )
+        .bearer_auth("fixture-node")
+        .json(&json!({"outcome":outcome}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+    };
+    let cancel = async |id: &str| {
+        s.post(
+            &format!("/nodes/box/sign-in/{id}/cancel"),
+            Some(OWNER_ADDRESS),
+            &json!({}),
+        )
+        .await
+        .0
+    };
+    assert_eq!(start().await, 202);
+    let old = poll().await;
+    let id = old["sign_in"]["ask"].as_str().unwrap();
+    assert_eq!(report(id, "signed_in").await, 204);
+    assert_eq!(s.tools().await.0[0]["signIn"], "unverified");
+    assert_eq!(start().await, 202);
+    let pending = poll().await;
+    let open = pending["sign_in"]["ask"].as_str().unwrap();
+    assert_eq!(s.tools().await.0[0]["signInRequest"], open);
+    assert_eq!(
+        s.post(
+            &format!("/nodes/box/sign-in/{open}/cancel"),
+            Some(OTHER_ADDRESS),
+            &json!({})
+        )
+        .await
+        .0,
+        403
+    );
+    assert_eq!(cancel(open).await, 204);
+    assert_eq!(s.tools().await.0[0]["signIn"], "cancelled");
+    assert_eq!(start().await, 202);
+    let retry = poll().await;
+    let current = retry["sign_in"]["ask"].as_str().unwrap();
+    assert_ne!(current, open);
+    assert_eq!(retry["active_sign_ins"], json!([current]));
+    assert_eq!(cancel(open).await, 409);
+    assert_eq!(report(open, "codex_verified").await, 409);
+    assert_eq!(report(current, "claude_verified").await, 409);
+    assert_eq!(s.tools().await.0[0]["signInRequest"], current);
+    assert_eq!(report(current, "codex_verified").await, 204);
+    let row = &s.tools().await.0[0];
+    assert_eq!(row["signIn"], "signed_in");
+    assert_eq!(row["signInChecked"], true);
+    assert_eq!(cancel(current).await, 409);
+    assert_eq!(start().await, 202);
+    let race = poll().await;
+    let contender = race["sign_in"]["ask"].as_str().unwrap();
+    let results = tokio::join!(cancel(contender), report(contender, "codex_verified"));
+    let expected = match results {
+        (204, 409) => "cancelled",
+        (409, 204) => "signed_in",
+        _ => panic!("unexpected {results:?}"),
+    };
+    assert_eq!(s.tools().await.0[0]["signIn"], expected);
+}
+
+#[tokio::test]
+async fn runner_expiry_does_not_wait_for_another_node_poll() {
+    let s = Served::start("devices_runner_expiry").await;
+    let start = async || {
+        s.post(
+            "/nodes/box/sign-in",
+            Some(OWNER_ADDRESS),
+            &json!({"tool":"codex"}),
+        )
+        .await
+        .0
+    };
+    assert_eq!(start().await, 202);
+    let age = async || sh! { &s.s, |tx| { tx.execute("UPDATE public.node_asks SET asked_at=now()-interval '11 minutes' WHERE ended_at IS NULL", &[]).await?; Ok(()) } };
+    age().await;
+    assert_eq!(start().await, 202);
+    assert_eq!(s.asks().await[0].2, "expired");
+    age().await;
+    let row = &s.tools().await.0[1];
+    assert_eq!(row["signIn"], "expired");
+    assert_eq!(row["signingIn"], false);
+    assert_eq!(start().await, 202);
+    age().await;
+    let until = Instant::now() + WAIT;
+    while s.asks().await.iter().any(|r| r.2 == "started") {
+        assert!(Instant::now() < until, "core left an expired sign-in open");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }

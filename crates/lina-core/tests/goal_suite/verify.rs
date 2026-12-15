@@ -333,6 +333,69 @@ async fn a_claimed_test_pass_cannot_prove_a_task_or_allow_acceptance() {
 }
 
 #[tokio::test]
+async fn a_passing_file_check_does_not_prove_a_task_whose_named_source_or_picture_is_missing() {
+    let (_db, s) = store("named_proof").await;
+    let home = temp_dir("named-proof");
+    let (machine, _) = invite_join(&s, "box").await;
+    let source = "proof 1: read 2026-12-01, at https://example.org/totals\n";
+    let picture = "proof 2: chart.png\n";
+    for (given, missing) in [
+        (picture, Some("proof 1 (source: published totals)")),
+        (source, Some("proof 2 (picture: chart)")),
+        ("", Some("proof 1 (source: published totals)")),
+        (&format!("{source}{picture}") as &str, None),
+    ] {
+        let mut spec = new_task("Check totals", other());
+        spec.done_when = r#"{"nonempty_files":["notes.md"]}"#.into();
+        spec.proof = vec![
+            goals::Proof {
+                kind: goals::ProofKind::Source,
+                what: "published totals".into(),
+            },
+            goals::Proof {
+                kind: goals::ProofKind::Picture,
+                what: "chart".into(),
+            },
+        ];
+        let (goal, _, run) = queue_spec(&s, spec).await;
+        let cl = claim(&s, machine).await;
+        assert_eq!(cl.run, run);
+        for (name, bytes) in [("notes.md", "totals"), ("chart.png", "png")] {
+            let kept = artifacts::keep(&s, &home, run, cl.claim, name, bytes.into()).await;
+            assert!(kept.unwrap());
+        }
+        let report = format!("artifacts: notes.md, chart.png\n{given}{RUN_RESULT}");
+        end(&s, &cl, &report).await;
+        verify::one(&s, &home, run, None).await.unwrap();
+        let cause: String = q1(
+            &s,
+            "SELECT cause FROM goals.runs WHERE run_id = $1",
+            &[&run.0],
+        )
+        .await;
+        match missing {
+            Some(first) => {
+                assert_eq!(
+                    states(&s, run).await,
+                    ("unverified".into(), "planned".into()),
+                    "{given:?}"
+                );
+                assert!(
+                    cause.contains(&format!("{first} is not in the result")),
+                    "{cause}"
+                );
+                assert_ne!(goal_state(&s, goal).await, "done");
+            }
+            None => assert_eq!(
+                states(&s, run).await,
+                ("proven".into(), "done".into()),
+                "{cause}"
+            ),
+        }
+    }
+}
+
+#[tokio::test]
 async fn evidence_a_done_report_without_the_vendor_csv_cannot_finish_the_goal() {
     let (db, s) = store("verify_vendor_csv").await;
     let (_, token) = invite_join(&s, "box").await;

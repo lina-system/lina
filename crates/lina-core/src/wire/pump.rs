@@ -383,7 +383,9 @@ pub fn start(
     };
     let pid = child.id();
     let tail = Arc::new(Mutex::new(Vec::new()));
-    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail)));
+    let secrets = super::servers::connector_secrets(&open.mcp_servers);
+    let mask = redact::Exact::new(secrets.iter().map(String::as_str));
+    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail), mask));
     let (writes, written) = mpsc::unbounded_channel();
     tokio::spawn(write(stdin, written));
     let (commands, rx) = mpsc::unbounded_channel();
@@ -519,14 +521,22 @@ fn redacted_tail(tail: &[u8]) -> String {
     redact::file_content(&redact::cut_key_blocks(text.trim_end()), true)
 }
 
-async fn keep_tail(mut stderr: impl AsyncRead + Unpin, tail: Arc<Mutex<Vec<u8>>>) {
+async fn keep_tail(
+    mut stderr: impl AsyncRead + Unpin,
+    tail: Arc<Mutex<Vec<u8>>>,
+    mut mask: redact::Exact,
+) {
     let mut chunk = [0; TAIL];
-    while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+    let append = |bytes: &[u8]| {
         let mut t = tail.lock().unwrap_or_else(PoisonError::into_inner);
-        t.extend_from_slice(&chunk[..read]);
+        t.extend_from_slice(bytes);
         let over = t.len().saturating_sub(TAIL);
         t.drain(..over);
+    };
+    while let Ok(read @ 1..) = stderr.read(&mut chunk).await {
+        append(&mask.push(&chunk[..read]));
     }
+    append(&mask.end());
 }
 
 /// Separate writer task prevents stdin backpressure from deadlocking stdout reads; drops stdin when pump drops `writes`.
@@ -742,6 +752,16 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn connector_diagnostics_mask_values_split_across_reads() {
+        let tail = Arc::new(Mutex::new(Vec::new()));
+        let mut input = vec![b'.'; TAIL - 3];
+        input.extend_from_slice(b"orchard-key visible");
+        keep_tail(&input[..], Arc::clone(&tail), redact::Exact::new(["orchard-key"])).await;
+        let kept = tail.lock().unwrap();
+        assert!(kept.ends_with(format!("{} visible", redact::SECRET).as_bytes()));
+    }
+
     #[test]
     fn redacted_tail_and_line_limit() {
         let k = redact::KEY_MASK;
@@ -878,7 +898,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "worker-launch-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false, worker_activity: false,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false, worker_activity: false, worker_commands: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
@@ -906,7 +926,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: frame::Effort::None, session: "unreaped-exit-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
-            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false, worker_activity: false,
+            subagents: crate::talk::subagent::LIMITS, agents: vec![], write: None, compaction: false, worker_activity: false, worker_commands: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_raw = i32::try_from(handle.pid().expect("engine pid")).unwrap();

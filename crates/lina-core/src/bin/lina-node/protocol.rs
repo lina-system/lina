@@ -45,6 +45,7 @@ pub struct Failing {
 #[derive(Deserialize)]
 pub struct Answer {
     pub sign_in: Option<lina_core::nodes::SignIn>,
+    pub active_sign_ins: Option<Vec<Uuid>>,
     pub run: Option<Given>,
     pub stop: Vec<Uuid>,
     pub lease: f64,
@@ -85,6 +86,8 @@ pub struct Noted {
 #[derive(Deserialize)]
 pub struct Given {
     pub checkpoint: Option<lina_core::goals::resume::Assignment>,
+    #[serde(default)]
+    pub supports_command_until: bool,
     /// The last activity sequence number the core has for the run; the next row is one more.
     #[serde(default)]
     pub activity_after: i64,

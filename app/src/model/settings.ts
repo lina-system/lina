@@ -65,10 +65,24 @@ export const nodeLine = (row: DeviceRow) => [connectionWord(row), ...row.tools.f
 export const joinCommand = (origin: string, invite: NodeInvite) => `lina-node join ${origin} ${invite.code}`;
 export const nodeMeasure = (node: RecordNode) => [node.os && W.osWord[node.os], node.arch, node.cpus !== null && W.cpuCount(node.cpus), node.memory !== null && W.memoryGb(Math.round(node.memory / 1024)), W.gpuCount(node.gpus.length)].filter(Boolean).join(SEP);
 
-export const machineToolLine = ({ state, failure, signIn, signingIn }: MachineTool, now: number) => {
+function signInOutcome({ signIn, signInChecked, signingIn, signInRequest }: MachineTool) {
+  if (signingIn) return signInRequest ? W.loginRequested : null;
+  switch (signIn) {
+    case "signed_in": return signInChecked === true ? W.loggedIn : W.loginUnverified;
+    case "unverified": return W.loginUnverified;
+    case "signed_out": return W.signedOut;
+    case "check_failed": return W.loginCheckFailed;
+    case "cancelled": return W.loginCancelled;
+    case "failed": return W.loginFailed;
+    case "expired": return W.loginExpired;
+    default: return null;
+  }
+}
+
+export const machineToolLine = (tool: MachineTool, now: number) => {
+  const { state, failure } = tool;
   const health = failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];
-  if (signingIn) return health;
-  const outcome = signIn === "signed_in" ? W.loggedIn : signIn === "cancelled" ? W.loginCancelled : signIn === "failed" ? W.loginFailed : null;
+  const outcome = signInOutcome(tool);
   return outcome ? [health, outcome].join(SEP) : health;
 };
 export const capField = (role: DeviceRole): "cap" | "named_cap" => (role === "work" ? "cap" : "named_cap");

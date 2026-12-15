@@ -14,6 +14,9 @@ import { Disclosure, ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
 import { APP_VERSION } from "../version";
 import { KIND_TITLE, SEP, W } from "../words";
+import { DndHours } from "./dnd";
+import { ModelUses } from "./model-uses";
+import { SettingsUsage } from "./settings-usage";
 import { OAuthForm } from "./oauth";
 import { NodeActions } from "./nodes";
 import { writeError } from "./write-error";
@@ -175,10 +178,13 @@ export function SettingsScreen() {
           {warnings.length > WARNINGS_SHOWN && <li class="settings-warning" data-testid="settings-warning-more">{W.more(warnings.length - WARNINGS_SHOWN)}</li>}
         </ul>
       )}
+      <DndHours />
       <Group title={W.defaults} testid="settings-defaults">
         <SettingRow to={pageHref("default-runner")} title={W.defaultRunner} value={runnerName(defaultRunner(settings), settings)} error={edits.error("default-runner")} locked={locked} />
         <SettingRow to={pageHref("fallback")} title={W.fallbackModel} value={fallback ? modelLabel(fallback, settings, models) : W.empty} error={edits.error("fallback")} locked={locked} />
       </Group>
+      <ModelUses />
+      <SettingsUsage />
       <Group title={W.tabWork} testid="settings-work">{workKinds(settings).map(([kind, runner]) => <SettingRow key={kind} title={KIND_TITLE[kind]} value={runner === BUILTIN_RUNNER ? W.wordmark : runnerName(runner, settings)} />)}</Group>
       <Group title={W.agents} testid="settings-agents">{agents.length ? agents.map((a) => <SettingRow key={a.id} title={a.name} sub={agentLine(a, settings, models)} />) : <SettingRow title={W.empty} />}</Group>
       <RulesGroup /><DevicesGroup />
@@ -242,8 +248,20 @@ function RunnerPage({ name, field }: { name: string; field?: string }) {
 
 function MachineToolRow({ machine, tool }: { machine: string; tool: MachineTool }) {
   const { store, now, locked } = useSettings(), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
-  const signIn = async () => { setBusy(true); setError(undefined); const result = await store.write((source) => source.signInDevice(machine, tool.name)); if (!result.ok) setError(writeError("signIn", result)); setBusy(false); };
-  return <SettingRow title={tool.name} sub={machineToolLine(tool, now)} error={error} testid="machine-tool" control={<button type="button" class="text-button" aria-label={`${tool.name} ${tool.signingIn ? W.loginRequested : W.signIn}`} disabled={locked || tool.signingIn || busy} onClick={() => void signIn()}>{tool.signingIn ? W.loginRequested : W.signIn}</button>} />;
+  const ask = tool.signingIn && tool.signInRequest;
+  const label = ask ? W.cancelLogin : tool.signingIn ? W.loginRequested : W.signIn;
+  const submit = async () => {
+    setBusy(true);
+    setError(undefined);
+    const result = ask
+      ? await store.write(source => source.cancelDeviceSignIn(machine, ask))
+      : await store.write(source => source.signInDevice(machine, tool.name));
+    if (!result.ok) setError(writeError("signIn", result));
+    setBusy(false);
+  };
+  return <SettingRow title={tool.name} sub={machineToolLine(tool, now)} error={error} testid="machine-tool" control={
+    <button type="button" class="text-button" aria-label={`${tool.name} ${label}`} disabled={locked || busy || (tool.signingIn && !ask)} onClick={() => void submit()}>{label}</button>
+  } />;
 }
 
 function DevicePage({ name }: { name: string }) {

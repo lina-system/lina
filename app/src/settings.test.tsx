@@ -35,7 +35,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
   test("groups order, model/warning counts, history lines, toggles, steppers, readonly device and runner pages", async () => {
     const { view } = await openSet("#/settings");
     const scr = view.getByTestId("screen-settings");
-    expect([...scr.children].map((c) => c.getAttribute("data-testid")).filter(Boolean)).toEqual(["settings-warnings", "settings-defaults", "settings-work", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history", "version"]);
+    expect([...scr.children].map((c) => c.getAttribute("data-testid")).filter(Boolean)).toEqual(["settings-warnings", "settings-dnd", "settings-defaults", "settings-usage", "settings-connections", "settings-work", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history", "version"]);
     expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row")[1].textContent).toBe("대체 모델model-b");
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
@@ -345,18 +345,40 @@ describe("work kinds", () => {
   });
 });
 
-test("a tool sign-in request shows acceptance without claiming completion", async () => {
-  const { view, synthetic } = await openSet("#/settings/device/모래톱");
-  const sent = vi.spyOn(synthetic, "signInDevice");
-  const row = within(view.getAllByTestId("machine-tool")[0]);
-  fireEvent.click(row.getByText(W.signIn));
-  const button = await row.findByText(W.loginRequested);
-  expect(button.hasAttribute("disabled")).toBe(true);
-  expect(sent).toHaveBeenCalledExactlyOnceWith("모래톱", expect.any(String));
-  expect(row.queryByText(W.loggedIn)).toBeNull();
+test("only an identified pending sign-in can be cancelled and retry is a separate action", async () => {
+  const source = new SyntheticSource();
+  const [tool, legacy] = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools;
+  legacy.signingIn = true;
+  const { view } = await openSet("#/settings/device/모래톱", { source });
+  const sent = vi.spyOn(source, "signInDevice");
+  const [row, pending] = view.getAllByTestId("machine-tool");
+  expect(within(pending).getByRole("button").hasAttribute("disabled")).toBe(true);
+  fireEvent.click(within(row).getByText(W.signIn));
+  const cancel = await within(row).findByRole("button", { name: `${tool.name} 로그인 취소` });
+  expect(row.textContent).toContain(W.loginRequested);
+  expect(row.textContent).not.toContain(W.loggedIn);
+  const first = tool.signInRequest;
+  expect(first).toBeTruthy();
+  fireEvent.click(cancel);
+  await waitFor(() => expect(row.textContent).toContain(W.loginCancelled));
+  expect(sent).toHaveBeenCalledExactlyOnceWith("모래톱", tool.name);
+  fireEvent.click(within(row).getByText(W.signIn));
+  await within(row).findByRole("button", { name: `${tool.name} 로그인 취소` });
+  expect(tool.signInRequest).not.toBe(first);
+  expect(await source.cancelDeviceSignIn("모래톱", first!)).toMatchObject({ ok: false, status: 409 });
+  expect(tool.signingIn).toBe(true);
 });
 
-test.each([["signed_in", W.loggedIn], ["cancelled", W.loginCancelled], ["failed", W.loginFailed]])("a runner result shows %s only after the request ends", async (outcome, label) => {
+test.each([
+  { outcome: "signed_in", checked: true, label: W.loggedIn },
+  { outcome: "signed_in", label: "로그인 여부 미확인" },
+  { outcome: "unverified", label: "로그인 여부 미확인" },
+  { outcome: "signed_out", label: "로그인되지 않음" },
+  { outcome: "check_failed", label: "로그인 상태 확인 실패" },
+  { outcome: "cancelled", label: W.loginCancelled },
+  { outcome: "failed", label: W.loginFailed },
+  { outcome: "expired", label: W.loginExpired },
+])("a runner result shows $label for $outcome only after the request ends", async ({ outcome, checked, label }) => {
   const source = new class extends SyntheticSource {
     report() { this.changed({ source: "goals", kind: "machine", id: "모래톱" }); }
   }();
@@ -364,12 +386,15 @@ test.each([["signed_in", W.loggedIn], ["cancelled", W.loginCancelled], ["failed"
   const row = view.getAllByTestId("machine-tool")[0];
   const tool = synthetic.scene.devices.nodes.find(node => node.name === "모래톱")!.tools[0];
   fireEvent.click(within(row).getByText(W.signIn));
-  await within(row).findByText(W.loginRequested);
+  await waitFor(() => expect(row.textContent).toContain(W.loginRequested));
   expect(row.textContent).not.toContain(W.loggedIn);
   tool.signIn = outcome;
+  if (checked) tool.signInChecked = true;
+  else delete tool.signInChecked;
+  delete tool.signInRequest;
   tool.signingIn = false;
   act(() => source.report());
   await waitFor(() => expect(row.textContent).toContain(label));
   expect(within(row).getByText(W.signIn).hasAttribute("disabled")).toBe(false);
-  if (outcome !== "signed_in") expect(row.textContent).not.toContain(W.loggedIn);
+  if (!checked) expect(row.textContent).not.toContain(W.loggedIn);
 });

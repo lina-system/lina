@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { gotoSynthetic, settledAnimations } from "./helpers";
 
@@ -89,21 +90,56 @@ async function openLayout(page: Page, panel: boolean): Promise<void> {
   await expect.poll(() => scroller.evaluate((el) => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight))).toBeLessThanOrEqual(1);
 }
 
+// CI publishes test-results. Keep only geometry and timing, never a page or network recording.
+function traceJump() {
+  const events: { at: number; event: string; top: number; height: number; viewport: number; present: boolean; visible: boolean }[] = [];
+  function record(event: "layout" | "scroll" | "button" | "failure") {
+    const pane = document.querySelector(".agent-talk-turns");
+    if (!pane) return;
+    const button = document.querySelector('[data-testid="talk-jump"]');
+    const rect = button?.getBoundingClientRect();
+    const visible = !!button && !!rect && rect.width > 0 && rect.height > 0 && getComputedStyle(button).visibility === "visible";
+    events.push({ at: performance.now(), event, top: pane.scrollTop, height: pane.scrollHeight, viewport: pane.clientHeight, present: !!button, visible });
+  }
+  document.addEventListener("scroll", e => {
+    if (e.target instanceof Element && e.target.matches(".agent-talk-turns")) record("scroll");
+  }, true);
+  new MutationObserver(() => {
+    if (!events.length) record("layout");
+    else if (events.at(-1)?.present !== !!document.querySelector('[data-testid="talk-jump"]')) record("button");
+  }).observe(document, { childList: true, subtree: true });
+  Object.defineProperty(window, "readJumpTrace", { value: () => { record("failure"); return events; } });
+}
+
 test.describe("chat layout", () => {
   test.use({ serviceWorkers: "block" });
   for (const size of SIZES) {
     for (const colorScheme of ["dark", "light"] as const) {
       for (const panel of [false, true]) {
         test(`${size.name} ${colorScheme} panel ${panel ? "open" : "closed"}: one column, one agent edge, no overlap, the approval card docked above the composer`, async ({ page }, info) => {
+          const trace = info.project.name === "layout-webkit" && size.name === "1440" && colorScheme === "dark" && !panel;
+          if (trace) await page.addInitScript(traceJump);
           await page.setViewportSize(size.viewport);
           await page.emulateMedia({ colorScheme });
           await openLayout(page, panel);
           const m = await page.evaluate(measure, false);
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
-          await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => el.scrollTo({ top: 0, behavior: "instant" }));
+          const requestedAt = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => {
+            const at = performance.now();
+            el.scrollTo({ top: 0, behavior: "instant" });
+            return at;
+          });
           // Read up, the button back to the latest joins the floating layer and is measured with it.
-          await expect(page.getByTestId("talk-jump")).toBeVisible();
+          try {
+            await expect(page.getByTestId("talk-jump")).toBeVisible();
+          } catch (error) {
+            if (trace) {
+              const events = await page.evaluate(() => (window as unknown as { readJumpTrace(): unknown }).readJumpTrace());
+              writeFileSync(info.outputPath("jump-trace.json"), JSON.stringify({ requestedAt, events }));
+            }
+            throw error;
+          }
           await settledAnimations(page);
           const top = await page.evaluate(measure, true);
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}-top.png`) });

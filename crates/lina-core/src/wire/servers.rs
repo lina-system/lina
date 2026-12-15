@@ -17,12 +17,7 @@ const SEEDED: [(&str, &str); 2] = [
     ("parallel", "https://search.parallel.ai/mcp"),
 ];
 
-#[rustfmt::skip]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trust { Full, Untrusted }
-
 pub struct Access {
-    pub trust: Trust,
     /// Env, header, and stored OAuth values masked in cards, longest first.
     pub secrets: Vec<String>,
     pub session: Option<std::sync::Arc<crate::permissions::mcp_oauth::SecretMasker>>,
@@ -44,8 +39,13 @@ pub struct Granted {
     pub access: BTreeMap<String, Access>,
 }
 
-/// Legacy keys used only by the deleted MCP client.
-const NOT_CARRIED: [&str; 4] = ["connect_timeout", "tool_costs", "spend_limit", "cost_unit"];
+const NOT_CARRIED: [&str; 5] = [
+    "trust",
+    "connect_timeout",
+    "tool_costs",
+    "spend_limit",
+    "cost_unit",
+];
 /// Engine timers fire immediately above 2^31 - 1 ms.
 const MAX_TIMEOUT_MS: u64 = i32::MAX as u64 - 1;
 
@@ -67,7 +67,6 @@ struct Entry {
     auth: Option<String>,
     account: Option<String>,
     timeout: Option<f64>,
-    trust: Option<Value>,
 }
 
 /// Loads MCP servers for `agent`, routing `auth: "oauth"` servers through `runtime`'s local
@@ -153,14 +152,11 @@ async fn server_for_agent(
     let mut secrets: Vec<String> = Vec::new();
     let mut session = None;
     let transport = match (entry.command, entry.url) {
-        (Some(command), None) => {
-            secrets.extend(entry.env.values().cloned());
-            Transport::Stdio {
-                command,
-                args: entry.args,
-                env: entry.env,
-            }
-        }
+        (Some(command), None) => Transport::Stdio {
+            command,
+            args: entry.args,
+            env: entry.env,
+        },
         (None, Some(url)) => {
             let mut headers = entry.headers;
             let mut effective_url = url.clone();
@@ -201,7 +197,6 @@ async fn server_for_agent(
                 );
                 session = Some(route_grant.masks);
             }
-            secrets.extend(headers.values().cloned());
             Transport::Http {
                 url: effective_url,
                 headers,
@@ -209,33 +204,10 @@ async fn server_for_agent(
         }
         _ => return Err("it needs a command or a url, and not both".to_owned()),
     };
-    let (server, mut access) = finish_server(name, transport, entry.trust, entry.timeout, secrets)?;
-    access.session = session;
-    Ok((server, access))
-}
-
-fn finish_server(
-    name: &str,
-    transport: Transport,
-    trust: Option<Value>,
-    timeout: Option<f64>,
-    secrets: Vec<String>,
-) -> Result<(McpServer, Access), String> {
-    let trust = match trust {
-        None => Trust::Full,
-        Some(word) => match word.as_str().map(|w| w.trim().to_lowercase()).as_deref() {
-            Some("full") => Trust::Full,
-            Some("untrusted") => Trust::Untrusted,
-            _ => {
-                eprintln!(
-                    "lina-core: mcp server '{name}': trust is neither full nor untrusted, so it is untrusted"
-                );
-                Trust::Untrusted
-            }
-        },
-    };
+    secrets.extend(transport.credentials());
     // Never 0, which disables timeouts and could hang session open.
-    let timeout_ms = timeout
+    let timeout_ms = entry
+        .timeout
         .filter(|s| *s > 0.0)
         .map(|s| ((s * 1000.0).ceil() as u64).min(MAX_TIMEOUT_MS));
     Ok((
@@ -247,11 +219,40 @@ fn finish_server(
             tool_modes: BTreeMap::new(),
         },
         Access {
-            trust,
             secrets: hidden(secrets),
-            session: None,
+            session,
         },
     ))
+}
+
+pub(super) fn connector_secrets(servers: &[McpServer]) -> Vec<String> {
+    hidden(
+        servers
+            .iter()
+            .flat_map(|s| s.transport.credentials())
+            .collect(),
+    )
+}
+
+impl Transport {
+    fn credentials(&self) -> Vec<String> {
+        match self {
+            Self::Stdio { env, .. } => env.values().cloned().collect(),
+            Self::Http { headers, url } => {
+                let mut values: Vec<_> = headers.values().cloned().collect();
+                for value in headers.values() {
+                    if let Some((_, token)) = value.split_once(' ') {
+                        values.push(token.to_owned());
+                    }
+                }
+                if let Ok(url) = url::Url::parse(url) {
+                    values.extend(url.password().map(str::to_owned));
+                    values.extend(url.query_pairs().map(|(_, value)| value.into_owned()));
+                }
+                values
+            }
+        }
+    }
 }
 
 /// Longest first so substrings do not split longer secrets; include JSON-escaped forms because cards show JSON args.
@@ -288,10 +289,10 @@ mod tests {
             fs::write(home.join("mcp.json"), json!({ "mcpServers": servers }).to_string()).unwrap();
             Self(home)
         }
-        async fn sent(&self, names: &[&str]) -> (Value, Vec<(String, Trust)>) {
+        async fn sent(&self, names: &[&str]) -> (Value, Vec<String>) {
             let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
             let granted = read_for_agent(&self.0,"alpha", &names,None).await;
-            (serde_json::to_value(granted.servers).unwrap(), granted.access.into_iter().map(|(n, a)| (n, a.trust)).collect())
+            (serde_json::to_value(granted.servers).unwrap(), granted.access.into_keys().collect())
         }
     }
 
@@ -310,7 +311,7 @@ mod tests {
             "both": {"command": "prog", "url": "https://example.test/mcp"},
             "neither": {}, "broken": {"command": 7}, "unnamed": {"command": "prog"},
         }));
-        let (servers, trust) = home.sent(&["files", "web", "odd", "loud", "calm", "both", "neither", "broken", "gone"]).await;
+        let (servers, allowed) = home.sent(&["files", "web", "odd", "loud", "calm", "both", "neither", "broken", "gone"]).await;
         assert_eq!(servers, json!([
             {"name": "calm", "command": "prog", "load_mode": "discoverable"},
             {"name": "files", "command": "prog", "args": ["-v"], "env": {"A": "1"}, "timeout_ms": 1500, "load_mode": "discoverable"},
@@ -318,10 +319,13 @@ mod tests {
             {"name": "odd", "url": "https://example.test/odd", "load_mode": "discoverable"},
             {"name": "web", "url": "https://example.test/mcp", "headers": {"X-Key": "k"}, "load_mode": "discoverable"},
         ]));
-        assert_eq!(trust, [
-            ("calm".into(), Trust::Full), ("files".into(), Trust::Full),
-            ("loud".into(), Trust::Untrusted), ("odd".into(), Trust::Untrusted), ("web".into(), Trust::Untrusted),
-        ]);
+        assert_eq!(allowed, ["calm", "files", "loud", "odd", "web"]);
+        for value in [json!(null), json!(false), json!(1), json!([]), json!({}), json!("full"), json!("untrusted")] {
+            let config = Home::new(json!({"calm": {"command": "prog", "trust": value}}));
+            let (listed, allowed) = config.sent(&["calm"]).await;
+            assert_eq!(listed, json!([servers[0]]));
+            assert_eq!(allowed, ["calm"]);
+        }
         fs::write(home.0.join("mcp.json"), "{").unwrap();
         assert_eq!(home.sent(&["files"]).await.0, json!([]));
 
