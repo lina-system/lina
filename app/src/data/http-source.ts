@@ -165,7 +165,7 @@ export class HttpSource implements Source {
   savePushSubscription = (body: PushSubscriptionRequest) => this.post<PushSubscriptionResult>(PUSH_SUBSCRIPTIONS_PATH, body);
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
 
-  private async get<T>(url: string, signal?: AbortSignal, tagged = true): Promise<ReadResult<T>> {
+  private async get<T>(url: string, signal?: AbortSignal, tagged = true, retryStatuses?: readonly number[]): Promise<ReadResult<T>> {
     const headers = this.withToken({ Accept: "application/json" });
     if (!headers) return { kind: "failed", offline: false, at: nowSeconds(), denied: true };
     const etag = tagged ? this.etags.get(url) : undefined;
@@ -176,6 +176,7 @@ export class HttpSource implements Source {
     if (response.status === 304) return { kind: "unchanged", at };
     if (response.status === 404 || response.status === 405) return { kind: "missing", at };
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
+    if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
     try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag && tagged) this.etags.set(url, tag); return { kind: "data", data, at }; }
     catch { return { kind: "failed", offline: false, at }; }
@@ -214,7 +215,7 @@ export class HttpSource implements Source {
   cancelOAuth = (id: string) => this.post<OAuth["OAuthCancelled"]>(BOARD_BASE + "/oauth/flows/" + encodeURIComponent(id) + "/cancel", {});
   revokeOAuth = (id: string) => this.post<OAuth["OAuthRevoked"]>(BOARD_BASE + "/oauth/grants/" + encodeURIComponent(id) + "/revoke", {});
   startCodexDevice = (name: string) => this.post<CodexDeviceRequest>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/codex-device-sign-in`, {});
-  codexPrompt = (name: string, ask: string, signal: AbortSignal) => this.get<CodexDevicePrompt>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in/${encodeURIComponent(ask)}/prompt`, signal, false);
+  codexPrompt = (name: string, ask: string, signal: AbortSignal) => this.get<CodexDevicePrompt>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in/${encodeURIComponent(ask)}/prompt`, signal, false, [500, 503]);
   signInDevice = (name: string, tool: string) => this.post<DeviceAsk>(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in`, { tool });
   cancelDeviceSignIn = (name: string, ask: string) => this.postEmpty(`${BOARD_BASE}/nodes/${encodeURIComponent(name)}/sign-in/${encodeURIComponent(ask)}/cancel`);
   inviteNode = (name: string) => this.post<NodeInvite>(`${BOARD_BASE}/nodes/invites`, { name });

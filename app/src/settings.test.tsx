@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Settings, SettingsAuditLine, SettingsWritten } from "./api/client";
 import { App } from "./app";
+import { HttpSource } from "./data/http-source";
 import type { WriteResult } from "./data/source";
 import { Store } from "./data/store";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
@@ -365,6 +366,79 @@ test("only the initiating view shows a device prompt and cancellation clears it"
   expect(JSON.stringify(source.scene.devices)).not.toContain("TEST-ONLY");
   fireEvent.click(view.getByRole("button", { name: "codex 로그인 취소" }));
   await waitFor(() => expect(view.queryByText("TEST-ONLY")).toBeNull());
+  view.unmount();
+  expect((await source.startCodexDevice("모래톱")).ok).toBe(true);
+  const reopened = again(source);
+  const reads = vi.spyOn(reopened, "codexPrompt");
+  const next = await openSet("#/settings/device/모래톱", { source: reopened });
+  await next.view.findByRole("button", { name: "codex 로그인 취소" });
+  expect(reads).not.toHaveBeenCalled();
+});
+
+async function promptScreen(fetch: typeof window.fetch) {
+  const source = new SyntheticSource();
+  const tool = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools[0];
+  tool.name = "codex";
+  const http = new HttpSource("web", { fetch, token: () => null });
+  Object.assign(source, { codexPrompt: http.codexPrompt });
+  const start = vi.spyOn(source, "startCodexDevice");
+  const { view } = await openSet("#/settings/device/모래톱", { source });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const click = async (name: string) => {
+    fireEvent.click(view.getByRole("button", { name }));
+    await tick(0);
+    await tick(0);
+  };
+  await click("codex 기기 코드로 로그인");
+  return { view, start, tool, tick, click };
+}
+
+test.each([[503, 403, false], [500, 410, false], [503, 404, true], [500, 401, true], [503, 502, true]] as const)("device prompt recovers from %i and stops on %i (previous success %s)", async (error, end, previous) => {
+  const statuses = previous ? [200, error, 200, end] : [error, 200, end];
+  const reads = vi.fn(async (_url: RequestInfo | URL) => Response.json({ code: "TEST-ONLY" }, { status: statuses.shift() }));
+  try {
+    const { view, start, tool, tick } = await promptScreen(reads);
+    const prompt = () => view.queryByText("TEST-ONLY");
+    if (previous) {
+      expect(prompt()).not.toBeNull();
+      await tick(2000);
+    }
+    expect(prompt()).toBeNull();
+    await tick(2000);
+    expect(prompt()).not.toBeNull();
+    await tick(2000);
+    expect(prompt()).toBeNull();
+    await tick(6000);
+    expect(reads).toHaveBeenCalledTimes(previous ? 4 : 3);
+    for (const [url] of reads.mock.calls) expect(String(url)).toContain(`/sign-in/${tool.signInRequest}/prompt`);
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+test("a late device prompt cannot replace the next request after cancellation", async () => {
+  let finish!: (response: Response) => void;
+  const late = new Promise<Response>(resolve => { finish = resolve; });
+  const reads = vi.fn(async () => Response.json({ code: "NEW-ONLY" })).mockResolvedValueOnce(Response.json({ code: "OLD-ONLY" })).mockReturnValueOnce(late);
+  try {
+    const { view, tool, tick, click } = await promptScreen(reads);
+    const first = tool.signInRequest;
+    expect(view.queryByText("OLD-ONLY")).not.toBeNull();
+    await tick(5000);
+    expect(view.queryByText("OLD-ONLY")).toBeNull();
+    await click("codex 로그인 취소");
+    await click("codex 기기 코드로 로그인");
+    expect(tool.signInRequest).not.toBe(first);
+    finish(Response.json({ code: "OLD-ONLY" }));
+    await tick(2000);
+    expect(view.queryByText("OLD-ONLY")).toBeNull();
+    expect(view.queryByText("NEW-ONLY")).not.toBeNull();
+    expect(reads).toHaveBeenCalledTimes(4);
+    await click("codex 로그인 취소");
+    await tick(6000);
+    expect(view.queryByText("NEW-ONLY")).toBeNull();
+    expect(reads).toHaveBeenCalledTimes(4);
+  } finally { vi.useRealTimers(); }
 });
 
 test("only an identified pending sign-in can be cancelled and retry is a separate action", async () => {
