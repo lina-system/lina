@@ -23,9 +23,38 @@ struct Request {
 }
 enum Phase {
     Waiting,
+    Selected,
     Dispatched,
     Ready(String),
 }
+pub(super) struct Selection<'a> {
+    prompts: &'a Prompts,
+    pub(super) id: Uuid,
+}
+
+impl Selection<'_> {
+    pub(super) fn dispatch(self) -> Option<Uuid> {
+        let mut map = self.prompts.0.lock().unwrap();
+        let request = map.get_mut(&self.id)?;
+        if request.expires <= Instant::now() {
+            return None;
+        }
+        request.phase = Phase::Dispatched;
+        Some(self.id)
+    }
+}
+
+// Only an undelivered selection can be retried. Cancellation removes the entry.
+impl Drop for Selection<'_> {
+    fn drop(&mut self) {
+        if let Some(request) = self.prompts.0.lock().unwrap().get_mut(&self.id)
+            && matches!(request.phase, Phase::Selected)
+        {
+            request.phase = Phase::Waiting;
+        }
+    }
+}
+
 impl Prompts {
     pub(super) fn start(&self, id: Uuid, name: String, owner: String) {
         self.0.lock().unwrap().insert(
@@ -47,15 +76,18 @@ impl Prompts {
     pub(super) fn remove(&self, id: Uuid) {
         self.0.lock().unwrap().remove(&id);
     }
-    pub(super) fn dispatch(&self, active: &[Uuid]) -> Option<Uuid> {
+    pub(super) fn select(&self, active: &[Uuid]) -> Option<Selection<'_>> {
         let mut map = self.0.lock().unwrap();
         for id in active {
             if let Some(r) = map.get_mut(id)
                 && matches!(r.phase, Phase::Waiting)
                 && r.expires > Instant::now()
             {
-                r.phase = Phase::Dispatched;
-                return Some(*id);
+                r.phase = Phase::Selected;
+                return Some(Selection {
+                    prompts: self,
+                    id: *id,
+                });
             }
         }
         None
