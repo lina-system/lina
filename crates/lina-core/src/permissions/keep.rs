@@ -46,7 +46,6 @@ const LATEST: &str = "latest";
 /// The folder under the LINA home that holds each conversation's work folder, where its terminal starts when its agent
 /// has none of its own (lina#692). It is the one part of the home a snapshot keeps.
 pub const WORK: &str = "work";
-/// Snapshots older than this are removed, and the oldest go first while the store takes more than [`MOST_ROOM`].
 pub const KEPT_FOR: Duration = Duration::from_secs(30 * 24 * 3600);
 pub const MOST_ROOM: u64 = 20 << 30;
 
@@ -81,6 +80,22 @@ pub struct Caps {
     pub bytes: u64,
 }
 
+fn limit(name: &str) -> Option<u64> {
+    std::env::var(name).ok()?.trim().parse().ok()
+}
+
+pub(super) fn retention() -> (Duration, u64) {
+    let age = limit("LINA_KEEP_DAYS")
+        .filter(|&days| days > 0)
+        .and_then(|days| days.checked_mul(86_400))
+        .map(Duration::from_secs)
+        .unwrap_or(KEPT_FOR);
+    let room = limit("LINA_KEEP_STORE_BYTES")
+        .filter(|&bytes| bytes > 0)
+        .unwrap_or(MOST_ROOM);
+    (age, room)
+}
+
 impl Caps {
     pub const DEFAULT: Self = Self {
         files: 200_000,
@@ -88,12 +103,11 @@ impl Caps {
     };
 
     pub fn from_env() -> Self {
-        let read = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse().ok());
         Self {
-            files: read("LINA_KEEP_MOST_FILES")
-                .and_then(|n: u64| usize::try_from(n).ok())
+            files: limit("LINA_KEEP_MOST_FILES")
+                .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(Self::DEFAULT.files),
-            bytes: read("LINA_KEEP_MOST_BYTES").unwrap_or(Self::DEFAULT.bytes),
+            bytes: limit("LINA_KEEP_MOST_BYTES").unwrap_or(Self::DEFAULT.bytes),
         }
     }
 }
