@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 Severity = Literal["error", "warn"]
-Scope = Literal["ts_test", "ts_prod", "rust_test"]
+Scope = Literal["ts_test", "ts_prod", "rust_test", "rust_prod"]
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,13 @@ RULES: tuple[Rule, ...] = (
         message="ignored Rust test (cargo_test_parallel.py fails on ignored tests); fix or delete it",
     ),
     Rule(
+        id="rust-prod-stub",
+        severity="error",
+        scope="rust_prod",
+        pattern=re.compile(r"(?<![\w.])(?:todo|unimplemented)\s*!\s*[\(\[\{]"),
+        message="production Rust stub (todo!/unimplemented!); implement it or return an explicit error",
+    ),
+    Rule(
         id="sleep-in-test",
         severity="warn",
         scope="ts_test",
@@ -125,9 +132,24 @@ def _has_skipped_dir(parts: tuple[str, ...]) -> bool:
     return any(part in _SKIP_DIRS for part in parts)
 
 
+def _is_rust_prod(rel: Path) -> bool:
+    parts = rel.parts
+    if len(parts) < 4 or parts[0] != "crates" or parts[2] != "src":
+        return False
+    name = rel.name
+    if name == "tests.rs" or name.endswith(("_test.rs", "_tests.rs")):
+        return False
+    return "tests" not in parts[3:-1]
+
+
 def collect_files(root: Path) -> dict[Scope, list[Path]]:
     """Collect scoped files under root in deterministic POSIX-path order."""
-    scoped: dict[Scope, list[Path]] = {"ts_test": [], "ts_prod": [], "rust_test": []}
+    scoped: dict[Scope, list[Path]] = {
+        "ts_test": [],
+        "ts_prod": [],
+        "rust_test": [],
+        "rust_prod": [],
+    }
 
     app_src = root / "app" / "src"
     if app_src.is_dir():
@@ -174,8 +196,11 @@ def collect_files(root: Path) -> dict[Scope, list[Path]]:
             if path.is_symlink() or not path.is_file():
                 continue
             rel = path.relative_to(root)
-            if not _has_skipped_dir(rel.parts):
-                scoped["rust_test"].append(path)
+            if _has_skipped_dir(rel.parts):
+                continue
+            scoped["rust_test"].append(path)
+            if _is_rust_prod(rel):
+                scoped["rust_prod"].append(path)
 
     for scope in scoped:
         scoped[scope].sort(key=lambda p: p.relative_to(root).as_posix())
@@ -566,6 +591,94 @@ def _has_allow_comment(raw_lines: list[str], line_no: int, pattern: re.Pattern[s
     return False
 
 
+_RUST_INNER_CFG_TEST = re.compile(r"#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_RUST_TEST_ATTR = re.compile(
+    r"#\s*\[\s*(?:"
+    r"cfg\s*\(\s*test\s*\)"
+    r"|cfg\s*\(\s*all\s*\([^)]*\btest\b[^)]*\)\s*\)"
+    r"|(?:[A-Za-z_]\w*\s*::\s*)*test(?:\s*\([^)]*\))?"
+    r")\s*\]"
+)
+
+
+def _skip_rust_item_prefix(code: str, j: int) -> int:
+    n = len(code)
+    while j < n:
+        if code[j].isspace():
+            j += 1
+        elif code.startswith("//", j):
+            j += 2
+        elif code.startswith("/**/", j):
+            j += 4
+        elif code[j] == "#":
+            k = j + 1
+            while k < n and code[k].isspace():
+                k += 1
+            if k < n and code[k] == "[":
+                depth = 1
+                k += 1
+                while k < n and depth > 0:
+                    if code[k] == "[":
+                        depth += 1
+                    elif code[k] == "]":
+                        depth -= 1
+                    k += 1
+                j = k
+            else:
+                break
+        else:
+            break
+    return j
+
+
+def _rust_item_end(code: str, start: int) -> int:
+    j = _skip_rust_item_prefix(code, start)
+    n = len(code)
+    brace = 0
+    paren = 0
+    bracket = 0
+    while j < n:
+        ch = code[j]
+        if ch == "(":
+            paren += 1
+        elif ch == ")" and paren > 0:
+            paren -= 1
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]" and bracket > 0:
+            bracket -= 1
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            if brace > 0:
+                brace -= 1
+                if brace == 0 and paren == 0 and bracket == 0:
+                    return j + 1
+        elif ch == ";" and brace == 0 and paren == 0 and bracket == 0:
+            return j + 1
+        j += 1
+    return n
+
+
+def _strip_rust_test_items(stripped: str) -> str:
+    """Blank test-only Rust items while preserving newlines so production code after them is still scanned."""
+    if _RUST_INNER_CFG_TEST.search(stripped):
+        return "\n" * stripped.count("\n")
+
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = _RUST_TEST_ATTR.search(stripped, pos)
+        if match is None:
+            out.append(stripped[pos:])
+            break
+        out.append(stripped[pos : match.start()])
+        end = _rust_item_end(stripped, match.end())
+        out.append("\n" * stripped.count("\n", match.start(), end))
+        pos = end
+    return "".join(out)
+
+
 def scan_text(
     text: str,
     rel_path: str,
@@ -578,7 +691,13 @@ def scan_text(
         return []
 
     raw_lines = text.splitlines()
-    stripped = strip_code(text, rust=(scope == "rust_test"), jsx=rel_path.endswith(".tsx"))
+    stripped = strip_code(
+        text,
+        rust=(scope in ("rust_test", "rust_prod")),
+        jsx=rel_path.endswith(".tsx"),
+    )
+    if scope == "rust_prod":
+        stripped = _strip_rust_test_items(stripped)
     findings: list[Finding] = []
 
     for rule in scope_rules:
@@ -606,20 +725,22 @@ def check(root: Path, rules: Sequence[Rule] = RULES) -> tuple[int, list[Finding]
     """Scan all scoped files under root and return (files_scanned, findings)."""
     scoped = collect_files(root)
     findings: list[Finding] = []
-    scanned = 0
+    text_cache: dict[Path, str] = {}
 
     for scope, paths in scoped.items():
         for path in paths:
-            try:
-                text = path.read_text(encoding="utf-8")
-            except (UnicodeDecodeError, OSError):
-                continue
-            scanned += 1
+            text = text_cache.get(path)
+            if text is None:
+                try:
+                    text = path.read_text(encoding="utf-8")
+                except (UnicodeDecodeError, OSError):
+                    continue
+                text_cache[path] = text
             rel_path = path.relative_to(root).as_posix()
             findings.extend(scan_text(text, rel_path, scope, rules))
 
     findings.sort(key=lambda f: (f.path, f.line, f.rule_id))
-    return scanned, findings
+    return len(text_cache), findings
 
 
 def format_finding(finding: Finding) -> str:

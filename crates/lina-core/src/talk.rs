@@ -730,7 +730,10 @@ pub(crate) async fn admit(
 /// Settles open clarification cards in `conversation`, queues an owner turn (admitting a
 /// fresh goal digest when `conversation` is a goal conversation), and appends a `went_ahead`
 /// note if any unanswered card went ahead on its recommendation.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "mirrors the transaction, agent, conversation, and input arguments of talk::queue"
+)]
 pub(crate) async fn admit_owner_turn(
     tx: &Transaction<'_>,
     agent: &AgentId,

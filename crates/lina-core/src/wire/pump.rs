@@ -319,7 +319,10 @@ pub fn start(
         }
         (child, group.map(Listed))
     };
-    #[allow(clippy::drop_non_drop)]
+    #[allow(
+        clippy::drop_non_drop,
+        reason = "ruleset holds an OwnedFd on Linux and must stay alive across spawn"
+    )]
     drop(ruleset);
     let (Some(stdin), Some(stdout), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -511,7 +514,10 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "owns the spawned child, pipe handles, channels, and session timers for the pump task"
+)]
 #[rustfmt::skip]
 async fn run_pump(
     child: Child, listed: Option<Listed>, stdout: ChildStdout, errors: JoinHandle<()>,

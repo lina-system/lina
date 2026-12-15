@@ -5,7 +5,10 @@
 //! (temporary folder). The node appends and syncs the local ledger entry before creating the object,
 //! and refuses to create any object it cannot label.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "shared ledger and labeling helpers used across platform slot modules and integration tests"
+)]
 
 use std::collections::HashSet;
 use std::env;

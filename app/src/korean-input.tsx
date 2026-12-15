@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "preact/hooks";
 
 type Props = { label: string; value: string; onValue: (value: string) => void; inline?: boolean; onEnter?: () => void; onEscape?: () => void; onBlur?: () => void; autoFocus?: boolean; disabled?: boolean; multiline?: boolean };
 
-const isImeEvent = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+export const isImeEvent = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 type Field = HTMLInputElement | HTMLTextAreaElement;
 
 function grow(el: Field) {

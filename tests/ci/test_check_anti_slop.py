@@ -77,6 +77,25 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
             "fn borrow<'a>(s: &'a str) -> &'a str { s }\n#[test]\nfn ok() {}\n",
         ],
     ),
+    "rust-prod-stub": RuleFixture(
+        "crates/lina-core/src/sample.rs",
+        [
+            "pub fn pending() {\n    todo!();\n}\n",
+            'pub fn missing() -> i32 {\n    unimplemented!("wire later")\n}\n',
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() { todo!(); }\n}\n\npub fn after_tests() {\n    todo!();\n}\n",
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() { unimplemented!(); }\n}\n\npub fn also_after_tests() {\n    unimplemented!();\n}\n",
+        ],
+        [
+            "// todo!() and unimplemented!() in comments\n",
+            'const NOTE: &str = "todo!() and unimplemented!()";\n',
+            'const RAW: &str = r#"unimplemented!("ok")"#;\n',
+            "#[cfg(test)]\nmod tests {\n    #[test]\n    fn stub_in_mod() { todo!(); }\n}\n",
+            "#[cfg(test)]\nfn test_helper() { unimplemented!(); }\n",
+            "#[test]\nfn bare_test() { todo!(); }\n",
+            "#[tokio::test(start_paused = true)]\nasync fn async_test() { unimplemented!(); }\n",
+            "pub fn my_todo() {}\n",
+        ],
+    ),
     "sleep-in-test": RuleFixture(
         "engine/lina/test/sample.test.ts",
         [
@@ -300,6 +319,32 @@ test.only("after a template in markup", () => {});
     _write_files(tmp_path, {"app/src/focus.test.tsx": source})
     _, findings = cas.check(tmp_path)
     assert [(f.rule_id, f.line) for f in findings] == [("focused-test", n) for n in (1, 3, 4, 7, 9)]
+
+
+def test_cli_exits_one_on_rust_prod_stub_after_inline_test_mod(tmp_path: Path):
+    source = (
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    #[test]\n"
+        "    fn ok() { todo!(); }\n"
+        "}\n"
+        "\n"
+        "pub fn prod() {\n"
+        "    unimplemented!();\n"
+        "}\n"
+    )
+    _write_files(
+        tmp_path,
+        {
+            "crates/lina-core/src/sample.rs": source,
+            "crates/lina-core/src/tests.rs": "fn test_only() { todo!(); }\n",
+            "crates/lina-core/tests/integration.rs": "fn int_only() { unimplemented!(); }\n",
+        },
+    )
+    proc = _run_cli(tmp_path)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "::error file=crates/lina-core/src/sample.rs,line=8::[rust-prod-stub]" in proc.stdout
+    assert "1 error(s), 0 warning(s)" in proc.stdout
 
 
 def test_cli_passes_on_real_repo_checkout():
