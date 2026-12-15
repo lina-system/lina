@@ -22,6 +22,7 @@ import { SessionManager } from "../packages/coding-agent/src/session/session-man
 import { RpcSessionSettleWatcher } from "../packages/coding-agent/src/session/session-settle";
 import { cfgImagesBlockImages } from "../packages/coding-agent/src/session/settings";
 import { loadBundledAgents } from "../packages/coding-agent/src/task/agents";
+import { cfgTaskMaxRuntimeMs } from "../packages/coding-agent/src/task/settings";
 import {
 	TASK_SUBAGENT_EVENT_CHANNEL,
 	TASK_SUBAGENT_LIFECYCLE_CHANNEL,
@@ -288,6 +289,8 @@ export class Engine {
 						open.subagents.models,
 						selector,
 						open.worker_activity ? sendFrame : undefined,
+						// The engine's own per-subagent cap, which `open` does not set: 0, so a part has no time budget here.
+						{ budget: cfgTaskMaxRuntimeMs.get(settings) },
 					)
 				: undefined;
 		const browserTools = open.browser ? [createBrowserTool(open.browser)] : [];

@@ -273,17 +273,18 @@ describe("a failed first request is sorted into one kind, and each kind has one 
 		expect(new Set(activity(engine).map(f => f.id)).size).toBe(1);
 	}, 120_000);
 
-	test("a fallback that keeps failing ends the part: one move, never a third model", async () => {
+	test("a fallback that keeps failing ends the part: four requests, one move, never a third model", async () => {
 		const engine = await opened();
 		play([() => parts(["code", "A"])], () => OVERLOADED);
 		await turn(engine);
-		expect(asked("A")).toEqual(Array(3).fill("code-model").concat(Array(3).fill("spare-model")));
+		expect(asked("A")).toEqual(["code-model", "code-model", "code-model", "spare-model"]);
 		expect(engine.framesOf("retry")).toHaveLength(1);
 		expect(activity(engine).map(line).at(-1)).toBe("code failed spare-model");
 	}, 120_000);
 
 	test.each([
 		["a server error", error(500, "server_error")],
+		["an overload", error(503, "server_error")],
 		["a limit that names its wait", waited(error(429, "rate_limit_exceeded"), 1)],
 	] satisfies [string, ScriptedReply][])("%s is tried again on the same model", async (_, reply) => {
 		const engine = await opened();

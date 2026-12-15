@@ -1,6 +1,6 @@
 import type { AssistantMessage } from "@lina-engine/ai";
 import * as AIError from "@lina-engine/ai/error";
-import { extractRetryHint, prompt } from "@lina-engine/utils";
+import { extractRetryHint, prompt, sleepLong } from "@lina-engine/utils";
 import type { SingleResult, TaskSize } from "../packages/coding-agent/src/task/task-details";
 import { type HostedParts, type PartPlan, PartRefused, type PartSpot } from "../packages/coding-agent/src/task/types";
 import type { AgentRoute, EngineFrame, RetryReason, SubagentLimits } from "./frames";
@@ -27,8 +27,10 @@ interface Run {
 	/** What the run's subagents start with: a retry on the same model starts the same way. */
 	plan: PartPlan | undefined;
 	startedOver: boolean;
-	/** Tries again on the run's current model after a transient failure. */
+	/** Tries again on the first model after a transient failure. */
 	tries: number;
+	/** When the part first started, on the tracker's clock: every try and the fallback share one budget from here. */
+	startedAt: number;
 	tokens: number;
 	answers: number;
 	/** How the subagent's first request failed, while it had produced nothing. */
@@ -69,6 +71,13 @@ export function sortFailure(message: AssistantMessage): Failure {
 	return { kind: "final" };
 }
 
+/** The time budget of a part, which the engine's `task.maxRuntimeMs` sets (0: none), and the clock and the wait it is read on. */
+export interface PartTime {
+	budget: number;
+	now?: () => number;
+	sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+}
+
 /** The wait before try `n` (1 or 2) when the provider named none: 0.5 s doubling to 8 s, jittered down to half. */
 function backoff(n: number): number {
 	const most = Math.min(LAST_WAIT_MS, FIRST_WAIT_MS * 2 ** (n - 1));
@@ -85,6 +94,9 @@ export class Parts implements HostedParts {
 	readonly #runsBySubagent = new Map<string, Run>();
 	/** A part by the id of its first run and, once it ran again, by the id of the rerun too. */
 	readonly #partsByRunId = new Map<string, Part>();
+	readonly #budget: number;
+	readonly #now: () => number;
+	readonly #sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
 
 	constructor(
 		routes: ReadonlyMap<string, AgentRoute>,
@@ -92,7 +104,11 @@ export class Parts implements HostedParts {
 		sizes: SubagentLimits["models"],
 		selector: (model: string) => string,
 		send?: (frame: EngineFrame) => void,
+		time: PartTime = { budget: 0 },
 	) {
+		this.#budget = time.budget;
+		this.#now = time.now ?? (() => performance.now());
+		this.#sleep = time.sleep ?? sleepLong;
 		this.#routes = routes;
 		this.#own = own;
 		this.#sizes = sizes;
@@ -102,7 +118,7 @@ export class Parts implements HostedParts {
 
 	plan(item: { agent?: string; task: string; again?: string; size?: TaskSize }, spot: PartSpot): PartPlan | undefined {
 		const key = `${spot.call}:${spot.index}`;
-		const fresh = { startedOver: false, tries: 0, tokens: 0, answers: 0 };
+		const fresh = { startedOver: false, tries: 0, tokens: 0, answers: 0, startedAt: this.#now() };
 		if (item.again === undefined) {
 			const agent = item.agent ?? "";
 			const route = this.#routes.get(agent);
@@ -176,7 +192,7 @@ export class Parts implements HostedParts {
 				: undefined;
 	}
 
-	settled(result: SingleResult | undefined, spot: PartSpot): PartPlan | undefined {
+	async settled(result: SingleResult | undefined, spot: PartSpot, signal?: AbortSignal): Promise<PartPlan | undefined> {
 		const key = `${spot.call}:${spot.index}`,
 			run = this.#runsBySpot.get(key);
 		if (run === undefined) return undefined;
@@ -201,23 +217,32 @@ export class Parts implements HostedParts {
 		}
 		this.#runsBySubagent.delete(result.id);
 		const frameId = run.frameId ?? result.id,
-			fallback = this.#routes.get(run.agent)?.fallback;
-		const failure = result.aborted ? undefined : run.failure;
-		if (
+			fallback = rerun ? undefined : this.#routes.get(run.agent)?.fallback,
+			failure = result.aborted ? undefined : run.failure;
+		const again =
 			failure?.kind === "transient" &&
+			!run.startedOver &&
 			run.tries < TRIES &&
-			(failure.wait === undefined || failure.wait <= MOST_WAIT_MS)
-		) {
-			run.tries++;
-			return { ...run.plan, after: failure.wait ?? backoff(run.tries) };
-		}
-		if (failure && failure.kind !== "final" && !run.startedOver && !rerun && fallback !== undefined) {
-			this.#send?.({ type: "retry", id: frameId, from: run.model, to: fallback, reason: "unavailable" });
-			run.startedOver = true;
-			run.tries = 0;
-			run.model = fallback;
-			run.plan = { model: this.#selector(fallback) };
-			return run.plan;
+			(failure.wait === undefined || failure.wait <= MOST_WAIT_MS);
+		const move = !again && failure !== undefined && failure.kind !== "final" && !run.startedOver && fallback !== undefined;
+		if (again || move) {
+			const wait = again ? (failure.wait ?? backoff(run.tries + 1)) : 0;
+			if (wait < this.#left(run)) {
+				if (wait > 0) await this.#sleep(wait, signal);
+				const left = this.#left(run);
+				if (left > 0) {
+					const limit = Number.isFinite(left) ? { maxRuntimeMs: Math.ceil(left) } : {};
+					if (again) {
+						run.tries++;
+						return { ...run.plan, ...limit };
+					}
+					this.#send?.({ type: "retry", id: frameId, from: run.model, to: fallback!, reason: "unavailable" });
+					run.startedOver = true;
+					run.model = fallback!;
+					run.plan = { model: this.#selector(fallback!) };
+					return { ...run.plan, ...limit };
+				}
+			}
 		}
 		this.#runsBySpot.delete(key);
 		const ended = result.exitCode === 0 && !result.aborted;
@@ -242,5 +267,10 @@ export class Parts implements HostedParts {
 			});
 		}
 		return undefined;
+	}
+
+	/** What is left of the part's budget: unbounded when the engine sets none. */
+	#left(run: Run): number {
+		return this.#budget > 0 ? this.#budget - (this.#now() - run.startedAt) : Number.POSITIVE_INFINITY;
 	}
 }

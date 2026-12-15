@@ -23,7 +23,7 @@ import type {
 	ToolSpeculationPolicy,
 } from "@lina-engine/agent-core";
 import type { Usage } from "@lina-engine/ai";
-import { $env, isRecord, logger, prompt, sleepLong } from "@lina-engine/utils";
+import { $env, isRecord, logger, prompt } from "@lina-engine/utils";
 import type { ToolSession } from "..";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { Settings } from "../config/settings";
@@ -1974,6 +1974,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				invokedAt: launchTiming?.invokedAt,
 				acquiredAt: launchTiming?.acquiredAt,
 				...this.#sessionRunParams(params),
+				...(planned?.maxRuntimeMs !== undefined ? { maxRuntimeMs: planned.maxRuntimeMs } : {}),
 				signal,
 				...(tools ? { onToolResult: (result: SubagentToolResult) => appendToolResult(tools, result) } : {}),
 				...(onWakeJob ? { onWakeJob } : {}),
@@ -1991,8 +1992,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				},
 			});
 			let execution = await runStructuredSubagent(request(plan));
-			while ((plan = parts?.settled(execution.result, spot)) !== undefined) {
-				if (plan.after !== undefined) await sleepLong(plan.after, signal);
+			while ((plan = await parts?.settled(execution.result, spot, signal)) !== undefined) {
 				execution = await runStructuredSubagent(request(plan));
 			}
 			return this.#buildResultPayload(
@@ -2002,7 +2002,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 				execution.mergeSummary,
 			);
 		} catch (error) {
-			parts?.settled(undefined, spot);
+			await parts?.settled(undefined, spot);
 			const message =
 				error instanceof StructuredSubagentError || error instanceof PartRefused ? error.message : String(error);
 			// A child that finished before the failure keeps its exit status,
