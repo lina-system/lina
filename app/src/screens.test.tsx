@@ -75,7 +75,7 @@ describe("in the default scene", () => {
   const scene = new SyntheticSource().scene, rev = scene.settings.revisions.at(-1);
   const device = Object.keys(rev?.devices?.nodes ?? {})[0];
   const routes = [...SCREENS, "#/goals/G5", ...SETTINGS_SCREENS, `#/settings/device/${encodeURIComponent(device)}`];
-  const latinData = new Set([...scene.agents.agents.map((a) => a.name), ...scene.settings.models.map((m) => m.id), ...Object.values(rev?.worker?.runners ?? {}).flatMap((r) => [r.model ?? "", r.fallback_model ?? ""].map((v) => v.split("/").at(-1)?.split(":")[0] ?? ""))].flatMap((n) => n.match(/[A-Za-z]{2,}/g) ?? []));
+  const latinData = new Set([...scene.agents.agents.map((a) => a.name), ...scene.settings.models.map((m) => m.id), "UTC", ...Object.values(rev?.worker?.runners ?? {}).flatMap((r) => [r.model ?? "", r.fallback_model ?? ""].map((v) => v.split("/").at(-1)?.split(":")[0] ?? ""))].flatMap((n) => n.match(/[A-Za-z]{2,}/g) ?? []));
 
   test.each(routes.flatMap((r) => [[r, true] as const, [r, false] as const]))("%s (wide %s) reads only table words and no internal name", async (hash, wide) => {
     const view = await open(hash, { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000) }) });

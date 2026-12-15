@@ -14,6 +14,9 @@ import { Disclosure, ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
 import { ROLLBACK_KEY, useSettingsEdits } from "../ui/settings-edits";
 import { APP_VERSION } from "../version";
 import { KIND_TITLE, SEP, W } from "../words";
+import { DndHours } from "./dnd";
+import { ModelUses } from "./model-uses";
+import { SettingsUsage } from "./settings-usage";
 import { OAuthForm } from "./oauth";
 import { NodeActions } from "./nodes";
 import { writeError } from "./write-error";
@@ -175,10 +178,13 @@ export function SettingsScreen() {
           {warnings.length > WARNINGS_SHOWN && <li class="settings-warning" data-testid="settings-warning-more">{W.more(warnings.length - WARNINGS_SHOWN)}</li>}
         </ul>
       )}
+      <DndHours />
       <Group title={W.defaults} testid="settings-defaults">
         <SettingRow to={pageHref("default-runner")} title={W.defaultRunner} value={runnerName(defaultRunner(settings), settings)} error={edits.error("default-runner")} locked={locked} />
         <SettingRow to={pageHref("fallback")} title={W.fallbackModel} value={fallback ? modelLabel(fallback, settings, models) : W.empty} error={edits.error("fallback")} locked={locked} />
       </Group>
+      <ModelUses />
+      <SettingsUsage />
       <Group title={W.tabWork} testid="settings-work">{workKinds(settings).map(([kind, runner]) => <SettingRow key={kind} title={KIND_TITLE[kind]} value={runner === BUILTIN_RUNNER ? W.wordmark : runnerName(runner, settings)} />)}</Group>
       <Group title={W.agents} testid="settings-agents">{agents.length ? agents.map((a) => <SettingRow key={a.id} title={a.name} sub={agentLine(a, settings, models)} />) : <SettingRow title={W.empty} />}</Group>
       <RulesGroup /><DevicesGroup />

@@ -10,7 +10,7 @@ interface Entry { data?: unknown; receivedAt?: number; status: Status; }
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
 export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
 export const SLOW_REFRESH_S = 60;
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
@@ -77,7 +77,7 @@ export class Store {
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
     for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
-      if (name === "settings" || name === "settingsHistory") continue;
+      if (name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
       const key = this.key(name, id), entry = this.entries.get(key);
       if (entry?.data !== undefined) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }

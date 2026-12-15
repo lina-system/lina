@@ -2,6 +2,8 @@ const $ = (s) => document.querySelector(s),
   mobile = matchMedia('(max-width:900px)')
 let page = 'desk',
   m4 = false,
+  quiet = false,
+  quietHours = ['22:15', '07:10'],
   noticeTimer,
   search = ''
 function notify(s) {
@@ -19,7 +21,7 @@ function menu() {
         (k === 'todo' ? `<small>${tasks.filter((t) => !t.done && t.kind !== 'work').length}</small>` : ''),
       page === k ? 'active' : '',
     )
-  return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${mobile.matches ? modeButton() : ''}</div>
+  return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${m4 ? '' : btn('quiet', icon('moon'), 'square quiet' + (quiet ? ' active' : ''), quiet ? '방해 금지 켜짐' : '방해 금지 꺼짐')}${mobile.matches ? modeButton() : ''}</div>
     <nav>${top.map(link).join('')}</nav><h4>대화</h4>
     <div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${btn('go:account', portrait(5) + '김서연', 'person user')}</div>`
@@ -41,7 +43,17 @@ const views = {
   search: () =>
     `<div class="page"><input id="search" placeholder="파일, 할 일, 기사, 대화" value="${esc(search)}"><div id="found">${find()}</div></div>`,
   settings: () =>
-    `<div class="page">${btn('dark', '다크 모드 · ' + (document.documentElement.classList.contains('dark') ? '켬' : '끔'), 'row')}</div>`,
+    `<div class="page settings">
+      <h2>방해 금지</h2>
+      <div class="row hours"><label>시작<input type="time" value="${quietHours[0]}"></label><label>종료<input type="time" value="${quietHours[1]}"></label>${btn('saveHours', '저장')}</div>
+      <h2>용도별 모델</h2>
+      <div class="row">모델 게이트웨이 <small>연결됨</small></div>
+      <div class="row">목표 <small>담당 기본값</small></div>
+      <div class="row">하위 에이전트 S · M · L <small>상위 작업 따름</small></div>
+      <div class="row">임베딩 <small>색인용</small></div>
+      <h2>토큰 사용량</h2><div class="row">합계 <small>오늘 180 · 이번 주 910 · 이번 달 3,250</small></div>
+      <h2>연결</h2><div class="row">일정 <small>연결됨</small></div>
+      ${btn('dark', '다크 모드 · ' + (document.documentElement.classList.contains('dark') ? '켬' : '끔'), 'row')}</div>`,
   nodes: () => '<div class="page"><h2>워커</h2><p>편집 · 연결됨</p><p>녹음 · 대기 중</p></div>',
   account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
 }
@@ -166,6 +178,11 @@ const actions = {
   mode: () => {
     m4 = !m4
     if (m4 && ['scenario', 'world'].includes(page)) go('todo')
+  },
+  quiet: () => (quiet = !quiet),
+  saveHours: () => {
+    const times = [...document.querySelectorAll('.hours input')].map((input) => input.value)
+    if (times.every(Boolean) && times[0] !== times[1]) quietHours = times
   },
   dark: () => setTheme(!document.documentElement.classList.contains('dark')),
   file: (i) => go('desk/' + i),

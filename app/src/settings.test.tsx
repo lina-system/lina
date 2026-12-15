@@ -35,7 +35,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
   test("groups order, model/warning counts, history lines, toggles, steppers, readonly device and runner pages", async () => {
     const { view } = await openSet("#/settings");
     const scr = view.getByTestId("screen-settings");
-    expect([...scr.children].map((c) => c.getAttribute("data-testid")).filter(Boolean)).toEqual(["settings-warnings", "settings-defaults", "settings-work", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history", "version"]);
+    expect([...scr.children].map((c) => c.getAttribute("data-testid")).filter(Boolean)).toEqual(["settings-warnings", "settings-dnd", "settings-defaults", "settings-usage", "settings-connections", "settings-work", "settings-agents", "settings-rules", "settings-devices", "settings-models", "settings-history", "version"]);
     expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row")[1].textContent).toBe("대체 모델model-b");
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));

@@ -1,0 +1,23 @@
+.dnd-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--gap) / 2);
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  padding-inline: calc(var(--gap) / 2);
+  border-radius: var(--r-ctl);
+  color: var(--label-2);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+.dnd-toggle[aria-pressed="true"] { background: var(--soft); color: var(--accent); }
+.dnd-toggle[aria-pressed="true"] svg { fill: currentColor; }
+.dnd-hours { display: flex; align-items: end; flex-wrap: wrap; gap: var(--gap); padding: var(--gap); }
+.dnd-hours label { display: grid; gap: calc(var(--gap) / 2); flex: 1 1 7em; min-width: 0; font-size: var(--text-small); color: var(--label-2); }
+.dnd-hours input {
+  width: 100%; min-width: 0; min-height: var(--touch-min);
+  border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-ctl);
+  font: inherit; font-size: var(--text-body); padding-inline: calc(var(--gap) / 2); color: var(--label); background: var(--bg);
+}
+.dnd-hours .text-button { min-height: var(--touch-min); }

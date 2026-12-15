@@ -1182,6 +1182,33 @@ const drivers = {
     await step("search the Desk and follow the contract through its citing page and work", () => deskContext(page));
   },
 
+  async settings(page, step) {
+    await step("change quiet mode from the conversation list", async () => {
+      await openApp(page, "#/talk");
+      const toggle = page.getByTestId("dnd-toggle");
+      for (const active of [true, false]) {
+        await toggle.click();
+        await page.locator('[data-testid="dnd-toggle"][aria-pressed="' + active + '"]').waitFor();
+        check(!await page.getByRole("dialog").count(), "the toggle opened a dialog");
+      }
+      return "on, then off";
+    });
+    await step("save the two daily times and inspect model choices and usage", async () => {
+      await page.getByTestId("nav-settings").getByRole("link").click();
+      const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
+      await times.first().fill("22:15");
+      await times.last().fill("07:10");
+      await hours.locator('button[type="submit"]').click();
+      await hours.getByRole("button", { name: "시간 삭제" }).waitFor();
+      check(await times.first().inputValue() === "22:15" && await times.last().inputValue() === "07:10", "hours changed");
+      await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
+      check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
+      await page.getByTestId("usage-total").waitFor();
+      await page.getByTestId("settings-connections").waitFor();
+      return "hours saved, model choices, totals and connections visible";
+    });
+  },
+
   async nodes(page, step) {
     const COMMAND = /^lina-node join http:\/\/127\.0\.0\.1:\d+ k7m2-p9x4$/;
     const rows = () => page.getByTestId("node-row");

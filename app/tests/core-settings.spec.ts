@@ -1,0 +1,122 @@
+import { expect, test } from "@playwright/test";
+import { coreEnv, coreShot, findClippedText, withToken } from "./helpers";
+import type { DndState, DndStatus, ModelUsesView, Routes } from "../src/api/client";
+
+const { token, store } = coreEnv();
+const api = "/api/lina/settings";
+const dnd = `${api}/dnd`;
+const owner = { "X-Forwarded-For": "100.64.0.1" };
+test.use({ serviceWorkers: "block", extraHTTPHeaders: owner });
+test.skip(!token || !store || process.env.LINA_DISPOSABLE_SETTINGS !== "1", "Requires a disposable core and owner device");
+
+test("shared quiet hours, timed changes, retry and settings after reopening", async ({ page, request }, info) => {
+  const headers = { ...owner, "X-Lina-Token": token! };
+  async function read<T>(path: string): Promise<T> {
+    const response = await request.get(path, { headers });
+    expect(response.status()).toBe(200);
+    return response.json();
+  }
+  const state = () => read<DndStatus>(dnd);
+  const set = async (data: DndState) => expect((await request.put(dnd, { headers, data })).status()).toBe(200);
+  const toggle = page.getByTestId("dnd-toggle"), hours = page.getByTestId("settings-dnd");
+  const start = hours.getByLabel("시작"), end = hours.getByLabel("종료");
+  const save = hours.getByRole("button", { name: "저장" });
+  const capture = async (name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    for (const target of await page.locator(".dnd-toggle, .dnd-hours input, .model-use-fields select").all()) {
+      const style = await target.evaluate((el) => ({ radius: getComputedStyle(el).borderRadius, token: getComputedStyle(el).getPropertyValue("--r-ctl").trim(), height: el.getBoundingClientRect().height }));
+      expect(style.radius).toBe(style.token);
+      expect(style.height).toBeGreaterThanOrEqual(44);
+    }
+    await coreShot(page, info, `${info.project.name}-${name}.png`);
+  };
+  await set({ enabled: false, zone: "UTC" });
+  await withToken(page, token, "/app/#/talk");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await capture("off");
+  await set({ enabled: true, until: new Date(Date.now() + 3500).toISOString(), zone: "UTC" });
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false", { timeout: 8000 });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  expect((await state()).enabled).toBe(true);
+  await capture("on");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  const until = new Date(Date.now() + 3600000);
+  await set({ enabled: true, until: until.toISOString(), zone: "UTC" });
+  await expect(toggle).toHaveText(await page.evaluate((iso) => new Date(iso).toTimeString().slice(0, 5), until.toISOString()));
+  await capture("timed");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect((await state()).until).toBeUndefined();
+  const time = (hours: number) => new Date(Date.now() + hours * 3600000).toISOString().slice(11, 16);
+  const schedule = { daily_start: time(-1), daily_end: time(1), zone: "UTC" };
+  await set(schedule);
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  expect(await state()).toMatchObject({ ...schedule, active: false, override_until_next_window: expect.any(String) });
+  await set({ enabled: false, zone: "UTC" });
+  await expect.poll(() => state().then((s) => s.daily_start)).toBeUndefined();
+  await page.getByTestId("nav-settings").getByRole("link").click();
+  await expect(hours.getByRole("switch")).toHaveCount(0);
+  await expect(start).toHaveValue("");
+  await start.fill("22:15");
+  await end.fill("07:10");
+  await page.route("**/api/lina/settings/dnd", async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    await route.continue({ postData: JSON.stringify({ daily_start: "22:15" }) });
+  });
+  const failed = page.waitForResponse((r) => r.url().endsWith(dnd) && r.request().method() === "PUT");
+  await save.click();
+  expect((await failed).status()).toBe(422);
+  await expect(hours.locator(".write-error")).toBeVisible();
+  await expect(start).toHaveValue("22:15");
+  expect((await state()).daily_start).toBeUndefined();
+  await page.unroute("**/api/lina/settings/dnd");
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect.poll(state).toMatchObject({ daily_start: "22:15", daily_end: "07:10", zone: "UTC" });
+  await page.reload();
+  await expect(start).toHaveValue("22:15");
+  await expect(end).toHaveValue("07:10");
+  await expect(page.getByTestId("model-gateway")).toContainText("연결됨");
+  await expect(page.getByTestId("model-use-embedding").locator("select,button")).toHaveCount(0);
+  const goal = page.getByTestId("model-use-goal"), model = goal.locator("select").first();
+  const previous = await model.inputValue();
+  await model.selectOption({ index: previous ? 0 : 1 });
+  const selected = await model.inputValue();
+  if (selected) await goal.locator("select").last().selectOption("medium");
+  const patched = page.waitForResponse((r) => r.url().endsWith("/settings/models/uses") && r.request().method() === "PATCH");
+  await goal.getByRole("button", { name: "저장" }).click();
+  expect((await patched).status()).toBe(200);
+  expect((await read<ModelUsesView>(`${api}/models/uses`)).uses.goal?.model ?? "").toBe(selected);
+  await page.goto("/app/#/talk");
+  await page.getByTestId("nav-settings").getByRole("link").click();
+  await expect(model).toHaveValue(selected);
+  await expect(start).toHaveValue("22:15");
+  await capture("settings");
+  const usage = await read<Routes["agentUsage"]>("/api/lina/usage/agents");
+  const connections = await read<Routes["connections"]>("/api/lina/connections");
+  const agents = page.getByTestId("usage-agent");
+  await expect(agents).toHaveCount(usage.agents.length);
+  for (const [index, agent] of usage.agents.entries()) {
+    await expect(agents.nth(index).locator(".usage-period")).toHaveCount(3);
+    for (const [column, period] of (["today", "week", "month"] as const).entries()) {
+      await expect(agents.nth(index).locator(".usage-period").nth(column)).toContainText(agent[period].toLocaleString("ko-KR"));
+    }
+  }
+  await expect(page.getByTestId("connection")).toHaveCount(connections.connections.length);
+  for (const [column, period] of (["today", "week", "month"] as const).entries()) {
+    await expect(page.getByTestId("usage-total").locator(".usage-period").nth(column)).toContainText(usage.total[period].toLocaleString("ko-KR"));
+  }
+  for (const id of ["settings-dnd", "model-use-goal", "model-use-embedding", "settings-usage", "settings-connections"]) {
+    expect(await findClippedText(page.getByTestId(id)), id).toEqual([]);
+  }
+  await page.getByTestId("settings-usage").scrollIntoViewIfNeeded();
+  await capture("usage");
+  await hours.getByRole("button", { name: "시간 삭제" }).click();
+  await expect(start).toHaveValue("");
+  expect((await state()).daily_start).toBeUndefined();
+});
