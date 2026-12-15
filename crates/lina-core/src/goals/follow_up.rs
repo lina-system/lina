@@ -170,6 +170,18 @@ const KO_ANY: &str = "나 든 든지 라도";
 const KO_WH_JOINS: &str = "가 이 을 를 은 는 에 로 으 와 과 도 만 까 부 서 랑 하 한 께 의 야 요 지 냐 니 였 인 일 예 든 나 라 쯤 처";
 /// The question word a counter joins (`몇개`, `몇번`), so any syllable may follow it.
 const KO_COUNTED: &str = "몇";
+/// Parts of a Korean word that negate it. A question word with `-도` before a negation means no one or nowhere (`누구도
+/// 오해하지 않게`, `어디에도 오류가 없도록`); the separate word `안` negates too.
+const KO_NOT: &str = "않 없 못 모르 몰";
+/// Quote marks and the marks that close them.
+const QUOTES: [(char, char); 6] = [
+    ('"', '"'),
+    ('“', '”'),
+    ('‘', '’'),
+    ('\'', '\''),
+    ('「', '」'),
+    ('『', '』'),
+];
 /// Doubled question words that mean some rather than ask. Other doubled ones ask for a list (`뭐뭐`, `어디어디`).
 const KO_SOME: &str = "몇몇";
 /// Particles that may stand between a question word and a `KO_ANY` ending (`무엇이든`, `어디서나`, `누구한테나`). A
@@ -251,7 +263,9 @@ fn says(sentence: &str, asked: bool) -> Says {
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let compact = words.concat();
-    if let Some(says) = request(&words).or_else(|| request_ko(&words, &compact)) {
+    let outside = self::words(&unquoted(sentence));
+    let outside: Vec<&str> = outside.iter().map(String::as_str).collect();
+    if let Some(says) = request(&words).or_else(|| request_ko(&outside, &compact)) {
         return says;
     }
     if asked || question(&words) || question_ko(&words, &compact) {
@@ -447,7 +461,10 @@ fn request_ko(words: &[&str], compact: &str) -> Option<Says> {
         .find_map(|show| verb.strip_suffix(show));
     let about_the_result = shown.is_some_and(|shown| {
         shown.ends_with('지')
-            || words.iter().any(|w| question_word(w))
+            || words
+                .iter()
+                .enumerate()
+                .any(|(at, w)| question_word(w, &words[at + 1..]))
             || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
     });
     Some(
@@ -497,10 +514,10 @@ fn wh_question(wh: &str, rest: &[&str]) -> bool {
 /// Whether a question word stands in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the
 /// last word belongs to what the sentence names (`누가 승인했는지 열을 추가해`). A request that keeps one asks what can
 /// be done rather than asks for it (`이 코드가 어떤 오류를 잡아 줄 수 있습니까?`).
-fn asks_ko(words: &[&str], wh: fn(&str) -> bool) -> bool {
+fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool) -> bool {
     let inner = &words[..words.len().saturating_sub(1)];
     words.iter().enumerate().any(|(at, &w)| {
-        wh(w)
+        wh(w, &words[at + 1..])
             && !inner
                 .get(at..)
                 .is_some_and(|rest| rest.iter().any(|w| closes(w)))
@@ -509,8 +526,9 @@ fn asks_ko(words: &[&str], wh: fn(&str) -> bool) -> bool {
 
 /// A word that asks which, who or what, with any particle or verb ending after it. The same word with `-나`, `-든` or
 /// `-라도` straight after it or after a particle, or `몇몇`, means any or some and asks nothing (`누구나 읽기
-/// 쉽게`, `어디서나`, `몇몇 오류를`); after a verb ending `-나` asks (`이거 뭐였나`).
-fn question_word(word: &str) -> bool {
+/// 쉽게`, `어디서나`, `몇몇 오류를`); after a verb ending `-나` asks (`이거 뭐였나`). With `-도` and a negation in a later
+/// word it means no one or nowhere (`누구도 오해하지 않게`).
+fn question_word(word: &str, after: &[&str]) -> bool {
     if word.starts_with("왜냐")
         || KO_SOME
             .split_whitespace()
@@ -540,7 +558,31 @@ fn question_word(word: &str) -> bool {
         rest.strip_suffix(end)
             .is_some_and(|between| between.is_empty() || listed(KO_ANY_PARTICLES, between))
     });
-    !any
+    let none = rest
+        .strip_suffix('도')
+        .is_some_and(|between| between.is_empty() || listed(KO_ANY_PARTICLES, between))
+        && after
+            .iter()
+            .any(|w| *w == "안" || KO_NOT.split_whitespace().any(|n| w.contains(n)));
+    !any && !none
+}
+
+/// The sentence with quoted text left out: what is quoted is text to write, not what the sentence asks (`제목을
+/// "어떻게 시작할까"로 바꿔 주실 수 있어요?`). A quote mark with no closing one is kept.
+fn unquoted(sentence: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = sentence;
+    while let Some((at, close, after)) = rest.char_indices().find_map(|(at, c)| {
+        let (_, close) = QUOTES.iter().find(|(open, _)| *open == c)?;
+        let after = &rest[at + c.len_utf8()..];
+        after.find(*close).map(|end| (at, *close, &after[end..]))
+    }) {
+        kept.push_str(&rest[..at]);
+        kept.push(' ');
+        rest = &after[close.len_utf8()..];
+    }
+    kept.push_str(rest);
+    kept
 }
 
 /// What comes before an ending that asks someone to do it for the person, or before `줄 수 있` and a short ending, and
@@ -569,7 +611,7 @@ fn confirms(words: &[&str]) -> bool {
 
 /// A word that starts like a question word. A sentence that asks for nothing reads as a question on this alone (`뭐죠`,
 /// `누구세요`); turning a can-you request into a question takes the stricter `question_word`.
-fn starts_wh(word: &str) -> bool {
+fn starts_wh(word: &str, _after: &[&str]) -> bool {
     !word.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| word.starts_with(q))
 }
 
