@@ -157,6 +157,7 @@ async fn settle_run(tx: &Transaction<'_>, agent: &AgentId, run: Uuid) -> Result<
             call,
         };
         let attempt = Attempt {
+            response_model: request["named"].as_str(),
             status: request["status"]
                 .as_u64()
                 .and_then(|s| u16::try_from(s).ok()),
@@ -169,12 +170,20 @@ async fn settle_run(tx: &Transaction<'_>, agent: &AgentId, run: Uuid) -> Result<
     Ok(())
 }
 
-/// What the relay saw of a request it sent: that it went out, how long it took, whether its whole answer passed and the
-/// status of a refusal.
-pub(crate) fn seen(took: Duration, answered: bool, status: Option<u16>) -> Value {
+/// What the relay saw of a request it sent: that it went out, how long it took, whether its whole answer passed, the
+/// model the answer named and the status of a refusal.
+pub(crate) fn seen(
+    took: Duration,
+    answered: bool,
+    named: Option<&str>,
+    status: Option<u16>,
+) -> Value {
     let mut seen = json!({"sent": true, "ms": u64::try_from(took.as_millis()).unwrap_or(u64::MAX)});
     if answered {
         seen["answered"] = json!(true);
+    }
+    if let Some(named) = named {
+        seen["named"] = json!(named);
     }
     if let Some(status) = status {
         seen["status"] = json!(status);

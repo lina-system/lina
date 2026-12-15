@@ -57,7 +57,7 @@ pub(super) struct Payload {
 }
 
 /// A model id as the core keeps it: 1 to 128 bytes of letters, digits and `._:/@+-`.
-fn model_id(id: &str) -> bool {
+pub(super) fn model_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
             .bytes()

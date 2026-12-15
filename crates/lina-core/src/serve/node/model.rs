@@ -303,22 +303,42 @@ struct Sent {
 /// Whether the gateway gave an answer and ended it: an event with data, then the event that closes a chat stream. Each
 /// is read as a whole line, so a cut between chunks hides neither, and text of the model that reads like the closing
 /// event is not one, since a line break inside it is escaped. A stream of the closing event alone answered nothing.
+/// Also the model the answer named, as the engine reads it: the first event's `model` that is not empty, kept only when
+/// it is a model id.
 #[derive(Default)]
 struct Answer {
-    /// The line so far, up to [`LINE`] bytes: enough to tell the closing event from any other.
+    /// The line so far: up to [`NAMING_LINE`] bytes until an event named a model, then up to [`LINE`].
     line: Vec<u8>,
     said: bool,
     ended: bool,
+    named: Named,
 }
 
+#[derive(Default, PartialEq)]
+enum Named {
+    #[default]
+    NotYet,
+    Model(String),
+    /// An event named a model that is no model id; the engine leaves it out, and so does the record.
+    Other,
+}
+
+/// Enough to tell the closing event from any other.
 const LINE: usize = 16;
+/// A chat event whole, so its `model` can be read; a longer one is read for its kind alone.
+const NAMING_LINE: usize = 64 * 1024;
 
 impl Answer {
     fn passed(&mut self, bytes: &[u8]) {
         for part in bytes.split_inclusive(|b| *b == b'\n') {
             let text = part.strip_suffix(b"\n");
             let more = text.unwrap_or(part);
-            let room = LINE - self.line.len();
+            let most = if self.named == Named::NotYet {
+                NAMING_LINE
+            } else {
+                LINE
+            };
+            let room = (most + 1).saturating_sub(self.line.len());
             self.line.extend_from_slice(&more[..more.len().min(room)]);
             if text.is_none() {
                 continue;
@@ -326,10 +346,27 @@ impl Answer {
             let line = std::mem::take(&mut self.line);
             match line.trim_ascii_end() {
                 b"data: [DONE]" => self.ended = self.said,
-                line if line.starts_with(b"data:") => self.said = true,
+                line if line.starts_with(b"data:") => {
+                    self.said = true;
+                    if self.named == Named::NotYet && line.len() <= most {
+                        self.named = named(&line[b"data:".len()..]);
+                    }
+                }
                 _ => {}
             }
         }
+    }
+}
+
+/// The model an event names: not yet when it names none.
+fn named(event: &[u8]) -> Named {
+    let Ok(event) = serde_json::from_slice::<Value>(event) else {
+        return Named::NotYet;
+    };
+    match event["model"].as_str() {
+        Some(model) if super::usage::model_id(model) => Named::Model(model.to_owned()),
+        Some(model) if !model.is_empty() => Named::Other,
+        _ => Named::NotYet,
     }
 }
 
@@ -348,10 +385,13 @@ impl Sent {
 impl Drop for Sent {
     fn drop(&mut self) {
         let (store, run, id) = (self.store.clone(), self.run, self.id);
-        let seen = self
-            .out
-            .load(Ordering::SeqCst)
-            .then(|| requests::seen(self.began.elapsed(), self.answer.ended, self.status));
+        let seen = self.out.load(Ordering::SeqCst).then(|| {
+            let named = match &self.answer.named {
+                Named::Model(model) => Some(model.as_str()),
+                _ => None,
+            };
+            requests::seen(self.began.elapsed(), self.answer.ended, named, self.status)
+        });
         tokio::spawn(async move { keep(&store, run, id, seen).await });
     }
 }
@@ -672,6 +712,44 @@ mod tests {
         ] {
             assert!(!ended(&[not]), "{not}");
         }
+    }
+
+    #[test]
+    fn an_answer_names_the_model_of_its_first_event_that_names_one_however_it_is_cut() {
+        let named = |parts: &[&str]| {
+            let mut answer = Answer::default();
+            parts.iter().for_each(|p| answer.passed(p.as_bytes()));
+            match answer.named {
+                Named::Model(model) => Some(model),
+                _ => None,
+            }
+        };
+        let whole = "data: {\"choices\":[]}\n\ndata: {\"model\":\"gw-model-1\",\"choices\":[]}\n\ndata: {\"model\":\"gw-model-2\"}\n\n";
+        for at in 0..whole.len() {
+            assert_eq!(
+                named(&[&whole[..at], &whole[at..]]).as_deref(),
+                Some("gw-model-1"),
+                "{at}"
+            );
+        }
+        assert_eq!(named(&[whole.split_at(40).0]), None);
+        for none in [
+            "data: {\"model\":\"\"}\n\ndata: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"model\\\":\\\"x\\\"}\"}}]}\n\n",
+            "data: {\"model\":\"Some Model (free)\"}\n\ndata: {\"model\":\"gw-model-2\"}\n\n",
+            ": {\"model\":\"gw-model-1\"}\n\n",
+        ] {
+            assert_eq!(named(&[none]), None, "{none}");
+        }
+        let long = format!(
+            "data: {{\"model\":\"gw-model-1\",\"pad\":\"{}\"}}\n\n",
+            "x".repeat(NAMING_LINE)
+        );
+        assert_eq!(
+            named(&[&long]),
+            None,
+            "an event too long to read whole names nothing"
+        );
     }
 
     #[test]

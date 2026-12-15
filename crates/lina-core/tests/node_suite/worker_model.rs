@@ -16,13 +16,23 @@ const ENDED: &str = "result: done\nstands: It is shipped.\nnext: Nothing.\n";
 async fn harness(name: &str) -> Harness {
     let (db, store, _) = env(name).await;
     db.lina_core(&["agent", "set", "alpha", "--model", "model-a"]);
-    let magpie =
-        Magpie::answering(
-            |request| match request.body["messages"][0]["content"].as_str() {
+    let magpie = Magpie::answering(|request| {
+        match request.body["messages"][0]["content"].as_str() {
                 Some("limited") => Reply::Limited(7),
                 Some("overloaded") => Reply::Status(529, "overloaded".into()),
                 Some("half") => Reply::Hold(vec!["pears ".into()]),
                 Some("only done") => Reply::Raw("data: [DONE]\n\n".into()),
+                Some("named") => Reply::Named(
+                    "model-a-2026-12".into(),
+                    vec![super::magpie::Part::Text("pears".into())],
+                    None,
+                ),
+                Some("named half") => Reply::Raw(
+                    "data: {\"model\":\"model-a-2026-12\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pe\"}}]}\n\n".into(),
+                ),
+                Some("named other") => Reply::Raw(
+                    "data: {\"model\":\"Some Model (free)\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pe\"}}]}\n\ndata: [DONE]\n\n".into(),
+                ),
                 Some("empty") => Reply::Stream(vec![], None),
                 Some("no end") => Reply::Broken(vec!["pears".into()]),
                 Some("long") => Reply::Status(
@@ -34,8 +44,8 @@ async fn harness(name: &str) -> Harness {
                     json!({"error": {"message": format!("bad key {KEY}")}}).to_string(),
                 ),
                 _ => Reply::Stream(vec!["pears ".into(), "apples".into()], None),
-            },
-        );
+            }
+    });
     let core = Core::start(&db, &magpie);
     let scratch = Scratch::new(name);
     let bin = lina_node::stand_in(&scratch.0);
@@ -759,4 +769,54 @@ async fn a_run_not_yet_started_or_restored_may_not_ask_and_leaves_no_request_nor
     assert_eq!(report(&t, id, "model-a").await, StatusCode::NO_CONTENT);
     assert_eq!(rows(&t).await, [answered(id, Some(150))]);
     assert_eq!(on_the_way(&t).await, json!({}));
+}
+
+#[tokio::test]
+async fn a_request_a_stop_cut_off_keeps_the_model_its_answer_named_and_none_it_did_not() {
+    let t = taken("requests_named").await;
+    let [whole, half, other, plain, reported] = [(); 5].map(|()| Uuid::new_v4());
+    for (id, content) in [
+        (whole, "named"),
+        (half, "named half"),
+        (other, "named other"),
+        (plain, "count"),
+        (reported, "named"),
+    ] {
+        let _ = ask(&t, id, content).await.bytes().await;
+        eventually("the relay is not done with the request", async || {
+            on_the_way(&t).await[id.to_string()]["ms"]
+                .is_u64()
+                .then_some(())
+        })
+        .await;
+    }
+    let mut body = report_body(&t, reported, "model-a");
+    body["response_model"] = json!("model-a-2026-12");
+    assert_eq!(send_report(&t, &body).await, StatusCode::NO_CONTENT);
+    stop(&t).await;
+    settled(&t, 5).await;
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "SELECT request_id, failed, response_model, (usage ->> 'total_tokens')::bigint FROM public.model_calls
+        WHERE run_id = $1";
+    let mut got: Vec<(Uuid, bool, Option<String>, Option<i64>)> =
+        t.h.shared(async |tx| {
+            let rows = tx.query(sql, &[&run]).await?;
+            Ok(rows
+                .iter()
+                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+                .collect())
+        })
+        .await;
+    got.sort();
+    let named = Some("model-a-2026-12".to_owned());
+    let mut want = vec![
+        (whole, false, named.clone(), None),
+        (half, true, named.clone(), None),
+        (other, false, None, None),
+        (plain, false, None, None),
+        (reported, false, named, Some(150)),
+    ];
+    want.sort();
+    assert_eq!(got, want);
+    assert_eq!(report(&t, whole, "model-a").await, StatusCode::CONFLICT);
 }
