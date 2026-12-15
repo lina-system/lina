@@ -219,7 +219,24 @@ pub(super) fn snapshot(
     Ok(save)
 }
 
-fn materialize(folder: &Folder, pair: &Pair, existing: &BTreeSet<String>) -> Result<(), Failure> {
+fn materialize(
+    folder: &Folder,
+    pair: &Pair,
+    existing: &BTreeSet<String>,
+    after: &[lina_core::goals::run_after::AfterFile],
+) -> Result<(), Failure> {
+    let mut read_only = BTreeSet::new();
+    for input in after {
+        let name = input.path();
+        if !pair
+            .files
+            .get(&name)
+            .is_some_and(|f| f.bytes == input.content && !f.executable)
+        {
+            return Err(Failure::Workspace);
+        }
+        read_only.insert(name);
+    }
     if existing
         .iter()
         .any(|n| !pair.files.contains_key(n) && !pair.deleted.contains(n))
@@ -250,6 +267,9 @@ fn materialize(folder: &Folder, pair: &Pair, existing: &BTreeSet<String>) -> Res
             .map_err(|_| Failure::Workspace)?;
     }
     for (name, file) in &pair.files {
+        if read_only.contains(name) {
+            continue;
+        }
         let path = Path::new(name);
         let mode = Mode::from_raw_mode(if file.executable { 0o700 } else { 0o600 });
         root.at(path.parent().ok_or(Failure::Workspace)?)
@@ -299,7 +319,7 @@ pub(super) async fn prepare(
         {
             return Err(Failure::Workspace);
         }
-        materialize(folder, p, before)?;
+        materialize(folder, p, before, &given.after)?;
     }
     let mut budget = MAX_UNENCODED_BYTES;
     if journal(folder, given, &mut budget)? != p.journal {
@@ -439,7 +459,7 @@ mod tests {
     fn restore_replaces_only_empty_directories_after_recorded_deletions() {
         let temp = TempDir::new("restore");
         let (folder, pair, existing) = replacement(&temp);
-        materialize(&folder, &pair, &existing).unwrap();
+        materialize(&folder, &pair, &existing, &[]).unwrap();
         assert_eq!(fs::read(folder.work.join("reports")).unwrap(), b"new");
     }
 
@@ -457,7 +477,7 @@ mod tests {
             }
             fs::write(stale.join("extra"), b"keep").unwrap();
             assert!(matches!(
-                materialize(&folder, &pair, &existing),
+                materialize(&folder, &pair, &existing, &[]),
                 Err(Failure::Workspace)
             ));
             assert_eq!(stale.is_symlink(), link);
@@ -479,7 +499,7 @@ mod tests {
                 fs::write(&extra, b"keep").unwrap();
             }
             assert!(matches!(
-                materialize(&folder, &pair, &existing),
+                materialize(&folder, &pair, &existing, &[]),
                 Err(Failure::Workspace)
             ));
             assert_eq!(extra.is_symlink(), link);
