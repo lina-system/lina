@@ -523,17 +523,10 @@ impl Folder {
                     );
                     fs::remove_dir_all(&self.work)?;
                     continued = false;
-                } else if continued && given.pinned.is_some() {
-                    if self.revision().await?
-                        != given
-                            .pinned
-                            .as_ref()
-                            .and_then(|p| p.checkout.clone())
-                            .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?
-                    {
-                        return Err(SetUp::Git("different checkout".into()));
-                    }
-                } else if continued && !checkout.follows(&self.log).await? {
+                } else if continued
+                    && given.pinned.is_none()
+                    && !checkout.follows(&self.log).await?
+                {
                     note(
                         &self.log,
                         "origin's branch of the task moved where this folder cannot follow; the run starts from a new clone",
@@ -546,6 +539,25 @@ impl Folder {
                     let _ = disk::present(fs::remove_dir_all(&partial))?;
                     checkout.make(&partial, given, &self.log).await?;
                     fs::rename(&partial, &self.work)?;
+                }
+                if let Some(pin) = &given.pinned {
+                    let base = pin
+                        .checkout
+                        .as_deref()
+                        .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?;
+                    let head = self.revision().await?;
+                    if head != given.workspace_head.as_deref().unwrap_or(base) {
+                        return Err(SetUp::Git("different checkout".into()));
+                    }
+                    if head != base {
+                        git(
+                            &self.work,
+                            &self.log,
+                            "merge-base",
+                            &["--is-ancestor", base, &head],
+                        )
+                        .await?;
+                    }
                 }
                 exclude(&self.work, "/large/")?;
                 Some(checkout)
@@ -637,7 +649,7 @@ impl Checkout {
             });
         }
         let start = if let Some(commit) = given.pinned.as_ref().and_then(|p| p.checkout.as_ref()) {
-            commit.clone()
+            given.workspace_head.as_ref().unwrap_or(commit).clone()
         } else if has_pushed.is_some() {
             format!("origin/{}", self.branch)
         } else if given.branch_pushed {

@@ -23,7 +23,10 @@ async fn check_hand_back(mode: &str) {
     let mut steps = vec![
         command("one", "head -1 owner.txt; printf 1 >> scratch"),
         command("two", "printf 2 >> scratch"),
-        command("three", "printf 3 >> scratch"),
+        command(
+            "three",
+            "printf 3 >> scratch; git add scratch; git -c user.name=Worker -c user.email=worker@example.invalid commit -qm progress",
+        ),
         at_once(Reply::Limited(600)),
     ];
     for i in 4..8 {
@@ -105,6 +108,10 @@ async fn check_hand_back(mode: &str) {
     assert_eq!(row.get::<_, Option<String>>(1), None);
     assert_eq!(row.get::<_, String>(2), at);
     assert_eq!(asks(&h).len(), 4);
+    let work = h.task_dir("first", task).join("work");
+    let progress = git(&work, &["rev-parse", "HEAD"]);
+    assert_ne!(progress, at);
+    assert_eq!(git(&work, &["rev-parse", "HEAD^"]), at);
     assert_eq!(
         fs::read_to_string(h.task_dir("first", task).join("work/scratch")).unwrap(),
         "123"
@@ -167,6 +174,19 @@ async fn check_hand_back(mode: &str) {
             .unwrap()
             .get(0);
         assert_eq!(attempt, after);
+        assert_eq!(
+            git(&origin, &["rev-parse", &format!("lina/{}-2^", task.0)]),
+            progress
+        );
+        let base: String = db
+            .query_one(
+                "SELECT started_runtime->>'checkout' FROM goals.runs WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(base, at);
         assert_eq!(
             git(&origin, &["show", &format!("lina/{}-2:scratch", task.0)]),
             "12345678"

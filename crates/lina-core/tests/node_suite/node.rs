@@ -1060,6 +1060,7 @@ fn checkpoint(given: &Value) -> Value {
     .collect();
     let pair = Pair {
         run: serde_json::from_value(given["run"].clone()).unwrap(),
+        workspace_head: None,
         generation,
         parent: given["checkpoint"]["revision"].as_i64(),
         files,

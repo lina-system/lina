@@ -105,6 +105,24 @@ pub async fn reopened(tx: &Transaction<'_>, todo: Uuid) -> Result<(), StoreError
     Ok(())
 }
 
+pub(crate) async fn granted_target(
+    tx: &Transaction<'_>,
+    task: Uuid,
+    run: Uuid,
+    node: Uuid,
+    target: Option<&str>,
+) -> Result<Option<String>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT target FROM permissions.write_grants
+         WHERE task_id=$1 AND run_id=$2 AND node_id=$3 AND granted_at IS NOT NULL
+           AND ($4::text IS NULL OR target=$4) LIMIT 1",
+            &[&task, &run, &node, &target],
+        )
+        .await?
+        .map(|row| row.get(0)))
+}
+
 /// Called in the claim transaction so a rollback leaves the write available.
 pub async fn take(
     tx: &Transaction<'_>,

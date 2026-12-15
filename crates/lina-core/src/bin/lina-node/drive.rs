@@ -882,7 +882,12 @@ async fn observed(
         (None, None)
     };
     let checkout = if given.repo.is_some() {
-        Some(folder.revision().await?)
+        Some(
+            match given.pinned.as_ref().and_then(|pin| pin.checkout.as_ref()) {
+                Some(start) => start.clone(),
+                None => folder.revision().await?,
+            },
+        )
     } else {
         None
     };
@@ -1792,16 +1797,14 @@ pub async fn drive(
         && report.leak.is_none()
     {
         if report.limit_until.is_some() {
-            match updates
-                .before
-                .as_ref()
-                .ok_or(lina_core::goals::resume::Failure::Snapshot)
-                .and_then(|before| {
-                    let account_tmp = mac_account
-                        .filter(|_| container.is_none())
-                        .map(|_| run_temp.tmp.as_path());
-                    resume::snapshot(&folder, &given, account_tmp, before)
-                }) {
+            let account_tmp = mac_account
+                .filter(|_| container.is_none())
+                .map(|_| run_temp.tmp.as_path());
+            let snapshot = match &updates.before {
+                Some(before) => resume::snapshot(&folder, &given, account_tmp, before).await,
+                None => Err(lina_core::goals::resume::Failure::Snapshot),
+            };
+            match snapshot {
                 Ok(save) => report.checkpoint = Some(save),
                 Err(_) => report.resume_error = Some(lina_core::goals::resume::Failure::Snapshot),
             }
@@ -1980,6 +1983,8 @@ esac
             fs::read_to_string(resumed.work.join("input")).unwrap(),
             "before"
         );
+        given.workspace_head = Some(git(&["rev-parse", "HEAD"]));
+        assert!(resumed.checkout(&given).await.is_err());
         let mut next = config();
         pin_image(&mut next, None).await.unwrap();
         assert_eq!(next.image, b);

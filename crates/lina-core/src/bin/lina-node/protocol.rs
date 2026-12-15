@@ -88,6 +88,7 @@ pub struct Noted {
 
 #[derive(Deserialize)]
 pub struct Given {
+    pub workspace_head: Option<String>,
     pub setup: Option<String>,
     pub kit: Option<String>,
     pub pinned: Option<lina_core::goals::runtime::Runtime>,

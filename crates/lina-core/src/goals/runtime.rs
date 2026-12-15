@@ -1,5 +1,6 @@
 //! A lease reserves a slot. Only a matching observation of that slot authorizes a start.
 use super::{Claimed, RunId, TaskId, answers, lock, resume, run};
+use crate::permissions::write_grant;
 use crate::store::{StoreError, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -89,14 +90,15 @@ pub(crate) async fn reserve(
         claim.branch.as_deref(),
         kit,
     );
-    let offer = json!({"node":node,"setup":setup,"kit":kit});
+    let write = write_grant::granted_target(tx, claim.task.0, claim.run.0, machine, None).await?;
+    let offer = json!({"node":node,"setup":setup,"kit":kit,"write":write});
     let row = tx
         .query_one(
-            "UPDATE goals.runs SET runtime_offer=$3::jsonb ||
-        jsonb_build_object('write', (SELECT w.target FROM permissions.write_grants w
-            WHERE w.run_id=$1 AND w.node_id=$4 AND w.granted_at IS NOT NULL LIMIT 1))
-        WHERE run_id=$1 AND claim=$2 RETURNING started_runtime",
-            &[&claim.run.0, &claim.claim.0, &offer, &machine],
+            "UPDATE goals.runs SET runtime_offer=$3
+        WHERE run_id=$1 AND claim=$2 RETURNING started_runtime,
+        (SELECT pair->>'workspace_head' FROM goals.resume_points p WHERE p.run_id=$1
+         AND p.revision=goals.runs.resume_revision AND p.state='committed') AS workspace_head",
+            &[&claim.run.0, &claim.claim.0, &offer],
         )
         .await?;
     let first: Option<Value> = row.get(0);
@@ -112,7 +114,7 @@ pub(crate) async fn reserve(
         return Ok(None);
     }
     Ok(Some(
-        json!({"run":claim.run.0,"claim":claim.claim.0,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first}),
+        json!({"run":claim.run.0,"claim":claim.claim.0,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first,"workspace_head":row.get::<_,Option<String>>("workspace_head")}),
     ))
 }
 
@@ -188,9 +190,7 @@ pub(crate) async fn accept(
         CASE WHEN r.started_by='person' AND t.branch_holder='owner' THEN t.handed_head END,
         r.resume_revision IS NULL,t.brief,CASE WHEN r.started_by='person' THEN t.branch_start END,
         r.runtime_offer,r.started_runtime,r.start_accepted,
-        (SELECT target FROM permissions.write_grants w
-         WHERE w.run_id=r.run_id AND w.task_id=t.task_id AND w.node_id=$3 AND w.granted_at IS NOT NULL
-         AND w.target=CASE WHEN r.started_scope IS NULL THEN r.runtime_offer->>'write' ELSE r.started_scope->>'write' END LIMIT 1) AS allowed_write
+        coalesce(r.started_scope,r.runtime_offer)->>'write' AS requested_write
         FROM goals.runs r JOIN goals.tasks t USING(task_id)
         WHERE r.run_id=$1 AND r.claim=$2 AND r.node_id=$3 AND r.state='running'
         AND r.lease_until>clock_timestamp() FOR UPDATE OF r",&[&start.run,&start.claim,&machine]).await? else {return Ok(None)};
@@ -234,7 +234,12 @@ pub(crate) async fn accept(
         !row.get::<_, bool>("start_accepted") && row.get(13),
     )
     .await?;
-    let write = row.get("allowed_write");
+    let write = match row.get::<_, Option<&str>>("requested_write") {
+        Some(target) => {
+            write_grant::granted_target(tx, row.get(2), start.run, machine, Some(target)).await?
+        }
+        None => None,
+    };
     Ok(Some(run::delivery(row, write, answers)))
 }
 

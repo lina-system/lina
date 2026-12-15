@@ -183,13 +183,18 @@ fn local_files(
     Ok(saved)
 }
 
-pub(super) fn snapshot(
+pub(super) async fn snapshot(
     folder: &Folder,
     given: &Given,
     account_tmp: Option<&Path>,
     before: &BTreeSet<String>,
 ) -> Result<Save, Failure> {
     let assignment = given.checkpoint.as_ref().ok_or(Failure::Snapshot)?;
+    let workspace_head = if given.repo.is_some() {
+        Some(folder.revision().await.map_err(|_| Failure::Snapshot)?)
+    } else {
+        None
+    };
     let mut budget = MAX_UNENCODED_BYTES;
     let journal = journal(folder, given, &mut budget)?;
     let files = files(folder, given, &mut budget)?;
@@ -201,6 +206,7 @@ pub(super) fn snapshot(
         .collect();
     let pair = Pair {
         run: given.run,
+        workspace_head,
         generation: assignment.generation,
         parent: assignment.revision,
         files,
@@ -310,6 +316,11 @@ pub(super) async fn prepare(
     save.check(given.run).map_err(|_| Failure::Snapshot)?;
     let p = &save.pair;
     check_local_secrets(p, given)?;
+    if let Some(head) = &p.workspace_head
+        && folder.revision().await.map_err(|_| Failure::Workspace)? != *head
+    {
+        return Err(Failure::Workspace);
+    }
     if !continued {
         if folder
             .root
@@ -441,6 +452,7 @@ mod tests {
         };
         let pair = Pair {
             run: Uuid::new_v4(),
+            workspace_head: None,
             generation: 1,
             parent: None,
             files: BTreeMap::from([("reports".into(), file)]),

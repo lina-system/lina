@@ -70,6 +70,8 @@ pub struct SavedFile {
 #[derive(Serialize, Deserialize)]
 pub struct Pair {
     pub run: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_head: Option<String>,
     pub generation: i64,
     pub parent: Option<i64>,
     pub files: BTreeMap<String, SavedFile>,
@@ -146,7 +148,9 @@ impl Save {
         {
             return Err("resume: journal identity or digest changed");
         }
-        if p.digest() != self.digest
+        if p.workspace_head.as_ref().is_some_and(|head| {
+            !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit())
+        }) || p.digest() != self.digest
             || p.deleted
                 .iter()
                 .any(|name| !allowed(name) || p.files.contains_key(name))
