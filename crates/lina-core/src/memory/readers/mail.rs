@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use url::form_urlencoded::Serializer;
 
 use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
-use crate::memory::readers::{ChannelCursor, ReadError, http_client};
+use crate::memory::readers::{ReadError, http_client, load_cursor};
 
 pub const DEFAULT_API: &str = "https://gmail.googleapis.com";
 const LABELS: [&str; 2] = ["INBOX", "SENT"];
@@ -30,6 +30,8 @@ const MAX_RESULTS: usize = 50;
 /// Continuation state for a mail drain cycle so partial fetches never advance past unfetched IDs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MailState {
+    #[serde(default)]
+    account: Option<MailAccount>,
     #[serde(default)]
     pub watermark: Option<i64>,
     #[serde(default)]
@@ -188,7 +190,7 @@ impl MessageList {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailAccount([u8; 32]);
 
 impl MailAccount {
@@ -279,7 +281,7 @@ pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
     shared_mailboxes: &[String],
-    cursor: &ChannelCursor,
+    owner: &tokio_postgres::Client,
     state: &mut MailState,
     max_calls: usize,
     now: DateTime<Utc>,
@@ -292,21 +294,33 @@ pub async fn read_pass(
         max_calls,
     };
 
-    let Some(profile) = reader.get::<Profile>(Call::Profile).await? else {
-        return Ok(Vec::new());
-    };
+    let profile = reader
+        .get::<Profile>(Call::Profile)
+        .await?
+        .ok_or_else(|| ReadError::decode("missing profile"))?;
     let account = profile.email_address.trim().to_ascii_lowercase();
+    let identity = MailAccount::of(&account);
+    if account.is_empty() || state.account.is_some_and(|bound| bound != identity) {
+        return Err(ReadError::decode("mail account missing or changed"));
+    }
     let shared: Vec<String> = shared_mailboxes
         .iter()
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
     if shared.iter().any(|s| s == &account) {
-        state.drain = None;
-        return Ok(Vec::new());
+        return Err(ReadError::decode("shared mail account"));
     }
 
-    let lower = state.watermark.or(cursor.latest_ts_secs);
+    let cursor = load_cursor(owner, "mail", Some(&account)).await?;
+    // Older files cannot prove which account owned pending IDs, so rescan from the start.
+    let lower = if state.account.is_none() && *state != MailState::default() {
+        *state = MailState::default();
+        None
+    } else {
+        state.watermark.or(cursor.latest_ts_secs)
+    };
+    state.account = Some(identity);
     let upper = now.timestamp().max(lower.unwrap_or(i64::MIN));
     let drain = state.drain.get_or_insert_with(|| MailDrain {
         after: lower,
@@ -331,9 +345,9 @@ pub async fn read_pass(
             .map_err(|error| match error {
                 ReadError::Refused {
                     code: code @ ("sign_in_refused" | "grant_refused"),
-                } if !account.is_empty() => ReadError::MailRefused {
+                } => ReadError::MailRefused {
                     code,
-                    account: MailAccount::of(&account),
+                    account: identity,
                 },
                 other => other,
             })?
