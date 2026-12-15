@@ -636,31 +636,77 @@ def _skip_rust_item_prefix(code: str, j: int) -> int:
     return j
 
 
+_RUST_ITEM_HEAD = re.compile(
+    r"(?:pub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:default\s+)?"
+    r"(?:unsafe\s+)?"
+    r"(?:async\s+)?"
+    r"(?:const\s+)?"
+    r"(?:extern(?:\s+\"[^\"]*\")?\s+)?"
+    r"(?:(?:fn|struct|enum|union|trait|impl|mod|type|static|use)\b|macro_rules\s*!)"
+)
+
+
 def _rust_item_end(code: str, start: int) -> int:
     j = _skip_rust_item_prefix(code, start)
     n = len(code)
+    is_item = _RUST_ITEM_HEAD.match(code, j) is not None
     brace = 0
     paren = 0
     bracket = 0
+    angle = 0
     while j < n:
+        if not is_item:
+            two = code[j : j + 2]
+            if two == "=>":
+                if brace == 0 and paren == 0 and bracket == 0:
+                    angle = 0
+                j += 2
+                continue
+            if two in ("->", "<=", ">=", "<<", ">>"):
+                j += 2
+                continue
         ch = code[j]
         if ch == "(":
             paren += 1
-        elif ch == ")" and paren > 0:
-            paren -= 1
+        elif ch == ")":
+            if paren == 0:
+                if not is_item and brace == 0 and bracket == 0:
+                    return j
+            else:
+                paren -= 1
         elif ch == "[":
             bracket += 1
-        elif ch == "]" and bracket > 0:
-            bracket -= 1
+        elif ch == "]":
+            if bracket == 0:
+                if not is_item and brace == 0 and paren == 0:
+                    return j
+            else:
+                bracket -= 1
         elif ch == "{":
             brace += 1
         elif ch == "}":
-            if brace > 0:
-                brace -= 1
-                if brace == 0 and paren == 0 and bracket == 0:
-                    return j + 1
+            if brace == 0:
+                return j
+            brace -= 1
+            if brace == 0 and paren == 0 and bracket == 0:
+                end = j + 1
+                if not is_item:
+                    k = end
+                    while k < n and code[k].isspace():
+                        k += 1
+                    if k < n and code[k] == ",":
+                        return k + 1
+                return end
         elif ch == ";" and brace == 0 and paren == 0 and bracket == 0:
             return j + 1
+        elif not is_item and brace == 0 and paren == 0 and bracket == 0:
+            if ch == "<":
+                angle += 1
+            elif ch == ">" and angle > 0:
+                angle -= 1
+            elif ch == "," and angle == 0:
+                return j + 1
         j += 1
     return n
 

@@ -93,6 +93,7 @@ RULE_FIXTURES: dict[str, RuleFixture] = {
             "#[cfg(test)]\nfn test_helper() { unimplemented!(); }\n",
             "#[test]\nfn bare_test() { todo!(); }\n",
             "#[tokio::test(start_paused = true)]\nasync fn async_test() { unimplemented!(); }\n",
+            "#[cfg(test)]\nfn constrained<T, U>() where T: Send, U: Sync { todo!(); }\n",
             "#![cfg(test)]\nfn whole_file_test_only() { todo!(); unimplemented!(); }\n",
             "pub fn my_todo() {}\n",
         ],
@@ -379,6 +380,48 @@ def test_cli_scopes_inner_cfg_test_to_enclosing_module(tmp_path: Path):
     assert "::error file=crates/lina-core/src/scoped.rs,line=14::[rust-prod-stub]" in proc.stdout
     assert "line=9" not in proc.stdout
     assert "file_test_only.rs" not in proc.stdout
+    assert "2 error(s), 0 warning(s)" in proc.stdout
+
+
+def test_cli_bounds_cfg_test_on_variants_fields_and_match_arms(tmp_path: Path):
+    outbound_like = (
+        "enum Resolver {\n"
+        "    System,\n"
+        "    #[cfg(test)]\n"
+        "    Static(Vec<IpAddr>),\n"
+        "}\n"
+        "\n"
+        "pub fn strip_ipv6_brackets() {\n"
+        "    unimplemented!();\n"
+        "}\n"
+    )
+    struct_and_match = (
+        "struct S {\n"
+        "    #[cfg(test)]\n"
+        "    pub f: HashMap<String, i32>,\n"
+        "    real: i32,\n"
+        "}\n"
+        "\n"
+        "pub fn eval(x: i32) -> i32 {\n"
+        "    match x {\n"
+        "        #[cfg(test)]\n"
+        "        0 => todo!(),\n"
+        "        _ => unimplemented!(),\n"
+        "    }\n"
+        "}\n"
+    )
+    _write_files(
+        tmp_path,
+        {
+            "crates/lina-core/src/outbound.rs": outbound_like,
+            "crates/lina-core/src/arms.rs": struct_and_match,
+        },
+    )
+    proc = _run_cli(tmp_path)
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "::error file=crates/lina-core/src/outbound.rs,line=8::[rust-prod-stub]" in proc.stdout
+    assert "::error file=crates/lina-core/src/arms.rs,line=11::[rust-prod-stub]" in proc.stdout
+    assert "line=10" not in proc.stdout
     assert "2 error(s), 0 warning(s)" in proc.stdout
 
 
