@@ -509,6 +509,66 @@ async fn a_sweep_and_an_undo_cannot_both_spend_the_same_copy() {
     );
 }
 
+#[tokio::test]
+async fn a_sweep_counts_the_space_freed_by_another_undo_before_removing_the_oldest_copy() {
+    for (name, still_over) in [("space_fits", false), ("space_over", true)] {
+        let db = db_init(name, &["alpha"]);
+        let magpie = Magpie::start(Vec::new());
+        let (core, _) = start_gated(&db, &magpie, name);
+        let s = store(&db, 4).await;
+        let dir = core.home.join(keep::FOLDER);
+        let save = async |text: &str| {
+            let root = work(&format!("{name}_{text}"));
+            let path = root.join("notes");
+            fs::write(&path, text).unwrap();
+            let (id, handle) = kept(&s, &core, &root, "echo new > notes", "overwrite").await;
+            fs::write(&path, b"new").unwrap();
+            settle(&s, &core, id, &handle).await;
+            (id, path)
+        };
+        let (first, original) = save("first").await;
+        let limit = keep::store_size(&dir);
+        let (second, restored) = save("other").await;
+        let survivor = if still_over {
+            save("third").await
+        } else {
+            (first, original)
+        };
+        assert!(keep::store_size(&dir) > limit);
+
+        let sweep = s.shared(async |tx| {
+            tx.query_one("SELECT decision_id FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE", &[&first]).await?;
+            let sweep = tokio::spawn({
+                let s = s.clone();
+                let dir = dir.clone();
+                async move { decision::sweep_within(&s, &dir, 0, Duration::from_secs(3600), limit).await }
+            });
+            // Only the sweep can be waiting on this transaction's row lock.
+            let waiting = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while !tx.query_one(waiting, &[]).await?.get::<_, bool>(0) {
+                assert!(std::time::Instant::now() < until, "sweep never reached the oldest copy");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            decision::undo(&s, &dir, second).await?.unwrap();
+            assert_eq!(fs::read(&restored).unwrap(), b"other");
+            assert_eq!(keep::store_size(&dir) > limit, still_over);
+            Ok(sweep)
+        }).await.unwrap();
+        sweep.await.unwrap();
+        assert_eq!(
+            removed(&s).await,
+            Vec::from_iter(still_over.then_some(first))
+        );
+        assert_eq!(keep::store_size(&dir), limit);
+        decision::undo(&s, &dir, survivor.0).await.unwrap().unwrap();
+        assert_eq!(
+            fs::read(survivor.1).unwrap(),
+            if still_over { b"third" } else { b"first" }
+        );
+    }
+}
+
 async fn removed(s: &Store) -> Vec<i64> {
     s.shared(async |tx| {
         let r = tx.query("SELECT (evidence->>'decision')::bigint FROM permissions.decisions WHERE kind = 'removed' ORDER BY decision_id", &[]).await?;

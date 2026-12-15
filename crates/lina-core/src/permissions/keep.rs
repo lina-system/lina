@@ -1716,9 +1716,8 @@ fn hashes(snapshot: &Snapshot) -> Vec<String> {
         .collect()
 }
 
-/// Removes every stored file no snapshot names.
-/// The store's lock: shared while a snapshot is made, whole while stored files nothing names are removed.
-fn hold(kept: &Path, whole: bool) -> io::Result<fs::File> {
+/// A shared lock keeps collection from freeing bytes during a snapshot or a retention decision.
+pub(super) fn hold(kept: &Path, whole: bool) -> io::Result<fs::File> {
     private_dir(kept)?;
     let lock = fs::File::options()
         .create(true)
