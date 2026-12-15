@@ -55,6 +55,21 @@ Each reader is built in its own module with a closed `Call` enum and HTTP `GET` 
 - **Mail (`readers/mail.rs`):** account read-only OAuth token (`Authorization: Bearer`), inbox and sent with `nextPageToken` pagination, skipping `shared_mailboxes`, keeping attachments as `{name, kind}` only. Allowed calls: `GET /gmail/v1/users/me/profile`, `GET /gmail/v1/users/me/messages`, `GET /gmail/v1/users/me/messages/{id}`.
 - **Slack (`readers/slack.rs`):** user token with read grants (`Authorization: Bearer`), channels the user is in and direct messages, draining `conversations.history` pagination before advancing the room watermark. Allowed calls: `GET /auth.test`, `GET /users.conversations`, `GET /conversations.history`.
 
+### Owner read coverage (lina#1449)
+
+`GET /api/lina/channels/coverage` reads saved progress without contacting the provider. It requires the session token and an owner device. The server returns `401` for a missing or invalid token and `403` for another device. A successful response carries `Cache-Control: no-store`.
+
+`channels.mail` describes the enabled, configured mail reader. The server omits the key when the reader is disabled or missing. The response has no account identifier, so clients cannot match the status to an individual account on another screen.
+
+| `status` | Evidence |
+| --- | --- |
+| `uncollected` | No successful pass is recorded. |
+| `unknown` | The server cannot match a previous success to the current reader. This includes a restart before the first verified read, a configuration change and a mismatch between the saved cursor and the pass record. |
+| `failed` | The latest read failed or the reader is on hold for this connection. |
+| `read` | The profile check succeeded and the saved progress matches the successful pass on this server. |
+
+Only `read` includes progress. `last_success` gives the pass time and `last_pass_items` counts items handed to intake. A zero count can occur during pagination. `in_progress` marks an unfinished scan. `completed_through` is the upper bound of the last completed scan in Unix seconds, or `null` before one completes. `last_gap` is `null` if no gap was recorded. Otherwise it reports `kind: unavailable`, a positive `count` and the scan bounds `after` and `before` in Unix seconds. `after` can be `null` for an initial scan. An empty search alone cannot establish whether the reader ran or whether a period contained any mail.
+
 ### Mail read failures and gaps (lina#1369)
 
 A mail list response must contain a message array, a zero `resultSizeEstimate`, or a nonempty `nextPageToken`. A profile alone fails the list read. The failed pass leaves `memory.channel_passes.good_at` and the saved cursor unchanged. The next pass resumes from that cursor. A successful pass can still have pages or messages left to fetch.

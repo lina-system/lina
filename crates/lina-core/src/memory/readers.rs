@@ -3,6 +3,7 @@
 //! Each channel lives in its own submodule with only the HTTP GET calls that channel needs.
 //! Credentials are read from the install vault by item name in settings and never stored in files.
 
+mod coverage;
 pub mod discord;
 pub mod mail;
 pub mod slack;
@@ -74,6 +75,8 @@ impl Default for Endpoints {
 /// Non-secret continuation state carried across passes so call caps never drop or starve rooms.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReaderState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mail_check: Option<coverage::ReadProof>,
     #[serde(default)]
     pub discord: discord::DiscordState,
     #[serde(default)]
@@ -255,7 +258,7 @@ pub async fn run_once_with_budget(
     max_calls: usize,
     now: DateTime<Utc>,
 ) -> Vec<PassReport> {
-    let (channels, readers) = match store
+    let (revision, channels, readers) = match store
         .shared(async |tx| settings::channel_readers(tx).await)
         .await
     {
@@ -294,12 +297,19 @@ pub async fn run_once_with_budget(
 
     let mut reports = Vec::with_capacity(active.len());
     for (name, cfg) in active {
-        reports.push(
-            run_channel(
-                &mut owner, name, cfg, vault, endpoints, state, max_calls, now,
-            )
-            .await,
-        );
+        let check = if name == "mail" && max_calls > 1 {
+            coverage::ReadProof::begin(&owner, revision, now).await
+        } else {
+            None
+        };
+        let report = run_channel(
+            &mut owner, name, cfg, vault, endpoints, state, max_calls, now,
+        )
+        .await;
+        if name == "mail" && !report.skipped_held && report.error_code.is_none() {
+            state.mail_check = check;
+        }
+        reports.push(report);
     }
     reports
 }

@@ -84,6 +84,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/channels/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description An owner device can check the enabled mail reader without starting a read. An empty pass cannot establish that a period contained no messages. */
+        get: operations["getChannelCoverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/channels/intake": {
         parameters: {
             query?: never;
@@ -760,6 +777,11 @@ export interface components {
             kind: string;
             name: string;
         };
+        ChannelCoverage: {
+            channels: {
+                mail?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["MailCoverage"];
+            };
+        };
         ChannelIntakeFailed: {
             at: string;
             channel: string;
@@ -1042,6 +1064,24 @@ export interface components {
                 domain: string;
                 keywords: string[];
             }[];
+        };
+        MailCoverage: {
+            /** @description Upper bound of the last completed mailbox scan in Unix seconds. */
+            completed_through: number | null;
+            in_progress: boolean;
+            last_gap: {
+                after: number | null;
+                before: number;
+                count: number;
+                /** @enum {string} */
+                kind: "unavailable";
+            } | null;
+            /** @description Items passed to intake on the last successful pass. */
+            last_pass_items: number;
+            /** Format: date-time */
+            last_success: string;
+            /** @enum {string} */
+            status: "read";
         };
         MailReader: {
             field?: string;
@@ -1507,6 +1547,11 @@ export interface components {
             /** @enum {boolean} */
             ok: true;
         };
+        /** @description No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds. */
+        UnverifiedChannel: {
+            /** @enum {string} */
+            status: "uncollected" | "unknown" | "failed";
+        };
         UsageCounts: {
             month: number;
             today: number;
@@ -1755,6 +1800,30 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+        };
+    };
+    getChannelCoverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current reader status and any verified progress. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelCoverage"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
         };
     };
     ingestChannelPass: {
