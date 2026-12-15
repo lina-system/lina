@@ -13,30 +13,30 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 const COUNT: &str =
     "SELECT count(*) FROM public.routines WHERE keeper = $1 AND state <> 'removed' AND job IS NULL";
-const RECENT: &str =
-    "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id = $1 AND fired_at > $2)";
+const RECENT: &str = "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id = $1 AND (fired_at > $2 OR dispatch = 'checking'))";
 
-const STORED: &str = "SELECT cron, zone, prompt, state = 'on' FROM public.routines
+const STORED: &str = "SELECT cron, zone, prompt, state = 'on', check_script FROM public.routines
     WHERE keeper = $1 AND name = $2 AND state <> 'removed'";
 /// Existing active rows keep their id and conversation; removed rows free their name for reuse.
 const SET: &str = "INSERT INTO public.routines AS s
-        (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due)
-    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+        (routine_id, keeper, conversation_id, name, cron, zone, prompt, state, next_due, check_script)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
     ON CONFLICT (keeper, name) WHERE state <> 'removed' DO UPDATE SET cron = excluded.cron, zone = excluded.zone,
+        routine_revision = s.routine_revision + 1, check_script = excluded.check_script,
         prompt = excluded.prompt, state = excluded.state, next_due = excluded.next_due,
         state_at = CASE WHEN s.state = excluded.state THEN s.state_at ELSE now() END
     RETURNING routine_id";
-const DUE: &str = "SELECT routine_id, keeper, conversation_id, cron, zone, prompt, next_due
+const DUE: &str = "SELECT routine_id, keeper, conversation_id, cron, zone, prompt, next_due, check_script, routine_revision
     FROM public.routines WHERE job IS NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
 const JOBS_DUE: &str = "SELECT routine_id, job, cron, zone, next_due
     FROM public.routines WHERE job IS NOT NULL AND state = 'on' AND next_due <= $1 ORDER BY next_due, routine_id";
 const ADVANCE: &str = "UPDATE public.routines SET next_due = $3
     WHERE routine_id = $1 AND state = 'on' AND next_due = $2";
-const PAUSE: &str = "UPDATE public.routines SET state = 'off', state_at = now() WHERE routine_id = $1 AND keeper = $2 AND state = 'on'";
+const PAUSE: &str = "UPDATE public.routines SET state = 'off', routine_revision = routine_revision + 1, state_at = now() WHERE routine_id = $1 AND keeper = $2 AND state = 'on'";
 const RESUME_SCHEDULE: &str = "SELECT cron, zone FROM public.routines WHERE routine_id = $1 AND keeper = $2 AND state = 'off'";
-const RESUME: &str = "UPDATE public.routines SET state = 'on', state_at = now(), next_due = $3
+const RESUME: &str = "UPDATE public.routines SET state = 'on', routine_revision = routine_revision + 1, state_at = now(), next_due = $3
     WHERE routine_id = $1 AND keeper = $2 AND state = 'off'";
-const REMOVE: &str = "UPDATE public.routines SET state = 'removed', state_at = now()
+const REMOVE: &str = "UPDATE public.routines SET state = 'removed', routine_revision = routine_revision + 1, state_at = now()
     WHERE routine_id = $1 AND keeper = $2 AND state IN ('on', 'off')";
 const RUN: &str = "WITH live AS (
         SELECT routine_id, conversation_id, prompt FROM public.routines
@@ -56,13 +56,15 @@ const AUTOMATION_FIRES: &str =
     FROM (SELECT *, row_number() OVER (PARTITION BY routine_id ORDER BY slot DESC) AS n
           FROM public.fires WHERE routine_id = ANY($1)) AS ranked
     WHERE n <= 10 ORDER BY routine_id, n";
-const FIRE: &str = "INSERT INTO public.fires (routine_id, slot, missed, turn_id, fired_at) VALUES ($1, $2, $3, $4, $5)";
+const CANCEL: &str = "UPDATE public.fires SET dispatch = 'cancelled'
+    WHERE routine_id = $1 AND dispatch = 'checking'";
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RoutineChange<'a> {
     pub cron: Option<&'a str>,
     pub zone: Option<&'a str>,
     pub prompt: Option<&'a str>,
+    pub check_script: Option<&'a str>,
     pub condition: Option<&'a str>,
     pub on: Option<bool>,
 }
@@ -75,6 +77,8 @@ pub struct Due {
     pub cron: String,
     pub zone: String,
     pub prompt: String,
+    pub check_script: Option<String>,
+    pub revision: i64,
     pub next_due: DateTime<Utc>,
 }
 
@@ -99,7 +103,6 @@ pub struct Fire {
     pub slot: DateTime<Utc>,
     pub missed: i32,
     pub next_due: DateTime<Utc>,
-    pub turn: Uuid,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +116,8 @@ pub enum Move {
 pub struct Fired {
     pub slot: i64,
     pub missed: i32,
-    pub turn: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<Uuid>,
     pub at: i64,
     #[serde(flatten)]
     pub outcome: Option<Outcome>,
@@ -153,7 +157,7 @@ fn split_monitor(prompt: &str) -> RoutinePrompt<'_> {
     }
 }
 
-fn instruction(prompt: &str) -> String {
+pub(super) fn instruction(prompt: &str) -> String {
     let RoutinePrompt {
         public_condition,
         private_action: action,
@@ -181,6 +185,12 @@ pub async fn routine_set(
         given
             .map(str::to_owned)
             .or_else(|| stored.as_ref().map(|r| r.get(col)))
+    };
+    let script = match change.check_script {
+        None => stored.as_ref().and_then(|r| r.get::<_, Option<&str>>(4)),
+        Some("") => None,
+        Some(name) if super::script::valid(name) && redact::stored(name) == name => Some(name),
+        Some(_) => return Ok(Err(RoutineError::CheckScript)),
     };
     let previous = stored.as_ref().map(|row| split_monitor(row.get(2)));
     let (Some(cron), Some(zone), Some(action)) = (
@@ -242,12 +252,18 @@ pub async fn routine_set(
             &prompt,
             &state,
             &SystemTime::from(next_due),
+            &script,
         ],
     )
     .await?;
-    if stored.is_none() {
-        let evidence =
+    if stored.is_some() {
+        exec(tx, CANCEL, &[&id]).await?;
+    } else {
+        let mut evidence =
             serde_json::json!({"cron": cron, "zone": zone, "prompt": instruction(&prompt)});
+        if let Some(name) = script {
+            evidence["check_script"] = name.into();
+        }
         decision::routine(tx, keeper, conv, name, id, evidence).await?;
     }
     event(tx, id).await?;
@@ -266,6 +282,8 @@ pub async fn routines_due(
         zone: row.get(4),
         prompt: instruction(row.get(5)),
         next_due: row.get::<_, SystemTime>(6).into(),
+        check_script: row.get(7),
+        revision: row.get(8),
     })
     .await
 }
@@ -315,29 +333,25 @@ async fn recent(
     query_col(tx, RECENT, &[&id.0, &SystemTime::from(since)]).await
 }
 
-pub async fn routine_fire(tx: &Transaction<'_>, due: &Due, fire: Fire) -> Result<bool, StoreError> {
+pub(super) async fn claim(tx: &Transaction<'_>, due: &Due, fire: Fire) -> Result<bool, StoreError> {
     lock(tx).await?;
-    if !advance(tx, due.routine, due.next_due, fire.next_due).await? {
-        return Ok(false);
-    }
-    if recent(tx, due.routine, fire.at).await? {
-        event(tx, due.routine.0).await?;
-        return Ok(false);
-    }
-    exec(
+    let moved = exec_hit(
         tx,
-        FIRE,
+        "UPDATE public.routines SET next_due = $3
+        WHERE routine_id = $1 AND state = 'on' AND next_due = $2 AND routine_revision = $4",
         &[
             &due.routine.0,
-            &SystemTime::from(fire.slot),
-            &fire.missed,
-            &fire.turn,
-            &SystemTime::from(fire.at),
+            &SystemTime::from(due.next_due),
+            &SystemTime::from(fire.next_due),
+            &due.revision,
         ],
     )
     .await?;
+    if !moved {
+        return Ok(false);
+    }
     event(tx, due.routine.0).await?;
-    Ok(true)
+    Ok(!recent(tx, due.routine, fire.at).await?)
 }
 
 /// Core jobs emit no fire row or event.
@@ -376,6 +390,7 @@ pub async fn routine_move(
     if !moved {
         return Ok(false);
     }
+    exec(tx, CANCEL, &[&id.0]).await?;
     event(tx, id.0).await?;
     Ok(true)
 }
@@ -451,6 +466,7 @@ async fn read(
                 at: row.get(4),
                 outcome: row.get::<_, Option<&str>>(5).map(|value| match value {
                     "quiet" => Outcome::Quiet,
+                    "skipped_by_check" => Outcome::SkippedByCheck,
                     "failed" => Outcome::Failed { reason: row.get(6) },
                     _ => unreachable!("fire_outcome constrains reported outcomes"),
                 }),

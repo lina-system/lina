@@ -370,6 +370,15 @@ pub async fn serve_with_readers(
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));
     }
+    let pending = crate::scheduler::pending(&app.services.store)
+        .await
+        .map_err(io::Error::other)?;
+    {
+        let mut waiting = app.waiting.lock().await;
+        for turn in pending {
+            talk::push_quiet(&app, &mut waiting, turn);
+        }
+    }
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }

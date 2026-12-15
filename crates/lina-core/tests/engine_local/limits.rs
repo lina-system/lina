@@ -62,6 +62,7 @@ async fn person_gets_the_next_reaped_place_ahead_of_queued_routines() {
             cron: Some("0 0 1 1 *"),
             zone: Some("UTC"),
             prompt: Some("weekly review"),
+            check_script: None,
             condition: None,
             on: None,
         };

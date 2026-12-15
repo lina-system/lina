@@ -285,19 +285,19 @@ components:
           type: array
           items:
             type: object
-            required: [slot, missed, turn, at]
+            required: [slot, missed, at]
             properties:
               slot: {type: integer}
               missed: {type: integer}
-              turn: {type: string, format: uuid}
+              turn: {type: string, format: uuid, description: The turn this fire started. Omitted when the fire started no turn.}
               at: {type: integer}
               outcome:
                 type: string
-                enum: [quiet, failed]
-                description: The run's result, set when the routine reports a failure or when a run that asked to finish quietly ends. Absent otherwise.
+                enum: [quiet, failed, skipped_by_check]
+                description: The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
               reason:
                 type: string
-                description: The reason the routine gave for a failed check, or the call that failed or had no result. Only present for failed outcomes.
+                description: The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes.
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     SourceError: {type: object, required: [source, message], properties: {source: {type: string, enum: [work, worker, devices, metrics, quota, hermes, magpie]}, message: {type: string}}}
     Errors: {type: array, items: {$ref: '#/components/schemas/SourceError'}}

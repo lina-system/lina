@@ -102,7 +102,7 @@ export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
       {automation.fires.length ? (
         <ol class="rows" aria-label={AUTOMATION.history}>
           {automation.fires.map((fire) => (
-            <li class="row" key={fire.turn}>
+            <li class="row" key={fire.turn ?? fire.slot}>
               <div class="row-body">
                 <span class="lines">
                   <span class="wrap-line">{dateClock(fire.at)}{fire.outcome && `${SEP}${AUTOMATION[fire.outcome]}`}</span>

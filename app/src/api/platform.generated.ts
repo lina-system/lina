@@ -626,15 +626,18 @@ export interface components {
                 at: number;
                 missed: number;
                 /**
-                 * @description The run's result, set when the routine reports a failure or when a run that asked to finish quietly ends. Absent otherwise.
+                 * @description The run's result, set when a routine reports a failure, a quiet request settles, a pre-check skips the turn or the turn after a pre-check fails. Absent otherwise.
                  * @enum {string}
                  */
-                outcome?: "quiet" | "failed";
-                /** @description The reason the routine gave for a failed check, or the call that failed or had no result. Only present for failed outcomes. */
+                outcome?: "quiet" | "failed" | "skipped_by_check";
+                /** @description The reported reason, the call that failed or had no result, or a generic turn failure. Only present for failed outcomes. */
                 reason?: string;
                 slot: number;
-                /** Format: uuid */
-                turn: string;
+                /**
+                 * Format: uuid
+                 * @description The turn this fire started. Omitted when the fire started no turn.
+                 */
+                turn?: string;
             }[];
             /** Format: uuid */
             id: string;

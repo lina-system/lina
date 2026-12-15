@@ -52,7 +52,7 @@ Preconditions:
 - The page is `/app/?source=synthetic&chats=demo&cards=demo&reports=demo`: two agents have a last message (`&chats=demo`), the first agent's chat holds the goal cards `G6` to `G9` and a report card.
 
 - **Stack.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive sidebar`. On `#/talk/ag-1` the panel button opens the agent's page (`side-agent`, no `side-back`, one `side-close`, the address `#/talk/ag-1/me`); closed, the title of `G7`'s card opens `#/talk/ag-1/items/G7` with the title `목표`, `side-back` and `side-close`; back shows the agent's page; the card again, `side-close`, and the panel button open the agent's page, not the item.
-- **Agent page.** Check that G1 precedes G4. Open G4 and go back. Open the morning routine, pause it, run it once, and check that the history gains one entry. Resume it and go back to its list.
+- **Agent page.** Check that G1 precedes G4. Open G4 and go back. Open the morning routine, pause it, run it once, and check that the history gains one entry. Resume it and go back to its list. Open Inventory and check that its skipped run appears between the failure and the quiet result.
 - **Agent settings.** Open the agent's page and choose `에이전트 설정`. Check the read-only tastes and relationship, correct a refused colour, save all six fields and reopen. `대화로 바꾸기` closes the panel and focuses the existing draft. A second agent has the relationship line alone.
 - **Activity.** The status line opens `활동` with the agent's goals; a goal row stacks `목표` on top and back returns to `활동`.
 - **History.** From the agent's page, from `G7`'s item and from a goal in the activity, one browser back returns to `#/talk/ag-1` with no `side-panel`.
@@ -75,4 +75,4 @@ Preconditions:
 
 - No tab bar inside the sidebar.
 - No model switch in the conversation.
-- Condition-based monitors are outside this check.
+- Evaluating monitor conditions is outside this check.
