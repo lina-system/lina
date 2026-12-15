@@ -413,7 +413,7 @@ impl McpOAuthProxy {
         {
             for (name, value) in extra {
                 if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
-                    && !is_hop_or_auth_header(&header)
+                    && !is_proxy_managed_header(&header)
                     && let Some(value) = value.as_str()
                 {
                     req = req.header(header, value);
@@ -421,11 +421,12 @@ impl McpOAuthProxy {
             }
         }
         for (name, value) in incoming_headers {
-            if is_hop_or_auth_header(name) {
+            if is_proxy_managed_header(name) {
                 continue;
             }
             req = req.header(name, value);
         }
+        req = req.header(header::ACCEPT_ENCODING, "identity");
         req = req.header(
             header::AUTHORIZATION,
             format!("Bearer {}", record.tokens.access_token),
@@ -540,6 +541,14 @@ async fn handle_proxy_request(
 }
 
 async fn relay_upstream_response(resp: reqwest::Response, masker: &SecretMasker) -> Response {
+    if resp
+        .headers()
+        .get_all(header::CONTENT_ENCODING)
+        .iter()
+        .any(|value| !value.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
     let status = resp.status();
     let mut out = Response::builder().status(status);
     for name in [
@@ -614,10 +623,11 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
     }
 }
 
-fn is_hop_or_auth_header(name: &HeaderName) -> bool {
+fn is_proxy_managed_header(name: &HeaderName) -> bool {
     matches!(
         name.as_str(),
         "host"
+            | "accept-encoding"
             | "authorization"
             | "connection"
             | "keep-alive"

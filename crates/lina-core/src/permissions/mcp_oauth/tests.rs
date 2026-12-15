@@ -2,7 +2,7 @@ use super::*;
 use crate::wire::servers::read_for_agent;
 use axum::{
     Json, Router,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header::ACCEPT_ENCODING},
     response::{IntoResponse, Sse, sse::Event},
     routing::post,
 };
@@ -38,6 +38,13 @@ async fn engine_routes_and_refresh_lifetime() {
                 let c = c.clone();
                 let pair = pair.clone();
                 async move {
+                    if !headers.get_all(ACCEPT_ENCODING).iter().eq(["identity"]) {
+                        return StatusCode::NOT_ACCEPTABLE.into_response();
+                    }
+                    if request["method"] == "tools/list" {
+                        return ([("content-encoding", "gzip")], "unexpected encoding")
+                            .into_response();
+                    }
                     if request["method"] == "tools/call" {
                         let events = stream::once(async {
                             json!({
@@ -80,7 +87,7 @@ async fn engine_routes_and_refresh_lifetime() {
     let rt = McpOAuthRuntime::new(home.clone());
     rt.proxy.start().await.unwrap();
     let url = format!("{base}/mcp");
-    let entry = json!({"url":url,"auth":"oauth"});
+    let entry = json!({"url":url,"auth":"oauth","headers":{"Accept-Encoding":"br"}});
     let config = home.join("mcp.json");
     fs::write(
         &config,
@@ -119,7 +126,14 @@ async fn engine_routes_and_refresh_lifetime() {
     let b = wire[1]["url"].as_str().unwrap();
     let auth = wire[0]["headers"]["Authorization"].as_str().unwrap();
     assert!(auth.starts_with("Bearer lina_mcp_"));
-    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(HeaderMap::from_iter([(
+            ACCEPT_ENCODING,
+            "gzip, deflate, br, zstd".parse().unwrap(),
+        )]))
+        .build()
+        .unwrap();
     let request = |url: &str| {
         http.post(url)
             .header("Authorization", auth)
@@ -155,6 +169,16 @@ async fn engine_routes_and_refresh_lifetime() {
     let view =
         prepared.access["my mail"].card("first-access first-refresh next-access next-refresh");
     assert_eq!(view.matches(crate::permissions::redact::SECRET).count(), 4);
+
+    let encoded = http
+        .post(a)
+        .header("Authorization", auth)
+        .json(&json!({"jsonrpc":"2.0", "id":6, "method":"tools/list"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(encoded.status(), StatusCode::BAD_GATEWAY);
+    assert!(encoded.bytes().await.unwrap().is_empty());
 
     let mut long_call = http
         .post(a)
