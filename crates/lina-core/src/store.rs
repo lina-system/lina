@@ -27,6 +27,8 @@ impl AgentId {
 pub enum StoreError {
     #[error("the store connection string must name the lina_app user")]
     NotAppDsn,
+    #[error("goal {0} has no reading")]
+    MissingGoalReading(uuid::Uuid),
     #[error("another core holds this store")]
     Locked,
     #[error("the connection that holds the core lock ended")]

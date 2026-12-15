@@ -695,7 +695,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     }
     let stand = goals::stand(tx, goal.id)
         .await?
-        .expect("a goal of the pass has a reading");
+        .ok_or(StoreError::MissingGoalReading(goal.id.0))?;
     match stand.reading {
         Reading::Running if !pending && goals::goal_wake(tx, goal.id).await? => Ok(Driven::Turn(
             session::admit_wake(tx, goal, &row, &stand.detail.join("; ")).await?,
