@@ -52,7 +52,8 @@ pub(crate) async fn end_guard(
             WHERE p.run_id=r.run_id AND p.revision=r.resume_revision
               AND p.state='committed' AND p.pins=r.resume_pins)) IS TRUE
         FROM goals.runs r WHERE run_id=$1 AND node_id=$2 AND
-        ((claim=$3 AND state='running' AND start_accepted AND lease_until>clock_timestamp()) OR
+        ((claim=$3 AND state='running' AND lease_until>clock_timestamp()
+          AND (start_accepted OR (runtime_offer IS NULL AND started_runtime IS NULL))) OR
          (state='checking' AND EXISTS (SELECT FROM goals.run_checks c
              WHERE c.run_id=r.run_id AND c.end_claim=$3))) FOR UPDATE";
     let row = tx.query_opt(sql, &[&run.0, &node, &claim.0]).await?;
@@ -297,8 +298,9 @@ pub(crate) async fn publish(
     save: Option<&Save>,
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
-    let sql="SELECT claim_generation,resume_revision,resume_pins,task_id FROM goals.runs
-        WHERE run_id=$1 AND claim=$2 AND state='running' AND start_accepted AND lease_until>clock_timestamp() FOR UPDATE";
+    let sql = "SELECT claim_generation,resume_revision,resume_pins,task_id FROM goals.runs
+        WHERE run_id=$1 AND claim=$2 AND state='running' AND lease_until>clock_timestamp()
+          AND (start_accepted OR (runtime_offer IS NULL AND started_runtime IS NULL)) FOR UPDATE";
     let Some(r) = tx.query_opt(sql, &[&run.0, &claim.0]).await? else {
         return Ok(false);
     };

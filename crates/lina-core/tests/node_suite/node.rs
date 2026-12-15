@@ -2106,6 +2106,48 @@ async fn a_rejected_snapshot_does_not_replace_the_previous_pair() {
 }
 
 #[tokio::test]
+async fn runtime652_only_the_live_pre_upgrade_claim_can_finish_without_an_offer() {
+    let h = Harness::with_args("runtime652_live", &["--lease", "90"]).await;
+    let (machine, token) = h.join("old").await;
+    let node = h.scripted(&token);
+    let live = async |tool: &str| {
+        let (_, _, id) = queued_task(&h, other(), "already running").await;
+        let claim = Uuid::new_v4();
+        h.shared(async |tx| {
+            tx.execute(
+                "UPDATE goals.runs SET state='running', node_id=$2, claim=$3,
+                lease_until=now()+interval '90 seconds', tool=$4 WHERE run_id=$1",
+                &[&id.0, &machine.0, &claim, &tool],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+        (id, claim)
+    };
+    let (id, claim) = live("claude").await;
+    let run = id.0.to_string();
+    assert_eq!(
+        node.end(&run, &Uuid::new_v4().to_string(), "stale").await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        node.end(&run, &claim.to_string(), "finished before upgrade")
+            .await,
+        StatusCode::NO_CONTENT
+    );
+    let ended: bool = h.shared(async |tx| Ok(tx.query_one("SELECT state <> 'running' AND claim IS NULL AND started_runtime IS NULL AND NOT start_accepted AND result='finished before upgrade' FROM goals.runs WHERE run_id=$1", &[&id.0]).await?.get(0))).await;
+    assert!(ended);
+
+    let (engine, claim) = live("lina-engine").await;
+    let response=node.client.post(format!("{}/runs/{}/end", node.base,engine.0)).bearer_auth(&token)
+        .json(&json!({"claim":claim,"cause":"exit","exit_code":1,"limit_until":0,"result":null,"head":null}))
+        .send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(h.run_state(engine).await, "unverified");
+}
+
+#[tokio::test]
 async fn runtime652_start_once_and_protect() {
     let mut h = Harness::with_args("runtime652", &["--lease", "90"]).await;
     let (_, _, id) = queued_task(&h, other(), "marker652").await;
