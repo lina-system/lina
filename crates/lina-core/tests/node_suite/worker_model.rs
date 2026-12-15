@@ -798,15 +798,17 @@ async fn a_request_a_stop_cut_off_keeps_the_model_its_answer_named_and_none_it_d
     let run: Uuid = t.run.parse().unwrap();
     let sql = "SELECT request_id, failed, response_model, (usage ->> 'total_tokens')::bigint FROM public.model_calls
         WHERE run_id = $1";
-    let mut got: Vec<(Uuid, bool, Option<String>, Option<i64>)> =
-        t.h.shared(async |tx| {
-            let rows = tx.query(sql, &[&run]).await?;
-            Ok(rows
-                .iter()
-                .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
-                .collect())
-        })
-        .await;
+    let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let mut got: Vec<(Uuid, bool, Option<String>, Option<i64>)> = db
+        .query(sql, &[&run])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+        .collect();
     got.sort();
     let named = Some("model-a-2026-12".to_owned());
     let mut want = vec![
