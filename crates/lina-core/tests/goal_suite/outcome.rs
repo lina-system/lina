@@ -10,7 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 /// Client ids for messages after the first two, one per message.
-const MORE: [&str; 19] = [
+const MORE: [&str; 20] = [
     "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
     "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
     "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
@@ -30,6 +30,7 @@ const MORE: [&str; 19] = [
     "06d9f874-c9a0-4b1c-9e43-9ab9a8f7e6d0",
     "17eaa985-dab1-4c2d-8f54-abcab9a8f7e1",
     "28fbba96-ebc2-4d3e-9065-bcdbcab9a8f2",
+    "390ccba7-fcd3-4e4f-a176-cdecdbcab9a3",
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
@@ -185,6 +186,7 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "How many rows did you include",
         "이거 맞아",
         "이거 맞아?",
+        "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {

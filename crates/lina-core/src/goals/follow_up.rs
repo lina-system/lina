@@ -541,6 +541,10 @@ mod tests {
     #[test]
     fn questions_and_thanks_correct_nothing() {
         for said in [
+            "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
+            "이 도구가 무슨 형식을 지원해 줄 수 있어요?",
+            "여기서 뭘 확인해 줄 수 있나요?",
+            "어디까지 처리해 줄 수 있어?",
             "이거 맞아",
             "이거 맞아요",
             "이게 맞아",
@@ -661,6 +665,9 @@ mod tests {
     #[test]
     fn what_is_still_wanted_corrects_even_asked_as_a_question() {
         for said in [
+            "이거 4월로 바꿔 줄 수 있어요?",
+            "누가 승인했는지 열을 추가해 주실 수 있어요?",
+            "어떤 출처를 썼는지 표시해서 바꿔 주실 수 있어요?",
             "제목을 4월로 바꿔 주실 수 있어요?",
             "제목을 4월로 바꿔 주실 수 있나요?",
             "제목을 4월로 바꿔 주실 수 있습니까",
