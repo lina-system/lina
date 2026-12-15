@@ -406,217 +406,84 @@ async fn run_tx(
         authorize_target(tx, &order, scope, target, &explicit, refs).await?;
     }
 
+    // Record each explicit child before deleting a parent can cascade through it.
+    let mut plan: Vec<_> = refs.iter().enumerate().collect();
+    plan.sort_by_key(|(_, target)| match target {
+        TargetRef::Line(_) => 0,
+        TargetRef::Span(_) => 1,
+        TargetRef::Source(_) | TargetRef::Rule(_) => 2,
+        TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
+    });
+    let mut removed = vec![false; refs.len()];
+    let include_history = scope == Scope::PageAndHistory;
+    let message = &order.message_id;
+    let person = &order.person_ref;
+    for (index, target) in plan {
+        let row = match target {
+            TargetRef::Line(id) => tx.query_one(FORGET_LINE, &[id, message, person]).await?,
+            TargetRef::Message(uid) => tx.query_one(FORGET_MSG, &[uid, message, person]).await?,
+            TargetRef::Source(id) => tx.query_one(FORGET_SOURCE, &[id, message, person]).await?,
+            TargetRef::Span(id) => tx.query_one(FORGET_SPAN, &[id, message, person]).await?,
+            TargetRef::Page(slug) => {
+                tx.query_one(FORGET_PAGE, &[slug, &include_history, message, person])
+                    .await?
+            }
+            TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
+            TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
+        };
+        match row.get::<_, &str>(0) {
+            "forgotten" => removed[index] = true,
+            "already_forgotten" => continue,
+            "is_order" => {
+                return Err(ForgetError::refuse(
+                    "cannot forget the message that requested deletion",
+                    false,
+                ));
+            }
+            _ => {
+                return Err(ForgetError::refuse(
+                    format!(
+                        "Cannot forget {}. Check the reference and your permissions.",
+                        target.display()
+                    ),
+                    true,
+                ));
+            }
+        }
+        match target {
+            TargetRef::Line(_) => {
+                let page_path: Option<String> = row.get("page_path");
+                let line_text: Option<String> = row.get("line_text");
+                if row.get::<_, bool>("in_file")
+                    && let (Some(path), Some(text)) = (page_path, line_text)
+                {
+                    repo_work
+                        .in_file_lines
+                        .push((path, pages::line_digest(&text)));
+                }
+                repo_work.sync_refinements = true;
+            }
+            TargetRef::Page(_) => repo_work.purged_pages.push((
+                row.get("page_id"),
+                row.get("page_path"),
+                include_history,
+            )),
+            TargetRef::Message(_)
+            | TargetRef::Source(_)
+            | TargetRef::Span(_)
+            | TargetRef::Channel(_) => {
+                repo_work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
+            }
+            TargetRef::Rule(_) => {}
+        }
+    }
     let mut forgotten = Vec::new();
     let mut already_forgotten = Vec::new();
-
-    for target in refs {
-        match target {
-            TargetRef::Line(id) => {
-                let row = tx
-                    .query_one(FORGET_LINE, &[id, &order.message_id, &order.person_ref])
-                    .await?;
-                let status: String = row.get(0);
-                match status.as_str() {
-                    "forgotten" => {
-                        let in_file: bool = row.get(3);
-                        let page_path: Option<String> = row.get(2);
-                        let line_text: Option<String> = row.get(5);
-                        if in_file && let (Some(path), Some(text)) = (page_path, line_text) {
-                            repo_work
-                                .in_file_lines
-                                .push((path, pages::line_digest(&text)));
-                        }
-                        repo_work.sync_refinements = true;
-                        forgotten.push(target.display());
-                    }
-                    "already_forgotten" => already_forgotten.push(target.display()),
-                    "unauthorized" => {
-                        return Err(ForgetError::refuse(
-                            format!("not authorized to forget {}", target.display()),
-                            false,
-                        ));
-                    }
-                    _ => {
-                        return Err(ForgetError::refuse(
-                            format!("{} was not found in readable memory", target.display()),
-                            true,
-                        ));
-                    }
-                }
-            }
-            TargetRef::Message(uid) => {
-                let row = tx
-                    .query_one(FORGET_MSG, &[uid, &order.message_id, &order.person_ref])
-                    .await?;
-                let status: String = row.get(0);
-                match status.as_str() {
-                    "forgotten" => {
-                        let affected: Vec<i64> = row.get(2);
-                        if !affected.is_empty() {
-                            repo_work.sync_refinements = true;
-                        }
-                        forgotten.push(target.display());
-                    }
-                    "already_forgotten" => already_forgotten.push(target.display()),
-                    "is_order" => {
-                        return Err(ForgetError::refuse(
-                            "cannot forget the message that requested deletion",
-                            false,
-                        ));
-                    }
-                    "unauthorized" => {
-                        return Err(ForgetError::refuse(
-                            format!("not authorized to forget {}", target.display()),
-                            false,
-                        ));
-                    }
-                    _ => {
-                        return Err(ForgetError::refuse(
-                            format!("{} was not found", target.display()),
-                            true,
-                        ));
-                    }
-                }
-            }
-            TargetRef::Source(id) => {
-                let row = tx
-                    .query_one(FORGET_SOURCE, &[id, &order.message_id, &order.person_ref])
-                    .await?;
-                let status: String = row.get(0);
-                match status.as_str() {
-                    "forgotten" => {
-                        let affected: Vec<i64> = row.get(1);
-                        if !affected.is_empty() {
-                            repo_work.sync_refinements = true;
-                        }
-                        forgotten.push(target.display());
-                    }
-                    "already_forgotten" => already_forgotten.push(target.display()),
-                    "unauthorized" => {
-                        return Err(ForgetError::refuse(
-                            format!("not authorized to forget {}", target.display()),
-                            false,
-                        ));
-                    }
-                    _ => {
-                        return Err(ForgetError::refuse(
-                            format!("{} was not found", target.display()),
-                            true,
-                        ));
-                    }
-                }
-            }
-            TargetRef::Span(id) => {
-                let row = tx
-                    .query_one(FORGET_SPAN, &[id, &order.message_id, &order.person_ref])
-                    .await?;
-                let status: String = row.get(0);
-                match status.as_str() {
-                    "forgotten" => {
-                        let affected: Vec<i64> = row.get(1);
-                        if !affected.is_empty() {
-                            repo_work.sync_refinements = true;
-                        }
-                        forgotten.push(target.display());
-                    }
-                    "already_forgotten" => already_forgotten.push(target.display()),
-                    "unauthorized" => {
-                        return Err(ForgetError::refuse(
-                            format!("not authorized to forget {}", target.display()),
-                            false,
-                        ));
-                    }
-                    _ => {
-                        return Err(ForgetError::refuse(
-                            format!("{} was not found", target.display()),
-                            true,
-                        ));
-                    }
-                }
-            }
-            TargetRef::Page(slug) => {
-                let include_history = scope == Scope::PageAndHistory;
-                let row = tx
-                    .query_one(
-                        FORGET_PAGE,
-                        &[slug, &include_history, &order.message_id, &order.person_ref],
-                    )
-                    .await?;
-                let status: String = row.get(0);
-                match status.as_str() {
-                    "forgotten" => {
-                        let page_id: i64 = row.get(1);
-                        let page_path: Option<String> = row.get(2);
-                        repo_work
-                            .purged_pages
-                            .push((page_id, page_path, include_history));
-                        forgotten.push(target.display());
-                    }
-                    "already_forgotten" => already_forgotten.push(target.display()),
-                    "unauthorized" => {
-                        return Err(ForgetError::refuse(
-                            format!("not authorized to forget {}", target.display()),
-                            false,
-                        ));
-                    }
-                    _ => {
-                        return Err(ForgetError::refuse(
-                            format!("{} was not found", target.display()),
-                            true,
-                        ));
-                    }
-                }
-            }
-            TargetRef::Rule(id) => {
-                let status: String = tx
-                    .query_one(FORGET_RULE, &[id, &order.message_id, &order.person_ref])
-                    .await?
-                    .get(0);
-                match status.as_str() {
-                    "forgotten" => forgotten.push(target.display()),
-                    "already_forgotten" => already_forgotten.push(target.display()),
-                    "unauthorized" => {
-                        return Err(ForgetError::refuse(
-                            format!("not authorized to forget {}", target.display()),
-                            false,
-                        ));
-                    }
-                    _ => {
-                        return Err(ForgetError::refuse(
-                            format!("{} was not found", target.display()),
-                            true,
-                        ));
-                    }
-                }
-            }
-            TargetRef::Channel(id) => {
-                let row = tx
-                    .query_one(FORGET_CHAN, &[id, &order.message_id, &order.person_ref])
-                    .await?;
-                let status: String = row.get(0);
-                match status.as_str() {
-                    "forgotten" => {
-                        let affected: Vec<i64> = row.get(1);
-                        if !affected.is_empty() {
-                            repo_work.sync_refinements = true;
-                        }
-                        forgotten.push(target.display());
-                    }
-                    "already_forgotten" => already_forgotten.push(target.display()),
-                    "unauthorized" => {
-                        return Err(ForgetError::refuse(
-                            format!("not authorized to forget {}", target.display()),
-                            false,
-                        ));
-                    }
-                    _ => {
-                        return Err(ForgetError::refuse(
-                            format!("{} was not found", target.display()),
-                            true,
-                        ));
-                    }
-                }
-            }
+    for (target, changed) in refs.iter().zip(removed) {
+        if changed {
+            forgotten.push(target.display());
+        } else {
+            already_forgotten.push(target.display());
         }
     }
 

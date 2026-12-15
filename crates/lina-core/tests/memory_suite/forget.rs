@@ -952,6 +952,175 @@ async fn briefing_fresh_detects_withdrawal_and_compiled_change() {
 }
 
 #[tokio::test]
+async fn forget_batch_message_and_line_in_either_order() {
+    check_batch_pair("batch_message", |_, _, _, line| {
+        [TargetRef::Message("report".into()), TargetRef::Line(line)]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forget_batch_source_and_span_in_either_order() {
+    check_batch_pair("batch_source", |source, span, _, _| {
+        [TargetRef::Source(source), TargetRef::Span(span)]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forget_batch_page_and_line_in_either_order() {
+    check_batch_pair("batch_page", |_, _, page, line| {
+        [TargetRef::Page(page), TargetRef::Line(line)]
+    })
+    .await;
+}
+
+async fn check_batch_pair(name: &str, pair: impl Fn(i64, i64, String, i64) -> [TargetRef; 2]) {
+    for reverse in [false, true] {
+        let db = db_init(&format!("{name}_{reverse}"), &["a"]);
+        let c = owner(&db).await;
+        let s = store(&db, 1).await;
+        let source = crate::turn_extraction::seed_report(&c, "Acme sent crates.").await;
+        let span: i64 = q1!(c, "SELECT memory.add_span($1,0,16)", source);
+        let page: String = q1!(
+            c,
+            "SELECT memory.page_for('organization','Acme','{}',false,true)"
+        );
+        let line: i64 = q1!(
+            c,
+            "SELECT memory.add_line($1,NULL,current_date,'Sent crates','{}',ARRAY[$2::bigint],'read')",
+            page,
+            span
+        );
+        let other: i64 = q1!(
+            c,
+            "INSERT INTO memory.lines(agent_id,at,grade,text,who) VALUES ('*',current_date,'owner','Keep this','person:owner') RETURNING line_id"
+        );
+        let mut refs = pair(source, span, page.clone(), line);
+        if reverse {
+            refs.reverse();
+        }
+        let names = refs.each_ref().map(TargetRef::display);
+        let conv: Uuid = q1!(
+            c,
+            "SELECT conversation_id FROM talk.conversations WHERE kind='app'"
+        );
+        let (turn, _, _) = insert_turn_msg(
+            &c,
+            conv,
+            "a",
+            "running",
+            "a:batch",
+            Some("person:owner"),
+            &format!("Forget {}.", names.join(" and ")),
+        )
+        .await;
+        let agent = AgentId::new("a");
+        let out = forget::run(&s, None, &agent, turn, &refs, Scope::Item)
+            .await
+            .unwrap();
+        assert_eq!(out.forgotten, names);
+        assert!(out.already_forgotten.is_empty());
+        assert_eq!(cnt!(c, "memory.lines WHERE line_id=$1", line), 0);
+        assert_eq!(
+            cnt!(
+                c,
+                "memory.lines WHERE line_id=$1 AND text='Keep this'",
+                other
+            ),
+            1
+        );
+        let page_removed = refs.contains(&TargetRef::Page(page.clone()));
+        let msg_removed = refs.contains(&TargetRef::Message("report".into()));
+        assert_eq!(
+            cnt!(c, "memory.pages WHERE slug=$1", page),
+            i64::from(!page_removed)
+        );
+        assert_eq!(
+            cnt!(c, "memory.sources WHERE source_id=$1", source),
+            i64::from(page_removed)
+        );
+        assert_eq!(
+            cnt!(c, "memory.spans WHERE span_id=$1", span),
+            i64::from(page_removed)
+        );
+        assert_eq!(
+            cnt!(
+                c,
+                "talk.messages WHERE uid='report' AND forgotten_at IS NOT NULL"
+            ),
+            i64::from(msg_removed)
+        );
+        let again = forget::run(&s, None, &agent, turn, &refs, Scope::Item)
+            .await
+            .unwrap();
+        assert_eq!(again.already_forgotten, names);
+        assert!(again.forgotten.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn forget_batch_rejects_an_absent_or_private_target_without_disclosing_which() {
+    let db = db_init("batch_private", &["a", "b"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let source = crate::turn_extraction::seed_report(&c, "Acme sent crates.").await;
+    let span: i64 = q1!(c, "SELECT memory.add_span($1,0,16)", source);
+    let conv: Uuid = q1!(
+        c,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id='a'"
+    );
+    let other = open_conv(&c, "b", "app").await;
+    insert_turn_msg(
+        &c,
+        other,
+        "b",
+        "complete",
+        "b:private",
+        Some("person:other"),
+        "Private note",
+    )
+    .await;
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:batch",
+        Some("person:owner"),
+        &format!("Forget source:{source} span:{span} msg:b:private msg:b:absent."),
+    )
+    .await;
+    let mut refusals = Vec::new();
+    for uid in ["b:private", "b:absent"] {
+        let refs = [
+            TargetRef::Span(span),
+            TargetRef::Source(source),
+            TargetRef::Message(uid.into()),
+        ];
+        let Err(ForgetError::Refused { message, clarify }) =
+            forget::run(&s, None, &AgentId::new("a"), turn, &refs, Scope::Item).await
+        else {
+            panic!("expected refusal")
+        };
+        assert!(!message.contains("Private note") && !message.contains("person:other"));
+        refusals.push((message.replace(uid, "target"), clarify));
+        assert_eq!(cnt!(c, "memory.sources WHERE source_id=$1", source), 1);
+        assert_eq!(cnt!(c, "memory.spans WHERE span_id=$1", span), 1);
+        assert_eq!(
+            cnt!(
+                c,
+                "talk.messages WHERE uid='b:private' AND content='Private note' AND forgotten_at IS NULL"
+            ),
+            1
+        );
+        assert_eq!(cnt!(c, "memory.forgotten"), 0);
+        assert_eq!(cnt!(c, "memory.pending_repo_purges"), 0);
+    }
+    assert_eq!(refusals[0], refusals[1]);
+}
+
+#[tokio::test]
 async fn forget_batch_refusal_rolls_back_earlier_deletions() {
     let db = db_init("forget_batch_rollback", &["a"]);
     let c = owner(&db).await;
