@@ -90,6 +90,7 @@ pub struct Magpie {
     /// Models that refused image parts in this process; later requests carry only text summaries.
     refused: Mutex<HashSet<String>>,
     store: Option<Store>,
+    require_recording: bool,
     /// How long the gateway keeps a model's cached start, by model id, as `serve --cache-life` sets it; a model not
     /// named has none known.
     cache_lives: BTreeMap<String, Duration>,
@@ -153,7 +154,7 @@ struct Unended {
 }
 
 impl Unended {
-    fn settle(&mut self, course: Course) -> Option<JoinHandle<()>> {
+    fn settle(&mut self, course: Course, required: bool) -> Option<JoinHandle<bool>> {
         let store = self.store.take()?;
         let (agent, model) = (self.agent.take(), std::mem::take(&mut self.model));
         let (purpose, turn, key) = (self.purpose, self.turn, self.key);
@@ -168,7 +169,7 @@ impl Unended {
                 digest: None,
                 cache: None,
             };
-            write(&store, &row, &course).await;
+            write(&store, &row, &course, required).await
         }))
     }
 }
@@ -186,7 +187,7 @@ impl Drop for Unended {
             failed: true,
             texts: None,
         };
-        self.settle(course);
+        self.settle(course, false);
     }
 }
 
@@ -259,6 +260,7 @@ impl Magpie {
             embed_stopped: Arc::default(),
             refused: Mutex::default(),
             store: None,
+            require_recording: false,
             cache_lives: BTreeMap::new(),
         })
     }
@@ -361,6 +363,11 @@ impl Magpie {
         self
     }
 
+    pub(crate) fn require_recording(mut self) -> Self {
+        self.require_recording = true;
+        self
+    }
+
     pub fn embedding(&self) -> Embedding {
         Embedding {
             http: self.http.clone(),
@@ -396,6 +403,7 @@ impl Magpie {
             store,
             &Row::of(Purpose::Probe, &self.embedding_model),
             &course,
+            false,
         )
         .await;
         match answer.map(|(answered, _)| answered) {
@@ -562,26 +570,46 @@ impl Magpie {
             texts: None,
         };
         // Waited on, so the row is there when the call returns; a caller that stops here leaves the write running.
-        if let Some(written) = unended.settle(course) {
-            let _ = written.await;
+        let recorded = match unended.settle(course, self.require_recording) {
+            Some(written) => matches!(written.await, Ok(true)),
+            None => false,
+        };
+        if self.require_recording && !recorded {
+            return Err(final_err(Cause::Store, "could not record review usage"));
         }
         result
     }
 }
 
 /// Writes the row of one call this client made, in the agent's scope or, for a call of no agent, the shared one.
-async fn write(store: &Store, row: &Row<'_>, course: &Course) {
+async fn write(store: &Store, row: &Row<'_>, course: &Course, required: bool) -> bool {
     let written = match row.agent {
         Some(agent) => {
             store
                 .scoped(agent, async |tx| insert(tx, row, course).await)
                 .await
         }
-        None => store.shared(async |tx| insert(tx, row, course).await).await,
+        None => {
+            // Comparison rows have no request key. Never repeat a write once COMMIT may have run.
+            let mut inserted = false;
+            let first = store
+                .shared(async |tx| {
+                    let recorded = insert(tx, row, course).await?;
+                    inserted = true;
+                    Ok(recorded)
+                })
+                .await;
+            if required && !inserted {
+                store.shared(async |tx| insert(tx, row, course).await).await
+            } else {
+                first
+            }
+        }
     };
-    if let Err(error) = written {
+    if let Err(error) = &written {
         eprintln!("lina-core: a model call's row is not written: {error}");
     }
+    matches!(written, Ok(Recorded::Written))
 }
 
 /// Writes the row of one model call of `model`, whoever made it: this client, the engine for a turn, or a node for a
@@ -760,7 +788,13 @@ impl Embedding {
                 failed: vectors.is_err(),
                 texts: Some(i32::try_from(texts.len()).unwrap_or(i32::MAX)),
             };
-            write(store, &Row::of(purpose.purpose(), &self.model), &course).await;
+            write(
+                store,
+                &Row::of(purpose.purpose(), &self.model),
+                &course,
+                false,
+            )
+            .await;
         }
         vectors
     }
