@@ -24,17 +24,11 @@ struct Taken {
 }
 
 async fn take(node: &ScriptedRunner) -> Taken {
-    let response = node
-        .client
-        .post(format!("{}/poll", node.base))
-        .bearer_auth(&node.token)
-        .json(&json!({"room": 1, "tools": ["lina-engine"], "claims": [], "facts": super::facts()}))
-        .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    let taken: Value = response.json().await.unwrap_or(Value::Null);
-    assert_eq!(status, StatusCode::OK, "{taken}");
+    let taken = node
+        .poll_and_start(
+            json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":super::facts()}),
+        )
+        .await;
     let run = &taken["run"];
     Taken {
         run: RunId(run["run"].as_str().unwrap().parse().unwrap()),

@@ -56,9 +56,9 @@ const SUMMARY: usize = 1;
 
 const HELD: &str = "SELECT EXISTS (SELECT FROM goals.runs r
     WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND r.lease_until > clock_timestamp()
-      AND r.tool = 'lina-engine' AND (r.limit_waited <= interval '0' OR
+      AND r.start_accepted AND r.tool = 'lina-engine' AND (r.resume_revision IS NULL OR
         (r.restored_claim=r.claim AND EXISTS (SELECT FROM goals.resume_points p WHERE p.run_id=r.run_id AND p.revision=r.resume_revision AND p.state='committed' AND p.pins=r.resume_pins))))";
-const RESUMES: &str = "SELECT limit_waited > interval '0' FROM goals.runs WHERE run_id = $1";
+const RESUMES: &str = "SELECT resume_revision IS NOT NULL FROM goals.runs WHERE run_id = $1";
 /// The model the run's own first request named. A run that resumes after a usage limit stays on it, though the agent's
 /// model changed while it waited.
 const STARTED_ON: &str =

@@ -8,16 +8,10 @@ use super::{Harness, TaskOpts};
 const LEASE: &str = "90";
 
 async fn take(node: &super::ScriptedRunner, claims: Value) -> Value {
-    let response = node
-        .client
-        .post(format!("{}/poll", node.base))
-        .bearer_auth(&node.token)
-        .json(&json!({"room":1, "tools":["lina-engine"], "claims":claims, "facts":super::facts()}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    response.json().await.unwrap()
+    node.poll_and_start(
+        json!({"room":1,"tools":["lina-engine"],"claims":claims,"facts":super::facts()}),
+    )
+    .await
 }
 
 const ENDED: &str = "result: done\nstands: It is shipped.\nnext: Nothing.\n";

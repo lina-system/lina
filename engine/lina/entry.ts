@@ -1,7 +1,7 @@
 /** `lina-engine lina` frame loop entry point (docs/core/engine.md). */
 import * as path from "node:path";
 import { logRejectedRequestMetadataOnly } from "@lina-engine/ai/utils/http-inspector";
-import { setAgentDir, setLogsDir } from "@lina-engine/utils/dirs";
+import { VERSION, setAgentDir, setLogsDir } from "@lina-engine/utils/dirs";
 import { readLines } from "@lina-engine/utils/stream";
 import { disableDocumentCache } from "../packages/coding-agent/src/utils/markit";
 import { useOwnBlobsDir } from "./blobs";
@@ -20,7 +20,7 @@ export async function runLinaEngine(): Promise<void> {
 	try {
 		process.env.PI_NOTIFICATIONS = "off";
 		sendFramesTo(moveFramesOffStdout());
-		sendFrame({ type: "hello", version: PROTOCOL_VERSION });
+		sendFrame({ type: "hello", version: PROTOCOL_VERSION, build: VERSION });
 		const home = process.env.LINA_ENGINE_HOME;
 		if (!home) throw new FrameError("failed", "LINA_ENGINE_HOME is not set");
 		setLogsDir(path.join(home, "logs"));

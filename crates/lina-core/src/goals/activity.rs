@@ -209,7 +209,7 @@ pub(crate) async fn append(
     claim: Claim,
     lines: &[Line],
 ) -> Result<Append, StoreError> {
-    if !exists(tx, "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3 AND state = 'running' AND lease_until > now() FOR UPDATE",
+    if !exists(tx, "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3 AND state = 'running' AND start_accepted AND lease_until > now() FOR UPDATE",
         &[&run.0, &node, &claim.0]).await? {
         return Ok(Append::Stale);
     }

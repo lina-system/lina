@@ -1,0 +1,255 @@
+//! A lease reserves a slot. Only a matching observation of that slot authorizes a start.
+use super::{Claimed, RunId, TaskId, answers, lock, resume, run};
+use crate::store::{StoreError, Transaction};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Runtime {
+    pub node: String,
+    pub engine: Option<String>,
+    pub protocol: Option<u32>,
+    pub kit: Option<String>,
+    pub checkout: Option<String>,
+    pub setup: String,
+    pub image: Option<String>,
+}
+#[derive(Deserialize)]
+pub struct Start {
+    pub run: Uuid,
+    pub claim: Uuid,
+    pub observed: Runtime,
+}
+#[derive(Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectedVersions {
+    #[default]
+    Unknown,
+    Complete(Vec<Runtime>),
+}
+impl ProtectedVersions {
+    pub fn permits_collection(&self, build: &str) -> bool {
+        matches!(self, Self::Complete(entries) if !entries.iter().any(|e| e.node==build || e.engine.as_deref()==Some(build) || e.kit.as_deref()==Some(build) || e.image.as_deref()==Some(build)))
+    }
+}
+
+pub fn setup(
+    tool: Option<&str>,
+    repo: Option<&str>,
+    base: Option<&str>,
+    branch: Option<&str>,
+    kit: Option<&str>,
+) -> String {
+    resume::hash(
+        json!([tool, repo, base, branch, kit])
+            .to_string()
+            .as_bytes(),
+    )
+}
+
+pub(crate) async fn protected(tx: &Transaction<'_>) -> Result<ProtectedVersions, StoreError> {
+    let mut values = Vec::new();
+    for row in tx
+        .query(
+            "SELECT DISTINCT started_runtime,
+         state='running' AND NOT start_accepted AS pending
+        FROM goals.runs WHERE state IN ('running','checking','unverified')
+        OR (state='queued' AND (started_runtime IS NOT NULL OR limit_waited>interval '0'))",
+            &[],
+        )
+        .await?
+    {
+        if row.get::<_, bool>(1) {
+            return Ok(ProtectedVersions::Unknown);
+        }
+        let Some(value) = row
+            .get::<_, Option<Value>>(0)
+            .and_then(|v| serde_json::from_value(v).ok())
+        else {
+            return Ok(ProtectedVersions::Unknown);
+        };
+        values.push(value);
+    }
+    Ok(ProtectedVersions::Complete(values))
+}
+
+pub(crate) async fn reserve(
+    tx: &Transaction<'_>,
+    claim: &Claimed,
+    kit: Option<&str>,
+    node: &str,
+    machine: Uuid,
+) -> Result<Option<Value>, StoreError> {
+    let setup = setup(
+        claim.tool.as_deref(),
+        claim.repo.as_deref(),
+        claim.base.as_deref(),
+        claim.branch.as_deref(),
+        kit,
+    );
+    let offer = json!({"node":node,"setup":setup,"kit":kit});
+    let row = tx
+        .query_one(
+            "UPDATE goals.runs SET runtime_offer=$3::jsonb ||
+        jsonb_build_object('write', (SELECT w.target FROM permissions.write_grants w
+            WHERE w.run_id=$1 AND w.node_id=$4 AND w.granted_at IS NOT NULL LIMIT 1))
+        WHERE run_id=$1 AND claim=$2 RETURNING started_runtime",
+            &[&claim.run.0, &claim.claim.0, &offer, &machine],
+        )
+        .await?;
+    let first: Option<Value> = row.get(0);
+    if first.as_ref().is_some_and(|r| r["kit"] != offer["kit"]) {
+        super::run_unstarted(tx, claim.run, claim.claim, KIT_CHANGED).await?;
+        return Ok(None);
+    }
+    if first
+        .as_ref()
+        .is_some_and(|r| r["node"] != node || r["setup"] != setup)
+    {
+        release(tx, claim.run.0, claim.claim.0, machine).await?;
+        return Ok(None);
+    }
+    Ok(Some(
+        json!({"run":claim.run.0,"claim":claim.claim.0,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first}),
+    ))
+}
+
+pub(crate) const KIT_CHANGED: &str =
+    "skills: the skills folder changed while the run waited at a usage limit";
+pub(crate) async fn not_handed(
+    tx: &Transaction<'_>,
+    run: Uuid,
+    claim: Uuid,
+    machine: Uuid,
+) -> Result<(), StoreError> {
+    lock(tx).await?;
+    if tx
+        .query_opt(
+            "SELECT 1 FROM goals.runs r JOIN goals.tasks t USING(task_id)
+        WHERE r.run_id=$1 AND r.claim=$2 AND r.node_id=$3 AND r.state='running'
+          AND NOT r.start_accepted AND r.lease_until>clock_timestamp()
+          AND r.started_by='person' AND t.branch_holder='owner' AND t.handed_head IS NOT NULL
+        FOR UPDATE OF r",
+            &[&run, &claim, &machine],
+        )
+        .await?
+        .is_some()
+    {
+        super::run_not_handed(tx, RunId(run), super::Claim(claim)).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn release(
+    tx: &Transaction<'_>,
+    run: Uuid,
+    claim: Uuid,
+    machine: Uuid,
+) -> Result<(), StoreError> {
+    tx.execute("UPDATE goals.runs SET state='queued', state_at=now(), claim=NULL,
+        node_id=NULL,gpu=NULL,lease_until=NULL,runtime_offer=NULL, cause='runtime unavailable', tool=t.tool
+        FROM goals.tasks t WHERE goals.runs.task_id=t.task_id AND run_id=$1 AND claim=$2
+        AND node_id=$3 AND NOT start_accepted AND goals.runs.state='running'",&[&run,&claim,&machine]).await?;
+    Ok(())
+}
+fn hex(s: &str, n: usize) -> bool {
+    s.len() == n && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+impl Runtime {
+    fn compatible(&self, offer: &Value, engine: bool, repo: bool) -> bool {
+        offer["node"] == self.node
+            && offer["kit"] == json!(self.kit)
+            && offer["setup"] == self.setup
+            && self.protocol == engine.then_some(crate::wire::frame::VERSION)
+            && match &self.engine {
+                Some(e) => engine && !e.is_empty() && e.len() <= 128,
+                None => !engine,
+            }
+            && match &self.checkout {
+                Some(c) => repo && (hex(c, 40) || hex(c, 64)),
+                None => !repo,
+            }
+            && self
+                .image
+                .as_ref()
+                .is_none_or(|d| d.strip_prefix("sha256:").is_some_and(|h| hex(h, 64)))
+    }
+}
+
+pub(crate) async fn accept(
+    tx: &Transaction<'_>,
+    machine: Uuid,
+    start: &Start,
+) -> Result<Option<Claimed>, StoreError> {
+    lock(tx).await?;
+    let Some(row)=tx.query_opt("SELECT r.run_id,r.claim,r.task_id,r.brief,r.tool,t.goal_id,t.repo,t.base,t.skills,t.secrets,r.gpu,r.branch_n,
+        CASE WHEN r.started_by='person' AND t.branch_holder='owner' THEN t.handed_head END,
+        r.resume_revision IS NULL,t.brief,CASE WHEN r.started_by='person' THEN t.branch_start END,
+        r.runtime_offer,r.started_runtime,r.start_accepted,
+        (SELECT target FROM permissions.write_grants w
+         WHERE w.run_id=r.run_id AND w.task_id=t.task_id AND w.node_id=$3 AND w.granted_at IS NOT NULL
+         AND w.target=CASE WHEN r.started_scope IS NULL THEN r.runtime_offer->>'write' ELSE r.started_scope->>'write' END LIMIT 1) AS allowed_write
+        FROM goals.runs r JOIN goals.tasks t USING(task_id)
+        WHERE r.run_id=$1 AND r.claim=$2 AND r.node_id=$3 AND r.state='running'
+        AND r.lease_until>clock_timestamp() FOR UPDATE OF r",&[&start.run,&start.claim,&machine]).await? else {return Ok(None)};
+    let Some(offer) = row.get::<_, Option<Value>>("runtime_offer") else {
+        return Ok(None);
+    };
+    let expected: Option<Value> = row.get("started_runtime");
+    let branch = row
+        .get::<_, Option<&str>>(6)
+        .map(|_| super::branch::name(row.get(2), row.get(11)));
+    let current = setup(
+        row.get(4),
+        row.get(6),
+        row.get(7),
+        branch.as_deref(),
+        start.observed.kit.as_deref(),
+    );
+    let observation = json!(&start.observed);
+    let engine = row.get::<_, Option<&str>>(4) == Some("lina-engine");
+    if !start
+        .observed
+        .compatible(&offer, engine, row.get::<_, Option<&str>>(6).is_some())
+        || current != start.observed.setup
+        || expected.is_some_and(|v| v != observation)
+    {
+        release(tx, start.run, start.claim, machine).await?;
+        return Ok(None);
+    }
+    if !row.get::<_, bool>("start_accepted") {
+        tx.execute(
+            "UPDATE goals.runs SET started_runtime=coalesce(started_runtime,$2),
+            start_accepted=true,limit_until=NULL WHERE run_id=$1",
+            &[&start.run, &observation],
+        )
+        .await?;
+    }
+    let answers = answers::claimed(
+        tx,
+        RunId(start.run),
+        TaskId(row.get(2)),
+        !row.get::<_, bool>("start_accepted") && row.get(13),
+    )
+    .await?;
+    let write = row.get("allowed_write");
+    Ok(Some(run::delivery(row, write, answers)))
+}
+
+pub(crate) async fn authorized(
+    tx: &Transaction<'_>,
+    machine: Uuid,
+    run: Uuid,
+    claim: Uuid,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT FROM goals.runs WHERE run_id=$1 AND node_id=$2 AND claim=$3
+        AND state='running' AND start_accepted AND lease_until>clock_timestamp() FOR UPDATE",
+            &[&run, &machine, &claim],
+        )
+        .await?
+        .is_some())
+}

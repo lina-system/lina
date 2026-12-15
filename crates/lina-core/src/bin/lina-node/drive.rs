@@ -735,7 +735,7 @@ fn appended(
     Ok((diagnostic, last_line(&text)))
 }
 
-fn failed(cause: Cause) -> Report {
+pub(super) fn failed(cause: Cause) -> Report {
     Report {
         resume_error: None,
         checkpoint: None,
@@ -799,6 +799,7 @@ async fn handed(core: &Core, held: Held, at: &str, log: &File) -> Result<(), Set
 
 struct RunDirs<'a> {
     wall: Instant,
+    disk: u64,
     node_root: &'a Path,
     folder: &'a Folder,
     temp: &'a RunTemp,
@@ -811,12 +812,113 @@ struct RunDirs<'a> {
     build_cache: Option<&'a BuildCacheConfig>,
 }
 
+async fn observe_engine(program: &Path, home: &Path) -> io::Result<(String, u32)> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+    let mut command = Command::new(program);
+    lina_core::wire::pump::isolate(&mut command, home);
+    let mut child = command
+        .current_dir(home)
+        .arg("lina")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut line = String::new();
+    let stdout = child.stdout.take().expect("piped stdout");
+    time::timeout(
+        Duration::from_secs(20),
+        BufReader::new(stdout.take(4096)).read_line(&mut line),
+    )
+    .await
+    .map_err(io::Error::other)??;
+    child.kill().await?;
+    let frame: Value = serde_json::from_str(&line)?;
+    let bad = || io::Error::other("worker did not advertise its build and protocol");
+    if frame["type"] != "hello" {
+        return Err(bad());
+    }
+    Ok((
+        frame["build"].as_str().ok_or_else(bad)?.to_owned(),
+        frame["version"]
+            .as_u64()
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(bad)?,
+    ))
+}
+
+async fn pin_image(cfg: &mut ContainerConfig, pinned: Option<&str>) -> io::Result<()> {
+    let image = pinned.unwrap_or(&cfg.image);
+    let output = Command::new(cfg.resolve_runtime().map_err(io::Error::other)?.binary)
+        .args(["image", "inspect", "--format", "{{.Id}}", image])
+        .output()
+        .await?;
+    if !output.status.success() {
+        return Err(io::Error::other("pinned image unavailable"));
+    }
+    cfg.image = String::from_utf8(output.stdout)
+        .map_err(io::Error::other)?
+        .trim()
+        .to_owned();
+    if pinned.is_some_and(|id| id != cfg.image) {
+        return Err(io::Error::other("pinned image changed"));
+    }
+    Ok(())
+}
+
+async fn observed(
+    given: &Given,
+    folder: &Folder,
+    tool: &Tool,
+    program: &Path,
+    temp: &Path,
+    container: Option<&mut ContainerConfig>,
+) -> Result<lina_core::goals::runtime::Runtime, SetUp> {
+    use lina_core::goals::runtime::{Runtime, setup};
+    let (engine, protocol) = if tool.name == ENGINE {
+        let (build, protocol) = observe_engine(program, temp).await?;
+        (Some(build), Some(protocol))
+    } else {
+        (None, None)
+    };
+    let checkout = if given.repo.is_some() {
+        Some(folder.revision().await?)
+    } else {
+        None
+    };
+    let image = if let Some(cfg) = container {
+        pin_image(cfg, given.pinned.as_ref().and_then(|p| p.image.as_deref())).await?;
+        Some(cfg.image.clone())
+    } else {
+        None
+    };
+    let setup = setup(
+        Some(tool.name),
+        given.repo.as_deref(),
+        given.base.as_deref(),
+        given.branch.as_deref(),
+        given.kit.as_deref(),
+    );
+    if given.setup.as_ref() != Some(&setup) {
+        return Err(io::Error::other("runtime setup mismatch").into());
+    }
+    Ok(Runtime {
+        node: lina_core::VERSION.to_owned(),
+        engine,
+        protocol,
+        kit: given.kit.clone(),
+        checkout,
+        setup,
+        image,
+    })
+}
+
 async fn start(
     core: &Core,
+    workspace: (bool, Option<Checkout>),
     dirs: RunDirs<'_>,
     given: &mut Given,
     tool: Option<(&'static Tool, PathBuf, Mode)>,
-    disk: u64,
     ties: Ties<'_>,
     port: Option<&preview::Port>,
 ) -> Result<(Running, Option<Checkout>), SetUp> {
@@ -825,7 +927,14 @@ async fn start(
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let answer_file = Answers::write(&run_temp.root, std::mem::take(&mut given.answers))?;
     let mut prepared = folder
-        .prepare(given, tool, disk, dirs.container.is_some(), &answer_file)
+        .prepare(
+            given,
+            workspace,
+            tool,
+            dirs.disk,
+            dirs.container.is_some(),
+            &answer_file,
+        )
         .await?;
     if let Some(at) = given.branch_at.as_deref() {
         let held = Held {
@@ -1392,7 +1501,7 @@ pub async fn drive(
     ties: Ties<'_>,
     stop: &mut oneshot::Receiver<()>,
 ) -> Option<Report> {
-    let container = ties.container;
+    let mut pinned_container = ties.container.cloned();
     let mac_account = ties.mac_account;
     let build_cache = ties.build_cache;
     let node_root = folder.to_owned();
@@ -1401,11 +1510,18 @@ pub async fn drive(
         .await
         .map_err(io::Error::other)
         .and_then(|r| r);
+    let held = Held {
+        run: given.run,
+        claim: given.claim,
+    };
     let folder = match opened {
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("lina-node: run {}: {error}", given.run);
-            return Some(failed(Cause::Exit));
+            if let Err(e) = core.release(held, false).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
     };
     let owner = match Owner::for_run(given.run, given.goal, limits.wall)
@@ -1415,10 +1531,10 @@ pub async fn drive(
         Err(error) => {
             let line = error.to_string();
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            if let Err(e) = core.release(held, false).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
     };
     let node_root_for_temp = node_root.clone();
@@ -1432,20 +1548,76 @@ pub async fn drive(
         Ok(Err(error)) => {
             let line = error.to_string();
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            if let Err(e) = core.release(held, false).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
         Err(error) => {
             let line = format!("could not prepare run temp folder: {error}");
             note(&folder.log, &line);
-            return Some(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            });
+            if let Err(e) = core.release(held, false).await {
+                eprintln!("lina-node: {e}");
+            }
+            return None;
         }
     };
+    let preparation = async {
+        let (kind, binary, _) = tool
+            .as_ref()
+            .ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
+        let workspace = folder.checkout(&given).await?;
+        let runtime = observed(
+            &given,
+            &folder,
+            kind,
+            binary,
+            &run_temp.tmp,
+            pinned_container.as_mut(),
+        )
+        .await?;
+        loop {
+            match core.accept(held, &runtime).await {
+                Ok(Some(mut delivery))
+                    if delivery.run == held.run
+                        && delivery.claim == held.claim
+                        && delivery.task == given.task =>
+                {
+                    let kit = delivery
+                        .worker
+                        .as_ref()
+                        .map(|w| &w.kit)
+                        .or(delivery.skills.as_ref())
+                        .map(|s| &s.version);
+                    if kit != runtime.kit.as_ref() {
+                        return Err(SetUp::NotGiven);
+                    }
+                    delivery.pinned = Some(runtime);
+                    return Ok((workspace, delivery));
+                }
+                Err(e) if e.away() => time::sleep(ASK_AGAIN).await,
+                _ => return Err(SetUp::NotGiven),
+            }
+        }
+    };
+    let (workspace, delivery) = tokio::select! {
+        biased;
+        _=&mut *stop=>return None,
+        result=time::timeout(limits.wall,preparation)=>match result {
+            Ok(Ok(prepared))=>prepared,
+            failure => {
+                let not_handed = matches!(failure, Ok(Err(SetUp::NotHanded { .. })));
+                match failure {
+                    Ok(Err(e)) => note(&folder.log, format_args!("the set-up failed: {e}")),
+                    _ => note(&folder.log, "runtime preparation timed out"),
+                }
+                if let Err(e) = core.release(held, not_handed).await { note(&folder.log, e); }
+                return None;
+            }
+        }
+    };
+    given = delivery;
+    let container = pinned_container.as_ref();
     let ledger_server = match LedgerServer::start(node_root.clone(), owner.clone()).await {
         Ok(server) => server,
         Err(error) => {
@@ -1542,8 +1714,10 @@ pub async fn drive(
         }
         res = start(
             core,
+            workspace,
             RunDirs {
                 wall,
+                disk: limits.disk,
                 node_root: &node_root,
                 folder: &folder,
                 temp: &run_temp,
@@ -1557,7 +1731,6 @@ pub async fn drive(
             },
             &mut given,
             tool,
-            limits.disk,
             ties,
             port.as_ref(),
         ) => match res {
@@ -1565,8 +1738,7 @@ pub async fn drive(
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
                 if let SetUp::Restore(error)=e {return Some(Report{resume_error:Some(error),..failed(Cause::Exit)})}
-                let handed = matches!(e, SetUp::NotHanded { .. });
-                return Some(failed(if handed { Cause::NotHanded } else { Cause::Exit }));
+                return Some(failed(Cause::Exit));
             }
         },
     };
@@ -1722,6 +1894,110 @@ mod tests {
 
     use super::*;
     use crate::test_support::{TempDir, handed};
+
+    #[tokio::test]
+    async fn runtime652_tag_and_branch_move_but_a_fresh_workspace_sees_the_pins() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = TempDir::new("runtime652");
+        let root = temp.path();
+        let runtime = root.join("oci");
+        let a = format!("sha256:{}", "a".repeat(64));
+        let b = format!("sha256:{}", "b".repeat(64));
+        fs::write(
+            &runtime,
+            r#"#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+case "$1" in
+image) test "$2" = inspect; if test "$5" = stable; then cat tag; else test -f "$5"; echo "$5"; fi;;
+run) cat "$2";;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = || ContainerConfig {
+            image: "stable".into(),
+            runtime: Some(runtime.clone()),
+            memory_mib: 1024,
+            cpus: 1.0,
+        };
+        let mut cfg = config();
+        let repo = root.join("origin");
+        fs::create_dir(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(&repo)
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{:?}", out.stderr);
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-b", "main"]);
+        let update = |id: &str, data: &str| {
+            fs::write(root.join("tag"), id).unwrap();
+            fs::write(root.join(id), data).unwrap();
+            fs::write(repo.join("input"), data).unwrap();
+            git(&["add", "input"]);
+            git(&["commit", "-m", data]);
+        };
+        update(&a, "before");
+        pin_image(&mut cfg, None).await.unwrap();
+        assert_eq!(cfg.image, a);
+        let task = Uuid::new_v4();
+        let mut given: Given = serde_json::from_value(
+            json!({"run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":task,"repo":repo,"base":"main"}),
+        )
+        .unwrap();
+        let first = Folder::open(root, task).unwrap();
+        first.checkout(&given).await.unwrap();
+        let commit = first.revision().await.unwrap();
+        assert_eq!(commit, git(&["rev-parse", "HEAD"]));
+        given.pinned = Some(lina_core::goals::runtime::Runtime {
+            node: lina_core::VERSION.into(),
+            engine: None,
+            kit: None,
+            protocol: None,
+            setup: "s".into(),
+            checkout: Some(commit.clone()),
+            image: Some(cfg.image.clone()),
+        });
+        update(&b, "after");
+        let empty = TempDir::new("runtime652_empty");
+        let resumed = Folder::open(empty.path(), task).unwrap();
+        resumed.checkout(&given).await.unwrap();
+        assert_eq!(resumed.revision().await.unwrap(), commit);
+        assert_eq!(
+            fs::read_to_string(resumed.work.join("input")).unwrap(),
+            "before"
+        );
+        let mut next = config();
+        pin_image(&mut next, None).await.unwrap();
+        assert_eq!(next.image, b);
+        let mut old = config();
+        pin_image(&mut old, Some(&cfg.image)).await.unwrap();
+        assert_eq!(
+            Command::new(&runtime)
+                .args(["run", &old.image])
+                .output()
+                .await
+                .unwrap()
+                .stdout,
+            b"before"
+        );
+        fs::remove_file(root.join(&a)).unwrap();
+        assert!(pin_image(&mut config(), Some(&a)).await.is_err());
+        eprintln!("TAG652 moved=true old_bytes=true original_commit=true missing_refused=true");
+    }
 
     #[test]
     fn run_result_straddle_and_tail_masking() {

@@ -492,16 +492,9 @@ impl Folder {
         ]
     }
 
-    pub async fn prepare(
-        &self,
-        given: &Given,
-        tool: &Tool,
-        disk: u64,
-        in_container: bool,
-        answers: &Answers,
-    ) -> Result<Prepared, SetUp> {
+    pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
         let mut continued = self.work.exists();
-        let mut checkout = match &given.repo {
+        let checkout = match &given.repo {
             None => {
                 fs::create_dir_all(&self.work)?;
                 None
@@ -530,6 +523,16 @@ impl Folder {
                     );
                     fs::remove_dir_all(&self.work)?;
                     continued = false;
+                } else if continued && given.pinned.is_some() {
+                    if self.revision().await?
+                        != given
+                            .pinned
+                            .as_ref()
+                            .and_then(|p| p.checkout.clone())
+                            .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?
+                    {
+                        return Err(SetUp::Git("different checkout".into()));
+                    }
                 } else if continued && !checkout.follows(&self.log).await? {
                     note(
                         &self.log,
@@ -548,6 +551,22 @@ impl Folder {
                 Some(checkout)
             }
         };
+        Ok((continued, checkout))
+    }
+    pub async fn revision(&self) -> Result<String, SetUp> {
+        read_git(&self.work, &["rev-parse", "--verify", "HEAD"])
+            .await
+            .ok_or_else(|| SetUp::Git("rev-parse HEAD".into()))
+    }
+    pub async fn prepare(
+        &self,
+        given: &Given,
+        (continued, mut checkout): (bool, Option<Checkout>),
+        tool: &Tool,
+        disk: u64,
+        in_container: bool,
+        answers: &Answers,
+    ) -> Result<Prepared, SetUp> {
         // A resumed engine session replays the receipt of the step that wrote RESULT.md and need not write it
         // again, so only a new run starts without one.
         let resumed = continued && given.engine.as_ref().is_some_and(|engine| engine.resume);
@@ -617,7 +636,9 @@ impl Checkout {
                 at: at.clone(),
             });
         }
-        let start = if has_pushed.is_some() {
+        let start = if let Some(commit) = given.pinned.as_ref().and_then(|p| p.checkout.as_ref()) {
+            commit.clone()
+        } else if has_pushed.is_some() {
             format!("origin/{}", self.branch)
         } else if given.branch_pushed {
             return Err(SetUp::NotPushed(self.branch.clone()));

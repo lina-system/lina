@@ -48,7 +48,7 @@ pub(crate) async fn end_guard(
             WHERE p.run_id=r.run_id AND p.revision=r.resume_revision
               AND p.state='committed' AND p.pins=r.resume_pins)) IS TRUE
         FROM goals.runs r WHERE run_id=$1 AND node_id=$2 AND
-        ((claim=$3 AND state='running' AND lease_until>clock_timestamp()) OR
+        ((claim=$3 AND state='running' AND start_accepted AND lease_until>clock_timestamp()) OR
          (state='checking' AND EXISTS (SELECT FROM goals.run_checks c
              WHERE c.run_id=r.run_id AND c.end_claim=$3))) FOR UPDATE";
     let row = tx.query_opt(sql, &[&run.0, &node, &claim.0]).await?;
@@ -188,8 +188,8 @@ pub(crate) async fn assign(
 ) -> Result<Option<Assignment>, StoreError> {
     lock(tx).await?;
     let sql = "UPDATE goals.runs SET resume_pins=$3
-        WHERE run_id=$1 AND claim=$2 AND state='running' AND lease_until>clock_timestamp()
-        RETURNING claim_generation,resume_revision,limit_waited>interval '0'";
+        WHERE run_id=$1 AND claim=$2 AND state='running' AND start_accepted AND lease_until>clock_timestamp()
+        RETURNING claim_generation,resume_revision,resume_revision IS NOT NULL";
     let Some(row) = tx.query_opt(sql, &[&run.0, &claim.0, pins]).await? else {
         return Ok(None);
     };
@@ -257,7 +257,7 @@ pub(crate) async fn confirm(
     claim: Claim,
     ack: &Restored,
 ) -> Result<bool, StoreError> {
-    Ok(tx.execute("UPDATE goals.runs r SET restored_claim=r.claim FROM goals.resume_points p WHERE r.run_id=$1 AND r.node_id=$2 AND r.claim=$3 AND r.state='running' AND r.lease_until>clock_timestamp() AND r.resume_revision=$4 AND p.run_id=r.run_id AND p.revision=r.resume_revision AND p.digest=$5 AND p.pins=r.resume_pins AND p.state='committed'",&[&run.0,&node,&claim.0,&ack.revision,&ack.digest]).await?==1)
+    Ok(tx.execute("UPDATE goals.runs r SET restored_claim=r.claim FROM goals.resume_points p WHERE r.run_id=$1 AND r.node_id=$2 AND r.claim=$3 AND r.state='running' AND r.start_accepted AND r.lease_until>clock_timestamp() AND r.resume_revision=$4 AND p.run_id=r.run_id AND p.revision=r.resume_revision AND p.digest=$5 AND p.pins=r.resume_pins AND p.state='committed'",&[&run.0,&node,&claim.0,&ack.revision,&ack.digest]).await?==1)
 }
 
 pub(crate) async fn publish(
@@ -269,7 +269,7 @@ pub(crate) async fn publish(
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
     let sql="SELECT claim_generation,resume_revision,resume_pins,task_id FROM goals.runs
-        WHERE run_id=$1 AND claim=$2 AND state='running' AND lease_until>clock_timestamp() FOR UPDATE";
+        WHERE run_id=$1 AND claim=$2 AND state='running' AND start_accepted AND lease_until>clock_timestamp() FOR UPDATE";
     let Some(r) = tx.query_opt(sql, &[&run.0, &claim.0]).await? else {
         return Ok(false);
     };

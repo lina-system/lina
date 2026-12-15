@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, expect, onTestFinished } from "bun:test
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
+import { VERSION } from "@lina-engine/utils/dirs";
 import { readLines } from "@lina-engine/utils/stream";
 import { unlockSessionTree } from "../session-guard";
 import { type ChatBody, outboundAtRecorder, type Recorder, startRecorder } from "./recorder";
@@ -82,7 +83,7 @@ export function useHarness() {
 	async function start(layout: Layout, env: Record<string, string | undefined> = {}, options?: { preload?: string }): Promise<EngineProcess> {
 		const engine = new EngineProcess(layout, recorder, env, options);
 		started.push(engine);
-		expect(await engine.next()).toEqual({ type: "hello", version: 1 });
+		expect(await engine.next()).toEqual({ type: "hello", version: 1, build: VERSION });
 		return engine;
 	}
 	async function open(layout: Layout, overrides: Record<string, unknown> = {}, lines: readonly string[] = []): Promise<EngineProcess> {
