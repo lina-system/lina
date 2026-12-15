@@ -40,8 +40,11 @@ const CHANNEL_NEXT: &str = "SELECT n.message_id, 'chan:' || n.message_id, n.text
 macro_rules! line {
     ($add:literal, $source:literal) => {
         concat!(
-            "WITH page AS (SELECT memory.page_for('person', $1, '{}', false, false) AS slug) SELECT page.slug, ",
-            $add, "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ", $source, ", subject_key => $5) FROM page"
+            "SELECT page.slug, ",
+            $add,
+            "(page.slug, CASE WHEN page.slug IS NULL THEN $1 END, $2::text::date, $3, ",
+            $source,
+            ", subject_key => $5) FROM memory.extraction_page('person', $1, $6, $4) AS page(slug)"
         )
     };
 }
@@ -415,7 +418,7 @@ impl Refiner for Extract {
                     Source::Original { .. } => unreachable!(),
                 };
                 let row = tx
-                    .query_one(
+                    .query_opt(
                         sql,
                         &[
                             &item.who,
@@ -423,10 +426,13 @@ impl Refiner for Extract {
                             &item.what,
                             &batch.id,
                             &item.subject_key,
+                            &key,
                         ],
                     )
                     .await?;
-                if let Some(slug) = row.get::<_, Option<String>>(0) {
+                if let Some(row) = row
+                    && let Some(slug) = row.get::<_, Option<String>>(0)
+                {
                     let summary = format!("{} ({}): {}", item.who, item.when, item.what);
                     match batch.source {
                         Source::Kept => {

@@ -28,6 +28,8 @@
 --         memory.store_summary(uuid, integer, bigint, bigint, text[], text);
 --     recreate talk.messages_drop_summaries() and memory.index(text, jsonb) as in 0206_domain_schemas.sql,
 --         and memory.add_span(bigint, integer, integer) as in 0195_spans.sql;
+--     DROP FUNCTION memory.extraction_page(text, text, text, bigint);
+--     REVOKE EXECUTE ON FUNCTION memory.name_key(text) FROM lina_app;
 --     DROP TABLE memory.pending_repo_purges, memory.forgotten.
 
 CREATE TABLE memory.forgotten (
@@ -38,6 +40,10 @@ CREATE TABLE memory.forgotten (
     page_id bigint,
     page_slug text,
     page_path text,
+    page_names bytea[],
+    page_source_through bigint,
+    page_message_through bigint,
+    page_channel_through bigint,
     span_source_id bigint,
     span_start integer,
     span_end integer,
@@ -52,7 +58,9 @@ CREATE TABLE memory.forgotten (
 );
 
 CREATE UNIQUE INDEX forgotten_unique_entry
-    ON memory.forgotten (kind, target_key, coalesce(source_message_id, -1), coalesce(content_sha256, ''));
+    ON memory.forgotten (kind, target_key, coalesce(source_message_id, -1), coalesce(content_sha256, ''),
+        (CASE WHEN kind IN ('page', 'page_history') THEN page_id ELSE 0 END));
+CREATE INDEX forgotten_page_names ON memory.forgotten USING gin (page_names) WHERE page_names IS NOT NULL;
 CREATE INDEX forgotten_kind_key ON memory.forgotten (kind, target_key);
 CREATE INDEX forgotten_source_hash ON memory.forgotten (source_message_id, content_sha256)
     WHERE kind = 'line' AND content_sha256 IS NOT NULL;
@@ -761,7 +769,7 @@ CREATE FUNCTION learning.withdraw_goal_reads() RETURNS trigger
 BEGIN
     DELETE FROM learning.evidence e USING lost r
     WHERE e.kind = 'goal_end' AND e.agent_id = r.agent_id
-        AND (r.span_id IS NOT NULL OR cardinality(r.line_spans) > 0)
+        AND (r.span_id IS NOT NULL OR r.line_id IS NOT NULL)
         AND r.received_at <= e.created_at
         AND (EXISTS (
             SELECT FROM talk.turns t WHERE t.turn_id = r.turn_id AND t.conversation_id::text = e.session_id
@@ -975,6 +983,26 @@ REVOKE ALL ON FUNCTION memory.forget_span(bigint, bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.forget_span(bigint, bigint, text) TO lina_app;
 
 -- Forget a Brain page (and optionally its repository history).
+GRANT EXECUTE ON FUNCTION memory.name_key(text) TO lina_app;
+
+-- No row rejects a stale fact. A NULL slug still allows an unfiled person fact.
+CREATE FUNCTION memory.extraction_page(subject_type text, subject_name text, intake text, input_id bigint)
+    RETURNS SETOF text LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.page_for:' || subject_type || ':*', 0));
+    IF EXISTS (
+        SELECT FROM memory.forgotten f WHERE f.agent_id = '*'
+            AND input_id <= CASE intake WHEN 'source' THEN f.page_source_through
+                WHEN 'kept' THEN f.page_message_through WHEN 'channel' THEN f.page_channel_through END
+            AND f.page_names @> ARRAY[sha256(convert_to(subject_type || ':' || memory.name_key(subject_name), 'UTF8'))]
+    ) THEN
+        RETURN;
+    END IF;
+    RETURN NEXT memory.page_for(subject_type, subject_name, '{}', false, intake = 'source');
+END $$;
+REVOKE ALL ON FUNCTION memory.extraction_page(text, text, text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.extraction_page(text, text, text, bigint) TO lina_app;
+
 CREATE FUNCTION memory.forget_page(target_slug text, include_history boolean, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, page_id bigint, page_path text)
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -991,6 +1019,9 @@ BEGIN
         RETURN;
     END IF;
 
+    -- Serialize with page_for even when the pending writer would find no page after the delete.
+    PERFORM pg_advisory_xact_lock(hashtextextended('memory.page_for:' || p.type || ':*', 0))
+    FROM memory.pages p WHERE p.slug = target_slug AND p.agent_id = '*';
     SELECT p.* INTO row_page
     FROM memory.pages AS p
     WHERE p.slug = target_slug AND p.agent_id IN ('*', public.lina_current_agent())
@@ -1051,10 +1082,16 @@ BEGIN
     ledger_kind := CASE WHEN include_history THEN 'page_history' ELSE 'page' END;
     key_name := coalesce(row_page.path, row_page.slug);
 
-    INSERT INTO memory.forgotten (kind, target_key, source_message_id, page_id, page_slug, page_path, content_sha256, agent_id, person_ref, order_message_id)
-    VALUES (ledger_kind, key_name, NULL, row_page.page_id, row_page.slug, row_page.path,
+    -- A retry or a backlog can start extracting an old statement long after this delete.
+    INSERT INTO memory.forgotten (kind, target_key, page_id, page_slug, page_path, content_sha256, agent_id,
+        person_ref, order_message_id, page_names, page_source_through, page_message_through, page_channel_through)
+    VALUES (ledger_kind, key_name, row_page.page_id, row_page.slug, row_page.path,
         CASE WHEN include_history THEN NULL ELSE row_page.content_sha256 END,
-        row_page.agent_id, actor_person, order_message)
+        row_page.agent_id, actor_person, order_message,
+        ARRAY(SELECT sha256(convert_to(row_page.type || ':' || memory.name_key(n), 'UTF8'))
+              FROM (SELECT row_page.title AS n UNION SELECT alias FROM memory.aliases WHERE slug = row_page.slug) names),
+        (SELECT max(source_id) FROM memory.sources), (SELECT max(message_id) FROM talk.messages),
+        (SELECT max(message_id) FROM memory.channel_messages))
     ON CONFLICT DO NOTHING;
 
     IF row_page.path IS NOT NULL AND row_page.path <> row_page.slug THEN

@@ -110,7 +110,7 @@ pub(super) async fn store(
             .query_opt(
                 "WITH span AS MATERIALIZED (SELECT memory.add_span($5, $6, $7) AS span_id),
             page AS MATERIALIZED (
-                SELECT memory.page_for($1, $2, '{}', false, true) AS slug
+                SELECT memory.extraction_page($1, $2, 'source', $5) AS slug
                 FROM span WHERE span_id IS NOT NULL
             )
             SELECT page.slug, memory.add_line(slug, NULL, $3::text::date, $4, '{}', ARRAY[span.span_id],
