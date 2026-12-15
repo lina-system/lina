@@ -5,7 +5,7 @@ import {
   type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeMessage, type ClientName, type DeviceAsk, type EventsTicket, type Item,
   type Items, type NewItem, type NewTitle, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type WorkSearch,
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
-  type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
+  type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
 import { activityBatch } from "../activity/lines";
@@ -245,6 +245,10 @@ export class HttpSource implements Source {
   notebookEntry = (agent: string, id: string) => this.get<NotebookDetail>(`${notebookPath(agent)}/${encodeURIComponent(id)}`, undefined, false);
   agentSettings = (agent: string) => this.get<AgentSettings>(agentPath(agent), undefined, false);
   patchAgent = (agent: string, patch: AgentChange) => this.post<AgentCard>(agentPath(agent), patch, { method: "PATCH" });
+  putDnd(state: DndState) { return this.post<DndStatus>(routePath("dnd"), state, { method: "PUT" }); }
+  patchModelUses(patch: ModelUsesPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
+    return this.withSettingsTag(revision, (ifMatch) => this.post(routePath("modelUses"), patch, { method: "PATCH", ifMatch }));
+  }
   patchSettings(patch: SettingsPatch, revision: string): Promise<WriteResult<SettingsWritten>> {
     return this.withSettingsTag(revision, (ifMatch) => this.post(SETTINGS_PATH, patch, { method: "PATCH", contentType: "application/merge-patch+json", ifMatch }));
   }
@@ -255,7 +259,7 @@ export class HttpSource implements Source {
     const tag = this.etags.get(SETTINGS_PATH), named = tag?.match(/^(?:W\/)?"(r\d+)-/)?.[1];
     return named === undefined || named === revision ? send(tag) : Promise.resolve(NOT_THE_READ);
   }
-  private async request(path: string, opt: { method: "POST" | "PATCH"; accept: string; body?: unknown; contentType?: string; ifMatch?: string; signal?: AbortSignal; keepalive?: boolean; client?: boolean }): Promise<{ response: Response } | { err: Extract<WriteResult<never>, { ok: false }> }> {
+  private async request(path: string, opt: { method: "POST" | "PATCH" | "PUT"; accept: string; body?: unknown; contentType?: string; ifMatch?: string; signal?: AbortSignal; keepalive?: boolean; client?: boolean }): Promise<{ response: Response } | { err: Extract<WriteResult<never>, { ok: false }> }> {
     const base: Record<string, string> = { Accept: opt.accept };
     if (opt.body !== undefined) base["Content-Type"] = opt.contentType ?? "application/json";
     if (opt.ifMatch) base["If-Match"] = opt.ifMatch;
@@ -265,7 +269,7 @@ export class HttpSource implements Source {
     try { return { response: await this.fetchImpl(path, { method: opt.method, headers, body: opt.body === undefined ? undefined : JSON.stringify(opt.body), credentials: "same-origin", signal: opt.signal, keepalive: opt.keepalive }) }; }
     catch { return { err: { ok: false, status: 0, detail: null } }; }
   }
-  private async post<T>(path: string, body: unknown, options: { method?: "POST" | "PATCH"; contentType?: string; ifMatch?: string; client?: boolean; signal?: AbortSignal } = {}): Promise<WriteResult<T>> {
+  private async post<T>(path: string, body: unknown, options: { method?: "POST" | "PATCH" | "PUT"; contentType?: string; ifMatch?: string; client?: boolean; signal?: AbortSignal } = {}): Promise<WriteResult<T>> {
     const res = await this.request(path, { method: options.method ?? "POST", accept: "application/json", body, contentType: options.contentType, ifMatch: options.ifMatch, keepalive: !options.signal, signal: options.signal, client: options.client });
     if ("err" in res) return res.err;
     const { json, code, detail } = await readJsonError(res.response);
