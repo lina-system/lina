@@ -414,6 +414,8 @@ impl McpOAuthProxy {
             for (name, value) in extra {
                 if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
                     && !is_proxy_managed_header(&header)
+                    && header != "mcp-protocol-version"
+                    && !incoming_headers.contains_key(&header)
                     && let Some(value) = value.as_str()
                 {
                     req = req.header(header, value);

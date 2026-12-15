@@ -41,6 +41,23 @@ async fn engine_routes_and_refresh_lifetime() {
                     if !headers.get_all(ACCEPT_ENCODING).iter().eq(["identity"]) {
                         return StatusCode::NOT_ACCEPTABLE.into_response();
                     }
+                    if request["method"] == "initialize" {
+                        let values = |name: &str| {
+                            headers
+                                .get_all(name)
+                                .iter()
+                                .map(|v| v.to_str().unwrap())
+                                .collect::<Vec<_>>()
+                        };
+                        return Json(json!({
+                            "version": values("mcp-protocol-version"),
+                            "type": values("content-type"),
+                            "accept": values("accept"),
+                            "tenant": values("x-tenant"),
+                            "authorized": values("authorization") == ["Bearer first-access"]
+                        }))
+                        .into_response();
+                    }
                     if request["method"] == "tools/list" {
                         return ([("content-encoding", "gzip")], "unexpected encoding")
                             .into_response();
@@ -87,7 +104,11 @@ async fn engine_routes_and_refresh_lifetime() {
     let rt = McpOAuthRuntime::new(home.clone());
     rt.proxy.start().await.unwrap();
     let url = format!("{base}/mcp");
-    let entry = json!({"url":url,"auth":"oauth","headers":{"Accept-Encoding":"br"}});
+    let entry = json!({"url":url,"auth":"oauth","headers":{
+        "Accept-Encoding":"br", "Authorization":"ignored", "X-Tenant":"mail",
+        "McP-PrOtOcOl-VeRsIoN":"1999-01-01", "CoNtEnT-TyPe":"application/json; charset=utf-8",
+        "ACCEPT":"text/plain"
+    }});
     let config = home.join("mcp.json");
     fs::write(
         &config,
@@ -148,6 +169,25 @@ async fn engine_routes_and_refresh_lifetime() {
         assert_eq!(bad.send().await.unwrap().status(), 403)
     }
     assert_eq!(calls.calls.load(SeqCst), 0);
+    for version in [Some("2025-11-25"), None] {
+        let mut init = http
+            .post(a)
+            .header("Authorization", auth)
+            .header("Accept", "application/json")
+            .header("Accept", "text/event-stream")
+            .json(&json!({"id":1,"method":"initialize"}));
+        if let Some(value) = version {
+            init = init.header("MCP-Protocol-Version", value);
+        }
+        let received = init.send().await.unwrap().json::<Value>().await.unwrap();
+        assert_eq!(
+            received,
+            json!({
+                "version":version.as_slice(), "type":["application/json"],
+                "accept":["application/json","text/event-stream"], "tenant":["mail"], "authorized":true
+            })
+        );
+    }
     let (one, two) = tokio::join!(request(a).send(), request(a).send());
     for result in [one, two] {
         let body = result
