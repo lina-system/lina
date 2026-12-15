@@ -1,5 +1,8 @@
 //! `lina-core goals grade` on invented runs: the real checks, the blind review and the table (docs/core/grade.md).
 
+#[allow(dead_code)]
+mod support;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -21,6 +24,7 @@ const HOURS: &str = "<html><body><h1>Reading room</h1><p>Open from 9:00&nbsp;to 
 const SHORT: &str = "PARTIAL";
 
 struct Env {
+    db: support::Database,
     dir: PathBuf,
     runs: PathBuf,
     out: PathBuf,
@@ -38,7 +42,12 @@ impl Env {
         let _ = fs::remove_dir_all(&dir);
         let (runs, out) = (dir.join("runs"), dir.join("out"));
         fs::create_dir_all(&runs).unwrap();
-        Self { dir, runs, out }
+        Self {
+            db: support::database(name),
+            dir,
+            runs,
+            out,
+        }
     }
 
     /// Writes one run's folder: its `run.json`, its RESULT.md and its other files.
@@ -60,6 +69,7 @@ impl Env {
             .args(["goals", "grade"])
             .arg(fixture())
             .args([&self.runs, &self.out])
+            .env("LINA_STORE_DSN", self.db.app_dsn())
             .env("MAGPIE_API_KEY", KEY)
             .env("MAGPIE_BASE_URL", reviewer.base_url())
             .output()
@@ -693,6 +703,64 @@ fn the_reviewer_sees_only_the_done_when_and_the_results_and_each_grade_returns_t
         "all checks pass but an item is not met"
     );
     assert_eq!(run_of(&graded, "site", "plain-run")["review"]["grade"], 4);
+}
+
+#[tokio::test]
+async fn a_review_leaves_one_comparison_row_when_grade_exits() {
+    check_review_rows("review_once", 1).await;
+}
+
+#[tokio::test]
+async fn a_retried_review_leaves_two_comparison_rows_when_grade_exits() {
+    check_review_rows("review_retry", 2).await;
+}
+
+async fn check_review_rows(name: &str, attempts: usize) {
+    let mark = json!({"met": true, "where": "first line"});
+    let valid = json!({"a": {"items": [mark, mark], "grade": 4, "reason": "Read."}});
+    let usage = json!({"prompt_tokens": 17, "completion_tokens": 5});
+    let env = Env::new(name);
+    let both = ["out/page.html", "out/page.png"];
+    site_run(
+        &env,
+        "kept",
+        lina("off", "follow"),
+        &both,
+        "7",
+        "<p>7</p>",
+        PNG,
+    );
+    let mut replies = Vec::new();
+    if attempts == 2 {
+        replies.push(Reply::Stream(vec!["invalid".into()], None));
+    }
+    replies.push(Reply::Stream(vec![valid.to_string()], Some(usage.clone())));
+    let gateway = Magpie::start(replies);
+    let graded = env.graded(&gateway);
+    assert_eq!(run_of(&graded, "site", "kept")["review"]["grade"], 4);
+    let sent = gateway.requests();
+    assert_eq!(sent.len(), attempts);
+    assert!(sent.iter().all(|r| r.body == sent[0].body));
+
+    let (client, connection) = tokio_postgres::connect(&env.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let sql = "SELECT purpose, model, usage, failed,
+                      num_nonnulls(agent_id, turn_id, run_id, request_id)
+               FROM public.model_calls ORDER BY call_id";
+    let rows = client.query(sql, &[]).await.unwrap();
+    assert_eq!(rows.len(), sent.len(), "{name}");
+    for (i, row) in rows.iter().enumerate() {
+        assert_eq!(row.get::<_, &str>(0), "comparison");
+        assert_eq!(row.get::<_, &str>(1), sent[i].body["model"]);
+        assert_eq!(
+            row.get::<_, Option<Value>>(2).as_ref(),
+            (i + 1 == attempts).then_some(&usage)
+        );
+        assert!(!row.get::<_, bool>(3));
+        assert_eq!(row.get::<_, i32>(4), 0);
+    }
 }
 
 #[test]

@@ -86,6 +86,34 @@ async fn think(services: &Services, agent: &AgentId, first: String) -> String {
     assert f"{SRC}/goals/drive.rs:6: loop: fn think: said = services.model.complete(request)" in out
 
 
+def test_a_reply_loop_fails_for_any_receiver(tmp_path: Path) -> None:
+    judge = """
+async fn judge(gateway: &Magpie, mut text: String) {
+    while !text.is_empty() {
+        let request = Request { input: &text, ..base() };
+        text = timeout_at(deadline, CALL).await.unwrap().unwrap().text;
+    }
+}
+"""
+    for call in ("gateway.complete(request)", "Magpie::complete(gateway, request)",
+                 "provider.complete(Request { input: &text, ..base() },)"):
+        code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": judge.replace("CALL", call)}))
+        assert code == 1 and "loop: fn judge:" in out, call
+
+
+def test_a_review_retry_cannot_feed_back_the_answer(tmp_path: Path) -> None:
+    review = """
+async fn review(model: &Magpie, mut text: String) {
+    for _ in 0..2 {
+        let request = Request { input: &text, ..base() };
+        text = model.complete(request).await.unwrap().text;
+    }
+}
+"""
+    code, out = run(tree(tmp_path, {f"{SRC}/grade.rs": review}))
+    assert code == 1 and "loop: fn review:" in out
+
+
 def test_a_refiner_call_in_a_for_loop_or_an_iterator_fails(tmp_path: Path) -> None:
     looped = """
 async fn chain(model: &Magpie, agent: &AgentId, parts: &[String]) -> Vec<String> {

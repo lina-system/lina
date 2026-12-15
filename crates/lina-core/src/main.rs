@@ -260,6 +260,10 @@ fn magpie() -> Result<Magpie, Error> {
     })
 }
 
+async fn recording_magpie() -> Result<Magpie, Error> {
+    Ok(magpie()?.recording(Store::connect(&required("LINA_STORE_DSN")?, 1).await?))
+}
+
 async fn levels() -> agent::Levels {
     let Ok(m) = magpie() else {
         return agent::Levels::default();
@@ -527,7 +531,7 @@ async fn judge_check(args: &[&str]) -> Result<(), Error> {
     let run = judge::Run {
         sets: PathBuf::from(sets),
         output: PathBuf::from(output),
-        gateway: magpie()?.recording(Store::connect(&required("LINA_STORE_DSN")?, 1).await?),
+        gateway: recording_magpie().await?,
         model: judge::Model {
             id: model.to_owned(),
             effort: effort.to_owned(),
@@ -992,7 +996,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             set: PathBuf::from(set),
             runs: PathBuf::from(runs),
             output: PathBuf::from(output),
-            model: magpie()?,
+            model: recording_magpie().await?,
         })
         .await?),
         ["keep", "channels", export] => {
