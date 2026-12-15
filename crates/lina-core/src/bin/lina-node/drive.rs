@@ -1019,7 +1019,7 @@ async fn start(
             given,
             prepared.continued,
             account_tmp,
-            disk,
+            dirs.disk,
             &mut before,
         )
         .await;
