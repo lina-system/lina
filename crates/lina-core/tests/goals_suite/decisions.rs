@@ -416,17 +416,6 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
     let room =
         keep::store_size(&kept) - keep::room(&kept, &rows[0].1) - keep::room(&kept, &rows[1].1);
     decision::sweep_within(&s, &kept, now, Duration::from_secs(3600), room).await;
-    let removed = |s: &Store| {
-        let s = s.clone();
-        async move {
-            s.shared(async |tx| {
-                let r = tx.query("SELECT (evidence->>'decision')::bigint FROM permissions.decisions WHERE kind = 'removed' ORDER BY decision_id", &[]).await?;
-                Ok(r.iter().map(|r| r.get::<_, i64>(0)).collect::<Vec<_>>())
-            })
-            .await
-            .unwrap()
-        }
-    };
     assert_eq!(removed(&s).await, vec![rows[0].0, rows[1].0]);
     assert!(
         !keep::stored(&kept, rows[0].1.id).exists() && keep::stored(&kept, rows[2].1.id).exists()
@@ -444,4 +433,49 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
                 .contains("already used up"),
         "{st} {body}"
     );
+}
+
+async fn removed(s: &Store) -> Vec<i64> {
+    s.shared(async |tx| {
+        let r = tx.query("SELECT (evidence->>'decision')::bigint FROM permissions.decisions WHERE kind = 'removed' ORDER BY decision_id", &[]).await?;
+        Ok(r.iter().map(|r| r.get::<_, i64>(0)).collect())
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn daily_sweep_applies_the_configured_store_limits_and_logs_each_removal() {
+    if std::env::var_os("TEST_RETENTION_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("TEST_RETENTION_CHILD", "1")
+            .env("LINA_KEEP_DAYS", "2")
+            .env("LINA_KEEP_STORE_BYTES", "1048576")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let db = db_init("decisions_limits", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "decisions_limits");
+    let s = store(&db, 2).await;
+    let work = work("decisions_limits_work");
+    let dir = core.home.join(keep::FOLDER);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    fs::write(work.join("notes.txt"), vec![b'x'; 2 << 20]).unwrap();
+    let (large, first) = kept(&s, &core, &work, "echo new > notes.txt", "overwrite").await;
+    decision::sweep(&s, &dir, now).await;
+    assert!(!keep::stored(&dir, first.id).exists());
+    fs::write(work.join("notes.txt"), b"small").unwrap();
+    let (small, second) = kept(&s, &core, &work, "echo new > notes.txt", "overwrite").await;
+    decision::sweep(&s, &dir, now + 86_400).await;
+    assert!(keep::stored(&dir, second.id).exists());
+    decision::sweep(&s, &dir, now + 3 * 86_400).await;
+    assert!(!keep::stored(&dir, second.id).exists());
+    assert_eq!(removed(&s).await, [large, small]);
 }

@@ -332,7 +332,7 @@ async fn write_version(
     device: &Device,
     message: &str,
 ) -> Res {
-    match forge
+    let result = forge
         .replace(
             repo,
             &path,
@@ -341,19 +341,22 @@ async fn write_version(
             &device.author(),
             message,
         )
-        .await
-    {
+        .await;
+    write_result(
+        result,
+        "the file changed since it was read; read it again and keep your text",
+    )
+}
+
+fn write_result(result: Result<(String, String), ForgeError>, stale: impl Into<String>) -> Res {
+    match result {
         Ok((commit, version)) => Ok((
             [(header::ETAG, etag(&version))],
             Json(json!({"commit": commit})),
         )
             .into_response()),
         Err(ForgeError::Stale(now)) => {
-            let refusal = Refusal::new(
-                StatusCode::PRECONDITION_FAILED,
-                "stale",
-                "the file changed since it was read; read it again and keep your text",
-            );
+            let refusal = Refusal::new(StatusCode::PRECONDITION_FAILED, "stale", stale);
             let mut answer = refusal.into_response();
             if let Some(now) = now {
                 answer.headers_mut().insert(header::ETAG, etag(&now));
@@ -474,10 +477,16 @@ async fn restore(State(app): AppState, device: Device, headers: HeaderMap, body:
     let was = precondition(&headers)?;
     let forge = forge(&app)?;
     let repo = desk_repo(&app, Some(restore.repo)).await?;
-    let bytes = forge
-        .read(&repo, Some(&commit), &path)
-        .await
-        .map_err(refused)?;
+    let bytes = match forge.read(&repo, Some(&commit), &path).await {
+        Ok(bytes) => bytes,
+        Err(ForgeError::Missing) if was.is_none() && repo != forge::BRAIN => {
+            let result = forge
+                .revert_deletion(&repo, &path, &commit, &device.author())
+                .await;
+            return write_result(result, format!("{path} changed after the deletion"));
+        }
+        Err(error) => return Err(refused(error)),
+    };
     let message = format!("Restore {path} to {}", &commit[..12]);
     write_version(forge, (&repo, path), bytes, was, &device, &message).await
 }

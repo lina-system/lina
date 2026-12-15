@@ -3,7 +3,7 @@
 //!
 //! The first kind is a snapshot kept before a command that may write runs (crate::permissions::keep). An undo puts
 //! its scopes back once each still looks as the command left it, and is a row of its own; so is the removal of a
-//! snapshot after [`keep::KEPT_FOR`] or while the store takes more than [`keep::MOST_ROOM`]. A call the rules refuse
+//! snapshot past its retention period or above the store limit. A call the rules refuse
 //! because it would change the engine's state is a `refused` row (lina#692).
 
 use std::path::Path;
@@ -241,10 +241,9 @@ async fn spend(
     Ok(by)
 }
 
-/// Removes kept snapshots older than [`keep::KEPT_FOR`], then the oldest while the store takes more than
-/// [`keep::MOST_ROOM`]. Each removal is a row; the files go once that row is written.
 pub async fn sweep(store: &Store, kept: &Path, now: i64) {
-    sweep_within(store, kept, now, keep::KEPT_FOR, keep::MOST_ROOM).await;
+    let (age, room) = keep::retention();
+    sweep_within(store, kept, now, age, room).await;
 }
 
 pub async fn sweep_within(
@@ -275,10 +274,7 @@ pub async fn sweep_within(
         let choice = if at < oldest {
             format!("removed it after {} days", most_age.as_secs() / 86_400)
         } else if total > most_room {
-            format!(
-                "removed it, the oldest, so the kept snapshots take at most {} GiB",
-                most_room >> 30
-            )
+            format!("removed the oldest snapshot to stay within {most_room} bytes")
         } else {
             continue;
         };
