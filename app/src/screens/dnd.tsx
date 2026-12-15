@@ -58,7 +58,9 @@ export function DndHours() {
     const base = draft?.base ?? value;
     const ok = await edits.changeDnd((latest) => {
       if (!base || base.daily_start !== latest.daily_start || base.daily_end !== latest.daily_end || base.zone !== latest.zone) return null;
-      return { enabled: latest.enabled, until: latest.until, zone: latest.zone, daily_start: start || undefined, daily_end: end || undefined };
+      return { enabled: latest.enabled, until: latest.until, zone: latest.zone,
+        daily_start: start || undefined, daily_end: end || undefined,
+        override_until_next_window: start ? latest.override_until_next_window : undefined };
     });
     if (ok) setDraft(null);
   };
