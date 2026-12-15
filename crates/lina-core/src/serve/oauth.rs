@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal};
 use crate::permissions::mcp_oauth::relay::{CompleteFlowRequest, RelayError, StartFlowRequest};
+use crate::services::mcp::Installation;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -133,15 +134,15 @@ pub(super) async fn install(
     agent: &crate::store::AgentId,
     approval: Uuid,
     data: Value,
-) -> Result<(), Refusal> {
+) -> Result<Installation, Refusal> {
     let registration: crate::permissions::mcp_oauth::registration::Registration =
         serde_json::from_value(data).map_err(|_| {
             Refusal::conflict("connection_changed", "The connection request changed.")
         })?;
-    registration
+    let outcome = registration
         .install(runtime(app)?, &app.owner_store, agent, approval)
         .await
         .map_err(|message| Refusal::conflict("connection_not_saved", message))?;
     app.services.store.notify();
-    Ok(())
+    Ok(outcome)
 }
