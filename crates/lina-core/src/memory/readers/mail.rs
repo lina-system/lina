@@ -17,6 +17,7 @@ use reqwest::StatusCode;
 use reqwest::header::AUTHORIZATION;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use url::form_urlencoded::Serializer;
 
 use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
@@ -57,6 +58,7 @@ pub struct MailDrain {
 
 enum Call {
     Profile,
+    Probe,
     ListMessages {
         label: &'static str,
         after: Option<i64>,
@@ -71,6 +73,7 @@ impl Call {
         let base = base.trim_end_matches('/');
         match self {
             Self::Profile => format!("{base}/gmail/v1/users/me/profile"),
+            Self::Probe => format!("{base}/gmail/v1/users/me/messages?labelIds=INBOX&maxResults=1"),
             Self::ListMessages {
                 label,
                 after,
@@ -173,6 +176,61 @@ struct MessageList {
     next_page_token: Option<String>,
 }
 
+impl MessageList {
+    fn page(self) -> Result<(Vec<MessageRef>, Option<String>), ReadError> {
+        let next = self.next_page_token.filter(|token| !token.is_empty());
+        let messages = match self.messages {
+            Some(messages) => messages,
+            None if self.estimate == Some(0) || next.is_some() => Vec::new(),
+            None => return Err(ReadError::decode("missing mail list")),
+        };
+        Ok((messages, next))
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct MailAccount([u8; 32]);
+
+impl MailAccount {
+    fn of(normalized: &str) -> Self {
+        Self(Sha256::digest(normalized.as_bytes()).into())
+    }
+}
+
+impl std::fmt::Debug for MailAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MailAccount")
+    }
+}
+
+pub(crate) async fn recheck(
+    base: &str,
+    token: &crate::permissions::secrets::Secret,
+    expected: MailAccount,
+) -> Result<(), ReadError> {
+    let mut reader = Reader {
+        client: http_client()?,
+        base,
+        token,
+        calls: 0,
+        max_calls: 2,
+    };
+    let profile = reader
+        .get::<Profile>(Call::Profile)
+        .await?
+        .ok_or_else(|| ReadError::decode("missing profile"))?;
+    let account = profile.email_address.trim().to_ascii_lowercase();
+    if account.is_empty() || MailAccount::of(&account) != expected {
+        return Err(ReadError::decode("mail account changed"));
+    }
+    reader
+        .get::<MessageList>(Call::Probe)
+        .await?
+        .ok_or_else(|| ReadError::decode("missing mail list"))?
+        .page()?;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct MessageRef {
     id: String,
@@ -269,16 +327,20 @@ pub async fn read_pass(
                 before: drain.before,
                 page_token: drain.page_token.clone(),
             })
-            .await?
+            .await
+            .map_err(|error| match error {
+                ReadError::Refused {
+                    code: code @ ("sign_in_refused" | "grant_refused"),
+                } if !account.is_empty() => ReadError::MailRefused {
+                    code,
+                    account: MailAccount::of(&account),
+                },
+                other => other,
+            })?
         else {
             return Ok(Vec::new());
         };
-        let next_page = list.next_page_token.filter(|token| !token.is_empty());
-        let messages = match list.messages {
-            Some(messages) => messages,
-            None if list.estimate == Some(0) || next_page.is_some() => Vec::new(),
-            None => return Err(ReadError::decode("missing mail list")),
-        };
+        let (messages, next_page) = list.page()?;
         for item in messages {
             if !cursor.known_keys.contains(&item.id) && seen_pending.insert(item.id.clone()) {
                 drain.pending_ids.push_back(item.id);
