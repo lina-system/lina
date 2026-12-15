@@ -112,6 +112,18 @@ impl Dir {
         }
     }
 
+    pub fn remove_file(&self, name: &OsStr) -> io::Result<()> {
+        let stat = at::statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if at::FileType::from_raw_mode(stat.st_mode) != at::FileType::RegularFile {
+            return Err(io::Error::other("expected a regular workspace file"));
+        }
+        at::unlinkat(&self.0, name, AtFlags::empty()).map_err(Into::into)
+    }
+
+    pub fn remove_empty_dir(&self, name: &OsStr) -> io::Result<()> {
+        at::unlinkat(&self.0, name, AtFlags::REMOVEDIR).map_err(Into::into)
+    }
+
     pub fn remove(&self, name: impl AsRef<OsStr>) -> io::Result<()> {
         let name = name.as_ref();
         match at::unlinkat(&self.0, name, AtFlags::empty()) {

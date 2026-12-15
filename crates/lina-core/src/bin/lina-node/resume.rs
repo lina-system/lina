@@ -140,13 +140,27 @@ fn materialize(folder: &Folder, pair: &Pair, existing: &BTreeSet<String>) -> Res
         return Err(Failure::Workspace);
     }
     let root = Dir::open(&folder.work, "").map_err(|_| Failure::Workspace)?;
+    let mut obsolete = BTreeSet::new();
     for name in &pair.deleted {
-        if existing.contains(name) {
-            let path = Path::new(name);
-            root.at(path.parent().ok_or(Failure::Workspace)?)
-                .and_then(|d| d.remove(path.file_name().unwrap()))
-                .map_err(|_| Failure::Workspace)?;
+        if !existing.contains(name) {
+            continue;
         }
+        let path = Path::new(name);
+        let parent = path.parent().ok_or(Failure::Workspace)?;
+        root.at(parent)
+            .and_then(|d| d.remove_file(path.file_name().unwrap()))
+            .map_err(|_| Failure::Workspace)?;
+        if let Some(target) = parent
+            .ancestors()
+            .find(|p| p.to_str().is_some_and(|s| pair.files.contains_key(s)))
+        {
+            obsolete.extend(parent.ancestors().take_while(|p| p.starts_with(target)));
+        }
+    }
+    for path in obsolete.into_iter().rev() {
+        root.at(path.parent().ok_or(Failure::Workspace)?)
+            .and_then(|d| d.remove_empty_dir(path.file_name().unwrap()))
+            .map_err(|_| Failure::Workspace)?;
     }
     for (name, file) in &pair.files {
         let path = Path::new(name);
@@ -219,4 +233,92 @@ pub(super) async fn prepare(
     )
     .await
     .map_err(|_| Failure::Confirmation)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TempDir;
+    use uuid::Uuid;
+
+    fn replacement(temp: &TempDir) -> (Folder, Pair, BTreeSet<String>) {
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let target = folder.work.join("reports");
+        fs::create_dir_all(target.join("old")).unwrap();
+        fs::write(target.join("old/a"), "a").unwrap();
+        fs::write(target.join("b"), "b").unwrap();
+        let bytes = b"new".to_vec();
+        let file = SavedFile {
+            executable: false,
+            size: bytes.len(),
+            sha256: hash(&bytes),
+            bytes,
+        };
+        let pair = Pair {
+            run: Uuid::new_v4(),
+            generation: 1,
+            parent: None,
+            files: BTreeMap::from([("reports".into(), file)]),
+            deleted: vec!["reports/b".into(), "reports/old/a".into()],
+            journal: String::new(),
+            journal_size: 0,
+            journal_digest: hash(b""),
+        };
+        let mut existing = BTreeSet::new();
+        inventory(&folder.work, Path::new(""), &mut existing).unwrap();
+        (folder, pair, existing)
+    }
+
+    #[test]
+    fn restore_replaces_only_empty_directories_after_recorded_deletions() {
+        let temp = TempDir::new("restore");
+        let (folder, pair, existing) = replacement(&temp);
+        materialize(&folder, &pair, &existing).unwrap();
+        assert_eq!(fs::read(folder.work.join("reports")).unwrap(), b"new");
+    }
+
+    #[test]
+    fn restore_preserves_unlisted_contents_when_a_deleted_file_changes_type() {
+        for link in [false, true] {
+            let temp = TempDir::new("swapped");
+            let (folder, pair, existing) = replacement(&temp);
+            let stale = folder.work.join("reports/b");
+            fs::remove_file(&stale).unwrap();
+            if link {
+                std::os::unix::fs::symlink(temp.path(), &stale).unwrap();
+            } else {
+                fs::create_dir(&stale).unwrap();
+            }
+            fs::write(stale.join("extra"), b"keep").unwrap();
+            assert!(matches!(
+                materialize(&folder, &pair, &existing),
+                Err(Failure::Workspace)
+            ));
+            assert_eq!(stale.is_symlink(), link);
+            assert_eq!(fs::read(stale.join("extra")).unwrap(), b"keep");
+        }
+    }
+
+    #[test]
+    fn restore_preserves_unlisted_files_and_links_added_after_inventory() {
+        for link in [false, true] {
+            let temp = TempDir::new("preserve");
+            let (folder, pair, existing) = replacement(&temp);
+            let extra = folder.work.join("reports/old/extra");
+            let outside = temp.path().join("outside");
+            fs::write(&outside, b"keep").unwrap();
+            if link {
+                std::os::unix::fs::symlink(&outside, &extra).unwrap();
+            } else {
+                fs::write(&extra, b"keep").unwrap();
+            }
+            assert!(matches!(
+                materialize(&folder, &pair, &existing),
+                Err(Failure::Workspace)
+            ));
+            assert_eq!(extra.is_symlink(), link);
+            assert_eq!(fs::read(extra).unwrap(), b"keep");
+            assert_eq!(fs::read(outside).unwrap(), b"keep");
+        }
+    }
 }

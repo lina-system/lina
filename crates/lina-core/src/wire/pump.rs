@@ -760,6 +760,44 @@ mod tests {
         assert!(!lines.next().await.unwrap());
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_approved_file_can_be_read_and_edited_without_exposing_neighbors() {
+        use std::fs;
+        if !landlock::net_available() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let task = root.join("tasks/task");
+        for path in ["work", "current/home", "current/tmp", "previous"] {
+            fs::create_dir_all(task.join(path)).unwrap();
+        }
+        let target = root.join("approved");
+        let sibling = root.join("sibling");
+        let journal = task.join("previous/session.jsonl");
+        fs::write(&target, "before\n").unwrap();
+        for path in [&sibling, &journal] {
+            fs::write(path, "private\n").unwrap();
+        }
+        let mut launch = Launch::worker("/bin/sh".into(), task.join("work"), task.join("current/home"), task.join("current/tmp"));
+        launch.outbound_ports.push(12345);
+        let mut cmd = Command::new(&launch.program);
+        cmd.args(["-c", r#"
+            for file in "$2" "$3"; do
+                (read -r value < "$file") && exit 2
+                (: > "$file") && exit 3
+            done
+            read -r value < "$1" || exit 4
+            printf '%s edited' "$value" > "$1"
+        "#, "worker"]).args([&target, &sibling, &journal]);
+        confine_engine(&mut cmd, &launch, Some(&target)).unwrap();
+        let result = cmd.output().await.unwrap();
+        let contents = [&target, &sibling, &journal].map(|p| fs::read_to_string(p).unwrap());
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.status.success(), "{:?}", result.status.code());
+        assert_eq!(contents, ["before edited", "private\n", "private\n"]);
+    }
+
     #[test]
     fn a_granted_path_is_plain_and_only_a_held_worker_takes_one() {
         let worker = Launch::worker("e".into(), "/w".into(), "/h".into(), "/t".into());
