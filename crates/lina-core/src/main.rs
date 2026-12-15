@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 mod data_report;
 mod read_back;
 mod storage_backup;

@@ -429,7 +429,10 @@ impl Git {
     }
 
     /// [`Git::replace`] for a writer that holds the lock already, so that what it checked first still holds.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "mirrors Git::replace plus the caller-held write lock guard"
+    )]
     pub async fn replace_held(
         &self,
         _writes: &Writes<'_>,

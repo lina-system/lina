@@ -1,5 +1,7 @@
 //! `lina-mock-magpie <script.json> | --play`: CLI mock magpie server (docs/core/mock.md).
 
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::process::ExitCode;

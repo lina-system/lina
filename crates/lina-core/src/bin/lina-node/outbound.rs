@@ -195,7 +195,10 @@ impl OutboundGate {
         .await
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "injects test and production outbound gate dependencies into one constructor"
+    )]
     async fn start_with(
         held: Held,
         sends: Sends,

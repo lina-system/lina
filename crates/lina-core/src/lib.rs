@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 /// The version this build reports: `--version`, the status read and the app (docs/development/versioning.md).
 pub const VERSION: &str = env!("LINA_VERSION");
 

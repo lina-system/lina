@@ -594,7 +594,10 @@ async fn validate_purpose_rules(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "maps the columns of an outgoing row directly onto the single INSERT statement"
+)]
 async fn insert_row(
     tx: &Transaction<'_>,
     agent: &str,
