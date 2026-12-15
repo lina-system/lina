@@ -1,6 +1,8 @@
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsFd;
+#[cfg(not(target_os = "macos"))]
+use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,6 +16,9 @@ use tokio::process::{ChildStderr, ChildStdout, Command};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::time::{self, Instant};
 use uuid::Uuid;
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 const FOLDER: &str = "routine-checks";
 const NAME_MAX: usize = 255;
@@ -168,20 +173,17 @@ fn approved(home: &Path, name: &str, routine: Uuid) -> Option<Command> {
             .ok()?,
         );
     }
-    let file = File::from(
-        openat(
-            parent.as_ref().unwrap_or(&dir),
-            relative.file_name()?,
-            flags,
-            Mode::empty(),
-        )
-        .ok()?,
-    );
+    let parent = parent.as_ref().unwrap_or(&dir);
+    let leaf = relative.file_name()?;
+    let file = File::from(openat(parent, leaf, flags, Mode::empty()).ok()?);
     if !file.metadata().ok()?.is_file() {
         return None;
     }
     let mut cmd = Command::new(&target);
     cmd.env_clear();
+    #[cfg(target_os = "macos")]
+    let program = macos::Executable::pin(&dir, parent, leaf, &file)?;
+    #[cfg(not(target_os = "macos"))]
     let program = CString::new(format!("/dev/fd/{}", file.as_raw_fd())).ok()?;
     let metadata = CString::new(format!("LINA_ROUTINE_ID={routine}")).ok()?;
     // SAFETY: only async-signal-safe calls after fork. execve never retries a malformed file
@@ -189,6 +191,7 @@ fn approved(home: &Path, name: &str, routine: Uuid) -> Option<Command> {
     unsafe {
         cmd.pre_exec(move || {
             rustix::process::fchdir(&dir)?;
+            #[cfg(not(target_os = "macos"))]
             rustix::io::fcntl_setfd(&file, rustix::io::FdFlags::empty())?;
             let args = [program.as_ptr(), std::ptr::null()];
             let env = [metadata.as_ptr(), std::ptr::null()];
@@ -435,6 +438,20 @@ mod tests {
         fs::write(&path, format!("{SKIP}\n")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!home.run("bare").await);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_replacement_before_pinning_is_refused_and_its_link_removed() {
+        let home = Home::new();
+        let folder = home.0.join(FOLDER);
+        let dir = File::open(&folder).unwrap().into();
+        home.script("check", "exit 1");
+        let opened = File::open(folder.join("check")).unwrap();
+        fs::remove_file(folder.join("check")).unwrap();
+        home.script("check", SKIP);
+        assert!(macos::Executable::pin(&dir, &dir, "check".as_ref(), &opened).is_none());
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
     }
 
     #[tokio::test]

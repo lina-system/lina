@@ -21,6 +21,8 @@ The scheduler stores the single-line condition in a versioned header of the rout
 
 Install a trusted, read-only executable in `$LINA_HOME/routine-checks` on the server. Only the operator should be able to change this directory and its contents. The script runs as the server account. Clearing its environment does not restrict its access to files or the network.
 
+On macOS, the server needs permission to create and remove a temporary hard link in the approved directory. It checks that the link names the file it opened, runs it and removes the link. If it cannot create or verify the link, the normal agent turn runs.
+
 Set `check_script` in `routine_set`, or use `lina-core routine set <agent> <name> --check-script check-news`. Use one filename of up to 255 ASCII bytes. Start with a letter or digit and use only letters, digits, `.`, `_` and `-`. Omit the field to keep the previous setting. An empty string clears it. The directory itself must be a real directory. Links inside it must resolve to a regular file within it.
 
 Only scheduled runs use this check. Manual runs and test triggers bypass it. The core runs the executable directly with no arguments, no shell wrapper and no input. A script needs a shebang. Its working directory is the approved directory. The core passes only `LINA_ROUTINE_ID` in the environment. Standard output and standard error share a 64 KiB limit. A separate process stops the check group on exit, cancellation, timeout or loss of the core process.
