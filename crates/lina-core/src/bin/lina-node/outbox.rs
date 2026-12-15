@@ -62,14 +62,10 @@ impl Pending {
             .send_end(self.held, &self.body, self.checks, self.file.is_some())
             .await?;
         if let Some(request) = request {
-            let check = Check {
+            Ok(Some(Check {
                 request,
                 phase: Phase::Ready,
-            };
-            if let Some(path) = &self.file {
-                check.save(path)?;
-            }
-            Ok(Some(check))
+            }))
         } else {
             clear(self.file.as_deref())?;
             Ok(None)
@@ -164,6 +160,10 @@ async fn resume(root: &Path, core: &Core, file: &Path) -> io::Result<()> {
         Check(Check),
     }
     let check = match serde_json::from_slice(&body)? {
+        Entry::Check(Check {
+            phase: Phase::Ready,
+            ..
+        }) => return clear(Some(file)),
         Entry::Check(check) => check,
         Entry::Report { claim, checks } => {
             let pending = Pending {
@@ -190,6 +190,67 @@ async fn resume(root: &Path, core: &Core, file: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::{drive::failed, protocol::Cause, test_support::TempDir};
+
+    #[tokio::test]
+    async fn a_restart_skips_a_check_the_core_has_cancelled() {
+        use axum::{
+            Json, Router,
+            http::{StatusCode, Uri},
+            response::IntoResponse,
+        };
+        use lina_core::goals::delivery::{DIGEST, OUTCOME};
+        let root = TempDir::new("cancelled-check");
+        let task = Uuid::new_v4();
+        let held = Held {
+            run: Uuid::new_v4(),
+            claim: Uuid::new_v4(),
+        };
+        let work = Folder::open(root.path(), task).unwrap().work.clone();
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("Makefile"), "test:\n\t@touch ran\n").unwrap();
+        let pending =
+            Pending::prepare(root.path(), task, held, &failed(Cause::Exit), true, true).await;
+        let digest = lina_core::goals::resume::hash(&pending.body);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let core = Core::new(
+            &format!("http://{}", listener.local_addr().unwrap()),
+            "test".into(),
+        )
+        .unwrap();
+        let (tx, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let app = Router::new().fallback(move |uri: Uri| {
+            let first = !seen.swap(true, std::sync::atomic::Ordering::SeqCst);
+            tx.send(uri.path().to_owned()).unwrap();
+            let digest = digest.clone();
+            async move {
+                let headers = [(DIGEST, digest.as_str()), (OUTCOME, "recorded")];
+                if first {
+                    let spec =
+                        r#"{"command":{"argv":["make","test"],"timeout_secs":10,"stdout":"ok"}}"#
+                            .to_owned();
+                    let request = Request {
+                        check_id: Uuid::new_v4(),
+                        deadline: i64::MAX,
+                        fingerprint: lina_core::goals::check::fingerprint(&spec),
+                        spec,
+                        head: None,
+                    };
+                    (headers, Json(request)).into_response()
+                } else {
+                    (StatusCode::NO_CONTENT, headers).into_response()
+                }
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        assert!(pending.deliver(&core).await.unwrap().is_some());
+        let file = pending.file.unwrap();
+        resume(root.path(), &core, &file).await.unwrap();
+        server.abort();
+        assert!(!work.join("ran").exists());
+        assert!(!file.exists());
+        assert_eq!(requests.try_recv().unwrap(), requests.try_recv().unwrap());
+    }
 
     #[tokio::test]
     async fn a_late_acknowledgement_leaves_the_next_claim_recoverable() {

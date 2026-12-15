@@ -73,7 +73,7 @@ During background recovery, the core first opens the key and decrypts the stored
 
 When the node resends the registered body or the core recovers it, the core tries to parse it as an end report. If parsing fails for the current claim, the core records `unknown` and retains the encrypted report and the reason separately from usable checkpoints. It blocks acceptance of that run and prevents a rejection follow-up. A matching node request receives `unknown` in `x-lina-end-outcome`.
 
-If the core has already processed the report, the receipt stays `recorded`. If the node restarts with a check marked as started but no saved result, it reports `unavailable` without repeating the command. The run remains `unverified` pending review. The core does not approve it automatically. Reviewers must still check the required proof and any unread answers.
+If the core has already processed the report, the receipt stays `recorded`. Until a check starts, the node keeps the original report. After a restart it resends the report and runs the check only if the core still requests it. If the node restarts with a check marked as started but no saved result, it reports `unavailable` without repeating the command. The run remains `unverified` pending review. The core does not approve it automatically. Reviewers must still check the required proof and any unread answers.
 
 No raw report is copied to activity, logs or the Forge. Protect the private end report key with the corresponding home directory during backup and restore.
 
