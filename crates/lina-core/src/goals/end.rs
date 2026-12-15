@@ -8,7 +8,7 @@ use tokio_postgres::Row;
 use uuid::Uuid;
 
 use crate::events;
-use crate::goals::drive::{PENDING, scoped_or, shared_or};
+use crate::goals::drive::{Cursor, PENDING, shared_or};
 use crate::goals::session::{bullets, run_facts, section, section_bullets};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::{self, Opener, Said, Turn};
@@ -41,7 +41,7 @@ macro_rules! endable {
 const ENDS: &str = concat!(
     "SELECT g.goal_id, g.agent FROM goals.goals g WHERE ",
     endable!("$1"),
-    " ORDER BY g.state_at, g.goal_id"
+    " AND ($2::uuid[] IS NULL OR g.goal_id = ANY($2)) ORDER BY g.state_at, g.goal_id"
 );
 const END: &str = concat!(
     r#"SELECT g.goal_id, g.conversation_id, g.title, g.state, g.state_why, g.line, g.final_turn, md5(g.goal_id::text || '/' || extract(epoch FROM g.state_at)::text)::uuid AS "end" FROM goals.goals g WHERE g.goal_id = $1 AND "#,
@@ -77,15 +77,44 @@ const WHY: &str = "Why you are woken: this goal ended. Tell the person in your o
 
 /// `desk`: the core commits the files of runs to a forge.
 pub async fn admit(store: &Store, desk: bool) -> Vec<Turn> {
+    selected(store, desk, None, &mut Cursor::default())
+        .await
+        .unwrap_or_default()
+}
+
+pub(super) async fn selected(
+    store: &Store,
+    desk: bool,
+    targets: Option<&[Uuid]>,
+    cursor: &mut Cursor,
+) -> Option<Vec<Turn>> {
     let mut turns = Vec::new();
-    for end in shared_or(store, async |tx| Ok(tx.query(ENDS, &[&desk]).await?)).await {
+    if targets == Some(&[]) {
+        return Some(turns);
+    }
+    let ends = shared_or(store, async |tx| {
+        Ok(Some(tx.query(ENDS, &[&desk, &targets]).await?))
+    })
+    .await?;
+    for end in ends {
         let (goal, agent): (Uuid, AgentId) = (
             end.get("goal_id"),
             AgentId::new(end.get::<_, String>("agent")),
         );
-        turns.extend(scoped_or(store, &agent, async |tx| tell(tx, &agent, goal, desk).await).await);
+        match store
+            .scoped(&agent, async |tx| {
+                tell(tx, &agent, goal, desk, cursor).await
+            })
+            .await
+        {
+            Ok(turn) => turns.extend(turn),
+            Err(e) => {
+                crate::store::report(&e);
+                cursor.retry.insert(goal);
+            }
+        }
     }
-    turns
+    Some(turns)
 }
 
 async fn tell(
@@ -93,6 +122,7 @@ async fn tell(
     agent: &AgentId,
     goal: Uuid,
     desk: bool,
+    cursor: &mut Cursor,
 ) -> Result<Option<Turn>, StoreError> {
     tx.execute(events::LOCK, &[]).await?;
     let Some(row) = talk::agent(tx, agent).await? else {
@@ -102,8 +132,11 @@ async fn tell(
         return Ok(None);
     };
     let (session, id): (Uuid, Uuid) = (end.get("conversation_id"), end.get("end"));
-    if tx.query_one(PENDING, &[&session]).await?.get(0) || tx.query_one(TOLD, &[&id]).await?.get(0)
-    {
+    if tx.query_one(TOLD, &[&id]).await?.get(0) {
+        return Ok(None);
+    }
+    if tx.query_one(PENDING, &[&session]).await?.get(0) {
+        cursor.wait_for_turn(agent, goal);
         return Ok(None);
     }
     let finish = match super::read::item(tx, goal, Duration::ZERO).await? {

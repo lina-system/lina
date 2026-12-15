@@ -184,6 +184,16 @@ pub enum SetError {
     Postgres(#[from] tokio_postgres::Error),
 }
 
+pub(crate) async fn with_model(tx: &Transaction<'_>) -> Result<Vec<AgentId>, StoreError> {
+    let sql = "SELECT id FROM world.agent_list WHERE model IS NOT NULL";
+    Ok(tx
+        .query(sql, &[])
+        .await?
+        .iter()
+        .map(|row| AgentId::new(row.get::<_, String>(0)))
+        .collect())
+}
+
 /// Whether the roster holds this agent. Asked in the agent's own scope, where the row of an agent is visible.
 pub async fn known(store: &Store, agent: &AgentId) -> Result<bool, StoreError> {
     store
