@@ -246,7 +246,8 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
   // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
   // that moved it, and must not take the old place for the owner's (lina#745).
   const moved = (scroller: HTMLElement) => {
-    noteTop();
+    // A delayed restore event can arrive after reflow but before the new layout mounts.
+    if (!topMessage.current || scroller.scrollTop !== lastTop.current) noteTop();
     const end = atBottom(scroller);
     const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
@@ -258,8 +259,7 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     const scrolled = (event: Event) => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || (event.target === document ? document.scrollingElement : event.target) !== scroller) return;
-      // A delayed restore event can arrive after reflow but before the new layout mounts.
-      if (scroller.scrollTop !== lastTop.current) moved(scroller);
+      moved(scroller);
     };
     document.addEventListener("scroll", scrolled, true);
     return () => {
