@@ -48,6 +48,11 @@ async fn lock_agent_settings(
     Ok(tx)
 }
 
+pub(crate) enum Installation {
+    Saved,
+    Unconfirmed,
+}
+
 impl Registration {
     pub(crate) async fn install(
         &self,
@@ -55,10 +60,11 @@ impl Registration {
         owner: &OwnerStore,
         agent: &AgentId,
         approval: Uuid,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Installation, &'static str> {
         let mut db = owner.client().await.map_err(|_| FAILED)?;
         let tx = lock_agent_settings(&mut db).await?;
-        if !crate::goals::approved_mcp(&tx, approval, agent, &json!(self))
+        let proposed = json!(self);
+        if !crate::goals::approved_mcp(&tx, approval, agent, &proposed)
             .await
             .map_err(|_| FAILED)?
         {
@@ -71,7 +77,28 @@ impl Registration {
         {
             return Err(CONFLICT);
         }
-        tx.commit().await.map_err(|_| FAILED)
+        let Err(error) = tx.commit().await else {
+            return Ok(Installation::Saved);
+        };
+        // An explicit server rejection differs from a lost commit acknowledgement.
+        if error.code().is_some_and(|state| {
+            let code = state.code();
+            code.starts_with("23") || matches!(code, "P0001" | "40001" | "40P01")
+        }) {
+            return Err(FAILED);
+        }
+        drop(db);
+        match runtime.store.source(agent.as_str(), route).await {
+            Ok(Source::Chat(id, saved))
+                if id == approval
+                    && saved["url"] == proposed["url"]
+                    && saved["account"] == proposed["account"]
+                    && saved["oauth"] == proposed["oauth"] =>
+            {
+                Ok(Installation::Saved)
+            }
+            _ => Ok(Installation::Unconfirmed),
+        }
     }
 }
 
