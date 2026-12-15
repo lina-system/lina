@@ -139,8 +139,21 @@ const AUXILIARIES: &str = "did does is are was were has had am can could would w
 const WH: &str = "what which who whom whose where when why how";
 const WHO: &str = "you i we they it he she this that these those";
 /// Endings, written without spaces, that ask someone to do what comes before them.
-const KO_ASKS_FOR: &str = "줘 줘요 줘라 주라 주세요 주십시오 줄래 줄래요 주실래요 주시겠어요 주시겠습니까 줄수있어 줄수있어요 \
-    줄수있나요 줄수있을까 줄수있을까요 주실수있나요 주실수있을까요 면안돼 면안돼요 면안될까 면안될까요 면안되나요";
+const KO_ASKS_FOR: &str = "줘 줘요 줘라 주라 주세요 주십시오 줄래 줄래요 주실래 주실래요 주시겠어 주시겠어요 주시겠습니까 \
+    면안돼 면안돼요 면안될까 면안될까요 면안되나요";
+/// Stems, written without spaces, that ask whether someone can do what comes before them for the person; any short
+/// ending may follow (`줄 수 있어`, `주실 수 있어요`, `주실 수 있으신가요`).
+const KO_CAN_FOR: &str = "줄수있 주실수있";
+/// The longest ending, in syllables, after a `KO_CAN_FOR` stem (`으신가요`).
+const KO_CAN_ENDING: usize = 4;
+/// Last words that ask whether the result is right, sure, current or finished (`이거 맞아`, `다 끝났어`).
+const KO_CONFIRMS: &str = "맞아 맞아요 맞지 맞죠 맞나 맞습니까 확실해 확실해요 확실하지 확실하죠 진짜야 진짜예요 진짜지 \
+    정말이야 정말이에요 최신이야 최신이에요 최신이지 최신이죠 정확해 정확해요 끝났어 끝났어요 끝났지 끝났죠 됐어 됐어요 \
+    완료됐어 완료됐어요";
+/// Words that may come before a `KO_CONFIRMS` word: they point at the result or soften the question, and none of them
+/// negates it (`이거 안 맞아` corrects).
+const KO_POINTERS: &str = "이거 이게 이건 이것 이것이 이것은 그거 그게 그건 저거 저게 저건 결과 결과가 결과는 다 전부 모두 \
+    정말 진짜 이제 지금 혹시";
 /// Verb stems that ask to be told something rather than for the result to change.
 const KO_TELLS: &str = "알려 설명해 말해 얘기해 이야기해 가르쳐";
 /// Verb stems that make an output, read as `SHOWS` is.
@@ -410,9 +423,7 @@ fn verb_in(list: &str, verb: &str) -> bool {
 /// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something, or to be shown what the result is or rests
 /// on, asks; asking for anything else wants it.
 fn request_ko(compact: &str) -> Option<Says> {
-    let rest = KO_ASKS_FOR
-        .split_whitespace()
-        .find_map(|end| compact.strip_suffix(end))?;
+    let rest = asked_for(compact)?;
     let verb = rest
         .strip_suffix("주시")
         .or_else(|| rest.strip_suffix('주'))
@@ -470,6 +481,28 @@ fn wh_question(wh: &str, rest: &[&str]) -> bool {
 
 /// A question word asks only in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the last
 /// word belongs to what the sentence names (`누가 승인했는지 열을 추가해`).
+/// What comes before an ending that asks someone to do it for the person, or before `줄 수 있` and a short ending.
+fn asked_for(compact: &str) -> Option<&str> {
+    let ends = KO_ASKS_FOR
+        .split_whitespace()
+        .find_map(|end| compact.strip_suffix(end));
+    ends.or_else(|| {
+        KO_CAN_FOR.split_whitespace().find_map(|stem| {
+            let (rest, ending) = compact.rsplit_once(stem)?;
+            let short = ending.chars().count() <= KO_CAN_ENDING;
+            (short && ending.chars().all(|c| ('가'..='힣').contains(&c))).then_some(rest)
+        })
+    })
+}
+
+/// A question without a mark whose last word asks whether the result is right or done, with nothing before it but
+/// words that point at the result (`이거 맞아`, `다 끝났어`).
+fn confirms(words: &[&str]) -> bool {
+    words.split_last().is_some_and(|(last, before)| {
+        listed(KO_CONFIRMS, last) && before.iter().all(|w| listed(KO_POINTERS, w))
+    })
+}
+
 fn question_ko(words: &[&str], compact: &str) -> bool {
     let wh = |w: &str| !w.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| w.starts_with(q));
     let inner = &words[..words.len().saturating_sub(1)];
@@ -479,9 +512,10 @@ fn question_ko(words: &[&str], compact: &str) -> bool {
                 .get(at..)
                 .is_some_and(|rest| rest.iter().any(|w| closes(w)))
     });
-    asks || KO_QUESTION_ENDS
-        .split_whitespace()
-        .any(|end| compact.ends_with(end))
+    asks || confirms(words)
+        || KO_QUESTION_ENDS
+            .split_whitespace()
+            .any(|end| compact.ends_with(end))
 }
 
 /// A word that ends a clause naming a question: `승인했는지`, `할지`, `무엇인지를`.
