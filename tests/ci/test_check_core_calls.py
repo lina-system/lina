@@ -101,6 +101,26 @@ async fn judge(gateway: &Magpie, mut text: String) {
         assert code == 1 and "loop: fn judge:" in out, call
 
 
+def test_while_rejects_feedback_in_the_condition_and_in_the_body(tmp_path: Path) -> None:
+    condition = """
+async fn think(model: &Magpie, mut text: String) {
+    while let Ok(answer) = model.complete(Request { input: &text, ..base() }).await {
+        text = answer.text;
+    }
+}
+"""
+    body = """
+async fn think(model: &Magpie, mut text: String) {
+    while ready(Options { active: true }) {
+        text = model.complete(Request { input: &text, ..base() }).await.unwrap().text;
+    }
+}
+"""
+    for source in (condition, body):
+        code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+        assert code == 1 and "loop: fn think:" in out, source
+
+
 def test_a_review_retry_cannot_feed_back_the_answer(tmp_path: Path) -> None:
     review = """
 async fn review(model: &Magpie, mut text: String) {
@@ -147,6 +167,7 @@ async fn ask(&self, request: Request<'_>) -> Result<Value, String> {
 }
 """
     assert run(tree(tmp_path, {f"{SRC}/voice.rs": retry}))[0] == 0
+    assert run(tree(tmp_path, {f"{SRC}/grade.rs": retry.replace("fn ask", "fn review")})) == (0, "")
     code, out = run(tree(tmp_path, {f"{SRC}/voice.rs": retry.replace("fn ask", "fn ask_more")}))
     assert code == 1 and f"{SRC}/voice.rs:4: loop: fn ask_more:" in out
 
