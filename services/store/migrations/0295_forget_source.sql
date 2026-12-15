@@ -5,6 +5,7 @@
 -- Rollback: DROP TRIGGER messages_prevent_forgotten_reinsert ON talk.messages;
 --     DROP TRIGGER messages_forgotten_cascade ON talk.messages;
 --     DROP TRIGGER line_sources_prevent_forgotten ON memory.line_sources;
+--     DROP TRIGGER channel_messages_prevent_forgotten_reinsert ON memory.channel_messages;
 --     DROP FUNCTION memory.forget_order_context(uuid), memory.forget_message_meta(text),
 --         memory.enqueue_repo_purge(text, bigint, text, boolean, text),
 --         memory.list_pending_repo_purges(), memory.complete_repo_purge(bigint),
@@ -13,8 +14,10 @@
 --         memory.forget_span(bigint, bigint, text), memory.forget_page(text, boolean, bigint, text),
 --         memory.forget_rule(uuid, bigint, text), memory.forget_channel(bigint, bigint, text),
 --         memory.messages_forgotten_cascade(), memory.messages_prevent_forgotten_reinsert(),
---         memory.line_sources_prevent_forgotten(), memory.clear_compiled_forgotten(text);
---     recreate talk.messages_drop_summaries() and memory.index(text, jsonb) as in 0206_domain_schemas.sql;
+--         memory.line_sources_prevent_forgotten(), memory.channel_messages_prevent_forgotten_reinsert(),
+--         memory.clear_compiled_forgotten(text);
+--     recreate talk.messages_drop_summaries() and memory.index(text, jsonb) as in 0206_domain_schemas.sql,
+--         and memory.add_span(bigint, integer, integer) as in 0195_spans.sql;
 --     DROP TABLE memory.pending_repo_purges, memory.forgotten.
 
 CREATE TABLE memory.forgotten (
@@ -25,6 +28,11 @@ CREATE TABLE memory.forgotten (
     page_id bigint,
     page_slug text,
     page_path text,
+    span_source_id bigint,
+    span_start integer,
+    span_end integer,
+    channel_room_id bigint,
+    channel_key text,
     content_sha256 text,
     agent_id text NOT NULL,
     person_ref text NOT NULL,
@@ -38,6 +46,10 @@ CREATE UNIQUE INDEX forgotten_unique_entry
 CREATE INDEX forgotten_kind_key ON memory.forgotten (kind, target_key);
 CREATE INDEX forgotten_source_hash ON memory.forgotten (source_message_id, content_sha256)
     WHERE kind = 'line' AND content_sha256 IS NOT NULL;
+CREATE INDEX forgotten_span_range ON memory.forgotten (span_source_id, span_start, span_end)
+    WHERE kind = 'span' AND span_source_id IS NOT NULL;
+CREATE INDEX forgotten_channel_identity ON memory.forgotten (channel_room_id, channel_key)
+    WHERE kind = 'chan' AND channel_room_id IS NOT NULL;
 
 CREATE POLICY lina_shared_rows ON memory.forgotten FOR SELECT TO lina_app USING (agent_id = '*');
 REVOKE ALL ON memory.forgotten FROM lina_app;
@@ -736,8 +748,8 @@ BEGIN
         PERFORM memory.clear_compiled_forgotten(affected_slug);
     END LOOP;
 
-    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
-    VALUES ('span', 'span:' || row_span.span_id, row_span.message_id, row_span.sha256, row_span.agent_id, actor_person, order_message)
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, span_source_id, span_start, span_end, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('span', 'span:' || row_span.span_id, row_span.message_id, row_span.source_id, row_span.start_char, row_span.end_char, row_span.sha256, row_span.agent_id, actor_person, order_message)
     ON CONFLICT DO NOTHING;
 
     DELETE FROM memory.spans WHERE span_id = row_span.span_id;
@@ -896,6 +908,7 @@ CREATE FUNCTION memory.forget_channel(target_chan bigint, order_message bigint, 
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
+    row_chan record;
     pages bigint[];
     affected_slug text;
 BEGIN
@@ -908,7 +921,11 @@ BEGIN
         RETURN;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM memory.channel_messages WHERE message_id = target_chan) THEN
+    SELECT cm.room_id, cm.key INTO row_chan
+    FROM memory.channel_messages AS cm
+    WHERE cm.message_id = target_chan
+    FOR UPDATE;
+    IF NOT FOUND THEN
         IF EXISTS (SELECT 1 FROM memory.forgotten WHERE kind = 'chan' AND target_key = 'chan:' || target_chan) THEN
             RETURN QUERY SELECT 'already_forgotten'::text, '{}'::bigint[];
         ELSE
@@ -934,8 +951,8 @@ BEGIN
         PERFORM memory.clear_compiled_forgotten(affected_slug);
     END LOOP;
 
-    INSERT INTO memory.forgotten (kind, target_key, source_message_id, content_sha256, agent_id, person_ref, order_message_id)
-    VALUES ('chan', 'chan:' || target_chan, NULL, NULL, '*', actor_person, order_message)
+    INSERT INTO memory.forgotten (kind, target_key, source_message_id, channel_room_id, channel_key, content_sha256, agent_id, person_ref, order_message_id)
+    VALUES ('chan', 'chan:' || target_chan, NULL, row_chan.room_id, row_chan.key, NULL, '*', actor_person, order_message)
     ON CONFLICT DO NOTHING;
 
     UPDATE memory.extraction_jobs AS ej
@@ -1027,3 +1044,72 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION memory.complete_repo_purge(bigint) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.complete_repo_purge(bigint) TO lina_app;
+
+-- Suppress delayed re-creation of forgotten span ranges without crashing extraction of sibling spans.
+CREATE OR REPLACE FUNCTION memory.add_span(source bigint, start_char integer, end_char integer) RETURNS bigint
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    held record;
+    made bigint;
+BEGIN
+    SELECT s.body, s.sha256, s.agent_id INTO held
+    FROM memory.sources AS s
+    WHERE s.source_id = add_span.source AND s.agent_id = public.lina_current_agent();
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'source % is not one of the caller''s', add_span.source
+            USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    IF held.body IS NULL THEN
+        RAISE EXCEPTION 'source % is kept by reference, so no span of it can be checked', add_span.source
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    IF encode(sha256(convert_to(held.body, 'UTF8')), 'hex') <> held.sha256 THEN
+        RAISE EXCEPTION 'source % no longer matches its digest', add_span.source
+            USING ERRCODE = 'data_corrupted';
+    END IF;
+    IF add_span.start_char < 0 OR add_span.end_char <= add_span.start_char
+       OR add_span.end_char > char_length(held.body) THEN
+        RAISE EXCEPTION 'characters % to % are outside source %', add_span.start_char, add_span.end_char,
+            add_span.source USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM memory.forgotten AS fg
+        WHERE fg.kind = 'span'
+            AND fg.span_source_id = add_span.source
+            AND fg.span_start = add_span.start_char
+            AND fg.span_end = add_span.end_char
+    ) THEN
+        RETURN NULL;
+    END IF;
+    INSERT INTO memory.spans (source_id, agent_id, start_char, end_char, sha256)
+    VALUES (add_span.source, held.agent_id, add_span.start_char, add_span.end_char,
+            encode(sha256(convert_to(substr(held.body, add_span.start_char + 1,
+                                            add_span.end_char - add_span.start_char), 'UTF8')), 'hex'))
+    ON CONFLICT DO NOTHING
+    RETURNING span_id INTO made;
+    IF made IS NULL THEN
+        SELECT p.span_id INTO made FROM memory.spans AS p
+        WHERE p.source_id = add_span.source AND p.start_char = add_span.start_char AND p.end_char = add_span.end_char;
+    END IF;
+    RETURN made;
+END $$;
+
+-- Suppress redelivery or re-import of a forgotten channel message (room_id, key) without failing the batch.
+CREATE FUNCTION memory.channel_messages_prevent_forgotten_reinsert() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM memory.forgotten AS fg
+        WHERE fg.kind = 'chan'
+            AND fg.channel_room_id = NEW.room_id
+            AND fg.channel_key = NEW.key
+    ) THEN
+        RETURN NULL;
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION memory.channel_messages_prevent_forgotten_reinsert() FROM PUBLIC;
+
+CREATE TRIGGER channel_messages_prevent_forgotten_reinsert
+    BEFORE INSERT ON memory.channel_messages
+    FOR EACH ROW EXECUTE FUNCTION memory.channel_messages_prevent_forgotten_reinsert();

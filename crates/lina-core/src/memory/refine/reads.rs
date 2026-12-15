@@ -107,11 +107,15 @@ pub(super) async fn store(
     for line in lines {
         let row = tx
             .query_opt(
-                "WITH page AS MATERIALIZED (SELECT memory.page_for($1, $2, '{}', false, true) AS slug)
-            SELECT page.slug, memory.add_line(slug, NULL, $3::text::date, $4, '{}', ARRAY[memory.add_span($5, $6, $7)],
+                "WITH span AS MATERIALIZED (SELECT memory.add_span($5, $6, $7) AS span_id),
+            page AS MATERIALIZED (
+                SELECT memory.page_for($1, $2, '{}', false, true) AS slug
+                FROM span WHERE span_id IS NOT NULL
+            )
+            SELECT page.slug, memory.add_line(slug, NULL, $3::text::date, $4, '{}', ARRAY[span.span_id],
                 CASE WHEN EXISTS (SELECT FROM memory.spans WHERE source_id = $5 AND span_id = ANY($8)
                     AND start_char < $7 AND end_char > $6) THEN 'used' ELSE 'read' END, $9)
-            FROM page WHERE slug IS NOT NULL",
+            FROM span, page WHERE page.slug IS NOT NULL",
                 &[
                     &line.kind,
                     &line.name,

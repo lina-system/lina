@@ -4,6 +4,7 @@
 use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
 use lina_core::memory::briefing;
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
+use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
 use lina_core::store::AgentId;
 use tokio_postgres::Client;
@@ -1462,4 +1463,167 @@ async fn forget_page_history_upgrades_prior_item_only_page_forget() {
     .await
     .unwrap();
     eq!(out3.already_forgotten, vec!["page:upgrade-me".to_owned()]);
+}
+
+#[tokio::test]
+async fn forget_span_blocks_delayed_recreation_while_allowing_other_spans() {
+    let db = db_init("forget_span_recreate", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+
+    let (src_turn, src_msg, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "complete",
+        "a:span-src",
+        Some("person:owner"),
+        "Attached report.",
+    )
+    .await;
+    let body = "First secret fact. Second kept fact.";
+    let source_id: i64 = q1!(
+        c,
+        "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+         VALUES ('a', $1, $2, 'file', 'vault/report.txt',
+             encode(sha256(convert_to($3, 'UTF8')), 'hex'), octet_length($3), $3)
+         RETURNING source_id",
+        src_turn,
+        src_msg,
+        body
+    );
+
+    let span_1: Option<i64> = sc! { &s, "a", |tx| {
+        Ok(tx
+            .query_one("SELECT memory.add_span($1, 0, 18)", &[&source_id])
+            .await?
+            .get(0))
+    } };
+    let span_1 = span_1.expect("initial span creation must succeed");
+
+    let (forget_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:span-forget",
+        Some("person:owner"),
+        &format!("Forget span:{span_1}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        forget_turn,
+        &[TargetRef::Span(span_1)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(cnt!(c, "memory.spans WHERE source_id = $1", source_id), 0);
+
+    // Delayed extraction retrying the exact forgotten span range must be suppressed cleanly.
+    let readded: Option<i64> = sc! { &s, "a", |tx| {
+        Ok(tx
+            .query_one("SELECT memory.add_span($1, 0, 18)", &[&source_id])
+            .await?
+            .get(0))
+    } };
+    eq!(
+        readded,
+        None,
+        "re-adding a forgotten span range must return NULL without recreating it"
+    );
+    eq!(cnt!(c, "memory.spans WHERE source_id = $1", source_id), 0);
+
+    // A different non-forgotten span range on the same source still succeeds.
+    let sibling: Option<i64> = sc! { &s, "a", |tx| {
+        Ok(tx
+            .query_one("SELECT memory.add_span($1, 19, 36)", &[&source_id])
+            .await?
+            .get(0))
+    } };
+    ok!(
+        sibling.is_some(),
+        "non-forgotten sibling span on the same source must still be created"
+    );
+    eq!(cnt!(c, "memory.spans WHERE source_id = $1", source_id), 1);
+}
+
+#[tokio::test]
+async fn forget_channel_message_blocks_redelivery_while_ingesting_new_messages() {
+    let db = db_init("forget_chan_redelivery", &["a"]);
+    let mut c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+
+    let msg_1 = ChannelMessage {
+        channel: "slack".into(),
+        account: "acct-1".into(),
+        room: "room-1".into(),
+        room_name: Some("general".into()),
+        id: "ext-1".into(),
+        sender: "user-1".into(),
+        sender_name: Some("Alice".into()),
+        sender_phone: None,
+        sender_mail: None,
+        ts: "2026-11-01T10:00:00Z".into(),
+        text: "Secret channel note.".into(),
+        attachments: Vec::new(),
+    };
+    let msg_2 = ChannelMessage {
+        id: "ext-2".into(),
+        ts: "2026-11-01T10:05:00Z".into(),
+        text: "Fresh channel note.".into(),
+        ..msg_1.clone()
+    };
+
+    eq!(channels::ingest(&mut c, &[msg_1.clone()]).await.unwrap(), 1);
+    let chan_id: i64 = q1!(
+        c,
+        "SELECT message_id FROM memory.channel_messages WHERE key = 'ext-1'"
+    );
+
+    let (forget_turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:chan-forget",
+        Some("person:owner"),
+        &format!("Forget chan:{chan_id}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        forget_turn,
+        &[TargetRef::Channel(chan_id)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(cnt!(c, "memory.channel_messages"), 0);
+
+    // Re-delivering the forgotten (room_id, key) alongside a new message in the same batch
+    // must suppress the forgotten message while ingesting the new one normally.
+    let wrote = channels::ingest(&mut c, &[msg_1, msg_2]).await.unwrap();
+    eq!(
+        wrote,
+        1,
+        "only the non-forgotten new message should be written"
+    );
+    eq!(
+        cnt!(c, "memory.channel_messages WHERE key = 'ext-1'"),
+        0,
+        "redelivered forgotten channel message must not be recreated"
+    );
+    eq!(
+        cnt!(c, "memory.channel_messages WHERE key = 'ext-2'"),
+        1,
+        "new channel message in the same batch must ingest normally"
+    );
 }
