@@ -1,10 +1,27 @@
 # Design notes
 
-UI changes start by updating the canonical prototype in docs/design/prototype/ and passing its checker before porting to app/src/.
+[Documentation map](../README.md) · [Client-core UX contract](../README.md#client-core-ux-contract) · [API schemas](../api/README.md)
 
-Design notes under `docs/design/` and `docs/core/` record why a rule exists and how the repository proves it. Write a note when a bug, regression, or product decision locks in a lasting invariant.
+## Current notes
+
+Start UI changes in the [canonical prototype](prototype/README.md). Run its [checker](prototype/README.md#check-a-change) before porting the change to `app/src/`.
+
+| Task | Reference |
+| --- | --- |
+| Find a screen's purpose or review evidence | [Web app design and M4 review](web-app.md) |
+| Change shared visual values | [Design tokens](web-app.md#shared-design-tokens) and [tokens.json](tokens.json) |
+| Lay out a card or show an approval request | [Cards in the app](cards.md) and [questions and approvals](cards.md#questions-and-approvals) |
+| Adjust messages or the composer | [The chat window](chat.md) and [layout tests](../../app/tests/chat-layout.spec.ts) |
+
+## Assignment examples
+
+[Agent roles](../AGENT-ROLES.md) ([한국어](../AGENT-ROLES.ko.md)) explains who owns a result. [Assignment examples](agent-roles-guide.md) ([한국어](agent-roles-guide.ko.md)) show what to ask a colleague and what to verify in the answer.
+
+For a reusable entry, follow the [library guide](../../library/LIBRARY-GUIDE.md) ([한국어](../../library/LIBRARY-GUIDE.ko.md)).
 
 ## Required sections
+
+Design notes under `docs/design/` and `docs/core/` record why a rule exists and how the repository proves it. Write a note when a bug, regression, or product decision locks in a lasting invariant.
 
 Every note in `docs/design/*.md` or `docs/core/*.md` answers three questions.
 
@@ -19,12 +36,3 @@ Keep the root `AGENTS.md` short and limited to judgment rules that no script can
 - Put mechanical rules in an executable check under `scripts/ci/` and verify it in `tests/ci/`.
 - Put design rationale and user-facing invariants in `docs/design/` or `docs/core/`.
 - Delete prose from `AGENTS.md` once a check under `scripts/ci/` enforces the same rule.
-
-## Current notes
-
-- [How agents work together](../AGENT-ROLES.md) ([한국어](../AGENT-ROLES.ko.md)) explains who contributes evidence and who remains responsible for the result. [Assignment examples](agent-roles-guide.md) ([한국어](agent-roles-guide.ko.md)) show what to ask a colleague and what to verify in the final answer.
-
-- [Web app design and M4 review](web-app.md) defines the shared [design tokens](tokens.json), the role of each screen, and the evidence needed before M4 closes.
-
-- [Cards in the app](cards.md) covers card layout, question completion, and approval-floor controls in `lina-app`.
-- [The chat window](chat.md) covers message column widths, spacing, corners, and composer layout checked by `app/tests/chat-layout.spec.ts`.
