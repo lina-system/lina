@@ -3,6 +3,7 @@
 //! later run of the task, on any node and with or without the earlier run's session, starts from that text and from
 //! the core's record of the task's outward acts, which the file may predate.
 
+use super::acts::{AGAIN, retried};
 use super::{RunId, TaskId, exists, query_map, query_opt_col};
 use crate::store::{StoreError, Transaction};
 
@@ -28,10 +29,26 @@ const LATEST: &str =
     "SELECT a.data->>'text' FROM goals.run_activity a JOIN goals.runs r USING (run_id)
     WHERE r.task_id = $1 AND a.kind = 'text' AND a.data->>'message' = $2
     ORDER BY r.attempt DESC, a.seq DESC LIMIT 1";
-const ACTS: &str = "SELECT kind, summary, state, result FROM goals.acts WHERE task_id = $1
-    ORDER BY created_at, act_id";
+const ACTS: &str = concat!(
+    "SELECT a.kind, a.summary, a.state, a.result, ",
+    retried!("$2"),
+    " FROM goals.acts a WHERE a.task_id = $1 ORDER BY a.created_at, a.act_id"
+);
 /// A stored result is shown up to this many characters: the run reads it to go on, not to audit it.
 const RESULT_CHARS: usize = 300;
+
+/// An act's state as a later run reads it. `failed` alone would read as proof that nothing went out, which an act the
+/// person asked to do again while its outcome was unknown is not.
+fn described(state: &str, asked_again: bool) -> &str {
+    match state {
+        "failed" if asked_again => {
+            "outcome_unknown, and the person asked to do it again (an earlier attempt may have gone out, so a new one \
+             may arrive twice; a new attempt asks again)"
+        }
+        "failed" => "failed (recorded as not done; a new attempt asks again)",
+        state => state,
+    }
+}
 
 /// What a later run of the task reads first, before its brief: the progress file as the last run sent it, the task's
 /// acts with their states, and the rule to read the folder before going on. `None` for a task no other run was ever
@@ -41,11 +58,11 @@ pub(crate) async fn resume_note(
     task: TaskId,
     run: RunId,
 ) -> Result<Option<String>, StoreError> {
-    let acts = query_map(tx, ACTS, &[&task.0], |row| {
+    let acts = query_map(tx, ACTS, &[&task.0, &AGAIN], |row| {
         let result: Option<String> = row.get(3);
         let kind: String = row.get(0);
         let summary: String = row.get(1);
-        let state: String = row.get(2);
+        let state = described(row.get(2), row.get(4));
         match result.filter(|r| !r.trim().is_empty()) {
             Some(r) => format!(
                 "- {state}: {kind}, {summary}. Result: {}",

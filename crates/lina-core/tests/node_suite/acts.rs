@@ -3,10 +3,11 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use lina_core::goals::{self, Answer, NewRun, RunId, StartedBy, TaskId, TodoId};
+use lina_core::goals::{self, AGAIN, Answer, NewRun, RunId, Seen, StartedBy, TaskId, TodoId};
 use lina_core::store::AgentId;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{Harness, ScriptedRunner, TaskOpts};
 
@@ -298,4 +299,104 @@ async fn an_act_of_a_kind_permissions_does_not_list_is_refused_and_records_nothi
         .shared(async |tx| Ok(tx.query_one(cards, &[&task.0]).await?.get(0)))
         .await;
     assert_eq!(opened, 0);
+}
+
+const RETRIED: &str =
+    "- outcome_unknown, and the person asked to do it again (an earlier attempt may have gone out";
+const NOT_DONE: &str = "- failed (recorded as not done";
+const TWICE: &str = "If it did go out, approving this sends it a second time.";
+
+/// The person's answer on the open to-do about the task's act whose outcome nobody knows.
+async fn answer_unknown(h: &Harness, task: TaskId, option: &str) {
+    let open =
+        "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON w.once_key = 'act:' || a.act_id
+        WHERE a.task_id = $1 AND w.state = 'open'";
+    let todo: Uuid = h
+        .shared(async |tx| Ok(tx.query_one(open, &[&task.0]).await?.get(0)))
+        .await;
+    let alpha = AgentId::new("alpha");
+    let ended = h
+        .store
+        .scoped(&alpha, async |tx| {
+            goals::todo_answer(tx, TodoId(todo), Answer::Option(option)).await
+        })
+        .await
+        .unwrap();
+    assert!(matches!(ended, goals::Answered::Ended(_)), "{ended:?}");
+}
+
+/// The card a `begin` waits on, and why it says it is asked.
+async fn waits_with(h: &Harness, node: &ScriptedRunner, run: &Taken) -> (Value, String) {
+    let (_, waits) = act(node, run, message()).await;
+    assert_eq!(waits["answer"], "wait", "{waits}");
+    let todo: Uuid = waits["todo"].as_str().unwrap().parse().unwrap();
+    let why = "SELECT why FROM goals.todos WHERE todo_id = $1";
+    let why: String = h
+        .shared(async |tx| Ok(tx.query_one(why, &[&todo]).await?.get(0)))
+        .await;
+    (waits["todo"].clone(), why)
+}
+
+#[tokio::test]
+async fn a_retry_the_person_asked_for_on_an_unknown_outcome_never_reads_as_not_done() {
+    let h = Harness::with_args("acts_retried", &["--lease", "90"]).await;
+    let (_, token) = h.join("first").await;
+    let first = h.scripted(&token);
+    let (_, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let one = take(&first).await;
+    approved(&h, &first, &one).await;
+    killed(&h, one.run).await;
+    // No place to read the receiver, twice, as after a restart: one to-do asks the person.
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    goals::acts_settle(&h.store, async |_| Seen::Unavailable).await;
+    answer_unknown(&h, task, AGAIN).await;
+    assert_eq!(acts(&h, task).await[0].0, "failed");
+
+    later(&h, task).await;
+    let (_, other_token) = h.join("second").await;
+    let second = h.scripted(&other_token);
+    let two = take(&second).await;
+    assert!(two.brief.contains(RETRIED), "{}", two.brief);
+    assert!(!two.brief.contains("- failed"), "{}", two.brief);
+    let (todo, why) = waits_with(&h, &second, &two).await;
+    assert!(why.contains(TWICE), "{why}");
+
+    // The new attempt goes on the person's approval, and the run reports that the receiver refused it.
+    approve(&h, &todo).await;
+    let (_, begun) = act(&second, &two, message()).await;
+    assert_eq!(begun["answer"], "go", "{begun}");
+    let end = json!({"call": "end", "key": begun["key"], "ok": false, "result": "the channel refused it"});
+    assert_eq!(act(&second, &two, end).await.1["recorded"], "failed");
+    killed(&h, two.run).await;
+
+    later(&h, task).await;
+    let three = take(&second).await;
+    assert!(three.brief.contains(NOT_DONE), "{}", three.brief);
+    assert!(
+        !three.brief.contains("asked to do it again"),
+        "{}",
+        three.brief
+    );
+    let (_, why) = waits_with(&h, &second, &three).await;
+    assert!(!why.contains(TWICE), "{why}");
+}
+
+#[tokio::test]
+async fn an_act_the_receiver_shows_did_not_happen_reads_as_not_done() {
+    let h = Harness::with_args("acts_not_done", &["--lease", "90"]).await;
+    let (_, token) = h.join("first").await;
+    let first = h.scripted(&token);
+    let (_, task, _) = h.queue_one("chairs", TaskOpts::default()).await;
+    let one = take(&first).await;
+    approved(&h, &first, &one).await;
+    killed(&h, one.run).await;
+    goals::acts_settle(&h.store, async |_| Seen::NotDone).await;
+    assert_eq!(acts(&h, task).await[0].0, "failed");
+
+    later(&h, task).await;
+    let two = take(&first).await;
+    assert!(two.brief.contains(NOT_DONE), "{}", two.brief);
+    assert!(!two.brief.contains("asked to do it again"), "{}", two.brief);
+    let (_, why) = waits_with(&h, &first, &two).await;
+    assert!(!why.contains(TWICE), "{why}");
 }

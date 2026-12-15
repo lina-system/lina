@@ -17,6 +17,28 @@ use crate::store::{AgentId, StoreError, Transaction};
 pub const WAS_DONE: &str = "it was done";
 pub const AGAIN: &str = "do it again";
 
+/// Whether the act `a` is `failed` only because the person answered [`AGAIN`] on its to-do while its outcome was
+/// unknown, and has not begun since: its earlier attempt may have gone out, so the state alone does not say that nothing
+/// did. The to-do and the row are written in the one transaction of the answer, so they carry the same time. `$n` is
+/// the parameter that holds [`AGAIN`].
+macro_rules! retried {
+    ($again:literal) => {
+        concat!(
+            "(a.state = 'failed' AND EXISTS (SELECT FROM goals.todos w WHERE w.once_key = 'act:' || a.act_id",
+            " AND w.state = 'done' AND w.answer = ",
+            $again,
+            " AND w.state_at >= a.state_at))"
+        )
+    };
+}
+pub(super) use retried;
+
+const RETRIED: &str = concat!(
+    "SELECT ",
+    retried!("$3"),
+    " FROM goals.acts a WHERE a.task_id = $1 AND a.key = $2"
+);
+
 const BY_PERSON_DONE: &str = "the person said it was done";
 const BY_PERSON_AGAIN: &str = "the person said to do it again";
 
@@ -177,6 +199,18 @@ pub async fn act_end(
     };
     event(tx, Kind::Act, act).await?;
     Ok(Reported::Recorded)
+}
+
+/// Whether the act of the task under `key` is a new attempt the person asked for while the earlier one's outcome was
+/// unknown ([`retried`]).
+pub(super) async fn asked_again(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    key: &str,
+) -> Result<bool, StoreError> {
+    Ok(query_opt_col(tx, RETRIED, &[&task.0, &key, &AGAIN])
+        .await?
+        .unwrap_or(false))
 }
 
 pub(super) async fn started_to_unknown(tx: &Transaction<'_>, run: RunId) -> Result<(), StoreError> {
