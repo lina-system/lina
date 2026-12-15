@@ -14,7 +14,7 @@ export type ReadResult<T> =
   | { readonly kind: "data"; readonly data: T; readonly at: number }
   | { readonly kind: "unchanged"; readonly at: number }
   | { readonly kind: "missing"; readonly at: number }
-  | { readonly kind: "failed"; readonly offline: boolean; readonly at: number; readonly denied?: boolean };
+  | { readonly kind: "failed"; readonly offline: boolean; readonly at: number; readonly denied?: boolean; readonly retryable?: true };
 
 export type WriteResult<T> = { readonly ok: true; readonly data: T } | { readonly ok: false; readonly status: number; readonly detail: string | null; readonly code?: string | null };
 

@@ -256,7 +256,7 @@ function DevicePrompt({ machine, ask }: { machine: string; ask: string }) {
       if (controller.signal.aborted) return;
       window.clearTimeout(hide);
       setCode(result.kind === "data" ? result.data.code ?? undefined : undefined);
-      if (result.kind === "data" || (result.kind === "failed" && result.offline)) {
+      if (result.kind === "data" || (result.kind === "failed" && (result.offline || result.retryable))) {
         hide = window.setTimeout(() => setCode(undefined), 5000);
         timer = window.setTimeout(read, 2000);
       }
