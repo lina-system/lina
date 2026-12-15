@@ -13,11 +13,15 @@ use crate::serve::{AppState, Refusal, Res};
 use crate::store::AgentId;
 use crate::wire::frame::{TokenField, Usage};
 
-const HELD: &str = "SELECT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
+const HELD: &str = concat!(
+    "SELECT EXISTS (SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id)
     JOIN goals.goals g USING (goal_id)
     WHERE r.run_id = $1 AND r.node_id = $2 AND r.claim = $3 AND g.agent = $4
-    AND r.state = 'running' AND r.start_accepted AND r.lease_until > clock_timestamp() AND r.tool = 'lina-engine'
-    FOR UPDATE OF r)";
+    AND r.state = 'running' AND ",
+    crate::goals::runtime::started!(),
+    " AND r.lease_until > clock_timestamp() AND r.tool = 'lina-engine'
+    FOR UPDATE OF r)"
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

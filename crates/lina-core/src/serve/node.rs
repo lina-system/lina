@@ -899,35 +899,60 @@ async fn poll(
             if !nodes::poll_authorized(tx, machine, token).await? {
                 return Ok(None);
             }
-            let poll=match &request {
-                RequestPoll::Regular(poll)=>poll,
-                RequestPoll::CheckoutFailed{checkout_failed:held}=>{
-                    goals::runtime::checkout_failed(tx,held.run,held.claim,machine.0).await?;
-                    return Ok(Some((Vec::new(),Vec::new(),None,None,None,None,None)))
+            let poll = match &request {
+                RequestPoll::Regular(poll) => poll,
+                RequestPoll::CheckoutFailed {
+                    checkout_failed: held,
+                } => {
+                    goals::runtime::checkout_failed(tx, held.run, held.claim, machine.0).await?;
+                    return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
                 }
-                RequestPoll::Release{release,not_handed}=>{
+                RequestPoll::Release {
+                    release,
+                    not_handed,
+                } => {
                     if *not_handed {
-                        goals::runtime::not_handed(tx,release.run,release.claim,machine.0).await?;
+                        goals::runtime::not_handed(tx, release.run, release.claim, machine.0)
+                            .await?;
                     } else {
-                        goals::runtime::release(tx,release.run,release.claim,machine.0).await?;
+                        goals::runtime::release(tx, release.run, release.claim, machine.0).await?;
                     }
-                    return Ok(Some((Vec::new(),Vec::new(),None,None,None,None,None)))
+                    return Ok(Some((Vec::new(), Vec::new(), None, None, None, None, None)));
                 }
-                RequestPoll::Start{start}=>{
-                    let folder=if let Some(kit)=&start.observed.kit {
-                        let folder=Folder::read(&app.services.home.join("skills")).ok();
-                        if folder.as_ref().map(|f|&f.version)!=Some(kit){
-                            goals::runtime::release(tx,start.run,start.claim,machine.0).await?;
-                            return Ok(Some((Vec::new(),Vec::new(),None,None,None,None,None)))
+                RequestPoll::Start { start } => {
+                    let folder = if let Some(kit) = &start.observed.kit {
+                        let folder = Folder::read(&app.services.home.join("skills")).ok();
+                        if folder.as_ref().map(|f| &f.version) != Some(kit) {
+                            goals::runtime::release(tx, start.run, start.claim, machine.0).await?;
+                            return Ok(Some((
+                                Vec::new(),
+                                Vec::new(),
+                                None,
+                                None,
+                                None,
+                                None,
+                                None,
+                            )));
                         }
                         folder
-                    }else{None};
-                    let claimed=goals::runtime::accept(tx,machine.0,start).await?;
-                    let run=match claimed {
-                        Some(c)=>give(tx,&app.services.home,folder.as_ref(),app.large_files.machine_origin(),c).await?,
-                        None=>None,
+                    } else {
+                        None
                     };
-                    return Ok(Some((Vec::new(),Vec::new(),run,None,None,None,None)))
+                    let claimed = goals::runtime::accept(tx, machine.0, start).await?;
+                    let run = match claimed {
+                        Some(c) => {
+                            give(
+                                tx,
+                                &app.services.home,
+                                folder.as_ref(),
+                                app.large_files.machine_origin(),
+                                c,
+                            )
+                            .await?
+                        }
+                        None => None,
+                    };
+                    return Ok(Some((Vec::new(), Vec::new(), run, None, None, None, None)));
                 }
             };
             let probe = nodes::probe_give(tx, machine).await?;
@@ -937,7 +962,9 @@ async fn poll(
             let (mut kept, mut stop) = (Vec::new(), Vec::new());
             for held in &poll.claims {
                 if goals::run_renew(tx, RunId(held.run), Claim(held.claim), app.lease).await? {
-                    if tx.query_opt("SELECT FROM goals.runs WHERE run_id=$1 AND node_id=$2 AND start_accepted", &[&held.run,&machine.0]).await?.is_some(){kept.push(held.run);}
+                    if goals::runtime::authorized(tx, machine.0, held.run, held.claim).await? {
+                        kept.push(held.run);
+                    }
                 } else {
                     stop.push(held.run);
                 }
@@ -956,33 +983,65 @@ async fn poll(
                 })
                 .collect();
             let (mut claimed, mut folder) = (None, None);
-            let build=poll.build.as_deref().unwrap_or_default();
+            let build = poll.build.as_deref().unwrap_or_default();
             if poll.room > 0 && !poll.tools.is_empty() && !build.is_empty() {
                 let (tools, free, lease) = (&poll.tools, &poll.free_gpus, app.lease);
                 let read = rejoin(tx, &app.services.home).await?;
                 let allows_take = read.allows_take();
-                if let Read::Folder(read)=read {folder=Some(read);}
-                claimed=goals::claim_queued(tx,machine,tools,free,lease,None,goals::Availability{skills:allows_take,build}).await?;
+                if let Read::Folder(read) = read {
+                    folder = Some(read);
+                }
+                claimed = goals::claim_queued(
+                    tx,
+                    machine,
+                    tools,
+                    free,
+                    lease,
+                    None,
+                    goals::Availability {
+                        skills: allows_take,
+                        build,
+                    },
+                )
+                .await?;
                 // Wait one lease after start before taking silent runs; unread skills also skip taking so
                 // skill runs do not fail immediately with `skills: ...`.
-                if build==crate::VERSION && may_take(
-                    allows_take,
-                    claimed.is_some(),
-                    app.started.elapsed(),
-                    app.lease,
-                ) {
+                if build == crate::VERSION
+                    && may_take(
+                        allows_take,
+                        claimed.is_some(),
+                        app.started.elapsed(),
+                        app.lease,
+                    )
+                {
                     claimed = goals::run_take(tx, machine, tools, free, app.hold, lease).await?;
                 }
             }
-            let prepare=if let Some(ref c)=claimed && let Some(entry)=c.secrets.iter().find(|entry|entry.file) {
-                goals::run_unstarted(tx,c.run,c.claim,&secrets::in_a_file(&entry.item,&entry.env)).await?;
+            let prepare = if let Some(ref c) = claimed
+                && let Some(entry) = c.secrets.iter().find(|entry| entry.file)
+            {
+                goals::run_unstarted(
+                    tx,
+                    c.run,
+                    c.claim,
+                    &secrets::in_a_file(&entry.item, &entry.env),
+                )
+                .await?;
                 None
-            }else if let Some(c)=claimed {
-                let needs_kit=c.tool.as_deref()==Some(goals::node_tools::ENGINE) || !c.skills.is_empty();
-                if needs_kit && folder.is_none() { folder=Folder::read(&app.services.home.join("skills")).ok(); }
-                let kit=folder.as_ref().filter(|_|needs_kit).map(|f|f.version.as_str());
-                goals::runtime::reserve(tx,&c,kit,build,machine.0).await?
-            } else {None};
+            } else if let Some(c) = claimed {
+                let needs_kit =
+                    c.tool.as_deref() == Some(goals::node_tools::ENGINE) || !c.skills.is_empty();
+                if needs_kit && folder.is_none() {
+                    folder = Folder::read(&app.services.home.join("skills")).ok();
+                }
+                let kit = folder
+                    .as_ref()
+                    .filter(|_| needs_kit)
+                    .map(|f| f.version.as_str());
+                goals::runtime::reserve(tx, &c, kit, build, machine.0).await?
+            } else {
+                None
+            };
             let mut sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
             let mut active = nodes::active_sign_ins(tx, machine).await?;
             if sign_in.is_none()
@@ -1001,7 +1060,15 @@ async fn poll(
                 }
             }
             let active_sign_ins = poll.accepts_sign_in.then_some(active);
-            Ok(Some((stop, notes, None, prepare, probe, sign_in, active_sign_ins)))
+            Ok(Some((
+                stop,
+                notes,
+                None,
+                prepare,
+                probe,
+                sign_in,
+                active_sign_ins,
+            )))
         })
         .await?
         .ok_or_else(unauthorized)?;
@@ -1119,10 +1186,14 @@ async fn worker_read(
         app.shared(async |tx| {
             let row = tx
                 .query_opt(
-                    "SELECT g.agent FROM goals.runs r JOIN goals.tasks t USING (task_id)
+                    concat!(
+                        "SELECT g.agent FROM goals.runs r JOIN goals.tasks t USING (task_id)
                  JOIN goals.goals g USING (goal_id)
                  WHERE r.run_id = $1 AND r.claim = $2 AND r.node_id = $3 AND r.state = 'running'
-                   AND r.start_accepted AND r.lease_until > now() AND r.tool = 'lina-engine'",
+                   AND ",
+                        crate::goals::runtime::started!(),
+                        " AND r.lease_until > now() AND r.tool = 'lina-engine'"
+                    ),
                     &[&run, &request.claim, &machine.0],
                 )
                 .await?;

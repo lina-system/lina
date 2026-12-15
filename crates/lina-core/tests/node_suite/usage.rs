@@ -117,6 +117,41 @@ async fn stored(h: &Held, run: &str) -> Vec<Stored> {
 }
 
 #[tokio::test]
+async fn runtime652_live_engine_reports_usage_and_activity_before_finishing() {
+    let h = held("live_engine_upgrade").await;
+    let run = Uuid::parse_str(&h.run).unwrap();
+    let report = call(&h.claim, Uuid::new_v4());
+    let activity = async || {
+        h.node.client.post(format!("{}/runs/{}/activity",h.node.base,h.run)).bearer_auth(&h.token)
+        .json(&json!({"claim":h.claim,"lines":[{"seq":1,"at":1800000000,"kind":"text","data":{"message":"a","text":"Reading"}}]})).send().await.unwrap().status()
+    };
+    h.owner.execute("UPDATE goals.runs SET start_accepted=false,started_runtime=NULL,started_scope=NULL WHERE run_id=$1",&[&run]).await.unwrap();
+    assert_eq!(
+        (post(&h, &report).await.0, activity().await),
+        (StatusCode::CONFLICT, StatusCode::CONFLICT)
+    );
+    h.owner
+        .execute(
+            "UPDATE goals.runs SET runtime_offer=NULL WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (post(&h, &report).await.0, activity().await),
+        (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT)
+    );
+    let stale = call(&Uuid::new_v4().to_string(), Uuid::new_v4());
+    assert_eq!(post(&h, &stale).await.0, StatusCode::CONFLICT);
+    assert_eq!(stored(&h, &h.run).await.len(), 1);
+    assert_eq!(
+        h.node.end(&h.run, &h.claim, ENDED).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(post(&h, &report).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn each_distinct_request_counts_once_under_the_goals_agent_and_a_repeat_adds_nothing() {
     let h = held("usage_distinct").await;
     let (first, second) = (Uuid::new_v4(), Uuid::new_v4());

@@ -6,6 +6,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+// Only claims already running at migration have neither an offer nor a runtime.
+macro_rules! started {
+    () => {
+        "(start_accepted OR (runtime_offer IS NULL AND started_runtime IS NULL))"
+    };
+}
+pub(crate) use started;
+
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Runtime {
@@ -279,8 +287,12 @@ pub(crate) async fn authorized(
     lock(tx).await?;
     Ok(tx
         .query_opt(
-            "SELECT FROM goals.runs WHERE run_id=$1 AND node_id=$2 AND claim=$3
-        AND state='running' AND start_accepted AND lease_until>clock_timestamp() FOR UPDATE",
+            concat!(
+                "SELECT FROM goals.runs WHERE run_id=$1 AND node_id=$2 AND claim=$3
+        AND state='running' AND ",
+                crate::goals::runtime::started!(),
+                " AND lease_until>clock_timestamp() FOR UPDATE"
+            ),
             &[&run, &machine, &claim],
         )
         .await?

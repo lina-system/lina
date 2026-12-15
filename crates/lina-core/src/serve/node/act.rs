@@ -13,8 +13,12 @@ use crate::goals::{self, Begun, Claim, Outcome, OutwardAct, Reported, RunId, act
 use crate::permissions::outward;
 use crate::serve::{AppState, JsonRes, Refusal};
 
-const HELD: &str = "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3
-    AND state = 'running' AND start_accepted AND lease_until > clock_timestamp() AND tool = 'lina-engine' FOR UPDATE";
+const HELD: &str = concat!(
+    "SELECT FROM goals.runs WHERE run_id = $1 AND node_id = $2 AND claim = $3
+    AND state = 'running' AND ",
+    crate::goals::runtime::started!(),
+    " AND lease_until > clock_timestamp() AND tool = 'lina-engine' FOR UPDATE"
+);
 const SUMMARY_CHARS: usize = 500;
 const RESULT_CHARS: usize = 4000;
 const CONTENT_BYTES: usize = 64 * 1024;
