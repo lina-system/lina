@@ -137,7 +137,6 @@ async fn upstream_is_read_only_before_the_engine_resumes() {
 #[cfg(target_os = "linux")]
 async fn check_upstream(mode: &str) {
     use lina_core::artifacts;
-    use std::os::unix::fs::PermissionsExt;
     let (h, _gate) = start(
         &format!("upstream_{mode}"),
         vec![
@@ -209,9 +208,19 @@ async fn check_upstream(mode: &str) {
     let files = h.dir(dest).join("files");
     fs::create_dir_all(&files).unwrap();
     let real = files.join("test-engine");
-    fs::copy(engine.canonicalize().unwrap(), &real).unwrap();
+    assert!(
+        Command::new("cp")
+            .arg(engine.canonicalize().unwrap())
+            .arg(&real)
+            .status()
+            .unwrap()
+            .success()
+    );
     fs::remove_file(&engine).unwrap();
-    fs::write(&engine,format!(r#"#!/bin/sh
+    super::super::write_executable(
+        &engine,
+        &format!(
+            r#"#!/bin/sh
 if test -f regular && test -f after/1/lund.md; then
     f=after/1/lund.md
     printf '%s %s %s\n' "$(id -u)" "$(stat -c %u "$f")" "$(stat -c %a "$f")" > observation
@@ -220,8 +229,10 @@ if test -f regular && test -f after/1/lund.md; then
     echo resumed >> regular
 fi
 exec '{}' "$@"
-"#,real.display())).unwrap();
-    fs::set_permissions(&engine, fs::Permissions::from_mode(0o755)).unwrap();
+"#,
+            real.display()
+        ),
+    );
     let _node = h.runner(dest, &key, 1, &[]);
     if mode == "changed" {
         wait("changed input rejected",async || db.query_opt("SELECT 1 FROM goals.runs r JOIN goals.resume_points p USING(run_id) WHERE run_id=$1 AND p.state='invalid' AND restored_claim IS NULL AND cause LIKE 'resume: inputs%'", &[&run.0]).await.unwrap()).await;
