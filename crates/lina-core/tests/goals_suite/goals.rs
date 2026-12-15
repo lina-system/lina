@@ -906,6 +906,8 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
         .await
         .expect("one claims untyped");
     eq! { (cl.run, cl.tool.as_deref(), cl.gpu), (run, Some("claude"), Some(0)) };
+    let started = json!({"node":lina_core::VERSION, "setup":goals::runtime::setup(Some("claude"), None, None, None, None)});
+    ex! { &r.s, "UPDATE goals.runs SET started_runtime=$2, start_accepted=true WHERE run_id=$1", run.0, started };
     // The wait ends far ahead, so the first claim cannot pass it; the test then moves its end into the past.
     let until = SystemTime::now() + Duration::from_secs(3600);
     ok! { sh! { &r.s, |tx| goals::run_waits(tx, run, cl.claim, until, goals::Wait::Limit).await } };
@@ -928,6 +930,7 @@ async fn a_waiting_run_clears_machine_gpu_and_chosen_tool_for_failover() {
         .await
         .expect("one claims explicit");
     eq! { ec.run, er };
+    ex! { &r.s, "UPDATE goals.runs SET started_runtime=$2, start_accepted=true WHERE run_id=$1", er.0, started };
     ok! { sh! { &r.s, |tx| goals::run_waits(tx, er, ec.claim, SystemTime::now(), goals::Wait::Limit).await } };
     eq! { r.c_opt(two, "codex", &[1], LEASE).await, None, "explicit keeps tool" };
     let res = sh! { &r.s, |tx| {

@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 #[allow(dead_code)]
 mod opening;
+mod runner;
 #[allow(dead_code)]
 mod server;
 #[allow(dead_code)]
@@ -1186,9 +1187,7 @@ async fn poll_offering(core: &str, token: &str, tools: &[&str]) -> Value {
     let body = json!({"room": 1, "tools": tools, "claims": [], "facts": facts});
     let u = format!("{core}/api/lina/node/poll");
     let r = client().post(u).bearer_auth(token);
-    let r = r.json(&body).send().await.unwrap();
-    assert!(r.status() == 200);
-    r.json::<Value>().await.unwrap()["run"].take()
+    runner::poll_and_start(r, body).await["run"].take()
 }
 async fn uses(s: &Store) -> Vec<UseRow> {
     let sql = "SELECT action, title, item, field, vault, run_id FROM permissions.secret_uses ORDER BY use_id";

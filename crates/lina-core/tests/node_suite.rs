@@ -11,6 +11,7 @@ pub mod protocol;
 #[path = "../src/bin/lina-node/slot.rs"]
 pub mod slot;
 use lina_mock_magpie as magpie;
+mod runner;
 #[allow(dead_code)]
 mod server;
 mod support;
@@ -387,16 +388,15 @@ impl ScriptedRunner {
             .iter()
             .map(|(r, c)| json!({"run": r, "claim": c}))
             .collect();
-        let resp = self
+        self.poll_and_start(json!({"room":room,"tools":["claude"],"claims":claims,"facts":facts}))
+            .await
+    }
+    async fn poll_and_start(&self, request: Value) -> Value {
+        let poll = self
             .client
             .post(format!("{}/poll", self.base))
-            .bearer_auth(&self.token)
-            .json(&json!({"room": room, "tools": ["claude"], "claims": claims, "facts": facts}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        resp.json().await.unwrap()
+            .bearer_auth(&self.token);
+        runner::poll_and_start(poll, request).await
     }
 
     async fn poll(&self, room: u32, claims: &[(&str, &str)]) -> Value {

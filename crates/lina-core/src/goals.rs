@@ -44,6 +44,7 @@ mod run;
 pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
+pub mod runtime;
 pub(crate) mod session;
 pub mod sizing;
 pub mod spend;
@@ -101,6 +102,9 @@ pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
+pub(crate) use run::{
+    Availability, claim_queued, machine_can_take, run_round_limit, runs_recover_revoked,
+};
 pub use run::{
     Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills, run_cancel,
     run_cancel_silent, run_check, run_claim, run_claim_without_skills, run_end, run_lost,
@@ -108,7 +112,6 @@ pub use run::{
     run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet,
     runs_running, runs_with_skills, task_needs_set,
 };
-pub(crate) use run::{machine_can_take, run_round_limit, runs_recover_revoked};
 pub use stall::{STALL, Stall, runs_stall};
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,

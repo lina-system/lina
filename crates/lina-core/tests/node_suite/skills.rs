@@ -196,20 +196,10 @@ async fn every_tool_is_given_the_same_version_of_a_skill() {
     c.queue(SkillCtx::other(), &["alpha"]).await;
     c.queue(SkillCtx::other(), &["alpha"]).await;
     let (first, second) = (c.join("first").await, c.join("second").await);
-    let client = reqwest::Client::new();
     let poll = async |token: &str, tool: &str| -> Value {
-        let url = format!("{}/api/lina/node/poll", lina_node::base(&c.core));
-        let body = json!({"room": 1, "tools": [tool], "claims": [], "facts": facts()});
-        let mut ans: Value = client
-            .post(url)
-            .bearer_auth(token)
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let mut ans = ScriptedRunner::of(&c.core, token)
+            .poll_and_start(json!({"room":1,"tools":[tool],"claims":[],"facts":facts()}))
+            .await;
         assert_eq!(ans["run"]["tool"], tool, "{ans}");
         ans["run"]["skills"].take()
     };
@@ -399,18 +389,8 @@ async fn a_run_that_names_skills_waits_while_the_skills_folder_cannot_be_read() 
 
 async fn poll_worker(holder: &ScriptedRunner) -> Value {
     holder
-        .client
-        .post(format!("{}/poll", holder.base))
-        .bearer_auth(&holder.token)
-        .json(&json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":facts()}))
-        .send()
+        .poll_and_start(json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":facts()}))
         .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json::<Value>()
-        .await
-        .unwrap()
 }
 
 #[tokio::test]

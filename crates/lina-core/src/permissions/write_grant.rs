@@ -30,10 +30,11 @@ const TAKE: &str = "UPDATE permissions.write_grants SET run_id = $2, taken_at = 
     WHERE task_id = $1 AND node_id = $3 AND granted_at IS NOT NULL AND run_id IS NULL
     RETURNING target";
 
-pub(crate) fn allows_claim_sql(task: &str, node: &str) -> String {
+pub(crate) fn allows_claim_sql(task: &str, node: &str, run: &str) -> String {
     format!(
         "NOT EXISTS (SELECT FROM permissions.write_grants w
-            WHERE w.task_id = {task} AND w.granted_at IS NOT NULL AND w.run_id IS NULL
+            WHERE w.task_id = {task} AND w.granted_at IS NOT NULL
+              AND (w.run_id IS NULL OR (w.run_id = {run}.run_id AND {run}.started_runtime IS NULL))
               AND w.node_id <> {node})"
     )
 }
@@ -103,6 +104,24 @@ pub async fn reopen_held(tx: &Transaction<'_>, todo: Uuid) -> Result<bool, Store
 pub async fn reopened(tx: &Transaction<'_>, todo: Uuid) -> Result<(), StoreError> {
     tx.execute(REOPENED, &[&todo]).await?;
     Ok(())
+}
+
+pub(crate) async fn granted_target(
+    tx: &Transaction<'_>,
+    task: Uuid,
+    run: Uuid,
+    node: Uuid,
+    target: Option<&str>,
+) -> Result<Option<String>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT target FROM permissions.write_grants
+         WHERE task_id=$1 AND run_id=$2 AND node_id=$3 AND granted_at IS NOT NULL
+           AND ($4::text IS NULL OR target=$4) LIMIT 1",
+            &[&task, &run, &node, &target],
+        )
+        .await?
+        .map(|row| row.get(0)))
 }
 
 /// Called in the claim transaction so a rollback leaves the write available.

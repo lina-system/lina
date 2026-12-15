@@ -933,6 +933,65 @@ async fn the_handoff_migration_keeps_every_task_and_run_and_gives_the_tasks_no_p
 }
 
 #[tokio::test]
+async fn the_runtime_migration_preserves_existing_runs_without_inventing_versions() {
+    let next = number_of("_runtime.sql");
+    let (store, c) = store_below(&next).await;
+
+    batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;
+        INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper) VALUES (gen_random_uuid(), 'box', 'alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES (gen_random_uuid(), 'alpha', 'goal', 'Drive a goal.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+            SELECT gen_random_uuid(), agent_id, conversation_id, 'Chairs', 'Find offers' FROM talk.conversations;
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, purpose, done_when, kind, brief)
+            SELECT gen_random_uuid(), goal_id, n, task.title, task.title, 'Report ready', 'other', task.title
+            FROM goals.goals CROSS JOIN (VALUES (1, 'List'), (2, 'Compare'), (3, 'Review')) AS task(n, title);
+        INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, cause, not_before, node_id, claim, lease_until)
+            SELECT gen_random_uuid(), task_id, 1, brief, 'plan', CASE WHEN n = 3 THEN 'running' ELSE 'queued' END,
+                CASE n WHEN 1 THEN 'usage limit' WHEN 2 THEN 'secrets: away' ELSE '' END, now() + interval '1 hour',
+                CASE WHEN n = 3 THEN node_id END, CASE WHEN n = 3 THEN gen_random_uuid() END,
+                CASE WHEN n = 3 THEN now() + interval '90 seconds' END
+            FROM goals.tasks CROSS JOIN public.nodes;
+        UPDATE goals.runs SET limit_waited=interval '1 hour', limit_until=not_before, pin=(SELECT node_id FROM public.nodes)
+        WHERE cause='usage limit'" };
+    let sql = "SELECT to_jsonb(r) FROM goals.runs r ORDER BY run_id";
+    let before: Vec<Value> = rows! {c,sql};
+    eq! {before.len(),3};
+    for _ in 0..2 {
+        store.migrate("lina");
+        let after: Vec<Value> = rows! {c,sql};
+        eq! {after.len(),before.len()};
+        for (old, new) in before.iter().zip(&after) {
+            for (key, value) in old.as_object().unwrap() {
+                eq! {new.get(key.as_str()),Some(value),"{key}"};
+            }
+            for key in ["started_runtime", "started_scope", "runtime_offer"] {
+                eq! {new.get(key),Some(&Value::Null)};
+            }
+            eq! {new.get("start_accepted"),Some(&Value::Bool(false))};
+        }
+    }
+    let app = Store::connect(&store.app_dsn("lina"), 1).await.unwrap();
+    let node = lina_core::nodes::MachineId(q1! {c,"SELECT node_id FROM public.nodes"});
+    let run =
+        goals::RunId(q1! {c,"SELECT run_id FROM goals.runs WHERE limit_waited > interval '0'"});
+    let claim = async || sh! { &app, |tx| goals::run_claim(tx,node,&["claude".to_owned()],&[],Duration::from_secs(90)).await };
+    assert!(claim().await.is_none());
+    let waiting: String = q1! {c,"SELECT state FROM goals.runs WHERE run_id=$1", run.0};
+    assert_eq!(waiting, "queued");
+    ex! {c,"UPDATE goals.runs SET not_before=now()-interval '1 minute', limit_until=now()-interval '1 minute' WHERE run_id=$1",run.0};
+    assert!(claim().await.is_none());
+    let row = c.query_one("SELECT state,cause,started_runtime IS NULL AND claim IS NULL AND NOT start_accepted AND limit_waited=interval '1 hour' FROM goals.runs WHERE run_id=$1", &[&run.0]).await.unwrap();
+    assert_eq!(row.get::<_, String>(0), "unverified");
+    assert!(row.get::<_, String>(1).contains("original runtime"));
+    assert!(row.get::<_, bool>(2));
+    assert!(
+        sh! { &app, |tx| goals::run_verdict(tx,run,&AgentId::new("alpha"),goals::Verdict::Rejected,"reviewed before retry").await }
+    );
+}
+
+#[tokio::test]
 async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() {
     let (store, c) = store_below("0252").await;
     batch! { c, "ALTER TABLE memory.schema_migrations SET SCHEMA public;

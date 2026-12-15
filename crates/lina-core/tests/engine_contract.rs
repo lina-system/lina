@@ -48,6 +48,30 @@ fn launch(name: &str) -> Launch {
     l.args = vec!["lina".into()];
     l
 }
+
+#[test]
+fn the_engine_identifies_the_executable_in_its_first_frame() {
+    use sha2::{Digest, Sha256};
+    let engine = launch("build");
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(&engine.program).unwrap(), &mut digest).unwrap();
+    let output = std::process::Command::new(&engine.program)
+        .arg("lina")
+        .current_dir(&engine.dir)
+        .env("LINA_ENGINE_HOME", &engine.home)
+        .output()
+        .unwrap();
+    let hello: Value =
+        serde_json::from_slice(output.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    assert_eq!(hello["type"], "hello");
+    let (_, build) = hello["build"]
+        .as_str()
+        .unwrap()
+        .split_once("+sha256:")
+        .unwrap();
+    assert_eq!(build, format!("{:x}", digest.finalize()));
+}
+
 fn open(magpie: &Magpie) -> Open {
     let p = json!({"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]});
     Open {

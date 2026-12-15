@@ -56,16 +56,12 @@ async fn taken(name: &str) -> Taken {
         ..TaskOpts::default()
     };
     h.queue_one("ship", opts).await;
-    let response = node
-        .client
-        .post(format!("{}/poll", node.base))
-        .bearer_auth(&token)
-        .json(&json!({"room": 1, "tools": ["lina-engine"], "claims": [], "facts": super::facts()}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let answer: Value = response.json().await.unwrap();
+    let answer = node
+        .poll_and_start(
+            json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":super::facts()}),
+        )
+        .await;
+
     let given = answer["run"].clone();
     let run = given["run"].as_str().unwrap().to_owned();
     let claim = given["claim"].as_str().unwrap().to_owned();

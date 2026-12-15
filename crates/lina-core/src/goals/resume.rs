@@ -46,15 +46,20 @@ pub(crate) async fn end_guard(
     claim: Claim,
 ) -> Result<Option<(bool, bool)>, StoreError> {
     lock(tx).await?;
-    let sql = "SELECT tool IS NOT DISTINCT FROM 'lina-engine',
+    let sql = concat!(
+        "SELECT tool IS NOT DISTINCT FROM 'lina-engine',
         state='checking' OR limit_waited <= interval '0' OR
         (restored_claim = claim AND EXISTS (SELECT FROM goals.resume_points p
             WHERE p.run_id=r.run_id AND p.revision=r.resume_revision
               AND p.state='committed' AND p.pins=r.resume_pins)) IS TRUE
         FROM goals.runs r WHERE run_id=$1 AND node_id=$2 AND
-        ((claim=$3 AND state='running' AND lease_until>clock_timestamp()) OR
+        ((claim=$3 AND state='running' AND lease_until>clock_timestamp()
+          AND ",
+        crate::goals::runtime::started!(),
+        ") OR
          (state='checking' AND EXISTS (SELECT FROM goals.run_checks c
-             WHERE c.run_id=r.run_id AND c.end_claim=$3))) FOR UPDATE";
+             WHERE c.run_id=r.run_id AND c.end_claim=$3))) FOR UPDATE"
+    );
     let row = tx.query_opt(sql, &[&run.0, &node, &claim.0]).await?;
     Ok(row.map(|r| (r.get(0), r.get(1))))
 }
@@ -74,6 +79,8 @@ pub struct SavedFile {
 #[derive(Serialize, Deserialize)]
 pub struct Pair {
     pub run: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_head: Option<String>,
     pub generation: i64,
     pub parent: Option<i64>,
     pub files: BTreeMap<String, SavedFile>,
@@ -152,7 +159,9 @@ impl Save {
         {
             return Err("resume: journal identity or digest changed");
         }
-        if p.digest() != self.digest
+        if p.workspace_head.as_ref().is_some_and(|head| {
+            !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit())
+        }) || p.digest() != self.digest
             || p.deleted
                 .iter()
                 .any(|name| !allowed(name) || p.files.contains_key(name))
@@ -213,8 +222,8 @@ pub(crate) async fn assign(
 ) -> Result<Option<Assignment>, StoreError> {
     lock(tx).await?;
     let sql = "UPDATE goals.runs SET resume_pins=$3
-        WHERE run_id=$1 AND claim=$2 AND state='running' AND lease_until>clock_timestamp()
-        RETURNING claim_generation,resume_revision,limit_waited>interval '0'";
+        WHERE run_id=$1 AND claim=$2 AND state='running' AND start_accepted AND lease_until>clock_timestamp()
+        RETURNING claim_generation,resume_revision,resume_revision IS NOT NULL";
     let Some(row) = tx.query_opt(sql, &[&run.0, &claim.0, pins]).await? else {
         return Ok(None);
     };
@@ -282,7 +291,7 @@ pub(crate) async fn confirm(
     claim: Claim,
     ack: &Restored,
 ) -> Result<bool, StoreError> {
-    Ok(tx.execute("UPDATE goals.runs r SET restored_claim=r.claim FROM goals.resume_points p WHERE r.run_id=$1 AND r.node_id=$2 AND r.claim=$3 AND r.state='running' AND r.lease_until>clock_timestamp() AND r.resume_revision=$4 AND p.run_id=r.run_id AND p.revision=r.resume_revision AND p.digest=$5 AND p.pins=r.resume_pins AND p.state='committed'",&[&run.0,&node,&claim.0,&ack.revision,&ack.digest]).await?==1)
+    Ok(tx.execute(concat!("UPDATE goals.runs r SET restored_claim=r.claim FROM goals.resume_points p WHERE r.run_id=$1 AND r.node_id=$2 AND r.claim=$3 AND r.state='running' AND ", crate::goals::runtime::started!(), " AND r.lease_until>clock_timestamp() AND r.resume_revision=$4 AND p.run_id=r.run_id AND p.revision=r.resume_revision AND p.digest=$5 AND p.pins=r.resume_pins AND p.state='committed'"),&[&run.0,&node,&claim.0,&ack.revision,&ack.digest]).await?==1)
 }
 
 pub(crate) async fn publish(
@@ -293,8 +302,13 @@ pub(crate) async fn publish(
     save: Option<&Save>,
 ) -> Result<bool, StoreError> {
     lock(tx).await?;
-    let sql="SELECT claim_generation,resume_revision,resume_pins,task_id FROM goals.runs
-        WHERE run_id=$1 AND claim=$2 AND state='running' AND lease_until>clock_timestamp() FOR UPDATE";
+    let sql = concat!(
+        "SELECT claim_generation,resume_revision,resume_pins,task_id FROM goals.runs
+        WHERE run_id=$1 AND claim=$2 AND state='running' AND lease_until>clock_timestamp()
+          AND ",
+        crate::goals::runtime::started!(),
+        " FOR UPDATE"
+    );
     let Some(r) = tx.query_opt(sql, &[&run.0, &claim.0]).await? else {
         return Ok(false);
     };
