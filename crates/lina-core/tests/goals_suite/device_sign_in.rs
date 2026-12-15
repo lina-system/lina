@@ -154,7 +154,6 @@ async fn device_login_needs_a_matching_completion_and_account_check() {
     sh! { &s, |tx| {
         nodes::machine_invite(tx,"box",&AgentId::new("alpha"),"first",Duration::from_secs(60)).await?.unwrap();
         nodes::machine_join(tx,"first","fixture").await?.unwrap();
-        tx.execute("UPDATE public.nodes SET tools = '{\"codex\": {}}' WHERE name = 'box'",&[]).await?;
         Ok(())
     } };
     let base = core.agents.strip_suffix("/api/lina/agents").unwrap();
@@ -198,6 +197,20 @@ echo '{"method":"account/login/completed","params":{"loginId":"00000000-0000-000
         .stderr(fs::File::create(dir.join("errors")).unwrap())
         .spawn()
         .unwrap();
+    let ready_by = Instant::now() + Duration::from_secs(15);
+    loop {
+        let devices = api_get(&core, "/nodes")
+            .await
+            .json::<Value>()
+            .await
+            .unwrap();
+        let tool = &devices["nodes"][0]["tools"][0];
+        if tool["name"] == "codex" && tool["state"] == "passing" {
+            break;
+        }
+        assert!(Instant::now() < ready_by, "node did not report Codex");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     for (case, want) in [
         ("unsupported", "failed"),
         ("mismatch", "failed"),

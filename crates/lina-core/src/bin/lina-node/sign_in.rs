@@ -127,16 +127,12 @@ async fn verify(tool: &str, binary: &Path) -> SignInOutcome {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
-    use crate::test_support::TempDir;
+    use crate::test_support::{TempDir, script};
 
     async fn run_fake(tool: &str, login_action: &str, status_action: &str) -> SignInOutcome {
         let dir = TempDir::new("sign-in");
-        let binary = dir.path().join(tool);
-        let script = format!(
+        let body = format!(
             r#"#!/bin/sh
 case "${{0##*/}} $*" in
     'codex login'|'claude auth login') {login_action} ;;
@@ -145,9 +141,8 @@ case "${{0##*/}} $*" in
 esac
 "#
         );
-        fs::write(&binary, script).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        login(tool, Some(binary)).await
+        script(dir.path(), tool, &body);
+        login(tool, Some(dir.path().join(tool))).await
     }
 
     #[tokio::test]
