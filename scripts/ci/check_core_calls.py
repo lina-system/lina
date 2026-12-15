@@ -28,6 +28,7 @@ TOOL_LITERALS = {"tools", "tool_choice", "functions", "function_call", "parallel
 GATE = re.compile(r"(?P<chat>\.\s*complete\s*\()|\bMagpie\s*::\s*complete\s*\(|"
                   r"\brefine\s*::\s*ask(?:_night)?\s*\(|(?<!fn )\bask_night\s*\(")
 LOOP = re.compile(r"\b(?:loop|while|for)\b")
+HEADER_TOKEN = re.compile(r"\w+|\S")
 CLOSURE_LOOP = re.compile(r"\.\s*(?:map|for_each|then|filter_map|flat_map|fold|try_for_each|try_fold)\s*\(")
 FN = re.compile(r"\bfn\s+(\w+)")
 REVIEWERS = {(f"{SRC}/voice.rs", "ask"), (f"{SRC}/grade.rs", "review")}
@@ -99,6 +100,37 @@ def closing(code: str, start: int) -> int:
     return len(code)
 
 
+def loop_body(code: str, loop: re.Match[str]) -> int:
+    pattern_end = "in" if loop.group() == "for" else None
+    needs_value = loop.group() == "while"
+    pending_blocks = 0
+    pos = loop.end()
+    while token := HEADER_TOKEN.search(code, pos):
+        part = token.group()
+        pos = token.end()
+        if part in ";})]":
+            break
+        if part == "{" and pattern_end is None and not needs_value:
+            if not pending_blocks:
+                return token.start()
+            pending_blocks -= 1
+        if part in "([{":
+            pos = closing(code, token.start()) + 1
+            needs_value = False
+        elif pattern_end:
+            if part == pattern_end:
+                pattern_end = None
+                needs_value = True
+        elif part == "let":
+            pattern_end = "="
+        elif part in ("if", "match"):
+            pending_blocks += 1
+            needs_value = True
+        else:
+            needs_value = part in "=!&|+-*/%^<>:" or part in ("else", "unsafe", "async", "move", "const", "loop")
+    return len(code)
+
+
 def loop_ranges(code: str) -> list[tuple[int, int]]:
     ranges = []
     for match in LOOP.finditer(code):
@@ -108,11 +140,7 @@ def loop_ranges(code: str) -> list[tuple[int, int]]:
                                  code.rfind("{", 0, match.start())) + 1:match.start()]
             if statement.lstrip().startswith(("impl", "unsafe impl")) or code[match.end():].lstrip().startswith("<"):
                 continue
-        brace = match.end()
-        while brace < len(code) and code[brace] != "{":
-            if code[brace] in "([":
-                brace = closing(code, brace)
-            brace += 1
+        brace = loop_body(code, match)
         if brace < len(code):
             # A while condition runs on each pass. A for loop evaluates its iterator only once.
             start = match.start() if match.group() == "while" else brace

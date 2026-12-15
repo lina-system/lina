@@ -121,6 +121,52 @@ async fn think(model: &Magpie, mut text: String) {
         assert code == 1 and "loop: fn think:" in out, source
 
 
+def test_destructuring_keeps_the_condition_and_body_in_scope(tmp_path: Path) -> None:
+    condition = """
+async fn check(model: &Magpie, mut input: String) {
+    while let Step::More { next, .. } = decode(model.complete(request(&input)).await) {
+        input = next;
+    }
+}
+"""
+    body = """
+async fn check(model: &Magpie, mut input: String) {
+    while let Step::More { next, .. } = step(&input) {
+        input = model.complete(request(&next)).await.unwrap().text;
+    }
+}
+"""
+    iteration = """
+async fn check(model: &Magpie, mut input: String) {
+    for Item { key, .. } in items(model.complete(seed()).await) {
+        input = model.complete(request(&input, key)).await.unwrap().text;
+    }
+}
+"""
+    for name, source, line in (("condition", condition, 3), ("body", body, 4), ("for", iteration, 4)):
+        code, out = run(tree(tmp_path / name, {f"{SRC}/judge.rs": source}))
+        assert code == 1 and f"{SRC}/judge.rs:{line}: loop: fn check:" in out, name
+        assert out.count("loop: fn check:") == 1, name
+
+
+def test_a_block_condition_includes_nested_calls_and_stops_at_the_body_end(tmp_path: Path) -> None:
+    source = """
+async fn check(model: &Magpie, mut input: String) {
+    while {
+        ready(model.complete(request(&input)).await)
+    } && enabled(Options { limits: [limit(model.complete(request(&input)).await)] }) {
+        input = model.complete(request(&input)).await.unwrap().text;
+    }
+    model.complete(final_request()).await;
+}
+"""
+    code, out = run(tree(tmp_path, {f"{SRC}/judge.rs": source}))
+    assert code == 1
+    for line in (4, 5, 6):
+        assert f"{SRC}/judge.rs:{line}: loop: fn check:" in out
+    assert out.count("loop: fn check:") == 3
+
+
 def test_a_review_retry_cannot_feed_back_the_answer(tmp_path: Path) -> None:
     review = """
 async fn review(model: &Magpie, mut text: String) {
