@@ -1150,3 +1150,64 @@ async fn the_run_answers_migration_counts_each_answer_of_a_live_runs_task_as_in_
         rows! { c, sql => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4), r.get(5)) };
     eq! { kept, [(1, "Which city?".to_owned(), "brief".to_owned(), true, true, true)] };
 }
+
+/// An act whose outcome is unknown and was read, and one done, each with a question that names the act alone: the first
+/// still open with its card waiting to be sent, the second answered. And a question of another kind, open.
+const UNATTRIBUTED: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+        ('00000000-0000-0000-0000-0000000000c1', 'alpha', 'goal', 'You drive one goal.');
+    INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction) VALUES
+        ('00000000-0000-0000-0000-0000000000a1', 'alpha', '00000000-0000-0000-0000-0000000000c1', 'Chairs', 'd');
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool, state, state_why) VALUES
+        ('00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-0000000000a1', 1, 'Ask', 'w', 'other', 'b', 'claude', 'planned', '');
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, tool, state) VALUES
+        ('00000000-0000-0000-0000-000000000d01', '00000000-0000-0000-0000-000000000b01', 1, 'b', 'plan', 'claude', 'queued');
+    INSERT INTO goals.acts (act_id, task_id, run_id, key, kind, summary, floor, state, result, read_at) VALUES
+        ('00000000-0000-0000-0000-000000000e01', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('1', 64), 'message_send', 'Ask the vendor', true, 'outcome_unknown', NULL, now()),
+        ('00000000-0000-0000-0000-000000000e02', '00000000-0000-0000-0000-000000000b01', '00000000-0000-0000-0000-000000000d01',
+            repeat('2', 64), 'message_send', 'Ask the shop', true, 'done', 'the person said it was done', now());
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, once_key, options) VALUES
+        ('00000000-0000-0000-0000-000000000f01', 'alpha', 'Was this done? Ask the vendor', 'w', 'agent',
+            'act:00000000-0000-0000-0000-000000000e01', '{it was done,do it again}'),
+        ('00000000-0000-0000-0000-000000000f03', 'alpha', 'Which colour?', 'w', 'agent', NULL, '{}');
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, once_key, options, state, answer, ended_by, state_at) VALUES
+        ('00000000-0000-0000-0000-000000000f02', 'alpha', 'Was this done? Ask the shop', 'w', 'agent',
+            'act:00000000-0000-0000-0000-000000000e02', '{it was done,do it again}', 'done', 'it was done', 'person', now());
+    INSERT INTO public.outgoing (id, agent, kind, purpose, item_kind, item_id, class, title) VALUES
+        (gen_random_uuid(), 'alpha', 'question', 'answer', 'todo', '00000000-0000-0000-0000-000000000f01', 'now', 'Was this done?');
+    INSERT INTO public.events (source, kind, id) VALUES ('goals', 'todo', 'before');";
+
+/// A question's once key, state, answer, who ended it, and whether it has a note.
+type Asked = (String, String, Option<String>, Option<String>, bool);
+
+#[tokio::test]
+async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_keeps_every_question()
+ {
+    let (_store, c) =
+        migrated_from_below(&number_of("_act_attempts.sql"), UNATTRIBUTED, false).await;
+    let attempts: Vec<i32> =
+        rows! { c, "SELECT attempt FROM goals.acts ORDER BY act_id" => |r| r.get(0) };
+    eq! { attempts, [1, 1] };
+    let todos: Vec<Asked> = rows! { c, "SELECT coalesce(once_key, ''), state, answer, ended_by, note <> ''
+    FROM goals.todos ORDER BY todo_id" => |r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get::<_, Option<bool>>(4).unwrap_or(false)) };
+    let todo = |key: &str, state: &str, answer: Option<&str>, by: Option<&str>, note: bool| {
+        (
+            key.to_owned(),
+            state.to_owned(),
+            answer.map(str::to_owned),
+            by.map(str::to_owned),
+            note,
+        )
+    };
+    eq! { todos, [
+        todo("act:00000000-0000-0000-0000-000000000e01", "done", None, Some("core"), true),
+        todo("act:00000000-0000-0000-0000-000000000e02", "done", Some("it was done"), Some("person"), false),
+        todo("", "open", None, None, false),
+    ] };
+    let card: String = q1! { c, "SELECT state FROM public.outgoing" };
+    eq! { card, "dropped" };
+    let events: Vec<String> =
+        rows! { c, "SELECT id FROM public.events WHERE id <> 'before'" => |r| r.get(0) };
+    eq! { events, ["00000000-0000-0000-0000-000000000f01"] };
+}

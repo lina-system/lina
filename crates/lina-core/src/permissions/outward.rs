@@ -88,6 +88,9 @@ pub struct Card {
 /// What a refused run's cause says, in the goal session's next digest.
 pub const REFUSED: &str = "refused by the person on its card";
 pub const WHY: &str = "The run waits for this answer before it acts.";
+/// What the card of a new attempt says when the person asked for it while the earlier attempt's outcome was unknown.
+pub const MAY_BE_TWICE: &str = "An earlier attempt of this act may have gone out: nobody knows how it ended, and the \
+    person asked to do it again. If it did go out, approving this sends it a second time.";
 const PREFIX: &str = "outward:";
 
 impl Card {
