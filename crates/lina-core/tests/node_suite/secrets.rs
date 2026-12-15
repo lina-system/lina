@@ -387,17 +387,24 @@ async fn as_an_old_core(
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
-) -> (StatusCode, Bytes) {
-    let resp = old
+) -> (StatusCode, HeaderMap, Bytes) {
+    let mut request = old
         .client
         .post(format!("{}{}", old.core, uri.path()))
         .header(AUTHORIZATION, &headers[AUTHORIZATION])
         .header(CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap();
+        .body(body);
+    if let Some(claim) = headers.get("x-lina-claim") {
+        request = request.header("x-lina-claim", claim);
+    }
+    let resp = request.send().await.unwrap();
+    let status = resp.status();
+    let mut returned = HeaderMap::new();
+    for name in [goals::delivery::DIGEST, goals::delivery::OUTCOME] {
+        if let Some(value) = resp.headers().get(name) {
+            returned.insert(name, value.clone());
+        }
+    }
     let mut bytes = resp.bytes().await.unwrap();
     if uri.path().ends_with("/poll")
         && let Ok(mut answer) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -408,7 +415,7 @@ async fn as_an_old_core(
         }
         bytes = serde_json::to_vec(&answer).unwrap().into();
     }
-    (status, bytes)
+    (status, returned, bytes)
 }
 
 #[tokio::test]
