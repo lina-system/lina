@@ -751,7 +751,7 @@ async fn a_run_not_yet_started_or_restored_may_not_ask_and_leaves_no_request_nor
     assert!(rows(&t).await.is_empty());
     set("UPDATE goals.runs SET runtime_offer = NULL WHERE run_id = $1").await;
     set("UPDATE goals.runs SET resume_revision = 1, restored_claim = NULL WHERE run_id = $1").await;
-    // A usage report has no restore gate, on dev as with #1442: a node replays reports it holds from before the wait.
+    // The usage report path has no restore gate, on dev as with #1442; only asking is gated here.
     refused_with_nothing("a resume the node has not restored").await;
     set("UPDATE goals.runs SET resume_revision = NULL WHERE run_id = $1").await;
     let id = Uuid::new_v4();
