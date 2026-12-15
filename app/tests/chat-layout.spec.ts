@@ -125,18 +125,23 @@ test.describe("chat layout", () => {
           const m = await page.evaluate(measure, false);
           await page.screenshot({ path: info.outputPath(`chat-${size.name}-${colorScheme}-${panel ? "panel" : "closed"}.png`) });
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
-          const requestedAt = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el) => {
-            const at = performance.now();
+          const scroll = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el, trace) => {
+            const topBefore = trace ? el.scrollTop : undefined;
+            const requestedAt = performance.now();
             el.scrollTo({ top: 0, behavior: "instant" });
-            return at;
-          });
+            if (trace) return { topBefore, requestedAt, returnedAt: performance.now(), topAfter: el.scrollTop };
+          }, trace);
+          const evaluateReturnedAt = trace ? performance.now() : undefined;
           // Read up, the button back to the latest joins the floating layer and is measured with it.
+          const assertionStartedAt = trace ? performance.now() : undefined;
           try {
             await expect(page.getByTestId("talk-jump")).toBeVisible();
           } catch (error) {
             if (trace) {
+              const caughtAt = performance.now();
               const events = await page.evaluate(() => (window as unknown as { readJumpTrace(): unknown }).readJumpTrace());
-              writeFileSync(info.outputPath("jump-trace.json"), JSON.stringify({ requestedAt, events }));
+              const runner = { evaluateReturnedAt, assertionStartedAt, caughtAt };
+              writeFileSync(info.outputPath("jump-trace.json"), JSON.stringify({ page: { ...scroll, events }, runner }));
             }
             throw error;
           }
