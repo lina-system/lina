@@ -177,6 +177,7 @@ fn open_sql() -> &'static str {
         JOIN unnest($5::uuid[], $6::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id,
         public.nodes m
     WHERE m.node_id = $3 AND r.state = 'running'
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND {fit}
       AND {gpu_ready}
@@ -322,14 +323,17 @@ const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goa
         JOIN unnest($3::uuid[], $4::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id
     WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND r.lease_until < $1 - make_interval(secs => $2)
-      AND n.seen_at < $1 - make_interval(secs => $2) FOR UPDATE OF r";
+      AND n.seen_at < $1 - make_interval(secs => $2)
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending') FOR UPDATE OF r";
 const REVOKED: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         t.brief AS task_brief
     FROM goals.runs r JOIN goals.tasks t USING (task_id)
-    WHERE r.state = 'running' AND r.node_id = $1 FOR UPDATE OF r";
+    WHERE r.state = 'running' AND r.node_id = $1
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending') FOR UPDATE OF r";
 const SILENT: &str =
     "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.brief AS task_brief FROM goals.runs r JOIN goals.tasks t USING (task_id)
     WHERE r.run_id = $1 AND r.state = 'running' AND r.node_id IS NOT NULL
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
       AND r.lease_until < now() - make_interval(secs => $2) FOR UPDATE OF r";
 const MOVE: &str = "UPDATE goals.runs r SET state = $3, state_at = now(), claim = NULL, lease_until = NULL, start_accepted=false,runtime_offer=NULL,
         cause = coalesce($4, r.cause), verified_by = coalesce($5, r.verified_by),
@@ -525,6 +529,17 @@ async fn move_run(
     run: RunId,
     m: Move<'_>,
 ) -> Result<Option<Entered>, StoreError> {
+    if matches!(m.enters, State::Proven | State::Accepted | State::Rejected)
+        && tx
+            .query_opt(
+                "SELECT 1 FROM goals.end_reports WHERE run_id=$1 AND state='unknown'",
+                &[&run.0],
+            )
+            .await?
+            .is_some()
+    {
+        return Ok(None);
+    }
     let unread = if matches!(m.enters, State::Proven | State::Accepted) {
         unread_cause(tx, run).await?
     } else {
@@ -583,6 +598,9 @@ async fn move_run(
     else {
         return Ok(None);
     };
+    if m.enters == State::Cancelled {
+        tx.execute("UPDATE goals.end_reports SET state='cancelled', payload=NULL WHERE run_id=$1 AND state='pending'", &[&run.0]).await?;
+    }
     if m.leaves.contains(&State::Running) {
         acts::started_to_unknown(tx, run).await?;
     }

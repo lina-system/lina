@@ -724,7 +724,7 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     File::open(dir)?.sync_all()
 }
 
-fn write_synced_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_synced_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("target file has no parent"))?;

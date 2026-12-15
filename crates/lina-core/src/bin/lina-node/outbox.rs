@@ -1,0 +1,186 @@
+use crate::{
+    PAUSE, check,
+    folder::Folder,
+    owner,
+    protocol::{Core, Held, Report},
+};
+use lina_core::goals::check::Reading;
+use lina_core::goals::{check::Request, delivery::Key};
+use serde::{Deserialize, Serialize};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+use tokio::time::sleep;
+use uuid::Uuid;
+
+pub struct Pending {
+    held: Held,
+    checks: bool,
+    body: Vec<u8>,
+    pub file: Option<PathBuf>,
+}
+impl Pending {
+    pub async fn prepare(
+        root: &Path,
+        task: Uuid,
+        held: Held,
+        report: &Report,
+        checks: bool,
+        durable: bool,
+    ) -> Self {
+        let body = Core::end_body(held, report, checks);
+        let file = if durable {
+            let dir = root.join("end-reports");
+            let name = format!("{}.{}", held.run, task);
+            let save = || -> io::Result<()> {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&dir)?;
+                let bytes = Key::open(&dir)?.seal(&name, &body)?;
+                owner::write_synced_atomic(&dir.join(&name), &bytes)?;
+                fs::File::open(root)?.sync_all()
+            };
+            while save().is_err() {
+                eprintln!("lina-node: could not retain end report for {}", held.run);
+                sleep(PAUSE).await;
+            }
+            Some(dir.join(name))
+        } else {
+            None
+        };
+        Self {
+            held,
+            checks,
+            body,
+            file,
+        }
+    }
+    pub async fn deliver(&self, core: &Core) -> Result<Option<Check>, crate::protocol::CallError> {
+        let request = core
+            .send_end(self.held, &self.body, self.checks, self.file.is_some())
+            .await?;
+        if let Some(request) = request {
+            let check = Check {
+                request,
+                phase: Phase::Ready,
+            };
+            if let Some(path) = &self.file {
+                check.save(path)?;
+            }
+            Ok(Some(check))
+        } else {
+            clear(self.file.as_deref())?;
+            Ok(None)
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+pub enum Phase {
+    Ready,
+    Started,
+    Observed(Reading),
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Check {
+    pub request: Request,
+    pub phase: Phase,
+}
+impl Check {
+    fn save(&self, path: &Path) -> io::Result<()> {
+        let key = Key::open(path.parent().unwrap())?;
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let bytes = key.seal(name, &serde_json::to_vec(self)?)?;
+        owner::write_synced_atomic(path, &bytes)
+    }
+    pub fn advance(&mut self, path: Option<&Path>, phase: Phase) -> io::Result<()> {
+        self.phase = phase;
+        if let Some(path) = path {
+            self.save(path)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn clear(path: Option<&Path>) -> io::Result<()> {
+    if let Some(path) = path {
+        if let Err(e) = fs::remove_file(path)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+        fs::File::open(path.parent().unwrap())?.sync_all()?;
+    }
+    Ok(())
+}
+
+pub fn restore(root: &Path, core: &Core) -> io::Result<()> {
+    let dir = root.join("end-reports");
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    let files = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    for entry in files {
+        if entry.file_name().as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let root = root.to_owned();
+        let core = core.clone();
+        tokio::spawn(async move {
+            let file = entry.path();
+            loop {
+                match resume(&root, &core, &file).await {
+                    Ok(()) => break,
+                    Err(e) => {
+                        eprintln!("lina-node: could not resume end delivery: {}", e.kind());
+                        sleep(PAUSE).await;
+                    }
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+async fn resume(root: &Path, core: &Core, file: &Path) -> io::Result<()> {
+    let invalid = io::ErrorKind::InvalidData;
+    let name = file.file_name().unwrap().to_str().ok_or(invalid)?;
+    let (run, task) = name.split_once('.').ok_or(invalid)?;
+    let run = Uuid::parse_str(run).map_err(|_| invalid)?;
+    let task = Uuid::parse_str(task).map_err(|_| invalid)?;
+    let key = Key::open(file.parent().unwrap())?;
+    let body = key.read(name, &fs::read(file)?)?;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Report {
+            claim: Uuid,
+            #[serde(default)]
+            checks: bool,
+        },
+        Check(Check),
+    }
+    let check = match serde_json::from_slice(&body)? {
+        Entry::Check(check) => check,
+        Entry::Report { claim, checks } => {
+            let pending = Pending {
+                held: Held { run, claim },
+                checks,
+                body,
+                file: Some(file.to_owned()),
+            };
+            loop {
+                match pending.deliver(core).await {
+                    Ok(Some(check)) => break check,
+                    Ok(None) => return Ok(()),
+                    Err(_) => sleep(PAUSE).await,
+                }
+            }
+        }
+    };
+    let root = root.to_owned();
+    let folder = tokio::task::spawn_blocking(move || Folder::open(&root, task)).await??;
+    check::finish(core, run, &folder, check, Some(file)).await
+}

@@ -136,6 +136,33 @@ pub(crate) async fn end(
     }))
 }
 
+pub(crate) async fn pending(
+    tx: &Transaction<'_>,
+    run: RunId,
+    node: MachineId,
+    claim: Claim,
+) -> Result<Option<Request>, StoreError> {
+    let Some(row) = tx.query_opt(RUN, &[&run.0, &node.0]).await? else {
+        return Ok(None);
+    };
+    if row.get::<_, &str>("state") != "checking" {
+        return Ok(None);
+    }
+    let spec: &str = row.get("done_when");
+    let hash = fingerprint(spec);
+    let head: Option<&str> = row.get("head");
+    Ok(tx
+        .query_opt(REQUEST, &[&run.0, &node.0, &claim.0, &hash, &head])
+        .await?
+        .map(|r| Request {
+            check_id: r.get(0),
+            deadline: r.get(1),
+            head: r.get(2),
+            spec: spec.into(),
+            fingerprint: hash,
+        }))
+}
+
 fn valid(kind: &str, observation: &Reading) -> bool {
     match (kind, observation) {
         (_, Reading::Unavailable { reason }) => {

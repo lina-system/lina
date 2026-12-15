@@ -865,6 +865,7 @@ pub(super) async fn goals(app: Arc<App>) {
     let mut commits = store.subscribe();
     let mut interval = tokio::time::interval(TICK);
     let mut cursor = drive::Cursor::default();
+    let mut after_report = (SystemTime::UNIX_EPOCH, Uuid::nil(), Uuid::nil());
     let mut looked = Instant::now();
     loop {
         let ticked = tokio::select! {
@@ -883,6 +884,9 @@ pub(super) async fn goals(app: Arc<App>) {
         };
         if !ticked && Some(last) == cursor.through {
             continue;
+        }
+        if ticked {
+            super::node::check::recover(&app, &mut after_report).await;
         }
         if ticked && app.started.elapsed() >= app.lease {
             drive::shared_or(store, async |tx| {

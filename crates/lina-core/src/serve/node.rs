@@ -2,7 +2,7 @@
 //! its leases), and reports each run's end under its claim. A silent node's run is held for it.
 
 mod act;
-mod check;
+pub(super) mod check;
 mod kept;
 mod model;
 mod probe;
@@ -148,6 +148,7 @@ struct Given {
     run: Uuid,
     claim: Uuid,
     supports_command_until: bool,
+    supports_end_report: bool,
     activity_after: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     activity_usage: Option<serde_json::Value>,
@@ -442,6 +443,7 @@ async fn give(
         run: claimed.run.0,
         claim: claimed.claim.0,
         supports_command_until: true,
+        supports_end_report: true,
         activity_after,
         activity_usage: if activity_after > 0 {
             Some(activity::usage(tx, claimed.run).await?)
