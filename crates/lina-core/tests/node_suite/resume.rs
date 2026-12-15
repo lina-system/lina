@@ -490,6 +490,14 @@ async fn continued_workspaces_recover_only_evicted_cache_entries() {
 }
 
 #[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetched_files_survive_relative_node_paths() {
+    fetch_case("alias_root").await;
+    fetch_case("relative").await;
+    fetch_case("cache_link").await;
+}
+
+#[cfg(target_os = "linux")]
 async fn fetch_case(case: &str) {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let fake = support::s3::Fake::start().await;
@@ -529,7 +537,27 @@ async fn fetch_case(case: &str) {
     let (_, key) = h.join("first").await;
     let work = h.task_dir("first", task).join("work");
     fs::create_dir_all(h.dir("first").join("files")).unwrap();
-    let node = h.runner("first", &key, 1, &[]);
+    let runner = |name: &str, token: &str| {
+        if case == "alias_root" {
+            return lina_node::Runner::start(
+                &h.dir(name).join("..").join(name),
+                &h.core,
+                token,
+                1,
+                &h.bin,
+                &[],
+            );
+        }
+        if !matches!(case, "relative" | "cache_link") {
+            return h.runner(name, token, 1, &[]);
+        }
+        let cwd = std::env::current_dir().unwrap();
+        let mut relative: PathBuf = cwd.components().skip(1).map(|_| "..").collect();
+        relative.push(h.dir(name).strip_prefix("/").unwrap());
+        assert!(relative.is_relative());
+        lina_node::Runner::start(&relative, &h.core, token, 1, &h.bin, &[])
+    };
+    let node = runner("first", &key);
     wait("worker started", async || {
         work.join("ready").exists().then_some(())
     })
@@ -603,7 +631,12 @@ async fn fetch_case(case: &str) {
         );
         return;
     }
-    assert_eq!(row.get::<_, String>(0), "queued");
+    assert_eq!(
+        row.get::<_, String>(0),
+        "queued",
+        "{:?}",
+        row.get::<_, Option<String>>(1)
+    );
     let (dest, other) = if matches!(case, "evicted" | "redirected" | "unavailable") {
         fs::remove_file(h.dir("first").join("files").join(&digest)).unwrap();
         assert!(link.is_symlink() && !link.exists());
@@ -618,6 +651,10 @@ async fn fetch_case(case: &str) {
     let cache = h.dir(dest).join("files");
     if dest == "second" {
         assert!(!cache.exists());
+    }
+    if case == "cache_link" {
+        fs::create_dir_all(h.dir(dest)).unwrap();
+        symlink(h.dir("first").join("files"), &cache).unwrap();
     }
     if case == "existing" {
         let dir = h.task_dir("second", task).join("work/large");
@@ -641,7 +678,7 @@ async fn fetch_case(case: &str) {
         }
     }
     db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
-    let _resumed = h.runner(dest, &other, 1, &[]);
+    let _resumed = runner(dest, &other);
     let final_row=wait("large resume",async || db.query_opt("SELECT state,cause FROM goals.runs WHERE run_id=$1 AND state NOT IN ('queued','running','checking')",&[&run.0]).await.unwrap()).await;
     if matches!(
         case,
@@ -651,6 +688,7 @@ async fn fetch_case(case: &str) {
             | "existing"
             | "missing"
             | "redirected"
+            | "cache_link"
             | "unavailable"
     ) {
         let cause = final_row.get::<_, String>(1);
@@ -658,7 +696,7 @@ async fn fetch_case(case: &str) {
             assert!(!cache.join(&digest).exists());
             assert_eq!(fs::read_link(&link).unwrap(), Path::new("../ready"));
         }
-        if matches!(case, "missing" | "unavailable") {
+        if matches!(case, "missing" | "unavailable" | "cache_link") {
             assert_eq!(cause, "resume: could not retrieve the large file");
         } else if case != "existing" {
             assert_eq!(cause, "resume: large file failed integrity verification");
