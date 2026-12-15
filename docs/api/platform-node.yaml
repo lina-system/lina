@@ -324,6 +324,11 @@ components:
                 claim: {type: string, format: uuid}
                 observed: {$ref: '#/components/schemas/StartedRuntime'}
         - type: object
+          required: [checkout_failed]
+          description: A fresh repository checkout failed before start. Send the run for review without releasing input.
+          properties:
+            checkout_failed: {$ref: '#/components/schemas/Held'}
+        - type: object
           required: [release]
           properties:
             release: {$ref: '#/components/schemas/Held'}

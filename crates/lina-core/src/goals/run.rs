@@ -115,7 +115,7 @@ fn claim_candidates_sql() -> &'static str {
 }
 
 fn queued_match(fit: &str, pin: &str) -> String {
-    let write = write_grant::allows_claim_sql("t.task_id", "f.node_id");
+    let write = write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
     let gpu_ready = gpu_ready_sql("f", "t.needs->'joined'", "$6", "q");
     format!(
         "f.node_id = $1 AND q.state = 'queued' AND q.not_before <= now() AND t.doer IS NULL

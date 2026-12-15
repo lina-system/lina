@@ -28,7 +28,8 @@ pub(crate) fn no_node() -> &'static str {
             "t.needs->'joined'",
         );
         let pin = super::run::pin_allows_claim("r", "t", "able.node_id");
-        let write = crate::permissions::write_grant::allows_claim_sql("t.task_id", "able.node_id");
+        let write =
+            crate::permissions::write_grant::allows_claim_sql("t.task_id", "able.node_id", "r");
         format!(
             "r.state = 'queued'
             AND NOT EXISTS (

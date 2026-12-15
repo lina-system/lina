@@ -334,6 +334,12 @@ pub struct Core {
     token: String,
 }
 
+pub enum Release {
+    Unavailable,
+    NotHanded,
+    CheckoutFailed,
+}
+
 impl Core {
     pub fn new(core: &str, token: String) -> Result<Self, reqwest::Error> {
         Ok(Self {
@@ -405,12 +411,17 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
-    pub async fn release(&self, held: Held, not_handed: bool) -> Result<(), CallError> {
+    pub async fn release(&self, held: Held, reason: Release) -> Result<(), CallError> {
+        let body = match reason {
+            Release::Unavailable => json!({"release":held}),
+            Release::NotHanded => json!({"release":held,"not_handed":true}),
+            Release::CheckoutFailed => json!({"checkout_failed":held}),
+        };
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
             .req(Method::POST, url)
             .timeout(CALL_TIMEOUT)
-            .json(&json!({"release":held,"not_handed":not_handed}));
+            .json(&body);
         check_status(req, false).await?;
         Ok(())
     }

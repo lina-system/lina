@@ -41,7 +41,7 @@ use crate::outbound::{self, AUDIT_LOG_FILE, OutboundGate};
 use crate::owner::{LedgerServer, Owner, RunTemp, node_id_for_folder, prepare_run_temp};
 use crate::preview;
 use crate::protocol::{
-    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Report,
+    CallError, Cause, Core, Given, Handed, Held, Large, LargeError, Leak, Noted, Release, Report,
 };
 use crate::secrets::{self, Search};
 use crate::slot::{self, ContainerConfig, SlotContainer, SlotMount, SlotSpec};
@@ -1583,7 +1583,7 @@ pub async fn drive(
         Ok(folder) => folder,
         Err(error) => {
             eprintln!("lina-node: run {}: {error}", given.run);
-            if let Err(e) = core.release(held, false).await {
+            if let Err(e) = core.release(held, Release::Unavailable).await {
                 eprintln!("lina-node: {e}");
             }
             return None;
@@ -1596,7 +1596,7 @@ pub async fn drive(
         Err(error) => {
             let line = error.to_string();
             note(&folder.log, &line);
-            if let Err(e) = core.release(held, false).await {
+            if let Err(e) = core.release(held, Release::Unavailable).await {
                 eprintln!("lina-node: {e}");
             }
             return None;
@@ -1613,7 +1613,7 @@ pub async fn drive(
         Ok(Err(error)) => {
             let line = error.to_string();
             note(&folder.log, &line);
-            if let Err(e) = core.release(held, false).await {
+            if let Err(e) = core.release(held, Release::Unavailable).await {
                 eprintln!("lina-node: {e}");
             }
             return None;
@@ -1621,7 +1621,7 @@ pub async fn drive(
         Err(error) => {
             let line = format!("could not prepare run temp folder: {error}");
             note(&folder.log, &line);
-            if let Err(e) = core.release(held, false).await {
+            if let Err(e) = core.release(held, Release::Unavailable).await {
                 eprintln!("lina-node: {e}");
             }
             return None;
@@ -1673,12 +1673,16 @@ pub async fn drive(
         result=time::timeout(limits.wall,preparation)=>match result {
             Ok(Ok(prepared))=>prepared,
             failure => {
-                let not_handed = matches!(failure, Ok(Err(SetUp::NotHanded { .. })));
+                let reason = match &failure {
+                    Ok(Err(SetUp::NotHanded { .. })) => Release::NotHanded,
+                    Ok(Err(SetUp::Git(_) | SetUp::NotPushed(_))) if given.pinned.is_none() => Release::CheckoutFailed,
+                    _ => Release::Unavailable,
+                };
                 match failure {
                     Ok(Err(e)) => note(&folder.log, format_args!("the set-up failed: {e}")),
                     _ => note(&folder.log, "runtime preparation timed out"),
                 }
-                if let Err(e) = core.release(held, not_handed).await { note(&folder.log, e); }
+                if let Err(e) = core.release(held, reason).await { note(&folder.log, e); }
                 return None;
             }
         }

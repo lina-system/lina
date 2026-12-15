@@ -70,6 +70,9 @@ struct Joined {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum RequestPoll {
+    CheckoutFailed {
+        checkout_failed: Held,
+    },
     Start {
         start: goals::runtime::Start,
     },
@@ -898,6 +901,10 @@ async fn poll(
             }
             let poll=match &request {
                 RequestPoll::Regular(poll)=>poll,
+                RequestPoll::CheckoutFailed{checkout_failed:held}=>{
+                    goals::runtime::checkout_failed(tx,held.run,held.claim,machine.0).await?;
+                    return Ok(Some((Vec::new(),Vec::new(),None,None,None,None,None)))
+                }
                 RequestPoll::Release{release,not_handed}=>{
                     if *not_handed {
                         goals::runtime::not_handed(tx,release.run,release.claim,machine.0).await?;

@@ -2106,6 +2106,58 @@ async fn a_rejected_snapshot_does_not_replace_the_previous_pair() {
 }
 
 #[tokio::test]
+async fn runtime652_released_preparation_keeps_the_approved_write_on_its_node() {
+    let h = Harness::with_args("runtime652_write", &["--lease", "90"]).await;
+    let (_, task, id) = queued_task(&h, other(), "approved").await;
+    let (machine, token) = h.join("approved").await;
+    let (_, other_token) = h.join("other").await;
+    let node = h.scripted(&token);
+    super::upkeep::allowed_write(&h.store, machine, task, "/tmp/runtime652-write").await;
+    let poll = async |body: Value| {
+        node.client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let pending=poll(json!({"build":lina_core::VERSION,"room":1,"claims":[],"facts":super::facts(),"tools":["claude"]})).await;
+    let p = &pending["prepare"];
+    assert_eq!(p["run"], json!(id.0));
+    poll(json!({"release":{"run":p["run"],"claim":p["claim"]}})).await;
+    assert!(h.scripted(&other_token).poll(1, &[]).await["run"].is_null());
+    let granted = node.poll(1, &[]).await;
+    assert_eq!(granted["run"]["run"], json!(id.0));
+    assert_eq!(granted["run"]["write"], "/tmp/runtime652-write");
+}
+
+#[tokio::test]
+async fn runtime652_a_missing_base_ends_a_fresh_checkout_without_starting_the_tool() {
+    let h = Harness::with_args("runtime652_base", &["--lease", LEASE]).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let (_, _, run) = queued_task(
+        &h,
+        TaskKind::Code {
+            repo: origin.to_str().unwrap().into(),
+            base: Some("missing-base".into()),
+        },
+        "echo wrong > RESULT.md",
+    )
+    .await;
+    let (_, token) = h.join("only").await;
+    let _runner = h.runner("machine", &token, 1, &[]);
+    let (cause, exit, result, head) = h.reaches(run, "unverified").await;
+    assert!(cause.contains("checkout"), "{cause}");
+    assert_eq!((exit, result, head), (None, None, None));
+}
+
+#[tokio::test]
 async fn runtime652_only_the_live_pre_upgrade_claim_can_finish_without_an_offer() {
     let h = Harness::with_args("runtime652_live", &["--lease", "90"]).await;
     let (machine, token) = h.join("old").await;
