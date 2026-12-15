@@ -71,6 +71,8 @@ Example frames (verified by `crates/lina-core/tests/engine_local/wire.rs`):
 {"type":"held"}
 {"type":"subagent","id":"0-Checker","agent":"research","state":"start","model":"example-small","tokens":0}
 {"type":"retry","id":"0-Checker","from":"example-small","to":"example-large","reason":"unavailable"}
+{"type":"command_declared","call":"build_1"}
+{"type":"command_started","call":"build_1","until":1767225660}
 {"type":"error","name":"unknown_frame","message":"no frame is named \"pause\""}
 ```
 

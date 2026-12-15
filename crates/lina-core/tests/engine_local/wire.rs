@@ -170,6 +170,8 @@ fn kind_of(frame: &FromEngine) -> &'static str {
         FromEngine::Held => "held",
         FromEngine::Subagent(_) => "subagent",
         FromEngine::Retry(_) => "retry",
+        FromEngine::CommandDeclared { .. } => "command_declared",
+        FromEngine::CommandStarted { .. } => "command_started",
         FromEngine::Error { .. } => "error",
     }
 }
@@ -177,7 +179,7 @@ fn kind_of(frame: &FromEngine) -> &'static str {
 #[test]
 fn the_doc_examples_are_the_frames() {
     let (engine, core) = doc_examples();
-    assert_eq!(engine.len(), 15);
+    assert_eq!(engine.len(), 17);
     for line in &engine {
         let kind = serde_json::from_str::<Value>(line).unwrap()["type"]
             .as_str()
@@ -191,6 +193,13 @@ fn the_doc_examples_are_the_frames() {
                 ask.targets.as_deref(),
                 Some(&["/srv/build/release/notes.md".to_owned()][..])
             );
+        }
+        if let FromEngine::CommandDeclared { call } = &frame {
+            assert_eq!(call, "build_1");
+        }
+        if let FromEngine::CommandStarted { call, until } = &frame {
+            assert_eq!(call, "build_1");
+            assert_eq!(*until, Some(1767225660));
         }
         if let FromEngine::Settled(s) = frame {
             assert_eq!(s.says, 1);
