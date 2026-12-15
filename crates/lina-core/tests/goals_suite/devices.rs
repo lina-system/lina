@@ -330,6 +330,10 @@ async fn node_reports_only_the_outcome_of_the_requested_login() {
                 &binary,
                 format!(
                     r#"#!/bin/sh
+if [ "$*" = "--version" ]; then
+    : > "$0.checked"
+    exit 2
+fi
 if [ "$*" = "login status" ] || [ "$*" = "auth status" ]; then
     echo status >> "$HOME/calls"
     echo '{ADDRESS}' >&2
@@ -337,7 +341,10 @@ if [ "$*" = "login status" ] || [ "$*" = "auth status" ]; then
 fi
 [ "$*" = "{args}" ] || exit 2
 echo login >> "$HOME/calls"
-[ "{case}" != none ] || /bin/rm "$0"
+if [ "{case}" = none ]; then
+    until [ -f "$0.checked" ]; do /bin/sleep 0.01; done
+    /bin/rm "$0"
+fi
 echo '{ADDRESS}' >&2
 exit {exit}
 "#
@@ -357,9 +364,19 @@ exit {exit}
             .spawn()
             .unwrap();
         let until = Instant::now() + WAIT;
-        while s.asks().await[0].2 == "started" && Instant::now() < until {
+        let row = loop {
+            let asks = s.asks().await;
+            assert_eq!(asks.len(), 1, "{case}: {asks:?}");
+            let (_, target, state) = &asks[0];
+            assert_eq!(target, tool);
+            let (tools, _) = s.tools().await;
+            let row = tools.as_array().unwrap().iter().find(|r| r["name"] == tool);
+            if state != "started" && (exit.is_none() || row.is_some()) {
+                break row.cloned();
+            }
+            assert!(Instant::now() < until, "{case}: {tool} {state} {tools}");
             tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        };
         let _ = node.kill().await;
         let errors = fs::read_to_string(folder.join("errors")).unwrap();
         ok! { !errors.contains(ADDRESS) };
@@ -367,7 +384,7 @@ exit {exit}
         if exit.is_none() {
             ok! { !folder.join("calls").exists() };
         } else {
-            let row = &s.tools().await.0[0];
+            let row = row.unwrap();
             if outcome == "verified" {
                 assert_eq!(row["signIn"], "signed_in");
                 assert_eq!(row["signInChecked"], true);
