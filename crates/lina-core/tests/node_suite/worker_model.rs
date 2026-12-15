@@ -22,6 +22,9 @@ async fn harness(name: &str) -> Harness {
                 Some("limited") => Reply::Limited(7),
                 Some("overloaded") => Reply::Status(529, "overloaded".into()),
                 Some("half") => Reply::Hold(vec!["pears ".into()]),
+                Some("only done") => Reply::Raw("data: [DONE]\n\n".into()),
+                Some("empty") => Reply::Stream(vec![], None),
+                Some("no end") => Reply::Broken(vec!["pears".into()]),
                 Some("long") => Reply::Status(
                     400,
                     json!({"error": {"message": "maximum context length exceeded"}}).to_string(),
@@ -286,22 +289,29 @@ async fn ask(t: &Taken, id: Uuid, content: &str) -> reqwest::Response {
         .unwrap()
 }
 
-async fn report(t: &Taken, id: Uuid, model: &str) -> StatusCode {
-    let body = json!({
+fn report_body(t: &Taken, id: Uuid, model: &str) -> Value {
+    json!({
         "claim": t.claim, "request_id": id, "model": model, "subagent": true,
         "input": 120, "output": 30, "cache_read": 0, "cache_write": 0, "prompt_tokens": 120,
         "started_at": 1_700_000_000_000_u64, "duration_ms": 25, "first_token_ms": null,
         "failed": false, "measured": true, "provided": ["input", "output"],
-    });
+    })
+}
+
+async fn send_report(t: &Taken, body: &Value) -> StatusCode {
     t.node
         .client
         .post(format!("{}/runs/{}/usage", t.node.base, t.run))
         .bearer_auth(&t.token)
-        .json(&body)
+        .json(body)
         .send()
         .await
         .unwrap()
         .status()
+}
+
+async fn report(t: &Taken, id: Uuid, model: &str) -> StatusCode {
+    send_report(t, &report_body(t, id, model)).await
 }
 
 /// The run's reservations, by request id.
@@ -665,4 +675,51 @@ async fn a_run_whose_core_stops_again_and_again_still_asks_and_keeps_each_reques
     tokio::time::sleep(Duration::from_secs(11)).await;
     assert_eq!(rows(&t).await, reported);
     assert_eq!(on_the_way(&t).await, kept);
+}
+
+#[tokio::test]
+async fn an_empty_answer_counts_as_one_a_closing_event_alone_does_not_and_a_report_comes_first() {
+    let t = taken("requests_empty").await;
+    let [empty, only_done, no_end, reported] = [(); 4].map(|()| Uuid::new_v4());
+    for (id, content) in [
+        (empty, "empty"),
+        (only_done, "only done"),
+        (no_end, "no end"),
+        (reported, "only done"),
+    ] {
+        let answer = ask(&t, id, content).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        let _ = answer.bytes().await;
+        eventually("the relay is not done with the request", async || {
+            on_the_way(&t).await[id.to_string()]["ms"]
+                .is_u64()
+                .then_some(())
+        })
+        .await;
+    }
+    let mut failed = report_body(&t, reported, "model-a");
+    for (key, value) in [
+        ("failed", json!(true)),
+        ("failure", json!("unknown")),
+        ("measured", json!(false)),
+        ("provided", json!([])),
+        ("prompt_tokens", json!(null)),
+        ("input", json!(0)),
+        ("output", json!(0)),
+    ] {
+        failed[key] = value;
+    }
+    assert_eq!(send_report(&t, &failed).await, StatusCode::NO_CONTENT);
+    stop(&t).await;
+    let mut got = settled(&t, 4).await;
+    let kind = Some("unknown".to_owned());
+    let mut want = vec![
+        answered(empty, None),
+        cut_off(only_done, None),
+        cut_off(no_end, None),
+        (Some(reported), "subagent".into(), true, kind, None, None),
+    ];
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
 }

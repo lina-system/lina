@@ -300,29 +300,35 @@ struct Sent {
     status: Option<u16>,
 }
 
-/// Whether the gateway ended its answer: the event that closes a chat stream, on a line of its own. Text of the model
-/// that reads like it is inside a JSON string, where a line break is escaped.
+/// Whether the gateway gave an answer and ended it: an event with data, then the event that closes a chat stream. Each
+/// is read as a whole line, so a cut between chunks hides neither, and text of the model that reads like the closing
+/// event is not one, since a line break inside it is escaped. A stream of the closing event alone answered nothing.
 #[derive(Default)]
 struct Answer {
-    tail: Vec<u8>,
+    /// The line so far, up to [`LINE`] bytes: enough to tell the closing event from any other.
+    line: Vec<u8>,
+    said: bool,
     ended: bool,
 }
 
-const ANSWER_END: &[u8] = b"\ndata: [DONE]";
+const LINE: usize = 16;
 
 impl Answer {
     fn passed(&mut self, bytes: &[u8]) {
-        if self.ended {
-            return;
-        }
-        let had = |part: &[u8]| part.windows(ANSWER_END.len()).any(|w| w == ANSWER_END);
-        let most = ANSWER_END.len() - 1;
-        self.tail.extend_from_slice(&bytes[..bytes.len().min(most)]);
-        self.ended = had(&self.tail) || had(bytes);
-        if bytes.len() >= most {
-            self.tail = bytes[bytes.len() - most..].to_vec();
-        } else {
-            self.tail.drain(..self.tail.len().saturating_sub(most));
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            let text = part.strip_suffix(b"\n");
+            let more = text.unwrap_or(part);
+            let room = LINE - self.line.len();
+            self.line.extend_from_slice(&more[..more.len().min(room)]);
+            if text.is_none() {
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            match line.trim_ascii_end() {
+                b"data: [DONE]" => self.ended = self.said,
+                line if line.starts_with(b"data:") => self.said = true,
+                _ => {}
+            }
         }
     }
 }
@@ -653,8 +659,19 @@ mod tests {
         }
         let each: Vec<&str> = whole.split("").collect();
         assert!(ended(&each));
-        assert!(!ended(&["data: {\"content\":\"\\ndata: [DONE]\"}\n\n"]));
-        assert!(!ended(&["data: {\"choices\":[]}\n\ndata: [DO"]));
+        assert!(ended(&[
+            "data: {\"choices\":[]}\r\n\r\ndata: [DONE]\r\n\r\n"
+        ]));
+        for not in [
+            "data: {\"content\":\"\\ndata: [DONE]\"}\n\n",
+            "data: {\"content\":\"data: [DONE]\"}\n\n",
+            "data: {\"choices\":[]}\n\ndata: [DO",
+            "data: {\"choices\":[]}\n\n",
+            "data: [DONE]\n\n",
+            ": waiting\n\ndata: [DONE]\n\n",
+        ] {
+            assert!(!ended(&[not]), "{not}");
+        }
     }
 
     #[test]

@@ -474,7 +474,8 @@ async fn each_request_of_a_live_run_is_one_row_with_the_gateways_own_status_and_
             "limited" => refusal(429, "slow_down"),
             "spent" => refusal(429, "account_limit"),
             "denied" => refusal(401, "invalid_api_key"),
-            "empty" if n == 1 => Reply::Mixed(
+            "empty" if n == 1 => Reply::Raw("data: [DONE]\n\n".into()),
+            "empty" if n == 2 => Reply::Mixed(
                 vec![],
                 Some(json!({"prompt_tokens": 9, "completion_tokens": 0, "total_tokens": 9})),
             ),
