@@ -418,6 +418,8 @@ async fn each_request_that_went_out_leaves_one_row_and_one_that_never_did_leaves
 async fn memory_requests_keep_work_and_drop_provider_details() {
     use lina_core::model::{Purpose, Request as Call};
     let db = alpha_db("memory_requests_direct");
+    let result = json!({"text": format!("X-Api-Key: {}\nAmount=42000", lina_core::permissions::redact::SECRET), "ref": "page:orchard"});
+    let input = format!("Honey 82000 won. password: lilacDemo\ntool: {result}");
     let alpha = AgentId::new("alpha");
     let m = Magpie::start(
         rs! { says("Done."), Reply::Status(400, json!({"error":{"message":"privateEcho"}}).to_string()) },
@@ -439,7 +441,7 @@ async fn memory_requests_keep_work_and_drop_provider_details() {
                 effort: "low",
                 conversation: "memory-check",
                 system: "Invoice 42000 won. password=orchidDemo",
-                input: "Honey 82000 won. password: lilacDemo",
+                input: &input,
             })
             .await;
         if matches!(purpose, Purpose::Summary { .. }) {
@@ -453,6 +455,13 @@ async fn memory_requests_keep_work_and_drop_provider_details() {
     assert_eq!(m.requests().len(), 2);
     for request in m.requests() {
         let text = request.body.to_string();
+        let tool = request.body["messages"][1]["content"]
+            .as_str()
+            .unwrap()
+            .split_once("\ntool: ")
+            .unwrap()
+            .1;
+        assert_eq!(serde_json::from_str::<Value>(tool).unwrap(), result);
         has! { &text; "Invoice 42000 won", "Honey 82000 won" };
         lacks! { &text; "orchidDemo", "lilacDemo" };
     }

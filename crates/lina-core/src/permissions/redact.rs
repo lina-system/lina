@@ -229,7 +229,7 @@ static PREFIX: LazyLock<(Regex, Vec<&'static str>)> = LazyLock::new(|| {
 
 static PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     let hdr = "x-api-key|x-goog-api-key|api-key|apikey|x-api-token|x-auth-token|x-access-token";
-    let hdr_pat = format!(r"(?i)((?:{hdr})\s*:\s*)\S+");
+    let hdr_pat = format!(r#"(?i)((?:{hdr})\s*:\s*"?)(?:[^\s"\\]|\\[^\srnt])+"#);
     // Groups forbid whitespace/quotes where matching across lines or closing quotes would break syntax.
     let specs: &[(&str, &str)] = &[
         (
