@@ -1,5 +1,7 @@
 use axum::body::Bytes;
 use axum::extract::DefaultBodyLimit;
+use axum::http::Uri;
+use serde::Serialize;
 use tokio_postgres::types::Json;
 
 use super::{
@@ -10,10 +12,56 @@ use crate::permissions::{
     keep::{self, archive},
 };
 
-pub(super) fn route() -> axum::routing::MethodRouter<std::sync::Arc<super::App>> {
-    axum::routing::put(upload)
-        .get(download)
+pub(super) fn routes() -> axum::Router<std::sync::Arc<super::App>> {
+    axum::Router::new()
+        .route("/kept", axum::routing::get(list))
+        .route("/kept/{id}", axum::routing::put(upload).get(download))
         .layer(DefaultBodyLimit::max(archive::LIMIT))
+}
+
+#[derive(Serialize)]
+struct Receipt {
+    decision: i64,
+    snapshot: Uuid,
+    digest: String,
+    bytes: u64,
+}
+
+const LIST: &str = "SELECT decision_id, undo FROM permissions.decisions
+    WHERE kind = 'kept' AND spent_by IS NULL AND undo->>'node' = $1
+    AND ($2::bigint IS NULL OR decision_id < $2) ORDER BY decision_id DESC LIMIT 100";
+
+async fn list(
+    State(app): AppState,
+    Machine(machine): Machine,
+    uri: Uri,
+) -> super::JsonRes<Vec<Receipt>> {
+    let before = super::super::query(&uri, "before")
+        .map(|value| value.parse::<i64>())
+        .transpose()
+        .map_err(|_| {
+            Refusal::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_decision",
+                "expected a decision number",
+            )
+        })?;
+    let rows = app
+        .shared(async |tx| Ok(tx.query(LIST, &[&machine.0.to_string(), &before]).await?))
+        .await?;
+    Ok(axum::Json(
+        rows.iter()
+            .map(|row| {
+                let Json(copy): Json<NodeCopy> = row.get(1);
+                Receipt {
+                    decision: row.get(0),
+                    snapshot: copy.snapshot,
+                    digest: copy.digest,
+                    bytes: copy.bytes,
+                }
+            })
+            .collect(),
+    ))
 }
 
 const KEEPER: &str =

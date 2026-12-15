@@ -7,6 +7,31 @@ paths:
       operationId: nodeJoin
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/JoinRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/JoinAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /kept:
+    get:
+      operationId: nodeListKeptCopies
+      description: List up to 100 unspent copies for the authenticated node, newest decision first. Read the original SHA-256 from the decision journal independently of the stored bytes.
+      parameters:
+        - {name: before, in: query, description: Return decisions older than this decision ID, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: Saved copies belonging to this node
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  type: object
+                  required: [decision, snapshot, digest, bytes]
+                  properties:
+                    decision: {type: integer, format: int64}
+                    snapshot: {type: string, format: uuid}
+                    digest: {type: string, pattern: '^[0-9a-f]{64}$'}
+                    bytes: {type: integer, format: int64}
+        '400': {description: Invalid decision ID}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /kept/{id}:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string, format: uuid}}

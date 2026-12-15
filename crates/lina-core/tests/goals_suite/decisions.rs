@@ -558,6 +558,49 @@ async fn daily_sweep_applies_the_configured_store_limits_and_logs_each_removal()
 async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
     use lina_core::nodes;
     use sha2::{Digest, Sha256};
+    if let Ok(url) = std::env::var("TEST_KEPT_URL") {
+        let local = PathBuf::from(std::env::var_os("TEST_KEPT_DIR").unwrap());
+        assert!(url.starts_with("http://127.0.0.1:"));
+        assert!(local.starts_with(env!("CARGO_TARGET_TMPDIR")));
+        assert!(!local.exists());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let list = client.get(&url).bearer_auth("north").send().await.unwrap();
+        assert_eq!(list.status(), 200);
+        let copies: Vec<Value> = list.json().await.unwrap();
+        assert_eq!(copies.len(), 1);
+        let id = Uuid::parse_str(copies[0]["snapshot"].as_str().unwrap()).unwrap();
+        let digest = copies[0]["digest"].as_str().unwrap();
+        let data = client
+            .get(format!("{url}/{id}"))
+            .bearer_auth("north")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let mut changed = data.to_vec();
+        changed.insert(0, b' ');
+        assert!(keep::archive::unpack(&local, id, digest, &changed).is_err());
+        assert!(!local.exists());
+        let recovered = keep::archive::unpack(&local, id, digest, &data).unwrap();
+        assert_eq!(recovered.roots.len(), 1);
+        let root = &recovered.roots[0].path;
+        assert!(root.starts_with(env!("CARGO_TARGET_TMPDIR")));
+        let result = keep::restore(&local, &recovered);
+        if std::env::var_os("TEST_KEPT_CHANGED").is_some() {
+            let why = result.unwrap_err();
+            assert!(
+                matches!(&why, keep::Unrestored::Changed(paths) if paths.contains(&root.join("notes"))),
+                "{why:?}"
+            );
+        } else {
+            result.unwrap();
+        }
+        return;
+    }
     let db = db_init("node_kept", &["alpha"]);
     let magpie = Magpie::start(Vec::new());
     let (core, _) = start_gated(&db, &magpie, "node_kept");
@@ -646,7 +689,29 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
     let saved = blocked
         .join(machines["north"].to_string())
         .join(handle.id.to_string());
+    let catalog = format!("{}/node/kept", core.agents.strip_suffix("/agents").unwrap());
+    let list = |token: &str| client.get(&catalog).bearer_auth(token).send();
+    assert_eq!(list("unknown").await.unwrap().status(), 401);
+    assert_eq!(
+        list("south").await.unwrap().json::<Value>().await.unwrap(),
+        serde_json::json!([])
+    );
     fs::write(&saved, &broken).unwrap();
+    let receipts = list("north")
+        .await
+        .unwrap()
+        .json::<Vec<Value>>()
+        .await
+        .unwrap();
+    assert_eq!(receipts[0]["digest"], digest);
+    assert_eq!(receipts[0]["snapshot"], handle.id.to_string());
+    let older = client
+        .get(format!("{catalog}?before={}", receipts[0]["decision"]))
+        .bearer_auth("north")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(older.json::<Value>().await.unwrap(), serde_json::json!([]));
     assert_eq!(get("north").await.unwrap().status(), 500);
     assert_eq!(put("north", &bytes).await.unwrap().status(), 204);
     assert_eq!(get("south").await.unwrap().status(), 404);
@@ -659,7 +724,6 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
         Ok(rows.iter().map(|r| r.get::<_, i64>(0)).collect::<Vec<_>>())
     }).await.unwrap();
     assert_eq!(ids.len(), 2);
-    fs::remove_dir_all(&local).unwrap();
     let returned = get("north")
         .await
         .unwrap()
@@ -672,19 +736,26 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
     assert!(keep::archive::unpack(&local, handle.id, &digest, &other).is_err());
     let recovered = keep::archive::unpack(&local, handle.id, &digest, &returned).unwrap();
     assert_eq!(recovered, handle);
-    keep::restore(&local, &recovered).unwrap();
+    fs::remove_dir_all(&local).unwrap();
+    let mut restart = std::process::Command::new(std::env::current_exe().unwrap());
+    restart
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env("TEST_KEPT_URL", &catalog)
+        .env("TEST_KEPT_DIR", &local);
+    assert!(restart.status().unwrap().success());
     assert_eq!(fs::read(&path).unwrap(), b"original");
     assert_eq!(
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o751
     );
     fs::write(&path, b"later").unwrap();
-    let again = get("north").await.unwrap().bytes().await.unwrap();
-    let second = keep::archive::unpack(&local, handle.id, &digest, &again).unwrap();
-    let why = keep::restore(&local, &second).unwrap_err();
+    fs::remove_dir_all(&local).unwrap();
     assert!(
-        matches!(&why, keep::Unrestored::Changed(paths) if paths.contains(&path)),
-        "{why:?}"
+        restart
+            .env("TEST_KEPT_CHANGED", "1")
+            .status()
+            .unwrap()
+            .success()
     );
     assert_eq!(fs::read(&path).unwrap(), b"later");
     decision::sweep_within(
@@ -697,6 +768,10 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
     .await;
     assert_eq!(removed(&s).await, ids[..1]);
     assert!(!saved.exists());
+    assert_eq!(
+        list("north").await.unwrap().json::<Value>().await.unwrap(),
+        serde_json::json!([])
+    );
     assert_eq!(get("north").await.unwrap().status(), 404);
     assert_eq!(put("north", &bytes).await.unwrap().status(), 409);
     assert_eq!(get("south").await.unwrap().status(), 200);
