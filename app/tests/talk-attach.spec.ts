@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { gotoSynthetic } from "./helpers";
+import { agentTalkPath, type TalkRequest } from "../src/api/client";
+import { gotoSynthetic, serveCore } from "./helpers";
 
 // Pictures and @ references in the write field and in the thread (lina#91), on the synthetic scene with its fixture message
 // (`&attached=demo`), at the desktop widths and on the phone (the projects wide, wide-dark and phone).
@@ -14,6 +15,46 @@ async function pick(page: Page, name = "화면.png") {
   await page.getByRole("button", { name: "사진 붙이기" }).click();
   await (await chooser).setFiles({ name, mimeType: "image/png", buffer: PNG });
 }
+
+test.describe("pasted text in the submitted message", () => {
+  test.use({ serviceWorkers: "block" });
+
+  for (const [selected, pasted] of [["B", "X"], ["BCD", "X"], ["B", "XYZ"], ["B", "B"], ["BC", "BX"], ["", "X"]]) {
+    for (const clipboard of [false, true]) {
+      test(`${selected || "insertion"} to ${pasted}, paste event ${clipboard}`, async ({ page }) => {
+        const sent: TalkRequest[] = [];
+        await serveCore(page, { onApi: async (route, url) => {
+          if (url.pathname !== agentTalkPath("ag-1") || route.request().method() !== "POST") return false;
+          sent.push(route.request().postDataJSON() as TalkRequest);
+          await route.fulfill({ contentType: "text/event-stream", body: "event: done\ndata: {}\n\n" });
+          return true;
+        } });
+        await page.goto("/app/#/talk/ag-1");
+        const talk = page.getByTestId("agent-talk"), field = talk.getByRole("textbox", { name: "메시지" });
+        const typed = `A${selected}C`;
+        await field.fill(typed);
+        await field.evaluate((area: HTMLTextAreaElement, length) => new Promise<void>((resolve) => {
+          area.addEventListener("select", () => resolve(), { once: true });
+          area.setSelectionRange(1, 1 + length);
+        }), selected.length);
+        await field.evaluate((area: HTMLTextAreaElement, { clipboard, pasted }) => {
+          if (clipboard) {
+            const data = new DataTransfer();
+            data.setData("text/plain", pasted);
+            const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data });
+            area.dispatchEvent(event);
+            if (!event.defaultPrevented) throw new Error("The composer did not handle the paste event");
+          }
+          area.setRangeText(pasted, area.selectionStart, area.selectionEnd, "end");
+          area.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste", data: null }));
+        }, { clipboard, pasted });
+        await talk.getByRole("button", { name: "보내기" }).click();
+        await expect.poll(() => sent.length).toBe(1);
+        expect(sent[0].parts).toEqual([{ type: "text", text: typed }, { type: "pasted", text: pasted, source: "clipboard" }]);
+      });
+    }
+  }
+});
 
 test.describe("pictures and @ in the write field", () => {
   test("a picture from the picker shows a preview inside the composer, @ names a file, and the sent message shows both in the thread", async ({ page }) => {
