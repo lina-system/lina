@@ -220,7 +220,7 @@ function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
   return { parts, docked, itemOf, approval };
 }
 
-function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
+function Thread({ lines, historyPending, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
   const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
   const box = agent && !inPage ? outbox(store.source, agent) : null;
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
@@ -290,10 +290,11 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
   for (const line of lines) if (line.mine && line.state !== "kept") lastMine = line.key;
   useLayoutEffect(() => {
     const before = seen.current;
-    seen.current = { lines, lastMine };
     if (!lines.length) return;
     const reading = !before.lines.length && !mark && !message ? box?.reading : undefined;
     const row = reading && list.current && [...list.current.children].find((el) => el.getAttribute("data-thread-key") === reading.key);
+    if (reading && !row && historyPending) return;
+    seen.current = { lines, lastMine };
     if (reading && row) {
       const scroller = scrollerOf(row);
       scroller.scrollTop += row.getBoundingClientRect().top - scrollerEdge(scroller) - reading.gap;
@@ -309,8 +310,8 @@ function Thread({ lines, layout, jumpSlot, agent, after, mark, message, inPage =
     else if (before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine) || atEnd.current) toEnd();
     else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
-  }, [lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine]);
-  useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [lines.length, last?.key, last?.text, last?.ref?.id]);
+  }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
+  useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id]);
   const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
   const markDrawn = mark !== undefined && itemOf(mark) !== undefined;
@@ -1121,7 +1122,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         <WaitingBar key={agent} agent={agent} lines={shown} />
         {loading ? <p class="empty" data-testid="talk-loading">{W.loading}</p>
           : failed ? <p class="empty" data-testid="no-turns">{W.historyFailed}</p>
-          : layout ? <Thread lines={shown} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
+          : layout ? <Thread lines={shown} historyPending={lines === null} layout={layout} jumpSlot={jumpSlot} agent={agent} mark={card} message={message} onResend={resend} quote={{ goal: target?.id ?? null, toggle: quoteGoal }} /> : null}
       </div>
       {wide ? composer : <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout?.approval}{composer}</div>}
     </section>

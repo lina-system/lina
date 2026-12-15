@@ -277,6 +277,50 @@ describe("talk chat window, scroll, markdown and pointing bubbles", () => {
     expect(box.top).toBe(1400);
   });
 
+  test("returning during a send restores the older message when history follows the local turn", async () => {
+    const send = openGate(), history = openGate();
+    let returning = false;
+    class Delayed extends SyntheticSource {
+      override async agentTalk(agent: string, body: TalkRequest, signal?: AbortSignal) {
+        await send.promise;
+        return super.agentTalk(agent, body, signal);
+      }
+      override async agentTalkHistory(agent: string) {
+        if (returning && agent === "ag-1") await history.promise;
+        return super.agentTalkHistory(agent);
+      }
+    }
+    const view = await openApp("#/talk/ag-1", { source: new Delayed({ talk: "busy" }) });
+    const chat = () => view.getByTestId("agent-talk");
+    const pane = () => chat().querySelector<HTMLElement>(".agent-talk-turns")!;
+    const original = (await within(chat()).findByTestId("talk-mine")).textContent!;
+    const box = scrollBox(pane(), 2000, 500);
+    const field = within(chat()).getByRole<HTMLTextAreaElement>("textbox", { name: "메시지" });
+    typeText(field, "추가로 확인해 주세요");
+    fireEvent.keyDown(field, { key: "Enter" });
+    await within(chat()).findByText("추가로 확인해 주세요");
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (!this.matches("ol.talk > li") || !this.textContent?.includes(original)) return new DOMRect();
+      return new DOMRect(0, (returning ? 320 : 180) - pane().scrollTop, 300, 80);
+    });
+    box.to(200);
+    const offset = () => within(chat()).getByText(original).closest("li")!.getBoundingClientRect().top;
+    const before = offset();
+    await within(chat()).findByTestId("talk-jump");
+    await act(async () => navigate("#/talk/ag-2"));
+    returning = true;
+    await act(async () => navigate("#/talk/ag-1"));
+    await within(chat()).findByText("추가로 확인해 주세요");
+    expect(within(chat()).queryByText(original)).toBeNull();
+    scrollBox(pane(), 2200, 500);
+    history.open();
+    await within(chat()).findByText(original);
+    expect(offset()).toBe(before);
+    await within(chat()).findByTestId("talk-jump");
+    view.unmount();
+    send.open();
+  });
+
   test("scroll-up jump button counts new replies without pulling, and bottom stays pinned as lines grow", async () => {
     const g1 = openGate();
     let reads = 0;
