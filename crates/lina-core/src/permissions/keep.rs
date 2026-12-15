@@ -991,7 +991,7 @@ fn put(kept: &Path, path: &Path) -> Result<String, Unkept> {
 }
 
 /// The store holds the person's files as they were, secrets too, so only its owner may read it.
-fn private_dir(kept: &Path) -> io::Result<()> {
+pub(crate) fn private_dir(kept: &Path) -> io::Result<()> {
     fs::create_dir_all(kept)?;
     fs::set_permissions(kept, fs::Permissions::from_mode(0o700))
 }
