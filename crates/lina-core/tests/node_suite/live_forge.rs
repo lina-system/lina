@@ -87,7 +87,7 @@ fn plan(repo: &str) -> Value {
         "kind": "code",
         "repo": repo,
         "base": "main",
-        "brief": "Add a file hello.txt that says hello and commit it. Write proof.txt, and end with RESULT.md that names proof.txt as an artifact and as proof 1.",
+        "brief": "Add hello.txt that says hello and write proof.txt. Commit both files, then end with RESULT.md that names proof.txt as an artifact and as proof 1.",
     }]})
 }
 
@@ -117,9 +117,10 @@ fn gateway(repo: String) -> impl FnMut(&Request) -> Reply + Send + 'static {
                 return text("The file is committed and RESULT.md is written.");
             }
             let work = format!(
-                "printf 'hello\\n' > hello.txt && git add hello.txt && \
+                "printf 'hello\\n' > hello.txt && printf 'hello was added\\n' > proof.txt && \
+                 git add hello.txt proof.txt && \
                  git -c user.name=Worker -c user.email=worker commit -q -m 'Add hello' && \
-                 printf 'hello was added\\n' > proof.txt && printf '{MEMO}' > RESULT.md"
+                 printf '{MEMO}' > RESULT.md"
             );
             call("work", "bash", json!({"command": work}))
         }
@@ -451,6 +452,10 @@ async fn one_line_goal_runs_on_the_real_engine_and_ends_as_a_merged_pull_request
     assert_eq!(
         git(&live.bare(), &["show", &format!("{head}:hello.txt")]),
         "hello"
+    );
+    assert_eq!(
+        git(&live.bare(), &["show", &format!("{head}:proof.txt")]),
+        "hello was added"
     );
     assert_eq!(
         tip(&live.bare(), "main").unwrap(),
