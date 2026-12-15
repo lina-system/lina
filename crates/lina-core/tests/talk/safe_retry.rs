@@ -438,7 +438,7 @@ async fn a_numbered_notice_reply_is_taken_once_even_after_the_card_closes() {
     assert_eq!(owner_rows(&db).await, 2);
 }
 
-fn engine_wrapper(name: &str) -> PathBuf {
+pub(crate) fn engine_wrapper(name: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("steer-gate-{}-{name}", std::process::id()));
