@@ -1705,3 +1705,165 @@ async fn forget_channel_message_blocks_redelivery_while_ingesting_new_messages()
         "new channel message in the same batch must ingest normally"
     );
 }
+
+#[tokio::test]
+async fn forget_pending_compilation_cannot_restore_a_deleted_line() {
+    use lina_core::memory::{Consolidate, Refiner};
+    let db = db_init("forget_pending_compile", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+    ex!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('garden', '*', 'concept', 'Garden', 'Old summary')"
+    );
+    let line: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines (page_slug, agent_id, at, grade, text) VALUES ('garden', '*', current_date, 'owner', 'Private fact') RETURNING line_id"
+    );
+    ex!(
+        c,
+        "INSERT INTO memory.lines (page_slug, agent_id, at, grade, text) VALUES ('garden', '*', current_date, 'owner', 'Kept fact')"
+    );
+    let job = Consolidate::default();
+    let pending = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:delete-line",
+        Some("person:owner"),
+        &format!("Forget line:{line}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Line(line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    sc!(&s, "a", |tx| job
+        .store(tx, pending, Some("Private fact".into()))
+        .await);
+    eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE slug = 'garden' AND compiled_truth = ''"
+        ),
+        1,
+        "late compilation restored deleted input"
+    );
+    eq!(
+        cnt!(
+            c,
+            "memory.refine_marks WHERE refiner = 'consolidate' AND subject = 'garden'"
+        ),
+        0
+    );
+    let next_night = Consolidate::default();
+    let fresh = sc!(&s, "a", |tx| next_night.next(tx).await).unwrap();
+    sc!(&s, "a", |tx| next_night
+        .store(tx, fresh, Some("Kept fact".into()))
+        .await);
+    eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE slug = 'garden' AND compiled_truth = 'Kept fact'"
+        ),
+        1
+    );
+}
+
+#[tokio::test]
+async fn forget_pending_leaf_summary_rechecks_messages() {
+    pending_summary("forget_pending_leaf", 0).await;
+}
+
+#[tokio::test]
+async fn forget_pending_parent_summary_rechecks_children() {
+    pending_summary("forget_pending_parent", 1).await;
+}
+
+async fn pending_summary(name: &str, depth: i32) {
+    use lina_core::memory::{Refiner, Summary};
+    let db = db_init(name, &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut seqs = Vec::new();
+    for i in 0..4 {
+        let (_, _, seq) = insert_turn_msg(
+            &c,
+            conv,
+            "a",
+            "complete",
+            &format!("a:part-{i}"),
+            Some("person:owner"),
+            if i == 0 { "Private fact" } else { "Kept fact" },
+        )
+        .await;
+        seqs.push(seq);
+        if depth == 1 {
+            ex!(
+                c,
+                "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, 'Child summary')",
+                conv,
+                seq
+            );
+        }
+    }
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "a:delete-msg",
+        Some("person:owner"),
+        "Forget msg:a:part-0",
+    )
+    .await;
+    let job = Summary::compressing(conv, 1);
+    let pending = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        turn,
+        &[TargetRef::Message("a:part-0".into())],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    if depth == 1 {
+        eq!(cnt!(c, "talk.summaries WHERE depth = 0"), 3);
+        ex!(
+            c,
+            "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text) VALUES ('a', $1, 0, $2, $2, 'Replacement child')",
+            conv,
+            seqs[0]
+        );
+    }
+    sc!(&s, "a", |tx| job
+        .store(tx, pending, "Private fact".into())
+        .await);
+    eq!(
+        cnt!(c, "talk.summaries WHERE depth = $1", depth),
+        0,
+        "late summary restored deleted input"
+    );
+    let fresh = sc!(&s, "a", |tx| job.next(tx).await).unwrap();
+    sc!(&s, "a", |tx| job.store(tx, fresh, "Kept fact".into()).await);
+    eq!(
+        cnt!(
+            c,
+            "talk.summaries WHERE depth = $1 AND text = 'Kept fact'",
+            depth
+        ),
+        1
+    );
+}

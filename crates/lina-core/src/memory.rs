@@ -14,6 +14,8 @@ pub mod reads;
 pub(crate) mod recall;
 pub mod reembed;
 pub(crate) mod refine;
+#[cfg(feature = "test-tools")]
+pub use refine::{Refiner, consolidate::Consolidate, summary::Summary};
 pub(crate) mod source_times;
 pub(crate) mod sources;
 pub mod trust;

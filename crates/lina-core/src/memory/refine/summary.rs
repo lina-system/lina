@@ -35,12 +35,12 @@ const TURNS: &str = "WITH marked AS (
 /// A user row the owner did not say (a routine's prompt, a goal's digest) is labelled with its speaker, so the summary
 /// does not attribute it to the person.
 const MESSAGES: &str = "SELECT CASE WHEN m.role = 'user' AND m.speaker <> 'owner' THEN m.speaker ELSE m.role END,
-        coalesce(m.content, ''), m.tool_calls
+        coalesce(m.content, ''), m.tool_calls, m.message_id::text || ':' || m.xmin::text
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
     WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL ORDER BY t.seq, m.message_id";
 
 const NODES: &str = "WITH marked AS (
-        SELECT s.conversation_id, s.depth, s.from_turn, s.to_turn, s.text,
+        SELECT s.conversation_id, s.depth, s.from_turn, s.to_turn, s.text, s.summary_id::text || ':' || s.xmin::text AS revision,
             EXISTS (SELECT FROM talk.summaries AS up
                     WHERE up.conversation_id = s.conversation_id AND up.depth = s.depth + 1
                         AND up.from_turn <= s.from_turn AND up.to_turn >= s.to_turn) AS held
@@ -55,12 +55,8 @@ const NODES: &str = "WITH marked AS (
         after_held OR EXISTS (
             SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
             WHERE t.conversation_id = placed.conversation_id AND t.seq > placed.prev_to AND t.seq < placed.from_turn AND m.forgotten_at IS NULL
-        ) AS broken
+        ) AS broken, revision
     FROM placed WHERE NOT held ORDER BY conversation_id, depth, from_turn";
-
-const INSERT: &str =
-    "INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
-    VALUES (public.lina_current_agent(), $1, $2, $3, $4, $5) ON CONFLICT DO NOTHING";
 
 pub struct Summary {
     conversation: Option<Uuid>,
@@ -104,6 +100,7 @@ struct Due {
     from_turn: i64,
     to_turn: i64,
     input: String,
+    sources: Vec<String>,
 }
 struct Turn {
     seq: i64,
@@ -180,11 +177,12 @@ impl Refiner for Summary {
             depth,
             from_turn,
             to_turn,
+            sources,
             ..
         } = batch.due;
         tx.execute(
-            INSERT,
-            &[&conversation, &depth, &from_turn, &to_turn, &text],
+            "SELECT memory.store_summary($1, $2, $3, $4, $5, $6)",
+            &[&conversation, &depth, &from_turn, &to_turn, &sources, &text],
         )
         .await?;
         Ok(())
@@ -213,9 +211,8 @@ async fn leaf(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, St
         let Some((from_turn, to_turn, size)) = chunk(refiner, &turns) else {
             continue;
         };
-        let input = tx
-            .query(MESSAGES, &[&id, &from_turn, &to_turn])
-            .await?
+        let messages = tx.query(MESSAGES, &[&id, &from_turn, &to_turn]).await?;
+        let input = messages
             .iter()
             .map(|row| {
                 let calls = row
@@ -233,6 +230,7 @@ async fn leaf(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, St
         return Ok(Some(Due {
             conversation: id,
             depth: 0,
+            sources: messages.iter().map(|r| r.get(3)).collect(),
             from_turn,
             to_turn,
             input,
@@ -256,6 +254,7 @@ async fn node(refiner: &Summary, tx: &Transaction<'_>) -> Result<Option<Due>, St
             depth: under[0].get::<_, i32>(1) + 1,
             from_turn: under[0].get(2),
             to_turn: under[FAN - 1].get(3),
+            sources: under.iter().map(|r| r.get(6)).collect(),
             input: under
                 .iter()
                 .map(|r| r.get::<_, String>(4))

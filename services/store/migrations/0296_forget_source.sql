@@ -15,7 +15,8 @@
 --         memory.forget_rule(uuid, bigint, text), memory.forget_channel(bigint, bigint, text),
 --         memory.messages_forgotten_cascade(), memory.messages_prevent_forgotten_reinsert(),
 --         memory.line_sources_prevent_forgotten(), memory.channel_messages_prevent_forgotten_reinsert(),
---         memory.clear_compiled_forgotten(text);
+--         memory.clear_compiled_forgotten(text), memory.lock_compilation_page(text),
+--         memory.store_summary(uuid, integer, bigint, bigint, text[], text);
 --     recreate talk.messages_drop_summaries() and memory.index(text, jsonb) as in 0206_domain_schemas.sql,
 --         and memory.add_span(bigint, integer, integer) as in 0195_spans.sql;
 --     DROP TABLE memory.pending_repo_purges, memory.forgotten.
@@ -55,34 +56,80 @@ CREATE POLICY lina_shared_rows ON memory.forgotten FOR SELECT TO lina_app USING 
 REVOKE ALL ON memory.forgotten FROM lina_app;
 GRANT SELECT ON memory.forgotten TO lina_app;
 
--- Clearing a page's compiled truth for forgetting records the reason without copying deleted text.
+CREATE FUNCTION memory.lock_compilation_page(page text) RETURNS boolean
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM FROM memory.pages AS p
+    WHERE p.slug = lock_compilation_page.page AND p.path IS NULL
+        AND p.agent_id IN ('*', public.lina_current_agent())
+    FOR NO KEY UPDATE;
+    RETURN FOUND;
+END $$;
+REVOKE ALL ON FUNCTION memory.lock_compilation_page(text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.lock_compilation_page(text) TO lina_app;
+
 CREATE FUNCTION memory.clear_compiled_forgotten(page text) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+    PERFORM FROM memory.pages WHERE slug = clear_compiled_forgotten.page AND path IS NULL FOR NO KEY UPDATE;
     UPDATE memory.pages
     SET compiled_truth = '', compiled_at = now()
     WHERE slug = clear_compiled_forgotten.page AND path IS NULL AND compiled_truth <> '';
     IF FOUND THEN
         INSERT INTO memory.line_events (page_slug, kind)
         VALUES (clear_compiled_forgotten.page, 'forgotten');
-        DELETE FROM memory.refine_marks
-        WHERE refiner = 'consolidate' AND subject = clear_compiled_forgotten.page;
     END IF;
+    DELETE FROM memory.refine_marks
+    WHERE refiner = 'consolidate' AND subject = clear_compiled_forgotten.page;
 END $$;
 REVOKE ALL ON FUNCTION memory.clear_compiled_forgotten(text) FROM PUBLIC;
+
+CREATE FUNCTION memory.store_summary(conv uuid, level_no integer, first_seq bigint, last_seq bigint,
+    sources text[], result_text text) RETURNS void
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    revisions text[];
+BEGIN
+    PERFORM FROM talk.conversations WHERE conversation_id = conv FOR NO KEY UPDATE;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    IF level_no = 0 THEN
+        revisions := ARRAY(
+            SELECT m.message_id::text || ':' || m.xmin::text
+            FROM talk.turns t JOIN talk.messages m USING (turn_id)
+            WHERE t.conversation_id = conv AND t.seq BETWEEN first_seq AND last_seq AND m.forgotten_at IS NULL
+            ORDER BY t.seq, m.message_id
+        );
+    ELSE
+        revisions := ARRAY(
+            SELECT s.summary_id::text || ':' || s.xmin::text FROM talk.summaries s
+            WHERE s.conversation_id = conv AND s.depth = level_no - 1
+                AND s.from_turn >= first_seq AND s.to_turn <= last_seq
+            ORDER BY s.from_turn
+        );
+    END IF;
+    IF revisions = sources THEN
+        INSERT INTO talk.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+        VALUES (public.lina_current_agent(), conv, level_no, first_seq, last_seq, result_text)
+        ON CONFLICT DO NOTHING;
+    END IF;
+END $$;
+REVOKE ALL ON FUNCTION memory.store_summary(uuid, integer, bigint, bigint, text[], text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.store_summary(uuid, integer, bigint, bigint, text[], text) TO lina_app;
 
 -- Any deleted message marks its conversation stale so session_lines cannot replay withdrawn text.
 CREATE OR REPLACE FUNCTION talk.messages_drop_summaries() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    DELETE FROM talk.summaries AS s USING talk.turns AS t
-    WHERE t.turn_id = OLD.turn_id AND s.conversation_id = t.conversation_id
-        AND t.seq BETWEEN s.from_turn AND s.to_turn;
     UPDATE talk.conversations AS c
     SET summary = CASE WHEN c.after_turn IS NOT NULL AND t.seq <= c.after_turn THEN NULL ELSE c.summary END,
         stale = true
     FROM talk.turns AS t
     WHERE t.turn_id = OLD.turn_id AND c.conversation_id = t.conversation_id;
+    DELETE FROM talk.summaries AS s USING talk.turns AS t
+    WHERE t.turn_id = OLD.turn_id AND s.conversation_id = t.conversation_id
+        AND t.seq BETWEEN s.from_turn AND s.to_turn;
     RETURN NULL;
 END $$;
 
@@ -94,14 +141,14 @@ DECLARE
     affected_slug text;
 BEGIN
     IF NEW.turn_id IS NOT NULL THEN
-        DELETE FROM talk.summaries AS s USING talk.turns AS t
-        WHERE t.turn_id = NEW.turn_id AND s.conversation_id = t.conversation_id
-            AND t.seq BETWEEN s.from_turn AND s.to_turn;
         UPDATE talk.conversations AS c
         SET summary = CASE WHEN c.after_turn IS NOT NULL AND t.seq <= c.after_turn THEN NULL ELSE c.summary END,
             stale = CASE WHEN c.after_turn IS NOT NULL AND t.seq <= c.after_turn THEN true ELSE c.stale END
         FROM talk.turns AS t
         WHERE t.turn_id = NEW.turn_id AND c.conversation_id = t.conversation_id;
+        DELETE FROM talk.summaries AS s USING talk.turns AS t
+        WHERE t.turn_id = NEW.turn_id AND s.conversation_id = t.conversation_id
+            AND t.seq BETWEEN s.from_turn AND s.to_turn;
     END IF;
 
     FOR affected_slug IN
