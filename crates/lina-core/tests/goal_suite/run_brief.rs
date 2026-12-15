@@ -1212,6 +1212,8 @@ async fn no_wake_shell_goal_delivers_owner_correction_once_and_reflects_it() {
     const CORRECTED_SCRIPT: &str = "printf '{\"mode\":\"strict\"}\\n' > config.json && printf 'result: done\\nstands: Strict.\\nnext: Read it.\\n' > RESULT.md";
     const INITIAL_CONDITION: &str = r#"{"nonempty_files":["config.json"]}"#;
     const REPORT: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: config.json";
+    // The follow-up task names config.json as its proof, so its report gives it.
+    const PROVED: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: config.json\nproof 1: config.json";
     const CORRECTION: &str = "Update config.json so mode is strict instead of draft.";
 
     let (db, s) = store("brief_shell_no_wake_correction").await;
@@ -1348,7 +1350,7 @@ async fn no_wake_shell_goal_delivers_owner_correction_once_and_reflects_it() {
     runner
         .upload(&given2, "config.json", b"{\"mode\":\"strict\"}\n")
         .await;
-    runner.exit(&given2, REPORT).await;
+    runner.exit(&given2, PROVED).await;
     reaches(&s, given2.task, given2.run, "proven").await;
 
     let mut settled = Value::Null;
@@ -1404,6 +1406,8 @@ async fn no_wake_shell_goal_decision_only_correction_before_run_end_keeps_goal_o
     const CORRECTED_SCRIPT: &str = "printf '{\"mode\":\"strict\"}\\n' > config.json && printf 'result: done\\nstands: Strict.\\nnext: Read it.\\n' > RESULT.md";
     const INITIAL_CONDITION: &str = r#"{"nonempty_files":["config.json"]}"#;
     const REPORT: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: config.json";
+    // The follow-up task names config.json as its proof, so its report gives it.
+    const PROVED: &str = "result: done\nstands: Ready.\nnext: Read it.\nartifacts: config.json\nproof 1: config.json";
     const CORRECTION: &str = "Update config.json so mode is strict instead of draft.";
 
     let (db, s) = store("brief_shell_no_wake_decision_first").await;
@@ -1518,7 +1522,7 @@ async fn no_wake_shell_goal_decision_only_correction_before_run_end_keeps_goal_o
     runner
         .upload(&given2, "config.json", b"{\"mode\":\"strict\"}\n")
         .await;
-    runner.exit(&given2, REPORT).await;
+    runner.exit(&given2, PROVED).await;
     reaches(&s, given2.task, given2.run, "proven").await;
 
     let mut settled = Value::Null;
