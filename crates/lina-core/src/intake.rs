@@ -1271,7 +1271,10 @@ async fn complete_pending_cross_agent(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "delivers an intake row directly into talk admission with explicit transaction and target fields"
+)]
 async fn deliver_to_conversation(
     tx: &Transaction<'_>,
     agent: &AgentId,

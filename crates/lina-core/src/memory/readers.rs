@@ -283,7 +283,10 @@ pub async fn run_once_with_budget(
     reports
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "passes the per-channel reader state, endpoints, vault, and budget directly"
+)]
 async fn run_channel(
     owner: &mut Client,
     channel: &'static str,

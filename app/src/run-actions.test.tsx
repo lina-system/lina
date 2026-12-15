@@ -111,6 +111,33 @@ test("a 64 digit commit id handed back with Enter goes to the core whole, and En
   await waitFor(() => expect(handBack.mock.calls).toEqual([["k-102", long]]));
 });
 
+test("Enter during IME composition does not cancel the key or hand the branch back", async () => {
+  const source = new SyntheticSource({});
+  const row = task(source, "k-102");
+  Object.assign(row.task, { branch_holder: "owner", owner_branch: { name: "lina/k-102-2", start: row.task.runs[0].branch!.head, unconfirmed: null, start_command: "git fetch origin lina/k-102" } });
+  row.task.runs[0].state = "cancelled";
+  const handBack = vi.spyOn(source, "handBack");
+  const view = await openApp("#/items/k-102", { source });
+  const field = await waitFor(() => view.getByLabelText(W.handBackCommit) as HTMLTextAreaElement);
+  const commit = "c0ffee".padEnd(40, "0");
+  fireEvent.input(field, { target: { value: commit } });
+
+  const composing = new KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true, isComposing: true });
+  fireEvent(field, composing);
+  expect(composing.defaultPrevented).toBe(false);
+  expect(handBack).toHaveBeenCalledTimes(0);
+
+  const ime229 = new KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true, keyCode: 229 });
+  fireEvent(field, ime229);
+  expect(ime229.defaultPrevented).toBe(false);
+  expect(handBack).toHaveBeenCalledTimes(0);
+
+  const plain = new KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true });
+  fireEvent(field, plain);
+  expect(plain.defaultPrevented).toBe(true);
+  await waitFor(() => expect(handBack.mock.calls).toEqual([["k-102", commit]]));
+});
+
 describe("a running run's preview on its card (lina#601)", () => {
   const follows = (first: HTMLElement, then: HTMLElement) => Boolean(first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING);
 

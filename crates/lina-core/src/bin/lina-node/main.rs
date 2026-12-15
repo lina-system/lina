@@ -1,5 +1,7 @@
 //! `lina-node`: polls the core, drives runs in task folders, renews leases, and reports outcomes.
 
+#![cfg_attr(not(test), warn(clippy::allow_attributes_without_reason))]
+
 mod activity;
 mod answers;
 mod build_cache;

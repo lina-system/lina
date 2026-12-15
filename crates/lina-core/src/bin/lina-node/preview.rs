@@ -485,7 +485,10 @@ fi"#,
 
 type ParsedHttpResponse = (u16, Vec<(String, String)>, Vec<u8>);
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "forwards runtime, container, HTTP request parts, and deadline to one exec helper"
+)]
 async fn container_http_request(
     runtime: &Path,
     container: &str,

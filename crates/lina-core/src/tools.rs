@@ -380,7 +380,10 @@ impl Tools {
         self.entries.insert(name.into(), entry);
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "forwards tool metadata, preview, context, and async handler into Entry::plain"
+    )]
     pub(super) fn add<C, F, Fut>(
         &mut self,
         name: &str,

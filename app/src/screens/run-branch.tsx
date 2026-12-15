@@ -1,6 +1,7 @@
 import { Fragment } from "preact";
 import { useState } from "preact/hooks";
 import type { Run } from "../api/client";
+import { isImeEvent } from "../korean-input";
 import { itemOpen } from "../model/items";
 import { useActions } from "../ui/actions";
 import { Box, ErrorLine } from "../ui/parts";
@@ -54,7 +55,7 @@ export function BranchAction({ item, run }: RunActionProps) {
             <span class="sub">{W.handBackCommit}</span>
             <textarea rows={2} value={handed} autoComplete="off" autoCapitalize="none" spellcheck={false} disabled={busy} data-testid="branch-hand-back-commit"
               onInput={(e) => setHanded(e.currentTarget.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); if (valid) void actions.handBack(item.id, commit); } }} />
+              onKeyDown={(e) => { if (isImeEvent(e)) return; if (e.key === "Enter") { e.preventDefault(); if (valid) void actions.handBack(item.id, commit); } }} />
           </label>
           <button type="button" class="text-button" disabled={!valid} onClick={() => void actions.handBack(item.id, commit)} data-testid="branch-move">{W.handBack}</button>
         </>

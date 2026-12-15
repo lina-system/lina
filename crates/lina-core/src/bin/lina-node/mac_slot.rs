@@ -9,7 +9,10 @@
 //! one sweep (`sweep_once`) kills every process of the account (including double-forked or
 //! `setsid` detached processes), deletes the account, and removes its home directory.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "macOS account slot implementation also exercised by integration tests on Linux hosts"
+)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;

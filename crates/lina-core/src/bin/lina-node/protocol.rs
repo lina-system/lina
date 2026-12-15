@@ -300,7 +300,10 @@ pub async fn join(core: &str, code: &str) -> Result<Joined, CallError> {
 #[derive(Deserialize)]
 pub struct SendAnswer {
     pub answer: lina_core::nodes::outbound::Answer,
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "deserialized from the core outbound-send response"
+    )]
     pub reason: String,
 }
 
