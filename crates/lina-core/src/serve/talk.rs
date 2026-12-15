@@ -837,7 +837,7 @@ pub(super) async fn goals(app: Arc<App>) {
     let store = &app.services.store;
     let mut commits = store.subscribe();
     let mut interval = tokio::time::interval(TICK);
-    let mut passed = None;
+    let mut cursor = drive::Cursor::default();
     let mut looked = Instant::now();
     loop {
         let ticked = tokio::select! {
@@ -847,11 +847,16 @@ pub(super) async fn goals(app: Arc<App>) {
         // The commits of one step of a turn come close together, so they are looked at once.
         tokio::time::sleep_until(looked + GAP).await;
         looked = Instant::now();
-        let last = store.last_event().await.ok();
-        if !ticked && last.is_some() && last == passed {
+        let last = match store.last_event().await {
+            Ok(last) => last,
+            Err(e) => {
+                crate::store::report(&e);
+                continue;
+            }
+        };
+        if !ticked && Some(last) == cursor.through {
             continue;
         }
-        passed = last;
         if ticked && app.started.elapsed() >= app.lease {
             drive::shared_or(store, async |tx| {
                 goals::runs_recover_quiet(tx, SystemTime::now(), app.hold).await
@@ -862,13 +867,15 @@ pub(super) async fn goals(app: Arc<App>) {
             })
             .await;
         }
-        let mut waiting = app.waiting.lock().await;
-        let (turns, says) = drive::pass(&app.services).await;
-        for turn in turns {
-            push_quiet(&app, &mut waiting, turn);
+        let driving = app.driving.lock().await;
+        let (turns, says) = drive::pass(&app.services, &mut cursor, last).await;
+        if !turns.is_empty() {
+            let mut waiting = app.waiting.lock().await;
+            for turn in turns {
+                push_quiet(&app, &mut waiting, turn);
+            }
         }
-        // Phrase/tell run detached after dropping the lock so model calls do not stall admission.
-        drop(waiting);
+        drop(driving);
         for say in says {
             let app = Arc::clone(&app);
             tokio::spawn(async move { drive::phrase(&app.services, say).await });
@@ -943,10 +950,51 @@ async fn work(app: Arc<App>, conversation: Uuid) {
                 },
             },
         };
+        let overlap = app.driving.try_lock().is_err()
+            || waiting.get(&conversation).is_some_and(|q| !q.is_empty());
         drop(waiting);
         drop(ended.take());
+        let next = if overlap {
+            first_queued(&app, next).await
+        } else {
+            next
+        };
         ended = Some(turn(&app, next).await);
     }
+}
+
+async fn first_queued(app: &App, next: Waiting) -> Waiting {
+    let conversation = next.0.conversation;
+    let sql = "SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'queued' ORDER BY seq LIMIT 1";
+    let first = loop {
+        match next
+            .0
+            .scoped(&app.services.store, async |tx| {
+                Ok(tx.query_opt(sql, &[&conversation]).await?)
+            })
+            .await
+        {
+            Ok(Some(row)) => break row.get::<_, Uuid>(0),
+            Ok(None) => return next,
+            Err(e) => {
+                crate::store::report(&e);
+                tokio::time::sleep(GAP).await;
+            }
+        }
+    };
+    if first == next.0.id {
+        return next;
+    }
+    let _published = app.driving.lock().await;
+    let mut waiting = app.waiting.lock().await;
+    if let Some(queue) = waiting.get_mut(&conversation)
+        && let Some(index) = queue.iter().position(|turn| turn.0.id == first)
+        && let Some(earlier) = queue.remove(index)
+    {
+        queue.push_front(next);
+        return earlier;
+    }
+    next
 }
 
 /// Runs one turn of the conversation.
