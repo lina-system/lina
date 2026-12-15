@@ -116,6 +116,10 @@ struct Note {
 
 #[derive(Serialize)]
 struct Given {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkpoint: Option<goals::resume::Assignment>,
+    #[serde(skip)]
+    original_input: String,
     run: Uuid,
     claim: Uuid,
     supports_command_until: bool,
@@ -178,6 +182,8 @@ struct Handed {
 
 #[derive(Deserialize)]
 struct Report {
+    checkpoint: Option<goals::resume::Save>,
+    resume_error: Option<goals::resume::Failure>,
     claim: Uuid,
     #[serde(default)]
     checks: bool,
@@ -405,6 +411,8 @@ async fn give(
         })
         .unwrap_or_default();
     let given = Given {
+        original_input: goals::resume::hash(claimed.brief.as_bytes()),
+        checkpoint: None,
         run: claimed.run.0,
         claim: claimed.claim.0,
         supports_command_until: true,
@@ -901,9 +909,52 @@ async fn poll(
     if let Some(given) = &mut run
         && given.tool.as_deref() != Some(goals::node_tools::SHELL)
     {
-        super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
+        let source =
+            super::goal_sources::handoff(&app, given.run, given.claim, &mut given.brief).await?;
         if let Some(worker) = &mut given.worker {
-            worker.brief.clone_from(&given.brief);
+            use goals::resume::{assign, hash};
+            let bundle = serde_json::json!([
+                worker.system_prompt,
+                worker.tools,
+                worker.kit,
+                worker.agents,
+                given.skills,
+                given
+                    .engine
+                    .as_ref()
+                    .map(|e| (&e.model, &e.effort, &e.subagents))
+            ]);
+            let inputs = serde_json::json!([
+                given.original_input,
+                given.task,
+                given.goal,
+                given.repo,
+                given.base,
+                given.branch,
+                given.branch_at,
+                given.after
+            ]);
+            let scope = serde_json::json!([
+                given.write,
+                given.outbound,
+                given
+                    .secrets
+                    .iter()
+                    .map(|s| (&s.item, &s.env))
+                    .collect::<Vec<_>>()
+            ]);
+            let pins = serde_json::json!({"input_digest":hash(inputs.to_string().as_bytes()),"bundle_digest":hash(bundle.to_string().as_bytes()),"source_refs":source,"scope_revision":hash(scope.to_string().as_bytes())});
+            given.checkpoint = app
+                .shared(async |tx| assign(tx, RunId(given.run), Claim(given.claim), &pins).await)
+                .await?;
+            if given.checkpoint.is_none() {
+                run = None;
+            } else {
+                let date = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now())
+                    .date_naive();
+                worker.add_date(date);
+                worker.brief.clone_from(&given.brief);
+            }
         }
     }
     Ok(Json(Answer {
@@ -997,6 +1048,7 @@ async fn send(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActivityReport {
+    restored: Option<goals::resume::Restored>,
     claim: Uuid,
     lines: Vec<Line>,
 }
@@ -1013,7 +1065,26 @@ async fn append_activity(
             "Expected consecutive activity lines for this run.",
         )
     };
-    let ActivityReport { claim, lines } = super::json_body(body).ok_or_else(invalid)?;
+    let ActivityReport {
+        claim,
+        lines,
+        restored,
+    } = super::json_body(body).ok_or_else(invalid)?;
+    if let Some(ack) = restored {
+        if !lines.is_empty() {
+            return Err(invalid());
+        }
+        return if app
+            .shared(async |tx| {
+                goals::resume::confirm(tx, RunId(run), machine.0, Claim(claim), &ack).await
+            })
+            .await?
+        {
+            Ok(StatusCode::NO_CONTENT)
+        } else {
+            Err(stale_claim())
+        };
+    }
     if lines
         .iter()
         .any(|l| l.seq <= 0 || !(0..=253402300799).contains(&l.at))

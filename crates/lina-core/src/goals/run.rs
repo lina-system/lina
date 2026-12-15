@@ -78,6 +78,7 @@ fn claim_sql() -> &'static str {
         let gpu_for = gpu_for_sql("m", "task.needs->'joined'", "$6", "r");
         format!(
             "UPDATE goals.runs r SET state = 'running', node_id = $1, claim = gen_random_uuid(),
+        claim_generation = r.claim_generation + 1, restored_claim = NULL, resume_pins = NULL,
         lease_until = now() + make_interval(secs => $3), tool = coalesce(r.tool, $7), state_at = now(),
         line = CASE WHEN r.activity_at IS NOT NULL OR coalesce(r.tool, $7) = 'lina-engine' THEN 'Working.' ELSE r.line END,
         gpu = {gpu_for},

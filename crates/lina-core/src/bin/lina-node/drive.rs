@@ -4,6 +4,8 @@
 
 #[path = "engine.rs"]
 mod engine;
+#[path = "resume.rs"]
+mod resume;
 
 use std::env;
 use std::fmt::Display;
@@ -735,6 +737,8 @@ fn appended(
 
 fn failed(cause: Cause) -> Report {
     Report {
+        resume_error: None,
+        checkpoint: None,
         cause,
         exit_code: None,
         result: None,
@@ -820,7 +824,7 @@ async fn start(
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
     let answer_file = Answers::write(&run_temp.root, std::mem::take(&mut given.answers))?;
-    let prepared = folder
+    let mut prepared = folder
         .prepare(given, tool, disk, dirs.container.is_some(), &answer_file)
         .await?;
     if let Some(at) = given.branch_at.as_deref() {
@@ -831,8 +835,31 @@ async fn start(
         handed(core, held, at, &folder.log).await?;
     }
     if tool.name == ENGINE {
-        let session =
+        let mut before = std::collections::BTreeSet::new();
+        let account_tmp = dirs
+            .mac_account
+            .filter(|_| dirs.container.is_none())
+            .map(|_| dirs.temp.tmp.as_path());
+        let baseline = resume::prepare(
+            core,
+            folder,
+            given,
+            prepared.continued,
+            account_tmp,
+            &mut before,
+        )
+        .await;
+        if given.engine.as_ref().is_some_and(|e| e.resume)
+            && let Err(reason) = baseline
+        {
+            return Err(SetUp::Restore(reason));
+        }
+        if given.engine.as_ref().is_some_and(|e| e.resume) {
+            prepared.continued = true;
+        }
+        let mut session =
             engine::Session::start(core, dirs, given, ties.gpu, &binary, &prepared, port).await?;
+        session.updates.before = baseline.ok().map(|()| before);
         if let Some(group) = session.group() {
             let _ = ties.led.set(group);
         }
@@ -1537,6 +1564,7 @@ pub async fn drive(
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
+                if let SetUp::Restore(error)=e {return Some(Report{resume_error:Some(error),..failed(Cause::Exit)})}
                 let handed = matches!(e, SetUp::NotHanded { .. });
                 return Some(failed(if handed { Cause::NotHanded } else { Cause::Exit }));
             }
@@ -1591,6 +1619,21 @@ pub async fn drive(
     if let Some(mut updates) = updates
         && report.leak.is_none()
     {
+        if report.limit_until.is_some() {
+            match updates
+                .before
+                .as_ref()
+                .ok_or(lina_core::goals::resume::Failure::Snapshot)
+                .and_then(|before| {
+                    let account_tmp = mac_account
+                        .filter(|_| container.is_none())
+                        .map(|_| run_temp.tmp.as_path());
+                    resume::snapshot(&folder, &given, account_tmp, before)
+                }) {
+                Ok(save) => report.checkpoint = Some(save),
+                Err(_) => report.resume_error = Some(lina_core::goals::resume::Failure::Snapshot),
+            }
+        }
         let result = tokio::select! {
             _ = &mut *stop => return None,
             sent = updates.finish(gate, given.branch, &report, files) => sent,

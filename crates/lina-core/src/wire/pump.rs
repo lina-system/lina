@@ -38,6 +38,56 @@ fn confine_engine(cmd: &mut Command, launch: &Launch, grant: Option<&Path>) -> i
         .chain(&launch.tmp)
         .map(PathBuf::as_path)
         .collect();
+    #[cfg(target_os = "linux")]
+    if !launch.outbound_ports.is_empty() {
+        let run = launch
+            .tmp
+            .as_deref()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("missing worker temp directory"))?;
+        let tasks = launch
+            .dir
+            .parent()
+            .and_then(Path::parent)
+            .ok_or_else(|| io::Error::other("missing task directory"))?
+            .canonicalize()?;
+        let mut read: Vec<_> = [
+            "/usr",
+            "/etc",
+            "/bin",
+            "/lib",
+            "/lib64",
+            "/sbin",
+            "/sys",
+            "/dev/urandom",
+            "/dev/random",
+            "/dev/zero",
+            "/proc/cpuinfo",
+            "/proc/meminfo",
+            "/proc/stat",
+        ]
+        .iter()
+        .map(Path::new)
+        .filter(|p| p.exists())
+        .collect();
+        read.extend([run, launch.program.as_path()]);
+        read.extend(launch.readable.iter().map(PathBuf::as_path));
+        if read
+            .iter()
+            .any(|p| p.canonicalize().is_ok_and(|root| tasks.starts_with(root)))
+        {
+            return Err(io::Error::other("worker files overlap system folders"));
+        }
+        let mut write = folders.clone();
+        write.push(Path::new("/dev/null"));
+        let private = landlock::sealed(&read, &write)?
+            .ok_or_else(|| io::Error::other("worker read isolation unavailable"))?;
+        if let Some(target) = grant {
+            private.allow_target(target)?;
+        }
+        // SAFETY: only allocation-free Landlock operations run after fork.
+        unsafe { cmd.pre_exec(move || private.restrict_with_own_proc()) };
+    }
     if !launch.outbound_ports.is_empty() && !cfg!(target_os = "macos") {
         let outer = landlock::ruleset_with_outbound(&folders, &launch.outbound_ports)?;
         if let Some(target) = grant {
@@ -124,6 +174,7 @@ pub struct Launch {
     /// network connections to these loopback TCP ports (outbound gate + node ledger IPC), failing
     /// closed if the host lacks OS confinement.
     pub outbound_ports: Vec<u16>,
+    pub(super) readable: Vec<PathBuf>,
     pub start_time: Duration,
     pub stop_time: Duration,
 }
@@ -142,6 +193,7 @@ impl Launch {
             variables: Vec::new(),
             held: false,
             outbound_ports: Vec::new(),
+            readable: Vec::new(),
             start_time: HELLO_LIMIT,
             stop_time: Duration::from_secs(5),
         }
@@ -458,6 +510,15 @@ fn profile(folders: &[PathBuf], granted: Option<(&Path, bool)>, outbound_ports: 
         kept.join(" ")
     );
     if !outbound_ports.is_empty() {
+        out.push_str(
+            r##"(deny file-read* (regex #"/tasks/[^/]+/[^/]+/session[.]jsonl$"))
+"##,
+        );
+        out.push_str(&format!(
+            r##"(deny file-read* (require-all (require-not (subpath {})) (regex #"/(home|engine)/sessions/[^/]+/local(/|$)")))
+"##,
+            quoted(&folders[0].to_string_lossy())
+        ));
         out.push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
         for &port in outbound_ports {
             out.push_str(&format!(
@@ -737,6 +798,44 @@ mod tests {
         assert!(!lines.next().await.unwrap());
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_approved_file_can_be_read_and_edited_without_exposing_neighbors() {
+        use std::fs;
+        if !landlock::net_available() {
+            return;
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let task = root.join("tasks/task");
+        for path in ["work", "current/home", "current/tmp", "previous"] {
+            fs::create_dir_all(task.join(path)).unwrap();
+        }
+        let target = root.join("approved");
+        let sibling = root.join("sibling");
+        let journal = task.join("previous/session.jsonl");
+        fs::write(&target, "before\n").unwrap();
+        for path in [&sibling, &journal] {
+            fs::write(path, "private\n").unwrap();
+        }
+        let mut launch = Launch::worker("/bin/sh".into(), task.join("work"), task.join("current/home"), task.join("current/tmp"));
+        launch.outbound_ports.push(12345);
+        let mut cmd = Command::new(&launch.program);
+        cmd.args(["-c", r#"
+            for file in "$2" "$3"; do
+                (read -r value < "$file") && exit 2
+                (: > "$file") && exit 3
+            done
+            read -r value < "$1" || exit 4
+            printf '%s edited' "$value" > "$1"
+        "#, "worker"]).args([&target, &sibling, &journal]);
+        confine_engine(&mut cmd, &launch, Some(&target)).unwrap();
+        let result = cmd.output().await.unwrap();
+        let contents = [&target, &sibling, &journal].map(|p| fs::read_to_string(p).unwrap());
+        fs::remove_dir_all(root).unwrap();
+        assert!(result.status.success(), "{:?}", result.status.code());
+        assert_eq!(contents, ["before edited", "private\n", "private\n"]);
+    }
+
     #[test]
     fn a_granted_path_is_plain_and_only_a_held_worker_takes_one() {
         let worker = Launch::worker("e".into(), "/w".into(), "/h".into(), "/t".into());
@@ -760,6 +859,8 @@ mod tests {
         assert!(!profile(&folders, None, &[]).contains("/srv"));
         assert!(!file.contains("(deny network-outbound)"));
         let gated = profile(&folders, None, &[43210, 43211]);
+        assert!(gated.contains(r#"/sessions/[^/]+/local(/|$)"#));
+        assert!(gated.contains(r#"(require-not (subpath "/h")) (regex"#));
         assert!(gated.contains("(deny network-outbound)"));
         assert!(gated.contains("(allow network-outbound (remote unix-socket))"));
         assert!(gated.contains("(allow network-outbound (remote ip \"localhost:43210\"))"));

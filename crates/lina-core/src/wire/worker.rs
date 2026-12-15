@@ -15,6 +15,12 @@ use super::pump::{self, Handle, Launch, Report};
 use super::session::{End, Event};
 use crate::permissions::redact;
 
+#[derive(Default)]
+pub struct Access {
+    pub ports: Vec<u16>,
+    pub readable: Vec<std::path::PathBuf>,
+}
+
 pub enum Start<'a> {
     First(&'a str),
     Resume,
@@ -39,7 +45,15 @@ impl Worker {
         variables: Vec<(&'static str, String)>,
         tmp: Option<&Path>,
     ) -> io::Result<Self> {
-        Self::start_with_outbound(program, root, open, start, variables, tmp, Vec::new())
+        Self::start_with_outbound(
+            program,
+            root,
+            open,
+            start,
+            variables,
+            tmp,
+            Access::default(),
+        )
     }
 
     pub fn start_with_outbound(
@@ -49,7 +63,7 @@ impl Worker {
         start: Start<'_>,
         variables: Vec<(&'static str, String)>,
         tmp: Option<&Path>,
-        outbound_ports: Vec<u16>,
+        access: Access,
     ) -> io::Result<Self> {
         let run = Uuid::parse_str(&open.session).map_err(|_| invalid())?;
         let dir = root.join(run.to_string());
@@ -64,7 +78,8 @@ impl Worker {
         let mut launch =
             Launch::worker(program.into(), root.join("work"), dir.join("home"), tmp_dir);
         launch.variables = variables;
-        launch.outbound_ports = outbound_ports;
+        launch.outbound_ports = access.ports;
+        launch.readable = access.readable;
         Self::start_launch(root, run, open, start, launch)
     }
 
@@ -172,6 +187,10 @@ enum Change {
 
 pub struct Journal {
     file: File,
+    state: Records,
+}
+
+struct Records {
     hidden: Vec<String>,
     offsets: Vec<u64>,
     pending: VecDeque<Request>,
@@ -204,7 +223,7 @@ fn truncate_partial_record(file: &File) -> io::Result<()> {
 
 impl Journal {
     pub fn pending(&self) -> Option<&Request> {
-        self.pending.front()
+        self.state.pending.front()
     }
 
     pub fn recorded(&mut self, request_id: Uuid) -> io::Result<()> {
@@ -216,7 +235,7 @@ impl Journal {
         for row in BufReader::new(journal.file.try_clone()?).lines() {
             let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
             if matches!(change, Change::Usage(_) | Change::Recorded(_)) {
-                journal.apply(&change)?;
+                journal.state.apply(&change)?;
             }
         }
         Ok(journal)
@@ -234,9 +253,7 @@ impl Journal {
         file.try_lock()?;
         let journal = Self {
             file,
-            hidden,
-            offsets: vec![0],
-            pending: VecDeque::new(),
+            state: Records::new(hidden),
         };
         if !create {
             truncate_partial_record(&journal.file)?;
@@ -245,8 +262,30 @@ impl Journal {
     }
 
     fn replay(&mut self) -> io::Result<Vec<String>> {
+        self.state.replay(BufReader::new(self.file.try_clone()?))
+    }
+
+    pub fn validate_snapshot(text: &str) -> io::Result<Vec<Uuid>> {
+        if !text.ends_with('\n') {
+            return Err(invalid());
+        }
+        let mut state = Records::new(Vec::new());
+        state.replay(text.as_bytes())?;
+        Ok(state.pending.into_iter().map(|r| r.request_id).collect())
+    }
+}
+
+impl Records {
+    fn new(hidden: Vec<String>) -> Self {
+        Self {
+            hidden,
+            offsets: vec![0],
+            pending: VecDeque::new(),
+        }
+    }
+    fn replay(&mut self, reader: impl BufRead) -> io::Result<Vec<String>> {
         let mut lines = Vec::new();
-        for row in BufReader::new(self.file.try_clone()?).lines() {
+        for row in reader.lines() {
             let change = serde_json::from_str(&row?).map_err(|_| invalid())?;
             self.apply(&change)?;
             match change {
@@ -266,7 +305,8 @@ impl Journal {
         }
         Ok(lines)
     }
-
+}
+impl Journal {
     fn keep(&mut self, event: &Event) -> io::Result<()> {
         let change = match event {
             Event::Usage(usage) => Change::Usage(Request {
@@ -289,13 +329,14 @@ impl Journal {
     }
 
     fn write(&mut self, change: Change) -> io::Result<()> {
-        self.apply(&change)?;
+        self.state.apply(&change)?;
         let mut bytes = serde_json::to_vec(&change)?;
         bytes.push(b'\n');
         self.file.write_all(&bytes)?;
         self.file.sync_data()
     }
-
+}
+impl Records {
     fn apply(&mut self, change: &Change) -> io::Result<()> {
         let (lines, expected) = match change {
             Change::Usage(request) => {

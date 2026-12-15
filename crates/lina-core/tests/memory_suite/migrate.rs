@@ -922,6 +922,10 @@ async fn the_limit_wait_migration_preserves_claims_and_only_marks_quota_waits() 
         }
         eq! { new.get("activity_at"), Some(&Value::Null) };
         eq! { new.get("activity_notified_at"), Some(&Value::Null) };
+        eq! { new.get("claim_generation"), Some(&serde_json::json!(0)) };
+        for column in ["resume_revision", "resume_pins", "restored_claim"] {
+            eq! { new.get(column), Some(&Value::Null) };
+        }
     }
     let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand" };
     let reset: i64 = q1! { c, "SELECT floor(extract(epoch FROM not_before))::bigint FROM goals.runs
