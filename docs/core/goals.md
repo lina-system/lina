@@ -353,6 +353,7 @@ An owner device can start a standalone model-free shell run directly through `PO
 When the run finishes on a joined node, `verify::one` evaluates `done_when`, exit code, `RESULT.md`, and uploaded artifacts as usual. On the next driver pass (`crates/lina-core/src/goals/drive.rs`), a `no_wake` shell goal settles automatically with zero model calls:
 - When every non-dropped task is `done` with a `proven` run, the driver marks the goal `done` (`verified: true`).
 - When a task ends `unverified`, exhausts retries as `rejected`, or is `cancelled`, the driver stops the goal (`goal_state: "stopped"`, `verified: false`). A failed or unverified run never settles as `done` or `verified`.
+- Once owner input or a to-do answer wakes the goal session, the goal leaves model-free auto-settlement and stays open under its goal session until the session finishes it.
 
 Callers poll `GET /api/lina/goals/shell-runs/{id}` to read `goal_state`, `task_state`, `verified`, and the latest attempt's `run_id`, `state`, `cause`, `exit_code`, raw `result` (`RESULT.md`), and `artifacts` list, and download uploaded artifacts via `GET /api/lina/runs/{run}/artifacts/{name}`. Ordinary shell goals (without `no_wake`) continue to wake their goal and app sessions as before.
 

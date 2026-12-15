@@ -111,7 +111,7 @@ const STANDALONE_SHELL_RUN: &str = "SELECT g.goal_id, t.task_id, g.agent, g.titl
             ORDER BY a.name
         ), '{}') AS artifacts
     FROM goals.goals g
-    JOIN goals.tasks t ON t.goal_id = g.goal_id AND t.state <> 'dropped'
+    JOIN goals.tasks t ON t.goal_id = g.goal_id
     LEFT JOIN LATERAL (
         SELECT run_id, attempt, state, cause, exit_code, result
         FROM goals.runs
@@ -119,9 +119,13 @@ const STANDALONE_SHELL_RUN: &str = "SELECT g.goal_id, t.task_id, g.agent, g.titl
         ORDER BY attempt DESC LIMIT 1
     ) r ON true
     WHERE g.goal_id = $1
-      AND t.tool = 'shell'
-      AND t.needs -> 'no_wake' = 'true'::jsonb
-    ORDER BY t.n LIMIT 1";
+      AND EXISTS (
+          SELECT 1 FROM goals.tasks orig
+          WHERE orig.goal_id = g.goal_id
+            AND orig.tool = 'shell'
+            AND orig.needs -> 'no_wake' = 'true'::jsonb
+      )
+    ORDER BY (t.state = 'dropped'), t.n DESC LIMIT 1";
 
 pub async fn goal_set_work_plan(
     tx: &Transaction<'_>,
