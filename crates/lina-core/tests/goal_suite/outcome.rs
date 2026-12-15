@@ -10,7 +10,7 @@ const FINISH: &str = "Finish report: The work stands.";
 const FIRST: &str = "6a1f3c52-0d4e-4b8a-9c21-7e5d4c3b2a10";
 const SECOND: &str = "9b2e4d63-1e5f-4c9b-8d32-8f6e5d4c3b21";
 /// Client ids for messages after the first two, one per message.
-const MORE: [&str; 17] = [
+const MORE: [&str; 19] = [
     "0c3f5e74-2f6a-4dac-9e43-9a7f6e5d4c32",
     "1d4a6f85-3a7b-4ebd-af54-ab8a7f6e5d43",
     "2e5b7a96-4b8c-4fce-b065-bc9b8a7f6e54",
@@ -28,6 +28,8 @@ const MORE: [&str; 17] = [
     "e4b7d652-a7e8-4f9a-9c21-78f7e6d5c4be",
     "f5c8e763-b8f9-4a0b-8d32-89a8f7e6d5cf",
     "06d9f874-c9a0-4b1c-9e43-9ab9a8f7e6d0",
+    "17eaa985-dab1-4c2d-8f54-abcab9a8f7e1",
+    "28fbba96-ebc2-4d3e-9065-bcdbcab9a8f2",
 ];
 const GREEN: &str = "The shed should be green.";
 const WHEN: &str = "2026-12-01T09:00:00Z";
@@ -181,6 +183,8 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
         "Could you explain why you chose March and used the old source?",
         "Could you explain why you used March and April instead of May?",
         "How many rows did you include",
+        "이거 맞아",
+        "이거 맞아?",
     ];
     let ids = [FIRST, SECOND].into_iter().chain(MORE);
     for (id, words) in ids.zip(said) {
@@ -194,6 +198,39 @@ async fn questions_and_thanks_on_a_closed_goal_open_no_goal() {
     }
     assert_eq!(goal_count(&s).await, before);
     assert_eq!(goal_state(&s, goal).await, "done");
+}
+
+#[tokio::test]
+async fn a_polite_korean_title_change_opens_one_linked_goal_on_a_fresh_item() {
+    let asks = [
+        (
+            "outcome_ko_polite_eoyo",
+            "제목을 4월로 바꿔 주실 수 있어요?",
+        ),
+        (
+            "outcome_ko_polite_nayo",
+            "제목을 4월로 바꿔 주실 수 있나요?",
+        ),
+    ];
+    for (name, words) in asks {
+        let (_db, s, _m, core, goal) = closed(name).await;
+        let before = goal_count(&s).await;
+        correct(&core, goal, FIRST, words).await;
+        settle(&s, goal).await;
+        let first = followed_by(&core, goal).await;
+        assert_eq!(first.len(), 1, "{words}: {first:?}");
+        correct(&core, goal, FIRST, words).await;
+        settle(&s, goal).await;
+        assert_eq!(followed_by(&core, goal).await, first, "{words}");
+        let next = next_goal(&core, &first[0]).await;
+        assert_eq!(next["follows"], json!(goal.0.to_string()), "{next}");
+        assert!(
+            next["direction"].as_str().unwrap().contains(words),
+            "{next}"
+        );
+        assert_eq!(goal_count(&s).await, before + 1, "{words}");
+        assert_eq!(goal_state(&s, goal).await, "done", "{words}");
+    }
 }
 
 #[tokio::test]
