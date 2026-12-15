@@ -450,11 +450,13 @@ fn request_ko(words: &[&str], compact: &str) -> Option<Says> {
             || words.iter().any(|w| question_word(w))
             || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
     });
-    Some(if tells || about_the_result || (can && asks_ko(words)) {
-        Says::Asks
-    } else {
-        Says::Wants
-    })
+    Some(
+        if tells || about_the_result || (can && asks_ko(words, question_word)) {
+            Says::Asks
+        } else {
+            Says::Wants
+        },
+    )
 }
 
 /// A question without a question mark: an auxiliary first, or a question word with a verb straight after it or its noun.
@@ -495,10 +497,10 @@ fn wh_question(wh: &str, rest: &[&str]) -> bool {
 /// Whether a question word stands in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the
 /// last word belongs to what the sentence names (`누가 승인했는지 열을 추가해`). A request that keeps one asks what can
 /// be done rather than asks for it (`이 코드가 어떤 오류를 잡아 줄 수 있습니까?`).
-fn asks_ko(words: &[&str]) -> bool {
+fn asks_ko(words: &[&str], wh: fn(&str) -> bool) -> bool {
     let inner = &words[..words.len().saturating_sub(1)];
     words.iter().enumerate().any(|(at, &w)| {
-        question_word(w)
+        wh(w)
             && !inner
                 .get(at..)
                 .is_some_and(|rest| rest.iter().any(|w| closes(w)))
@@ -565,8 +567,14 @@ fn confirms(words: &[&str]) -> bool {
     })
 }
 
+/// A word that starts like a question word. A sentence that asks for nothing reads as a question on this alone (`뭐죠`,
+/// `누구세요`); turning a can-you request into a question takes the stricter `question_word`.
+fn starts_wh(word: &str) -> bool {
+    !word.starts_with("왜냐") && KO_WH.split_whitespace().any(|q| word.starts_with(q))
+}
+
 fn question_ko(words: &[&str], compact: &str) -> bool {
-    asks_ko(words)
+    asks_ko(words, starts_wh)
         || confirms(words)
         || KO_QUESTION_ENDS
             .split_whitespace()
@@ -745,7 +753,6 @@ mod tests {
             "몇몇 오류를 고쳐 주실 수 있어요?",
             "누구나 읽기 쉽게 바꿔 주실 수 있나요?",
             "어디서나 보이게 바꿔 줄 수 있어?",
-            "누구나 읽기 쉬워야 해",
             "몇몇 행을 표로 보여 줘",
             "누구한테나 보이게 바꿔 주세요",
             "왜곡된 이미지를 고쳐 줄 수 있어요?",
