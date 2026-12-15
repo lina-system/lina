@@ -99,8 +99,8 @@ def closing(code: str, start: int) -> int:
     return len(code)
 
 
-def loop_bodies(code: str) -> list[tuple[int, int]]:
-    bodies = []
+def loop_ranges(code: str) -> list[tuple[int, int]]:
+    ranges = []
     for match in LOOP.finditer(code):
         if match.group(0) == "for":
             # `impl Trait for Type` and `for<'a>` are no loops.
@@ -108,13 +108,19 @@ def loop_bodies(code: str) -> list[tuple[int, int]]:
                                  code.rfind("{", 0, match.start())) + 1:match.start()]
             if statement.lstrip().startswith(("impl", "unsafe impl")) or code[match.end():].lstrip().startswith("<"):
                 continue
-        brace = code.find("{", match.end())
-        if brace >= 0:
-            bodies.append((brace, closing(code, brace)))
+        brace = match.end()
+        while brace < len(code) and code[brace] != "{":
+            if code[brace] in "([":
+                brace = closing(code, brace)
+            brace += 1
+        if brace < len(code):
+            # A while condition runs on each pass. A for loop evaluates its iterator only once.
+            start = match.start() if match.group() == "while" else brace
+            ranges.append((start, closing(code, brace)))
     for match in CLOSURE_LOOP.finditer(code):
         paren = match.end() - 1
-        bodies.append((paren, closing(code, paren)))
-    return bodies
+        ranges.append((paren, closing(code, paren)))
+    return ranges
 
 
 def function_at(code: str, at: int) -> str:
@@ -166,9 +172,9 @@ def check_file(rel: str, text: str) -> list[Finding]:
             if match.group(1) in TOOL_LITERALS:
                 at = line_of(text, match.start())
                 found.append(Finding(rel, at, "tools", lines[at - 1].strip()))
-    bodies = loop_bodies(code)
+    ranges = loop_ranges(code)
     for match in GATE.finditer(code):
-        loops = [(a, b) for a, b in bodies if a < match.start() < b]
+        loops = [(a, b) for a, b in ranges if a < match.start() < b]
         if not loops:
             continue
         if match["chat"] and not magpie_signature(code, match.end() - 1):

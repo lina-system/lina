@@ -68,7 +68,7 @@ A run on a node writes only in its task folder (lina#388). A goal's session asks
 
 `permissions.write_grants` holds the write by its card: the task, the node and the target. Only the person's own approve on that card grants it, in the transaction that records the answer, while the task is still planned. An answer the agent records, a reject and an answer by default grant nothing, and a card reopened before a run took the write grants nothing until it is approved again. A task has one write pending at a time, so an earlier write card the person rejected is not reopened while another write card of the task is unanswered or granted and not taken. Nothing reads the answer's text afterwards.
 
-The first run of the task claimed after the approve takes the write (`run_id`, `taken_at`), whichever node claims it. The node gets the target in `Given.write` only when it is the node the card named ([nodes.md](nodes.md#current-worker-tools-confinement-leases-and-files)). A later run, a run queued again after a lost one and a run on another node get no write, and the card is asked again for another one.
+While an approved write is pending, only the registered node named on the card can claim the task. A replacement with the same display name has a different `node_id` and cannot take it. The core records `run_id` and `taken_at` in the same transaction as the claim. If that transaction rolls back, the write remains available. The node receives the target in `Given.write` for that run only ([nodes.md](nodes.md#current-worker-tools-confinement-leases-and-files)). A later run, including a retry after a lost claim, needs a new approval to write outside its folder.
 
 ## Sources and withdrawal
 
