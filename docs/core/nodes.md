@@ -61,6 +61,22 @@ While disconnected, finish only the work already held and keep the result locall
 
 An explicit stop cancels the queued work or revokes the active claim immediately, without a retry. On the next successful poll the node stops the worker and its child processes, discards pending output and releases the allocation after exit. A disconnected node can keep computing until it hears the stop, but its result cannot count.
 
+### End report receipts
+
+When the assignment advertises `supports_end_report`, the node retains the final serialized end report in an encrypted file before cleanup. It sends those exact bytes to `/end-report` under the claim. A 202 response means the core has committed the encrypted bytes and pending record together. The node then sends the same bytes to `/end`. A 422 or a lost acknowledgement keeps delivery pending. The node retries the same registration without rerunning the tool. Older cores keep the original end protocol.
+
+The core identifies the registration by run, node, claim generation and digest. Delivery finishes only with a matching digest and final outcome. A 200 response returns the pending check with its original deadline. A 204 response confirms the outcome in `x-lina-end-outcome`, either `recorded` or `unknown`. A changed body conflicts. A stale claim cannot change the current run. Explicit cancellation still discards pending output.
+
+Before registration, normal lease recovery applies. Once registered, the core resumes the report instead of reassigning the work.
+
+During background recovery, the core first opens the key and decrypts the stored report. If either step fails, the receipt stays `pending` for a later retry.
+
+When the node resends the registered body or the core recovers it, the core tries to parse it as an end report. If parsing fails for the current claim, the core records `unknown` and retains the encrypted report and the reason separately from usable checkpoints. It blocks acceptance of that run and prevents a rejection follow-up. A matching node request receives `unknown` in `x-lina-end-outcome`.
+
+If the core has already processed the report, the receipt stays `recorded`. Until a check starts, the node keeps the original report. After a restart it resends the report and runs the check only if the core still requests it. If the node restarts with a check marked as started but no saved result, it reports `unavailable` without repeating the command. The run remains `unverified` pending review. The core does not approve it automatically. Reviewers must still check the required proof and any unread answers.
+
+No raw report is copied to activity, logs or the Forge. Protect the private end report key with the corresponding home directory during backup and restore.
+
 ### GPU tools and services
 
 Batch generation and transcription are LINA Worker runs. `lina-node` starts `lina-engine` with the pinned worker bundle and work kit in the assigned slot or whole-device environment. The kit runs the tool. The core schedules the run and verifies the result. Both modes use the same node outbound gate (#619).

@@ -914,3 +914,6 @@ async fn a_run_whose_goal_stops_while_its_files_are_read_is_not_handed_out() {
     assert!(answer["run"].is_null(), "{answer}");
     assert_eq!(r.h.run_state(next).await, "cancelled");
 }
+
+#[path = "node_suite/end_delivery.rs"]
+mod end_delivery;

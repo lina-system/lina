@@ -207,6 +207,7 @@ struct Passage {
     client: reqwest::Client,
     open: watch::Sender<bool>,
     waiting: watch::Sender<bool>,
+    pause_after: std::sync::Mutex<Option<(&'static str, tokio::sync::oneshot::Sender<()>)>>,
     reject_end: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Bytes>>>,
     /// `/push` asks answered 502 before they reach the core, then ones the core answered whose answer is lost.
     lost: std::sync::Mutex<(u32, u32)>,
@@ -219,6 +220,7 @@ impl Gate {
             client: reqwest::Client::new(),
             open: watch::Sender::new(false),
             waiting: watch::Sender::new(false),
+            pause_after: std::sync::Mutex::new(None),
             reject_end: std::sync::Mutex::new(None),
             lost: std::sync::Mutex::new((0, 0)),
         });
@@ -238,6 +240,11 @@ impl Gate {
             .wait_for(|w| *w)
             .await
             .unwrap();
+    }
+    pub fn lose_reply(&self, suffix: &'static str) -> tokio::sync::oneshot::Receiver<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        *self.passage.pause_after.lock().unwrap() = Some((suffix, tx));
+        rx
     }
     pub fn reject_next_end(&self) -> tokio::sync::oneshot::Receiver<Bytes> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -274,32 +281,55 @@ async fn pass(
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
-) -> (StatusCode, Bytes) {
+) -> (StatusCode, HeaderMap, Bytes) {
     if uri.path().ends_with("/end") {
         p.waiting.send_replace(true);
         p.open.subscribe().wait_for(|o| *o).await.unwrap();
         if let Some(tx) = p.reject_end.lock().unwrap().take() {
             tx.send(body).unwrap();
-            return (StatusCode::UNPROCESSABLE_ENTITY, Bytes::new());
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                HeaderMap::new(),
+                Bytes::new(),
+            );
         }
     }
     let lost = lose(&p, uri.path());
     if lost == 1 {
-        return (StatusCode::BAD_GATEWAY, Bytes::new());
+        return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
     }
-    let resp = p
+    let mut request = p
         .client
         .post(format!("{}{}", p.core, uri.path()))
         .header(AUTHORIZATION, &headers[AUTHORIZATION])
         .header(CONTENT_TYPE, "application/json")
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    if lost == 2 {
-        return (StatusCode::BAD_GATEWAY, Bytes::new());
+        .body(body);
+    if let Some(claim) = headers.get("x-lina-claim") {
+        request = request.header("x-lina-claim", claim);
     }
-    (resp.status(), resp.bytes().await.unwrap())
+    let resp = request.send().await.unwrap();
+    if lost == 2 {
+        return (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new());
+    }
+    let mut returned = HeaderMap::new();
+    for name in ["x-lina-end-digest", "x-lina-end-outcome"] {
+        if let Some(v) = resp.headers().get(name) {
+            returned.insert(name, v.clone());
+        }
+    }
+    let pause = {
+        let mut guard = p.pause_after.lock().unwrap();
+        if guard.as_ref().is_some_and(|(s, _)| uri.path().ends_with(s)) {
+            guard.take()
+        } else {
+            None
+        }
+    };
+    if let Some((_, tx)) = pause {
+        let _ = tx.send(());
+        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    }
+    (resp.status(), returned, resp.bytes().await.unwrap())
 }
 
 pub fn home(folder: &Path) -> PathBuf {
