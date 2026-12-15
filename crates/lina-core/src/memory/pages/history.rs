@@ -1,6 +1,6 @@
 //! The Forge owns the visible versions. Only the store can resolve their original lines and sources.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use sha2::{Digest as _, Sha256};
@@ -65,6 +65,15 @@ pub(super) async fn split(
     tx: &Transaction<'_>,
     files: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<Vec<Revision>, StoreError> {
+    let forgotten_paths: HashSet<_> = tx
+        .query(
+            "SELECT DISTINCT page_id FROM memory.forgotten WHERE kind IN ('page', 'page_history') AND page_id IS NOT NULL",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| path(row.get(0)))
+        .collect();
     let mut recorded = HashMap::new();
     for row in tx
         .query(
@@ -80,6 +89,9 @@ pub(super) async fn split(
     }
     let mut versions = Vec::new();
     files.retain(|(name, bytes)| {
+        if forgotten_paths.contains(name) {
+            return false;
+        }
         let Some((page, current, known)) = recorded.remove(name) else {
             return true;
         };

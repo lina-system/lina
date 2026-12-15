@@ -622,7 +622,17 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
     forge
         .commit(
             BRAIN,
-            Change::Write(&[("people/secret-note.md".into(), restored)]),
+            Change::Write(&[
+                ("people/secret-note.md".into(), restored),
+                (
+                    format!("Refinements/{page_id}.md"),
+                    b"Old summary.\n\n---\n## Timeline\n- Old private fact.\n".to_vec(),
+                ),
+                (
+                    format!("notes/{page_id}.md"),
+                    b"Separate notes.\n\n---\n## Timeline\n- Independent fact.\n".to_vec(),
+                ),
+            ]),
             &Author::core(),
             "Re-add old version",
         )
@@ -634,6 +644,69 @@ async fn forget_brain_page_and_history_in_disposable_repository() {
         0,
         "re-indexing a restored version of a forgotten page must not recreate it"
     );
+    eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE path = $1",
+            format!("Refinements/{page_id}.md")
+        ),
+        0,
+        "restored refinement became an owner page"
+    );
+    eq!(cnt!(c, "memory.lines WHERE text = 'Old private fact.'"), 0);
+    eq!(
+        cnt!(
+            c,
+            "memory.pages WHERE path = $1 AND slug = $2",
+            format!("notes/{page_id}.md"),
+            page_id.to_string()
+        ),
+        1
+    );
+    eq!(cnt!(c, "memory.lines WHERE text = 'Independent fact.'"), 1);
+}
+
+#[tokio::test]
+async fn forget_history_treats_brackets_as_literal_filename_bytes() {
+    let root = tmp_dir("forget_literal_path");
+    let forge = repository(&root);
+    for revision in ["first", "second"] {
+        forge
+            .commit(
+                BRAIN,
+                Change::Write(&[
+                    ("a[1].md".into(), format!("remove {revision}").into_bytes()),
+                    ("a1.md".into(), format!("keep {revision}").into_bytes()),
+                ]),
+                &Author::core(),
+                revision,
+            )
+            .await
+            .unwrap();
+    }
+    forge.purge_path(BRAIN, &["a[1].md".into()]).await.unwrap();
+    let history = |path: &str| {
+        git_cfg(
+            &root,
+            &[],
+            &[
+                "--git-dir=brain.git",
+                "rev-list",
+                "--all",
+                "--count",
+                "--",
+                path,
+            ],
+        )
+    };
+    eq!(history(":(literal)a[1].md"), "0");
+    eq!(history("a1.md"), "2");
+    for (rev, expected) in [("HEAD^:a1.md", "keep first"), ("HEAD:a1.md", "keep second")] {
+        eq!(
+            git_cfg(&root, &[], &["--git-dir=brain.git", "show", rev]),
+            expected
+        );
+    }
 }
 
 #[tokio::test]
