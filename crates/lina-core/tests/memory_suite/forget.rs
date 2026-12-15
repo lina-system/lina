@@ -1580,7 +1580,12 @@ async fn forget_channel_message_blocks_redelivery_while_ingesting_new_messages()
         ..msg_1.clone()
     };
 
-    eq!(channels::ingest(&mut c, &[msg_1.clone()]).await.unwrap(), 1);
+    eq!(
+        channels::ingest(&mut c, std::slice::from_ref(&msg_1))
+            .await
+            .unwrap(),
+        1
+    );
     let chan_id: i64 = q1!(
         c,
         "SELECT message_id FROM memory.channel_messages WHERE key = 'ext-1'"
