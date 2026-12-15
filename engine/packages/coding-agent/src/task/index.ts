@@ -23,7 +23,7 @@ import type {
 	ToolSpeculationPolicy,
 } from "@lina-engine/agent-core";
 import type { Usage } from "@lina-engine/ai";
-import { $env, isRecord, logger, prompt } from "@lina-engine/utils";
+import { $env, isRecord, logger, prompt, sleepLong } from "@lina-engine/utils";
 import type { ToolSession } from "..";
 import type { EffectiveExtensionRoots } from "../capability/types";
 import type { Settings } from "../config/settings";
@@ -1992,6 +1992,7 @@ export class TaskTool implements AgentTool<TaskToolSchemaInstance, TaskToolDetai
 			});
 			let execution = await runStructuredSubagent(request(plan));
 			while ((plan = parts?.settled(execution.result, spot)) !== undefined) {
+				if (plan.after !== undefined) await sleepLong(plan.after, signal);
 				execution = await runStructuredSubagent(request(plan));
 			}
 			return this.#buildResultPayload(

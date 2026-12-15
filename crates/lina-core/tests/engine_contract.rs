@@ -941,6 +941,76 @@ async fn each_kind_asks_its_model_and_an_unserved_model_moves_to_the_fallback_as
     );
 }
 
+/// The gateway's refusal with `status` and `code`, as an OpenAI error envelope.
+fn refusal(status: u16, code: &str) -> Reply {
+    let body = json!({"error": {"message": "the request failed", "type": "invalid_request_error", "code": code}});
+    Reply::Status(status, body.to_string())
+}
+
+/// A lead whose code part gets `first` for the first `times` requests on its kind's model, then answers.
+async fn code_part_failing(
+    name: &str,
+    first: fn() -> Reply,
+    times: usize,
+) -> (Vec<String>, Vec<String>) {
+    let mut failed = 0;
+    let magpie = Magpie::answering(move |req| {
+        if subagent(req) {
+            if req.body["model"] == "code-model" && failed < times {
+                failed += 1;
+                return first();
+            }
+            return stream_ok(HIGH);
+        }
+        match tool_results(req).len() {
+            0 => call_reply("call-task", "task", look(&[("code", "A")])),
+            _ => stream_ok("Done."),
+        }
+    });
+    let moves = parts_turn(parts_lead(&magpie), name).await;
+    (asked(&magpie.requests(), "A"), moves_said(&moves))
+}
+
+#[tokio::test]
+async fn a_parts_failed_first_request_meets_the_one_action_of_its_kind_as_the_core_hears() {
+    let overloaded = || refusal(529, "overloaded_error");
+    let (asked, said) = code_part_failing("parts-overload-twice", overloaded, 2).await;
+    assert_eq!(asked, ["code-model"; 3]);
+    assert_eq!(said, ["code start code-model", "code end code-model"]);
+
+    let (asked, said) = code_part_failing("parts-overload-thrice", overloaded, 3).await;
+    assert_eq!(
+        asked,
+        ["code-model", "code-model", "code-model", "spare-model"]
+    );
+    assert_eq!(
+        said,
+        [
+            "code start code-model",
+            "retry code-model -> spare-model unavailable",
+            "code end spare-model"
+        ]
+    );
+
+    for (name, reply) in [
+        (
+            "parts-quota",
+            (|| refusal(429, "account_limit")) as fn() -> Reply,
+        ),
+        ("parts-sign-in", || refusal(401, "invalid_api_key")),
+        ("parts-content", || refusal(400, "content_filter")),
+        ("parts-no-wait", || refusal(429, "rate_limit_exceeded")),
+    ] {
+        let (asked, said) = code_part_failing(name, reply, usize::MAX).await;
+        assert_eq!(asked, ["code-model"], "{name}");
+        assert_eq!(
+            said,
+            ["code start code-model", "code failed code-model"],
+            "{name}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_low_confidence_result_is_given_again_once_on_the_leads_model_as_the_core_hears() {
     let magpie = Magpie::answering(|req| {

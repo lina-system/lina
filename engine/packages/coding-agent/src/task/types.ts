@@ -348,6 +348,8 @@ export interface PartPlan {
 	agent?: string;
 	model?: string;
 	assignment?: string;
+	/** Milliseconds to wait before the start, which a cancel ends with no start. */
+	after?: number;
 }
 
 /** The host does not run an item; its message is the item's result. */
