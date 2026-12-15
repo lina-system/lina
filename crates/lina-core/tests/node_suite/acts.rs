@@ -379,6 +379,28 @@ async fn a_retry_the_person_asked_for_on_an_unknown_outcome_never_reads_as_not_d
     );
     let (_, why) = waits_with(&h, &second, &three).await;
     assert!(!why.contains(TWICE), "{why}");
+
+    // The person reopens the old to-do and answers it again: that answer did not write the act's state.
+    let old =
+        "SELECT w.todo_id FROM goals.todos w JOIN goals.acts a ON w.once_key = 'act:' || a.act_id
+        WHERE a.task_id = $1";
+    let old: Uuid = h
+        .shared(async |tx| Ok(tx.query_one(old, &[&task.0]).await?.get(0)))
+        .await;
+    let reopened = h
+        .shared(async |tx| goals::todo_reopen(tx, TodoId(old)).await)
+        .await;
+    assert_eq!(reopened, goals::Reopened::Open);
+    answer_unknown(&h, task, AGAIN).await;
+    killed(&h, three.run).await;
+    later(&h, task).await;
+    let four = take(&second).await;
+    assert!(four.brief.contains(NOT_DONE), "{}", four.brief);
+    assert!(
+        !four.brief.contains("asked to do it again"),
+        "{}",
+        four.brief
+    );
 }
 
 #[tokio::test]

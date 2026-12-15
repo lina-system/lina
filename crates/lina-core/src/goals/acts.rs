@@ -19,15 +19,16 @@ pub const AGAIN: &str = "do it again";
 
 /// Whether the act `a` is `failed` only because the person answered [`AGAIN`] on its to-do while its outcome was
 /// unknown, and has not begun since: its earlier attempt may have gone out, so the state alone does not say that nothing
-/// did. The to-do and the row are written in the one transaction of the answer, so they carry the same time. `$n` is
-/// the parameter that holds [`AGAIN`].
+/// did. The answer that wrote the row's state closed the to-do in the same transaction, so both carry its time: an
+/// answer given later on a reopened to-do, which changes no row that is not unknown, has another time and does not
+/// count. `$n` is the parameter that holds [`AGAIN`].
 macro_rules! retried {
     ($again:literal) => {
         concat!(
             "(a.state = 'failed' AND EXISTS (SELECT FROM goals.todos w WHERE w.once_key = 'act:' || a.act_id",
             " AND w.state = 'done' AND w.answer = ",
             $again,
-            " AND w.state_at >= a.state_at))"
+            " AND w.state_at = a.state_at))"
         )
     };
 }
