@@ -59,6 +59,11 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/nodes/{name}/probe", post(node_probe))
         .route("/nodes/{name}/restart", post(restart))
         .route("/nodes/{name}/sign-in", post(sign_in))
+        .route("/nodes/{name}/codex-device-sign-in", post(start_device))
+        .route(
+            "/nodes/{name}/sign-in/{ask}/prompt",
+            get(super::device_sign_in::read),
+        )
         .route("/nodes/{name}/sign-in/{ask}/cancel", post(cancel_sign_in))
         .route("/pairings", get(pairings).post(pair_start))
         .route("/pairings/{id}/remove", post(pair_remove))
@@ -210,7 +215,7 @@ async fn restart(
         .ok_or_else(|| {
             Refusal::bad_request("invalid_service", "service must be worker or proxy")
         })?;
-    ask(&app, name, Ask::Restart { service: &service }).await
+    ask(&app, &name, Ask::Restart { service: &service }).await
 }
 
 pub(super) async fn expire_sign_ins(app: Arc<App>) {
@@ -218,6 +223,7 @@ pub(super) async fn expire_sign_ins(app: Arc<App>) {
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         timer.tick().await;
+        app.prompts.expire();
         if app
             .shared(async |tx| nodes::expire_sign_ins(tx, None).await)
             .await
@@ -237,6 +243,7 @@ async fn cancel_sign_in(
         .shared(async |tx| nodes::cancel_sign_in(tx, &name, ask).await)
         .await?
     {
+        app.prompts.remove(ask);
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(Refusal::conflict(
@@ -244,6 +251,13 @@ async fn cancel_sign_in(
             "this sign-in is no longer pending",
         ))
     }
+}
+
+async fn start_device(State(app): AppState, device: Device, Path(name): Path<String>) -> Res {
+    let id = Uuid::new_v4();
+    let response = ask(&app, &name, Ask::CodexDevice(id)).await?;
+    app.prompts.start(id, name, device.owner_identity());
+    Ok(response)
 }
 
 async fn sign_in(
@@ -264,17 +278,13 @@ async fn sign_in(
         .get("tool")
         .and_then(Value::as_str)
         .ok_or_else(|| Refusal::bad_request("invalid_tool", "tool must be the name of a tool"))?;
-    ask(&app, name, Ask::SignIn { tool }).await
+    ask(&app, &name, Ask::SignIn { tool }).await
 }
 
-async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
+async fn ask(app: &App, name: &str, ask: Ask<'_>) -> Res {
     let asked = app
-        .shared(async |tx| nodes::machine_ask(tx, &name, ask).await)
+        .shared(async |tx| nodes::machine_ask(tx, name, ask).await)
         .await?;
-    let (status, action) = match ask {
-        Ask::Restart { .. } => (StatusCode::OK, "restart"),
-        Ask::SignIn { .. } => (StatusCode::ACCEPTED, "sign-in"),
-    };
     match asked {
         Asked::Started => {}
         // A restart asked again is idempotent; a second sign-in of one coding tool would race the first.
@@ -304,6 +314,13 @@ async fn ask(app: &App, name: String, ask: Ask<'_>) -> Res {
             ));
         }
     }
+    let (status, action) = match ask {
+        Ask::Restart { .. } => (StatusCode::OK, "restart"),
+        Ask::SignIn { .. } => (StatusCode::ACCEPTED, "sign-in"),
+        Ask::CodexDevice(id) => {
+            return Ok((StatusCode::ACCEPTED, Json(json!({"ask":id}))).into_response());
+        }
+    };
     Ok((
         status,
         Json(json!({"ok": true, "device": name, "action": action, "state": "started"})),

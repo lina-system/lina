@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { SETTINGS_HISTORY, type MachineTool, type Settings, type SettingsAuditLine, type SettingsModel, type SettingsPatch, type SettingsRule, type SettingsRunner } from "../api/client";
 import { KoreanInput } from "../korean-input";
 import {
@@ -246,9 +246,39 @@ function RunnerPage({ name, field }: { name: string; field?: string }) {
   return <p class="empty">{W.notFound}</p>;
 }
 
+function DevicePrompt({ machine, ask }: { machine: string; ask: string }) {
+  const { store } = useApp(), [code, setCode] = useState<string>();
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number, hide: number;
+    const read = async () => {
+      const result = await store.source.codexPrompt(machine, ask, controller.signal);
+      if (controller.signal.aborted) return;
+      window.clearTimeout(hide);
+      setCode(result.kind === "data" ? result.data.code ?? undefined : undefined);
+      if (result.kind === "data" || (result.kind === "failed" && result.offline)) {
+        hide = window.setTimeout(() => setCode(undefined), 5000);
+        timer = window.setTimeout(read, 2000);
+      }
+    };
+    void read();
+    return () => { controller.abort(); window.clearTimeout(timer); window.clearTimeout(hide); };
+  }, [store, machine, ask]);
+  return code ? <li class="row settings-row"><div class="row-body"><div><strong>{code}</strong><p>{W.deviceHint}</p></div></div></li> : null;
+}
+
 function MachineToolRow({ machine, tool }: { machine: string; tool: MachineTool }) {
   const { store, now, locked } = useSettings(), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
+  const [initiated, setInitiated] = useState<string>();
   const ask = tool.signingIn && tool.signInRequest;
+  const startDevice = async () => {
+    setBusy(true);
+    setError(undefined);
+    const result = await store.write(source => source.startCodexDevice(machine));
+    if (result.ok) setInitiated(result.data.ask);
+    else setError(writeError("signIn", result));
+    setBusy(false);
+  };
   const label = ask ? W.cancelLogin : tool.signingIn ? W.loginRequested : W.signIn;
   const submit = async () => {
     setBusy(true);
@@ -259,9 +289,14 @@ function MachineToolRow({ machine, tool }: { machine: string; tool: MachineTool 
     if (!result.ok) setError(writeError("signIn", result));
     setBusy(false);
   };
-  return <SettingRow title={tool.name} sub={machineToolLine(tool, now)} error={error} testid="machine-tool" control={
+  return <><SettingRow title={tool.name} sub={machineToolLine(tool, now)} error={error} testid="machine-tool" control={
     <button type="button" class="text-button" aria-label={`${tool.name} ${label}`} disabled={locked || busy || (!ask && (tool.signingIn || tool.missing))} onClick={() => void submit()}>{label}</button>
-  } />;
+  } />
+    {tool.name === "codex" && !tool.signingIn && !tool.missing && <SettingRow title={W.noBrowser} control={
+      <button type="button" class="text-button" aria-label={`${tool.name} ${W.deviceLogin}`} disabled={locked || busy} onClick={() => void startDevice()}>{W.deviceLogin}</button>
+    } />}
+    {ask && ask === initiated && !locked && !busy && <DevicePrompt key={ask} machine={machine} ask={ask} />}
+  </>;
 }
 
 function DevicePage({ name }: { name: string }) {

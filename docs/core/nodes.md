@@ -128,7 +128,17 @@ An owner can [request a sign-in](../api/platform.yaml) for a tool the node repor
 
 A whole-device node runs `codex login` or `claude auth login` with the executable it found at startup. Complete the browser prompt on that machine. Unsupported tools, container slots and separate macOS account slots fail without launching a login. The [web callback form](mcp.md#remote-sign-in) handles MCP connections only.
 
-The login command has nine minutes to finish. An interrupt or exit 130 means cancelled. After exit zero the node allows ten seconds for [Codex login status](https://developers.openai.com/codex/cli/reference/#codex-login) or [Claude auth status](https://code.claude.com/docs/en/cli-reference) in the same environment. The node sends only an outcome. A successful status check confirms a session on that node. It cannot identify a newly created session or grant permission to use a tool. Settings distinguish a signed-out session, unavailable evidence and a failed check. Older nodes that report only `signed_in` and historical results without a check appear as unverified.
+The login command has nine minutes to finish. An interrupt or exit 130 means cancelled. After exit zero the node allows ten seconds for [Codex login status](https://developers.openai.com/codex/cli/reference/#codex-login) or [Claude auth status](https://code.claude.com/docs/en/cli-reference) in the same environment. For browser sign-in the node sends only an outcome. A successful status check confirms a session on that node. It cannot identify a newly created session or grant permission to use a tool. Settings distinguish a signed-out session, unavailable evidence and a failed check. Older nodes that report only `signed_in` and historical results without a check appear as unverified.
+
+### Codex on a machine without a browser
+
+In Settings, choose the whole-device node and select **Sign in with a device code** for Codex. Keep this screen open. Only enter a code you requested yourself, at the OpenAI address shown on that screen. Never share the code. The usual sign-in button still opens a browser on the node.
+
+The account or workspace must allow [device authentication](https://developers.openai.com/codex/auth/). The node must advertise `accepts_device_sign_in` and its Codex app server must support `account/login/start` with `chatgptDeviceCode`. Older nodes and unsupported tools fail without starting a browser. The node checks the verification address, matches the completion to the login ID and runs `codex login status` before reporting success.
+
+The core keeps the code in memory for the initiating owner device only. It never adds it to the device list, chat or logs. The app reads it without caching while the initiating screen is open. Cancel and retry if you leave that screen or the core restarts. The ten-minute limit starts when the owner requests device sign-in.
+
+### Retry or cancel a sign-in
 
 If the executable disappears and the last sign-in failed, Settings keeps the failure on that node with `missing: true`. The row cannot receive work or start another login. When the node reports the tool again, the owner can retry. The new pending request takes precedence over the previous result.
 

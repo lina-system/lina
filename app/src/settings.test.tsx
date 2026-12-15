@@ -356,6 +356,17 @@ test("a missing runner keeps its last failed sign-in without offering another lo
   expect(within(row).getByRole("button").hasAttribute("disabled")).toBe(true);
 });
 
+test("only the initiating view shows a device prompt and cancellation clears it", async () => {
+  const source = new SyntheticSource();
+  source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools[0].name = "codex";
+  const { view } = await openSet("#/settings/device/모래톱", { source });
+  fireEvent.click(view.getByRole("button", { name: "codex 기기 코드로 로그인" }));
+  await view.findByText("TEST-ONLY");
+  expect(JSON.stringify(source.scene.devices)).not.toContain("TEST-ONLY");
+  fireEvent.click(view.getByRole("button", { name: "codex 로그인 취소" }));
+  await waitFor(() => expect(view.queryByText("TEST-ONLY")).toBeNull());
+});
+
 test("only an identified pending sign-in can be cancelled and retry is a separate action", async () => {
   const source = new SyntheticSource();
   const [tool, legacy] = source.scene.devices.nodes.find(node => node.name === "모래톱")!.tools;

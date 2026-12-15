@@ -394,8 +394,8 @@ impl Core {
         claims: &[Held],
     ) -> Result<Answer, CallError> {
         let body = json!({
-            "build":lina_core::VERSION,"facts": facts, "room": room, "free_gpus": free_gpus,
-            "tools": tools, "failing": failing, "claims": claims, "accepts_sign_in": true,
+            "build": lina_core::VERSION, "facts": facts, "room": room, "free_gpus": free_gpus,
+            "tools": tools, "failing": failing, "claims": claims, "accepts_sign_in": true, "accepts_device_sign_in":true,
         });
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
@@ -556,6 +556,13 @@ impl Core {
     pub async fn probe_end(&self, probe: Uuid, report: &ProbeReport) -> Result<(), CallError> {
         self.finish_request(&format!("probes/{probe}"), report)
             .await
+    }
+
+    pub async fn device_prompt(&self, id: Uuid, code: &str) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/sign-ins/{id}/prompt", self.base))?;
+        let req = self.req(Method::POST, url).json(&json!({"code":code}));
+        check_status(req, false).await?;
+        Ok(())
     }
 
     pub async fn finish_request(

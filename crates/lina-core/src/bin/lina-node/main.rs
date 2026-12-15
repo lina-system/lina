@@ -6,6 +6,7 @@ mod activity;
 mod answers;
 mod build_cache;
 mod check;
+mod device_sign_in;
 mod disk;
 mod drive;
 mod fetch;
@@ -1168,6 +1169,21 @@ pub(crate) mod test_support {
         pub fn path(&self) -> &Path { &self.0 }
     }
     impl Drop for TempDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    // A writable fd opened in this multi-threaded process can be inherited by another
+    // test's fork, and Linux then rejects execve of this script with ETXTBSY.
+    pub fn script(dir: &Path, name: &str, body: &str) {
+        let path = dir.join(name);
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), body.as_bytes()).unwrap();
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    }
 
     pub fn write(path: &Path, data: impl AsRef<[u8]>) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();

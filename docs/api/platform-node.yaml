@@ -148,6 +148,17 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/StaleClaim'}
         '500': {$ref: '#/components/responses/StoreError'}
+  /sign-ins/{ask}/prompt:
+    post:
+      operationId: nodeDevicePrompt
+      parameters: [{name: ask, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [code], properties: {code: {type: string, pattern: '^[A-Za-z0-9-]{4,32}$'}}}}}}
+      responses:
+        '204': {description: Delivered}
+        '400': {description: Invalid prompt}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: Request closed, already answered or assigned to another node}
+        '500': {$ref: '#/components/responses/StoreError'}
   /sign-ins/{ask}/end:
     post:
       operationId: nodeSignInEnd
@@ -318,6 +329,7 @@ components:
       required: [room, tools, claims, facts]
       properties:
         build: {type: string, description: Node build offered for new work.}
+        accepts_device_sign_in: {type: boolean, default: false}
         accepts_sign_in: {type: boolean, default: false}
         facts: {$ref: '#/components/schemas/Facts'}
         room: {type: integer, minimum: 0}
@@ -347,7 +359,7 @@ components:
     SignIn:
       type: object
       required: [ask, tool]
-      properties: {ask: {type: string, format: uuid}, tool: {type: string}}
+      properties: {ask: {type: string, format: uuid}, tool: {type: string}, device: {type: boolean, default: false}}
     SignInReport:
       type: object
       additionalProperties: false
