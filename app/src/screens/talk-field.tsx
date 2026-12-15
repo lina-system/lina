@@ -29,6 +29,18 @@ const pastedPictures = (transfer: DataTransfer | null): File[] => {
   return Array.from(transfer.items ?? []).flatMap((item) => (item.kind === "file" && item.type.startsWith("image/") ? [item.getAsFile()].filter((file): file is File => file !== null) : []));
 };
 
+type SelectionRange = { start: number; end: number };
+
+function pastedSlice(text: string, area: HTMLTextAreaElement, range: SelectionRange | null): string {
+  const end = area.selectionStart, oldEnd = text.length - (area.value.length - end);
+  if (range && range.end === oldEnd && range.start <= end && text.slice(0, range.start) === area.value.slice(0, range.start)) {
+    return area.value.slice(range.start, end);
+  }
+  let start = 0;
+  while (start < oldEnd && start < end && text[start] === area.value[start]) start++;
+  return area.value.slice(start, end);
+}
+
 interface FieldProps {
   readonly agent: string; readonly className?: string; readonly text: string; readonly onText: (value: string) => void; readonly onEnter: () => void;
   readonly attached: Attached; readonly onAttached: (next: Attached) => void; readonly onRefuse: (line: string) => void;
@@ -45,6 +57,13 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   const current = useRef(attached);
   current.current = attached;
   const clipboard = useRef<string | null>(null);
+  const selection = useRef<SelectionRange | null>(null);
+  const rememberSelection = (event: Event) => {
+    const area = event.target;
+    if (area instanceof HTMLTextAreaElement) {
+      selection.current = area.selectionStart === area.selectionEnd ? null : { start: area.selectionStart, end: area.selectionEnd };
+    }
+  };
   const attachText = (pasted: string) => {
     current.current = withPasted(current.current, pasted, "clipboard");
     onAttached(current.current);
@@ -129,6 +148,7 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
   return (
     <div ref={form} class={`comment-form talk-form${className ? ` ${className}` : ""}${dropping ? " is-dropping" : ""}`}
       onKeyDownCapture={keys} onKeyUp={readCaret} onClick={readCaret} onInput={readCaret} onCompositionEnd={readCaret}
+      onSelectCapture={rememberSelection} onBeforeInputCapture={rememberSelection}
       onPaste={(event) => {
         const pictures = pastedPictures(event.clipboardData);
         if (pictures.length) {
@@ -146,11 +166,13 @@ export function TalkField({ agent, className, text, onText, onEnter, attached, o
       }}
       onInputCapture={(event) => {
         const area = event.target;
-        if (!(area instanceof HTMLTextAreaElement) || !event.inputType?.startsWith("insertFromPaste")) return;
+        if (!(area instanceof HTMLTextAreaElement)) return;
+        const range = selection.current;
+        selection.current = null;
+        if (!event.inputType?.startsWith("insertFromPaste")) return;
         event.stopPropagation();
-        const end = area.selectionStart, start = end - (area.value.length - text.length);
-        const inserted = event.data || event.dataTransfer?.getData("text/plain") ||
-          (start >= 0 && area.value.slice(0, start) + area.value.slice(end) === text ? area.value.slice(start, end) : area.value);
+        const end = area.selectionStart;
+        const inserted = event.data || event.dataTransfer?.getData("text/plain") || clipboard.current || pastedSlice(text, area, range);
         area.value = text;
         area.setSelectionRange(Math.max(0, end - inserted.length), Math.max(0, end - inserted.length));
         if (inserted.trim() && inserted !== clipboard.current) attachText(inserted);
