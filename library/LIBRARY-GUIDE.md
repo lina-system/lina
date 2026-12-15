@@ -106,13 +106,13 @@ The **method** sets the decisions to make and where to stop. Each row below is o
 
 ### Give the worker a narrower brief
 
-When a goal [hands off a task](../docs/core/goals.md#task-handoff-and-proof), specify the kind of work, outcome, completion criteria, evidence, and allowed outward actions. For code, include the repository and base branch. Consider a review of contract renewal terms. The worker checks the term, termination notice, and fees in both versions. Mark unchanged items and report any unreadable page as unverified. Return a comparison table and clause locations in both originals. Editing the originals and delivering them externally fall outside the task. Leave the conversation's playbook name and execution order out of the brief.
+When the agent responsible for a goal [hands a task to a worker](../docs/core/goals.md#task-handoff-and-proof), it specifies the kind of work, outcome, completion criteria, evidence, and allowed outward actions. For code, include the repository and base branch. Consider a review of contract renewal terms. The worker checks the term, termination notice, and fees in both versions. Mark unchanged items and report any unreadable page as unverified. Return a comparison table and clause locations in both originals. Editing the originals and delivering them externally fall outside the task. Leave the conversation's playbook name and execution order out of the brief.
 
 "No differences" alone is insufficient. A reviewer must be able to tell if the worker read the same version twice or skipped a clause. The core checks the actual files against the numbered evidence. Record judgments separately from facts the core can verify mechanically.
 
 ## Decide where to split work kits
 
-**Split off a task when you can delegate its result separately. Split off a kit when that work repeatedly needs different tools and checks.** Separate access first if you cannot safely narrow it within one kind of work. The number of tasks and kits can differ.
+**Split off a task when you can assign and verify its result separately. Split off a kit when that work repeatedly needs different tools and checks.** Separate access first if you cannot safely narrow it within one kind of work. The number of tasks and kits can differ.
 
 ### Decide whether you need a new kit
 

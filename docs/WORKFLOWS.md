@@ -14,7 +14,7 @@ LINA checks the timetable and replies with the trains that run on Friday. At tha
 
 Even for the same train, work remains after that answer. Two people need to travel together. LINA has to check whether a booking connection exists, whether adjacent seats are open, and how much is due and by when. If the service supports only opening the booking screen, the user takes over there. The booking is not confirmed yet.
 
-**A goal records the outcome the user wants and how to tell when it is reached.** The agent assigned to the goal uses that standard to split tasks, track progress, and adjust the plan when needed. The library collects reusable ways to judge and carry out work across those runs.
+**A goal records the outcome the user wants and how to tell when it is reached.** The agent assigned to the goal uses that standard to divide the work into tasks, track progress, and adjust the plan when needed. The library collects reusable ways to judge and carry out work across those runs.
 
 ## When conversation becomes committed work
 
@@ -32,9 +32,11 @@ LINA answers "How far along are the preparations?" with the verified status. "Ch
 
 ## What work belongs together
 
-LINA groups a goal around one requested outcome. Inside that goal, LINA divides the work into tasks whose outputs someone else can inspect and continue from.
+A goal covers one requested outcome. LINA divides the work within that goal into **tasks**. Someone else must be able to verify each task's result independently and pick up the work from there.
 
 Suppose someone asks, "Get the guide for this weekend's exhibition ready for the printer." One task is to check the titles and artists' names against the exhibition list. Another is to prepare the photographs for print. Once the two come together, one agent opens the final print file. Does it include every work? Does each caption match its photograph? Will any text be cut off? The user asked for a file ready to send. Sending it to the printer is a separate action.
+
+If the user says, "Add 'Ask the printer about the deadline' to my list," LINA records a personal **to-do**. Checking it off does not authorize LINA to send the guide.
 
 Suppose the title of one work changes at the last minute. How much needs another check? LINA checks the contents page, the caption, and the final print file. A longer title might wrap onto a second line and push a photograph onto the next page. If the photographs themselves are unchanged, LINA can reuse the color corrections.
 
@@ -67,7 +69,7 @@ If the user asks for a review, LINA explains the issues it found and preserves t
 
 ## LINA Workers take verifiable tasks
 
-The agent assigned to the goal tells the LINA Worker the desired outcome, the completion criteria, and the evidence to submit. The core checks the user's allowed scope and current permissions to set which actions can run. Within those limits, the LINA Worker selects an execution path inside the work kit.
+When handing a task to a LINA Worker, the agent responsible for the goal specifies the desired outcome, the completion criteria, and the evidence to submit. The core checks the user's allowed scope and current permissions to set which actions can run. Within those limits, the LINA Worker selects an execution path inside the work kit.
 
 A tool performs a single action. A skill explains when and how to apply tools and knowledge. **A work kit defines both the means and the limits a LINA Worker needs to take on one class of work and prove the result.** That definition covers which connections and devices are required, what can be sent outside, what costs can arise, and what core can recheck.
 
