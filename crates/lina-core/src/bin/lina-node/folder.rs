@@ -74,6 +74,19 @@ impl Dir {
         Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
     }
 
+    pub fn entries(&self) -> io::Result<at::Dir> {
+        Ok(at::Dir::read_from(&self.0)?)
+    }
+
+    pub fn open_child(&self, name: &str) -> io::Result<Self> {
+        Ok(Self(at::openat(&self.0, name, DIR_FLAGS, Mode::empty())?))
+    }
+
+    pub fn open_file(&self, name: &str) -> io::Result<File> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        Ok(File::from(at::openat(&self.0, name, flags, Mode::empty())?))
+    }
+
     pub fn read(&self, name: impl AsRef<OsStr>) -> io::Result<Option<Vec<u8>>> {
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         match at::openat(&self.0, name.as_ref(), flags, Mode::empty()) {

@@ -6,6 +6,7 @@ use std::path::Path;
 
 use lina_core::goals::resume::{
     Assignment, Failure, MAX_UNENCODED_BYTES, Pair, Restored, Save, SavedFile, allowed, hash,
+    local_name,
 };
 use lina_core::permissions::redact;
 use rustix::fs::Mode;
@@ -43,6 +44,10 @@ fn read(path: &Path, budget: &mut usize, given: &Given) -> Result<(Vec<u8>, bool
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
         .map_err(|_| Failure::Workspace)?;
+    read_file(f, budget, given)
+}
+
+fn read_file(f: File, budget: &mut usize, given: &Given) -> Result<(Vec<u8>, bool), Failure> {
     let m = f.metadata().map_err(|_| Failure::Workspace)?;
     if !m.is_file() || m.nlink() != 1 || m.len() > *budget as u64 {
         return Err(Failure::Workspace);
@@ -100,15 +105,95 @@ fn journal(folder: &Folder, given: &Given, budget: &mut usize) -> Result<String,
     String::from_utf8(bytes).map_err(|_| Failure::Journal)
 }
 
+fn check_local_secrets(pair: &Pair, given: &Given) -> Result<(), Failure> {
+    let claim = given.claim.to_string();
+    for (name, file) in &pair.local {
+        for data in [name.as_bytes(), file.bytes.as_slice()] {
+            if Search::new(&given.secrets).feed(data).is_some()
+                || data.windows(claim.len()).any(|s| s == claim.as_bytes())
+            {
+                return Err(Failure::SessionFiles);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn local_dir(folder: &Folder, given: &Given, account_tmp: Option<&Path>) -> Result<Dir, Failure> {
+    let run = given.run.to_string();
+    let home = match account_tmp {
+        Some(tmp) => Dir::open(tmp, "engine"),
+        None => Dir::open(&folder.root, Path::new(&run).join("home")),
+    };
+    home.and_then(|dir| dir.at(Path::new("sessions").join(run).join("local")))
+        .map_err(|_| Failure::SessionFiles)
+}
+
+fn local_files(
+    dir: &Dir,
+    given: &Given,
+    budget: &mut usize,
+) -> Result<BTreeMap<String, SavedFile>, Failure> {
+    fn collect(
+        dir: &Dir,
+        prefix: &str,
+        given: &Given,
+        budget: &mut usize,
+        saved: &mut BTreeMap<String, SavedFile>,
+    ) -> Result<(), Failure> {
+        for entry in dir.entries().map_err(|_| Failure::SessionFiles)? {
+            let entry = entry.map_err(|_| Failure::SessionFiles)?;
+            let leaf = entry
+                .file_name()
+                .to_str()
+                .map_err(|_| Failure::SessionFiles)?;
+            if matches!(leaf, "." | "..") {
+                continue;
+            }
+            let name = format!("{prefix}{leaf}");
+            if !local_name(&name) || Search::new(&given.secrets).feed(name.as_bytes()).is_some() {
+                return Err(Failure::SessionFiles);
+            }
+            match entry.file_type() {
+                rustix::fs::FileType::Directory => {
+                    let sub = dir.open_child(leaf).map_err(|_| Failure::SessionFiles)?;
+                    collect(&sub, &format!("{name}/"), given, budget, saved)?;
+                }
+                rustix::fs::FileType::RegularFile => {
+                    let file = dir.open_file(leaf).map_err(|_| Failure::SessionFiles)?;
+                    let (bytes, executable) =
+                        read_file(file, budget, given).map_err(|_| Failure::SessionFiles)?;
+                    saved.insert(
+                        name,
+                        SavedFile {
+                            executable,
+                            size: bytes.len(),
+                            sha256: hash(&bytes),
+                            bytes,
+                        },
+                    );
+                }
+                _ => return Err(Failure::SessionFiles),
+            }
+        }
+        Ok(())
+    }
+    let mut saved = BTreeMap::new();
+    collect(dir, "", given, budget, &mut saved)?;
+    Ok(saved)
+}
+
 pub(super) fn snapshot(
     folder: &Folder,
     given: &Given,
+    account_tmp: Option<&Path>,
     before: &BTreeSet<String>,
 ) -> Result<Save, Failure> {
     let assignment = given.checkpoint.as_ref().ok_or(Failure::Snapshot)?;
     let mut budget = MAX_UNENCODED_BYTES;
     let journal = journal(folder, given, &mut budget)?;
     let files = files(folder, given, &mut budget)?;
+    let local = local_files(&local_dir(folder, given, account_tmp)?, given, &mut budget)?;
     let deleted = before
         .iter()
         .filter(|n| !files.contains_key(*n))
@@ -119,6 +204,7 @@ pub(super) fn snapshot(
         generation: assignment.generation,
         parent: assignment.revision,
         files,
+        local,
         deleted,
         journal_size: journal.len(),
         journal_digest: hash(journal.as_bytes()),
@@ -129,6 +215,7 @@ pub(super) fn snapshot(
         pair,
     };
     save.check(given.run).map_err(|_| Failure::Snapshot)?;
+    check_local_secrets(&save.pair, given)?;
     Ok(save)
 }
 
@@ -184,6 +271,7 @@ pub(super) async fn prepare(
     folder: &Folder,
     given: &Given,
     continued: bool,
+    account_tmp: Option<&Path>,
     before: &mut BTreeSet<String>,
 ) -> Result<(), Failure> {
     let Some(Assignment {
@@ -201,6 +289,7 @@ pub(super) async fn prepare(
     let revision = revision.ok_or(Failure::Confirmation)?;
     save.check(given.run).map_err(|_| Failure::Snapshot)?;
     let p = &save.pair;
+    check_local_secrets(p, given)?;
     if !continued {
         if folder
             .root
@@ -218,6 +307,31 @@ pub(super) async fn prepare(
     }
     if files(folder, given, &mut budget)? != p.files {
         return Err(Failure::Workspace);
+    }
+    let dir = local_dir(folder, given, account_tmp)?;
+    if !continued || account_tmp.is_some() {
+        if dir
+            .entries()
+            .map_err(|_| Failure::SessionFiles)?
+            .any(|e| !e.is_ok_and(|e| matches!(e.file_name().to_bytes(), b"." | b"..")))
+        {
+            return Err(Failure::SessionFiles);
+        }
+        for (name, file) in &p.local {
+            let path = Path::new(name);
+            dir.at(path.parent().ok_or(Failure::SessionFiles)?)
+                .and_then(|d| {
+                    d.write_with(
+                        path.file_name().unwrap(),
+                        &file.bytes,
+                        Mode::from_raw_mode(0o600),
+                    )
+                })
+                .map_err(|_| Failure::SessionFiles)?;
+        }
+    }
+    if local_files(&dir, given, &mut budget)? != p.local {
+        return Err(Failure::SessionFiles);
     }
     before.extend(p.files.keys().cloned());
     before.extend(p.deleted.iter().cloned());
@@ -241,6 +355,57 @@ mod tests {
     use crate::test_support::TempDir;
     use uuid::Uuid;
 
+    #[test]
+    fn session_files_are_private_to_the_run_and_share_the_snapshot_budget() {
+        let temp = TempDir::new("local");
+        let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
+        let given: Given = serde_json::from_value(serde_json::json!({
+            "run":Uuid::new_v4(),"claim":Uuid::new_v4(),"task":Uuid::new_v4(),"brief":"",
+            "checkpoint":{"generation":1},
+            "secrets":[{"item":"sample","env":"SAMPLE","file":false,"value":"c2FtcGxl"}]
+        }))
+        .unwrap();
+        let run = given.run.to_string();
+        let root = folder.root.join(&run);
+        let home = root.join("home");
+        let notes = home.join("sessions").join(run).join("local/notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::create_dir_all(home.join("sessions/other/local")).unwrap();
+        fs::write(home.join("sessions/other/local/other.md"), "sample").unwrap();
+        fs::write(home.join("agent.db"), "sample").unwrap();
+        fs::write(root.join("session.jsonl"), "{\"line\":\"{}\"}\n").unwrap();
+        fs::create_dir_all(&folder.work).unwrap();
+        fs::write(folder.work.join("work.txt"), "work").unwrap();
+        let capture = || snapshot(&folder, &given, None, &BTreeSet::new());
+        let note = notes.join("note.md");
+        fs::write(&note, "memo").unwrap();
+        let mut saved = capture().unwrap();
+        assert_eq!(saved.pair.local.len(), 1);
+        assert_eq!(saved.pair.local["notes/note.md"].bytes, b"memo");
+        for name in ["../note", "/note", "auth.json", "grants/file", ".hidden"] {
+            assert!(!local_name(name));
+        }
+        for (name, text) in [
+            ("sample.md", "memo"),
+            ("note.md", "sample"),
+            ("note.md", &given.claim.to_string()),
+            ("note.md", "\0"),
+        ] {
+            fs::write(notes.join(name), text).unwrap();
+            assert!(capture().is_err());
+            fs::remove_file(notes.join(name)).unwrap();
+        }
+        let file = saved.pair.local.get_mut("notes/note.md").unwrap();
+        file.sha256 = hash(b"else");
+        saved.digest = saved.pair.digest();
+        assert!(saved.check(given.run).is_err());
+        File::create(note)
+            .unwrap()
+            .set_len((MAX_UNENCODED_BYTES - saved.pair.journal_size - 3) as u64)
+            .unwrap();
+        assert!(matches!(capture(), Err(Failure::SessionFiles)));
+    }
+
     fn replacement(temp: &TempDir) -> (Folder, Pair, BTreeSet<String>) {
         let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
         let target = folder.work.join("reports");
@@ -259,6 +424,7 @@ mod tests {
             generation: 1,
             parent: None,
             files: BTreeMap::from([("reports".into(), file)]),
+            local: BTreeMap::new(),
             deleted: vec!["reports/b".into(), "reports/old/a".into()],
             journal: String::new(),
             journal_size: 0,

@@ -224,3 +224,98 @@ async fn a_relocated_worker_reads_the_answer_given_during_the_wait() {
     assert!(tool.contains("Deliver to Bergen."));
     assert!(!tool.contains("unexpected-access"));
 }
+
+fn session_tool(id: &str, tool: &str, args: Value) -> Step {
+    at_once(Reply::Asked(vec![call(id, tool, args)], usage(100, 20)))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relocating_a_worker_preserves_local_notes_and_spill_ids() {
+    let steps = vec![
+        session_tool(
+            "note",
+            "write",
+            json!({"path":"local://note.md","content":"private delivery note"}),
+        ),
+        command("first", "echo ORIGINAL-OUTPUT; seq 1 20000"),
+        at_once(Reply::Limited(600)),
+        session_tool("read-note", "read", json!({"path":"local://note.md"})),
+        session_tool("read-first", "read", json!({"path":"local://0.log:1-3"})),
+        command("second", "echo SECOND-OUTPUT; seq 1 20000"),
+        session_tool("read-again", "read", json!({"path":"local://0.log:1-3"})),
+        command("report", WRITE_REPORT),
+        at_once(Reply::Stream(vec!["Done.".into()], Some(usage(180, 3)))),
+    ];
+    let (h, _gate) = start("local_resume", steps).await;
+    let (task, run) = queue_engine(
+        &h,
+        TaskOpts {
+            brief: "Keep the local records. local-brief",
+            done_when: r#"{"nonempty_files":["report.md"]}"#,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, key) = h.join("original").await;
+    let node = h.runner("original", &key, 1, &[]);
+    let db = owner(&h).await;
+    wait("quota wait", async || {
+        db.query_opt(
+            "SELECT 1 FROM goals.runs WHERE run_id=$1 AND limit_until IS NOT NULL",
+            &[&run.0],
+        )
+        .await
+        .unwrap()
+    })
+    .await;
+    drop(node);
+    let local = |name| {
+        h.task_dir(name, task)
+            .join(run.0.to_string())
+            .join("home/sessions")
+            .join(run.0.to_string())
+            .join("local")
+    };
+    let original = local("original");
+    let note = fs::read_to_string(original.join("note.md")).unwrap();
+    let first = fs::read_to_string(original.join("0.log")).unwrap();
+    assert!(note.contains("private delivery note") && first.contains("ORIGINAL-OUTPUT"));
+    assert_eq!(asks(&h).len(), 3);
+    let (_, key) = h.join("second").await;
+    assert!(!h.task_dir("second", task).exists());
+    db.execute("UPDATE goals.runs SET state_at=now()-interval '7 minutes',limit_until=now()-interval '6 minutes',not_before=now()-interval '6 minutes' WHERE run_id=$1",&[&run.0]).await.unwrap();
+    let _node = h.runner("second", &key, 1, &[]);
+    let result=wait("relocation",async || db.query_opt("SELECT state,cause,attempt FROM goals.runs WHERE run_id=$1 AND state NOT IN ('checking','running','queued')",&[&run.0]).await.unwrap()).await;
+    let requests = asks(&h);
+    assert_eq!(
+        result.get::<_, String>(0),
+        "proven",
+        "{}",
+        result.get::<_, String>(1)
+    );
+    assert_eq!(result.get::<_, i32>(2), 1);
+    assert_eq!(requests.len(), 9);
+    assert_eq!(
+        requests[3].body.to_string().matches("local-brief").count(),
+        1
+    );
+    let last = |i: usize| texts(&requests[i].body, &["tool"]).pop().unwrap();
+    let checks = [
+        last(4).contains("private delivery note"),
+        last(5).contains("ORIGINAL-OUTPUT"),
+        last(6).contains("local://1.log"),
+        last(7).contains("ORIGINAL-OUTPUT"),
+    ];
+    assert_eq!(
+        checks, [true; 4],
+        "read note, read spill, advance ID, reread original"
+    );
+    let restored = local("second");
+    assert_eq!(fs::read_to_string(restored.join("note.md")).unwrap(), note);
+    assert_eq!(fs::read_to_string(restored.join("0.log")).unwrap(), first);
+    assert!(
+        fs::read_to_string(restored.join("1.log"))
+            .unwrap()
+            .contains("SECOND-OUTPUT")
+    );
+}

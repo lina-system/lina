@@ -502,6 +502,11 @@ fn profile(folders: &[PathBuf], granted: Option<(&Path, bool)>, outbound_ports: 
             r##"(deny file-read* (regex #"/tasks/[^/]+/[^/]+/session[.]jsonl$"))
 "##,
         );
+        out.push_str(&format!(
+            r##"(deny file-read* (require-all (require-not (subpath {})) (regex #"/(home|engine)/sessions/[^/]+/local(/|$)")))
+"##,
+            quoted(&folders[0].to_string_lossy())
+        ));
         out.push_str("(deny network-outbound)\n(allow network-outbound (remote unix-socket))\n");
         for &port in outbound_ports {
             out.push_str(&format!(
@@ -841,6 +846,8 @@ mod tests {
         assert!(!profile(&folders, None, &[]).contains("/srv"));
         assert!(!file.contains("(deny network-outbound)"));
         let gated = profile(&folders, None, &[43210, 43211]);
+        assert!(gated.contains(r#"/sessions/[^/]+/local(/|$)"#));
+        assert!(gated.contains(r#"(require-not (subpath "/h")) (regex"#));
         assert!(gated.contains("(deny network-outbound)"));
         assert!(gated.contains("(allow network-outbound (remote unix-socket))"));
         assert!(gated.contains("(allow network-outbound (remote ip \"localhost:43210\"))"));

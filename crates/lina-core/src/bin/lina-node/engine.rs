@@ -724,7 +724,7 @@ fn mac_account_env(
         ("HOME".to_owned(), run_home.to_string_lossy().into_owned()),
         (
             "LINA_ENGINE_HOME".to_owned(),
-            run_home.to_string_lossy().into_owned(),
+            run_tmp.join("engine").to_string_lossy().into_owned(),
         ),
         (
             "LINA_ENGINE_NATIVES_DIR".to_owned(),
@@ -818,10 +818,8 @@ mod tests {
             Uuid::new_v4(),
             &[work.as_path(), abs_work.as_path(), abs_allowed.as_path()],
         );
-        assert!(
-            env.iter()
-                .any(|(k, v)| k == "LINA_ENGINE_HOME" && v == run_home.to_string_lossy().as_ref())
-        );
+        assert!(env.iter().any(|(k, v)| k == "LINA_ENGINE_HOME"
+            && v == abs_tmp.join("engine").to_string_lossy().as_ref()));
         let count: usize = env
             .iter()
             .find(|(k, _)| k == "GIT_CONFIG_COUNT")

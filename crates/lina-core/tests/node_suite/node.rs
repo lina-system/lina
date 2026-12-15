@@ -878,6 +878,7 @@ fn checkpoint(given: &Value) -> Value {
         generation,
         parent: given["checkpoint"]["revision"].as_i64(),
         files,
+        local: Default::default(),
         deleted: vec![],
         journal_size: journal.len(),
         journal_digest: hash(journal.as_bytes()),

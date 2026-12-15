@@ -18,6 +18,7 @@ pub enum Failure {
     Workspace,
     Journal,
     MissingJournal,
+    SessionFiles,
     Snapshot,
     Confirmation,
 }
@@ -27,6 +28,7 @@ impl Failure {
             Self::Workspace => "resume: workspace manifest mismatch",
             Self::Journal => "resume: journal digest mismatch",
             Self::MissingJournal => "resume: missing journal",
+            Self::SessionFiles => "resume: missing or inconsistent session files",
             Self::Snapshot => "resume: could not save a safe workspace and journal",
             Self::Confirmation => "resume: restoration not confirmed",
         }
@@ -71,6 +73,7 @@ pub struct Pair {
     pub generation: i64,
     pub parent: Option<i64>,
     pub files: BTreeMap<String, SavedFile>,
+    pub local: BTreeMap<String, SavedFile>,
     pub deleted: Vec<String>,
     pub journal: String,
     pub journal_size: usize,
@@ -108,6 +111,26 @@ pub fn allowed(path: &str) -> bool {
     }) && redact::stored(path) == path
 }
 
+pub fn local_name(name: &str) -> bool {
+    allowed(name)
+        && name.len() <= 4096
+        && !name.chars().any(char::is_control)
+        && name.split('/').count() <= 64
+        && name.split('/').all(|part| {
+            !part.starts_with('.')
+                && !matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "agent.db"
+                        | "auth.json"
+                        | "credentials"
+                        | "credentials.json"
+                        | "secrets"
+                        | "grants"
+                        | "session.jsonl"
+                )
+        })
+}
+
 impl Pair {
     pub fn digest(&self) -> String {
         hash(&serde_json::to_vec(self).expect("string keys"))
@@ -134,7 +157,15 @@ impl Save {
             return Err("resume: invalid snapshot size or deletion list");
         }
         let mut total = p.journal_size;
-        for (name, file) in &p.files {
+        if p.local.iter().any(|(name, file)| {
+            !local_name(name)
+                || file.executable
+                || file.bytes.contains(&0)
+                || std::str::from_utf8(&file.bytes).is_err()
+        }) {
+            return Err("resume: invalid session file");
+        }
+        for (name, file) in p.files.iter().chain(&p.local) {
             total = total.saturating_add(file.bytes.len());
             if !allowed(name)
                 || std::str::from_utf8(&file.bytes).is_ok_and(|s| redact::stored(s) != s)
@@ -142,7 +173,7 @@ impl Save {
                 || file.sha256 != hash(&file.bytes)
                 || total > MAX_UNENCODED_BYTES
             {
-                return Err("resume: invalid workspace file");
+                return Err("resume: invalid workspace or session file");
             }
         }
         Journal::validate_snapshot(&p.journal).map_err(|_| "resume: invalid session journal")

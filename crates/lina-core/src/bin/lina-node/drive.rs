@@ -835,7 +835,19 @@ async fn start(
     }
     if tool.name == ENGINE {
         let mut before = std::collections::BTreeSet::new();
-        let baseline = resume::prepare(core, folder, given, prepared.continued, &mut before).await;
+        let account_tmp = dirs
+            .mac_account
+            .filter(|_| dirs.container.is_none())
+            .map(|_| dirs.temp.tmp.as_path());
+        let baseline = resume::prepare(
+            core,
+            folder,
+            given,
+            prepared.continued,
+            account_tmp,
+            &mut before,
+        )
+        .await;
         if given.engine.as_ref().is_some_and(|e| e.resume)
             && let Err(reason) = baseline
         {
@@ -1591,8 +1603,12 @@ pub async fn drive(
                 .before
                 .as_ref()
                 .ok_or(lina_core::goals::resume::Failure::Snapshot)
-                .and_then(|before| resume::snapshot(&folder, &given, before))
-            {
+                .and_then(|before| {
+                    let account_tmp = mac_account
+                        .filter(|_| container.is_none())
+                        .map(|_| run_temp.tmp.as_path());
+                    resume::snapshot(&folder, &given, account_tmp, before)
+                }) {
                 Ok(save) => report.checkpoint = Some(save),
                 Err(_) => report.resume_error = Some(lina_core::goals::resume::Failure::Snapshot),
             }

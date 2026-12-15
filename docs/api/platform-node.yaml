@@ -201,7 +201,7 @@ components:
         digest: {type: string, description: SHA-256 over the ordered worker snapshot.}
         pair:
           type: object
-          required: [run, generation, parent, files, deleted, journal, journal_size, journal_digest]
+          required: [run, generation, parent, files, local, deleted, journal, journal_size, journal_digest]
           properties:
             run: {type: string, format: uuid}
             generation: {type: integer, format: int64}
@@ -212,14 +212,19 @@ components:
             deleted: {type: array, items: {type: string}}
             files:
               type: object
-              additionalProperties:
-                type: object
-                required: [executable, size, sha256, bytes]
-                properties:
-                  executable: {type: boolean}
-                  size: {type: integer, minimum: 0}
-                  sha256: {type: string}
-                  bytes: {type: string, format: byte}
+              additionalProperties: {$ref: '#/components/schemas/SavedFile'}
+            local:
+              type: object
+              description: Private UTF-8 files under this run's local:// root, keyed by relative path.
+              additionalProperties: {$ref: '#/components/schemas/SavedFile'}
+    SavedFile:
+      type: object
+      required: [executable, size, sha256, bytes]
+      properties:
+        executable: {type: boolean}
+        size: {type: integer, minimum: 0}
+        sha256: {type: string}
+        bytes: {type: string, format: byte}
     JoinRequest: {type: object, required: [code], properties: {code: {type: string}}}
     JoinAnswer: {type: object, required: [node, token], properties: {node: {type: string, format: uuid}, token: {type: string}}}
     PollRequest:
@@ -566,7 +571,7 @@ components:
         line: {type: string, nullable: true}
         limit_until: {type: integer, nullable: true}
         checkpoint: {$ref: '#/components/schemas/WorkerSave'}
-        resume_error: {type: string, enum: [workspace, journal, missing_journal, snapshot, confirmation]}
+        resume_error: {type: string, enum: [workspace, journal, missing_journal, session_files, snapshot, confirmation]}
         leak: {type: object, nullable: true, required: [item, file], properties: {item: {type: string}, file: {type: string}}}
         read: {type: array, items: {type: string, format: uuid}, description: "The receipt (answer) of each note that was written into the tool's input before its result (lina#1058). Only a note handed under this claim counts, and only for the version of the answer it carried; the core accepts no run that ends with an answer of the person it has not read."}
     # One request of the owner's client for a run's preview (lina#601). `path` starts with `/` and carries the query; `body` is base64.
