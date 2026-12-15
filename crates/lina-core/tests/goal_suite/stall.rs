@@ -1,18 +1,20 @@
 //! Runs that write no activity while their node keeps the lease (lina#1194). Every check reads the thresholds on a clock
 //! the test gives, so no test waits for them.
 
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::common::*;
 use lina_core::goals::{EndedBy, STALL, Stall, Wait};
+use reqwest::StatusCode;
 
 const LEASE: Duration = Duration::from_secs(24 * 60 * 60);
 const MIN: Duration = Duration::from_secs(60);
 
 struct Quiet {
-    _db: Database,
+    db: Database,
     s: Store,
     machine: MachineId,
+    token: String,
     goal: GoalId,
     task: TaskId,
     run: RunId,
@@ -24,7 +26,7 @@ struct Quiet {
 impl Quiet {
     async fn new(name: &str) -> Self {
         let (db, s) = store(name).await;
-        let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+        let (machine, token) = join_machine(&s, "m1", &["claude"], &[]).await;
         let (goal, _, tasks) = open_goal(
             &s,
             "alpha",
@@ -35,9 +37,10 @@ impl Quiet {
         .await;
         let claimed = claim(&s, machine, tasks[0]).await;
         let mut q = Self {
-            _db: db,
+            db,
             s,
             machine,
+            token,
             goal,
             task: tasks[0],
             run: claimed.run,
@@ -56,8 +59,40 @@ impl Quiet {
     }
 
     async fn sweep(&self, minutes: u32) {
-        let now = self.at + MIN * minutes;
+        self.sweep_at(self.at + MIN * minutes).await;
+    }
+
+    async fn sweep_at(&self, now: SystemTime) {
         shared(&self.s, async |tx| goals::runs_stall(tx, now, STALL).await).await;
+    }
+
+    /// Posts activity rows as the run's node does, under the claim it holds now.
+    async fn post(&self, core: &Core, rows: Value) -> StatusCode {
+        http()
+            .post(format!(
+                "{}/api/lina/node/runs/{}/activity",
+                crate::lina_node::base(core),
+                self.run.0
+            ))
+            .bearer_auth(&self.token)
+            .json(&json!({"claim": self.claim.0, "lines": rows}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn renew(&self) {
+        let renewed = shared(&self.s, async |tx| {
+            goals::run_renew(tx, self.run, self.claim, LEASE).await
+        })
+        .await;
+        assert!(renewed);
+    }
+
+    async fn claimed_at(&self) -> SystemTime {
+        let sql = "SELECT state_at FROM goals.runs WHERE run_id = $1";
+        q1(&self.s, sql, &[&self.run.0]).await
     }
 
     async fn marks(&self) -> i64 {
@@ -70,13 +105,24 @@ impl Quiet {
         let sql = "SELECT state FROM goals.runs WHERE run_id = $1";
         q1(&self.s, sql, &[&self.run.0]).await
     }
+}
 
-    async fn step(&self, seq: i64, phase: &str) {
-        let data =
-            json!({"id": "c1", "name": "bash", "phase": phase, "intent": null, "failed": null});
-        let sql = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at) VALUES ($1, $2, 'step', $3, now())";
-        exec(&self.s, sql, &[&self.run.0, &seq, &data]).await;
+fn unix(at: SystemTime) -> i64 {
+    i64::try_from(at.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap()
+}
+
+fn at_unix(seconds: i64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(u64::try_from(seconds).unwrap())
+}
+
+/// A `bash` step row as the node sends it, with a declared deadline on a start when `until` is given.
+fn bash(seq: i64, id: &str, phase: &str, at: i64, until: Option<i64>) -> Value {
+    let mut row = json!({"seq": seq, "at": at, "kind": "step",
+        "data": {"id": id, "name": "bash", "phase": phase, "intent": null, "failed": null}});
+    if let Some(until) = until {
+        row["data"]["command_until"] = json!(until);
     }
+    row
 }
 
 async fn claim(s: &Store, machine: MachineId, task: TaskId) -> Claimed {
@@ -143,7 +189,7 @@ async fn a_quiet_run_is_marked_once_per_quiet_spell_and_stopped_as_stalled_at_th
 }
 
 #[tokio::test]
-async fn waiting_on_the_person_a_usage_limit_or_a_declared_command_is_not_quiet() {
+async fn waiting_on_the_person_or_a_usage_limit_is_not_quiet() {
     let mut q = Quiet::new("stall_waits").await;
 
     // An open to-do on the run's task, as an approval card is, holds the clock while it is open.
@@ -167,19 +213,6 @@ async fn waiting_on_the_person_a_usage_limit_or_a_declared_command_is_not_quiet(
         "the clock starts again once the person's to-do ends"
     );
 
-    // A step started and not ended holds the clock for an hour from its start.
-    q.step(1, "start").await;
-    q.wrote().await;
-    q.sweep(59).await;
-    q.sweep(79).await;
-    assert_eq!(q.marks().await, 0);
-    q.sweep(81).await;
-    assert_eq!(q.marks().await, 1, "a step held past its hour is quiet");
-    q.step(2, "end").await;
-    q.wrote().await;
-    q.sweep(21).await;
-    assert_eq!(q.marks().await, 2, "an ended step holds nothing");
-
     // A usage-limit wait leaves `running`, and the next claim starts the clock again.
     let until = SystemTime::now();
     let waits = shared(&q.s, async |tx| {
@@ -202,7 +235,7 @@ async fn waiting_on_the_person_a_usage_limit_or_a_declared_command_is_not_quiet(
     )
     .await;
     q.sweep(39).await;
-    assert_eq!((q.marks().await, q.state().await), (3, "running".into()));
+    assert_eq!((q.marks().await, q.state().await), (1, "running".into()));
 }
 
 #[tokio::test]
@@ -312,4 +345,287 @@ fn opened_with(req: &Request) -> String {
         .find(|m| m["role"] == "user")
         .map(|m| content(&m))
         .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_declared_command_holds_the_clock_until_its_deadline_and_no_replay_moves_it() {
+    let mut q = Quiet::new("stall_command_deadline").await;
+    let m = keyed(Vec::new());
+    let core = Core::start(&q.db, &m);
+    let at = unix(SystemTime::now());
+    let until = at + 90 * 60;
+    let start = bash(1, "build", "start", at, Some(until));
+    assert_eq!(q.post(&core, json!([start])).await, StatusCode::NO_CONTENT);
+    // The same row again with a later deadline is a replay and is skipped; a new start of the same step is refused.
+    let mut later = start.clone();
+    later["data"]["command_until"] = json!(until + 3600);
+    assert_eq!(
+        q.post(&core, json!([later.clone()])).await,
+        StatusCode::NO_CONTENT
+    );
+    later["seq"] = json!(2);
+    assert_eq!(q.post(&core, json!([later])).await, StatusCode::BAD_REQUEST);
+    q.renew().await;
+
+    let deadline = at_unix(until);
+    q.sweep_at(deadline - Duration::from_secs(1)).await;
+    assert_eq!(
+        (q.marks().await, q.state().await),
+        (0, "running".into()),
+        "89 quiet minutes inside the declared command"
+    );
+    q.at = deadline;
+    q.sweep_at(deadline + STALL.wake - Duration::from_secs(1))
+        .await;
+    assert_eq!(q.marks().await, 0, "the quiet time starts at the deadline");
+    q.sweep(20).await;
+    assert_eq!(
+        q.marks().await,
+        1,
+        "first stall 20 minutes after the deadline"
+    );
+    q.sweep(40).await;
+    let sql = "SELECT state || ' ' || cause FROM goals.runs WHERE run_id = $1";
+    let ended: String = q1(&q.s, sql, &[&q.run.0]).await;
+    assert_eq!(ended, "rejected stalled: no activity for 40 minutes");
+}
+
+/// The node sends the earlier of the shell's and the run's own deadlines. A run's wall time may pass 12 hours and starts
+/// only after the node prepared the run, so a deadline 13 hours after the claim still holds the clock.
+#[tokio::test]
+async fn a_declared_command_holds_past_twelve_hours_after_the_claim_until_its_own_deadline() {
+    let mut q = Quiet::new("stall_command_long").await;
+    let m = keyed(Vec::new());
+    let core = Core::start(&q.db, &m);
+    let at = unix(SystemTime::now());
+    let until = at + 13 * 3600;
+    let start = bash(1, "build", "start", at, Some(until));
+    assert_eq!(q.post(&core, json!([start])).await, StatusCode::NO_CONTENT);
+    let twelve = q.claimed_at().await + Duration::from_secs(12 * 3600);
+    q.sweep_at(twelve + STALL.stop).await;
+    let deadline = at_unix(until);
+    q.sweep_at(deadline - Duration::from_secs(1)).await;
+    assert_eq!(
+        (q.marks().await, q.state().await),
+        (0, "running".into()),
+        "held 12 hours and 40 minutes after the claim, up to its own deadline"
+    );
+    q.at = deadline;
+    q.sweep(19).await;
+    assert_eq!(q.marks().await, 0);
+    q.sweep(20).await;
+    assert_eq!(
+        q.marks().await,
+        1,
+        "first stall 20 minutes after the deadline"
+    );
+}
+
+/// A short deadline, as a node with a short wall time sends, ends the hold early, and nothing posted after it moves it.
+#[tokio::test]
+async fn a_short_declared_deadline_ends_the_hold_and_no_later_row_reopens_it() {
+    let mut q = Quiet::new("stall_command_short").await;
+    let m = keyed(Vec::new());
+    let core = Core::start(&q.db, &m);
+    let at = unix(SystemTime::now());
+    let until = at + 120;
+    let start = bash(1, "build", "start", at, Some(until));
+    assert_eq!(
+        q.post(&core, json!([start.clone()])).await,
+        StatusCode::NO_CONTENT
+    );
+    let mut later = start.clone();
+    later["data"]["command_until"] = json!(at + 6 * 3600);
+    assert_eq!(
+        q.post(&core, json!([later.clone()])).await,
+        StatusCode::NO_CONTENT
+    );
+    later["seq"] = json!(2);
+    assert_eq!(q.post(&core, json!([later])).await, StatusCode::BAD_REQUEST);
+    q.renew().await;
+    let deadline = at_unix(until);
+    q.at = deadline;
+    q.sweep(19).await;
+    assert_eq!(q.marks().await, 0);
+    q.sweep(20).await;
+    assert_eq!(
+        q.marks().await,
+        1,
+        "two minutes of hold, then the usual quiet time"
+    );
+    q.sweep(40).await;
+    assert_eq!(q.state().await, "rejected");
+}
+
+#[tokio::test]
+async fn the_command_s_own_end_releases_it_and_another_step_s_end_does_not() {
+    let mut q = Quiet::new("stall_command_end").await;
+    let m = keyed(Vec::new());
+    let core = Core::start(&q.db, &m);
+    let at = unix(SystemTime::now());
+    let rows = json!([
+        bash(1, "build", "start", at, Some(at + 90 * 60)),
+        bash(2, "probe", "start", at, None),
+        bash(3, "probe", "end", at, None)
+    ]);
+    assert_eq!(q.post(&core, rows).await, StatusCode::NO_CONTENT);
+    q.at = q1(
+        &q.s,
+        "SELECT activity_at FROM goals.runs WHERE run_id = $1",
+        &[&q.run.0],
+    )
+    .await;
+    q.sweep(30).await;
+    assert_eq!(
+        q.marks().await,
+        0,
+        "another step's end leaves the build held"
+    );
+    let end = json!([bash(4, "build", "end", at, None)]);
+    assert_eq!(q.post(&core, end).await, StatusCode::NO_CONTENT);
+    q.at = q1(
+        &q.s,
+        "SELECT activity_at FROM goals.runs WHERE run_id = $1",
+        &[&q.run.0],
+    )
+    .await;
+    q.sweep(19).await;
+    assert_eq!(q.marks().await, 0);
+    q.sweep(20).await;
+    assert_eq!(q.marks().await, 1, "the build's end released its hold");
+}
+
+#[tokio::test]
+async fn a_command_declared_under_an_earlier_claim_holds_nothing_after_the_run_is_claimed_again() {
+    let mut q = Quiet::new("stall_command_claim").await;
+    let m = keyed(Vec::new());
+    let core = Core::start(&q.db, &m);
+    let at = unix(SystemTime::now());
+    let start = bash(1, "build", "start", at, Some(at + 6 * 3600));
+    assert_eq!(q.post(&core, json!([start])).await, StatusCode::NO_CONTENT);
+    let waits = shared(&q.s, async |tx| {
+        goals::run_waits(tx, q.run, q.claim, SystemTime::now(), Wait::Limit).await
+    })
+    .await;
+    assert!(waits);
+    let again = shared(&q.s, async |tx| {
+        goals::run_claim(tx, q.machine, &["claude".into()], &[], LEASE).await
+    })
+    .await
+    .expect("the run is claimed again after its reset");
+    assert_eq!(again.run, q.run);
+    q.claim = again.claim;
+    q.at = q.claimed_at().await;
+    q.sweep(19).await;
+    assert_eq!(q.marks().await, 0);
+    q.sweep(20).await;
+    assert_eq!(
+        (q.marks().await, q.state().await),
+        (1, "running".into()),
+        "the earlier claim's deadline is hours away and holds nothing"
+    );
+}
+
+/// Each row on a run of its own, written as the store holds it: `claim` stamps the start of the run's claim on it.
+/// Only a declared `bash` start of the current claim with no end there holds the clock.
+#[tokio::test]
+async fn only_a_declared_bash_start_of_the_current_claim_holds_the_clock() {
+    let (_db, s) = store("stall_command_rows").await;
+    let (machine, _) = join_machine(&s, "m1", &["claude"], &[]).await;
+    let at = unix(SystemTime::now());
+    let until = at + 90 * 60;
+    let start = |data: Value| (data, None::<Value>);
+    let declared = json!({"id": "build", "name": "bash", "phase": "start", "intent": null, "failed": null,
+        "command_until": until, "claim": true});
+    let with = |key: &str, value: Value| {
+        let mut data = declared.clone();
+        data[key] = value;
+        data
+    };
+    let ended = |claim: bool| json!({"id": "build", "name": "bash", "phase": "end", "intent": null, "failed": false, "claim": claim});
+    let cases = [
+        ("declared", start(declared.clone()), true),
+        (
+            "ended in another claim",
+            (declared.clone(), Some(ended(false))),
+            true,
+        ),
+        ("ended", (declared.clone(), Some(ended(true))), false),
+        (
+            "written before claims were stamped",
+            start(with("claim", json!(false))),
+            false,
+        ),
+        ("plain", start(with("command_until", Value::Null)), false),
+        (
+            "with an intent",
+            start(with("intent", json!("Run the build"))),
+            false,
+        ),
+        ("already failed", start(with("failed", json!(false))), false),
+        ("not bash", start(with("name", json!("read"))), false),
+        (
+            "deadline at its start",
+            start(with("command_until", json!(at))),
+            false,
+        ),
+    ];
+    let mut runs = Vec::new();
+    for (name, (first, second), _) in &cases {
+        let (_, _, tasks) =
+            open_goal(&s, "alpha", name, "Build it.", &[new_task(name, other())]).await;
+        let run = claim(&s, machine, tasks[0]).await.run;
+        for (seq, data) in [Some(first), second.as_ref()]
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let seq = i64::try_from(seq).unwrap() + 1;
+            let mut data = data.clone();
+            let stamped = data["claim"] == true;
+            data.as_object_mut().unwrap().remove("claim");
+            if data["command_until"].is_null() {
+                data.as_object_mut().unwrap().remove("command_until");
+            }
+            let sql = "INSERT INTO goals.run_activity (run_id, seq, kind, data, at)
+                SELECT $1, $2::bigint, 'step', CASE WHEN $4::boolean THEN $3::jsonb || jsonb_build_object('claim_at_us',
+                    (extract(epoch FROM r.state_at) * 1000000)::bigint)
+                    WHEN $5::boolean THEN $3::jsonb || jsonb_build_object('claim_at_us', 1)
+                    ELSE $3::jsonb END, to_timestamp($6::float8) FROM goals.runs r WHERE r.run_id = $1";
+            let other_claim = !stamped && seq == 2;
+            exec(
+                &s,
+                sql,
+                &[&run.0, &seq, &data, &stamped, &other_claim, &(at as f64)],
+            )
+            .await;
+        }
+        runs.push(run);
+    }
+    // Every run went quiet when the last of them was claimed, before the declared deadline.
+    let quiet: SystemTime = q1(
+        &s,
+        "SELECT max(state_at) FROM goals.runs WHERE state = 'running'",
+        &[],
+    )
+    .await;
+    exec(
+        &s,
+        "UPDATE goals.runs SET activity_at = $1 WHERE state = 'running'",
+        &[&quiet],
+    )
+    .await;
+    assert!(quiet + STALL.wake < at_unix(until));
+    let now = quiet + STALL.wake;
+    shared(&s, async |tx| goals::runs_stall(tx, now, STALL).await).await;
+    for ((name, _, holds), run) in cases.iter().zip(&runs) {
+        let marked: bool = q1(
+            &s,
+            "SELECT EXISTS (SELECT FROM goals.decisions WHERE data->>'kind' = 'progress_stalled'
+                AND (data->>'run_id')::uuid = $1)",
+            &[&run.0],
+        )
+        .await;
+        assert_eq!(marked, !holds, "{name}");
+    }
 }
