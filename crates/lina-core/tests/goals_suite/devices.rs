@@ -330,10 +330,6 @@ async fn node_reports_only_the_outcome_of_the_requested_login() {
                 &binary,
                 format!(
                     r#"#!/bin/sh
-if [ "$*" = "--version" ]; then
-    : > "$0.checked"
-    exit 2
-fi
 if [ "$*" = "login status" ] || [ "$*" = "auth status" ]; then
     echo status >> "$HOME/calls"
     echo '{ADDRESS}' >&2
@@ -341,11 +337,11 @@ if [ "$*" = "login status" ] || [ "$*" = "auth status" ]; then
 fi
 [ "$*" = "{args}" ] || exit 2
 echo login >> "$HOME/calls"
-if [ "{case}" = none ]; then
-    until [ -f "$0.checked" ]; do /bin/sleep 0.01; done
-    /bin/rm "$0"
-fi
 echo '{ADDRESS}' >&2
+if [ "{case}" = none ]; then
+    printf '#!%s/missing-interpreter\n' "$HOME" > "$0" || exit 1
+    exit 0
+fi
 exit {exit}
 "#
                 ),
@@ -371,7 +367,7 @@ exit {exit}
             assert_eq!(target, tool);
             let (tools, _) = s.tools().await;
             let row = tools.as_array().unwrap().iter().find(|r| r["name"] == tool);
-            if state != "started" && (exit.is_none() || row.is_some()) {
+            if state != "started" && row.is_some() == exit.is_some() {
                 break row.cloned();
             }
             assert!(Instant::now() < until, "{case}: {tool} {state} {tools}");
@@ -381,6 +377,7 @@ exit {exit}
         let errors = fs::read_to_string(folder.join("errors")).unwrap();
         ok! { !errors.contains(ADDRESS) };
         eq! { s.asks().await[0].2.as_str(), outcome, "{errors}" };
+        assert_eq!(folder.join(tool).is_file(), exit.is_some());
         if exit.is_none() {
             ok! { !folder.join("calls").exists() };
         } else {
