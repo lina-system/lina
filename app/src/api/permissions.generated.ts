@@ -87,6 +87,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/oauth/flows": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["oauthStart"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/flows/{flow_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["oauthStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/flows/{flow_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["oauthCancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/flows/{flow_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["oauthComplete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/oauth/grants/{grant_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["oauthRevoke"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/pair": {
         parameters: {
             query?: never;
@@ -208,6 +288,59 @@ export interface components {
                 code: string;
                 message: string;
             };
+        };
+        OAuthCancelled: {
+            flow_id: string;
+            status: string;
+        };
+        OAuthCompleted: {
+            flow_id: string;
+            generation: number;
+            grant_id: string;
+            /** @enum {string} */
+            status: "completed";
+        };
+        /** @enum {string} */
+        OAuthMode: "loopback_ip" | "loopback_localhost" | "deep_link" | "manual_paste";
+        OAuthQuery: {
+            query: string;
+        };
+        OAuthRevoked: {
+            grant_id: string;
+            revoked: boolean;
+        };
+        OAuthStart: {
+            account?: string;
+            agent: string;
+            redirect_mode?: components["schemas"]["OAuthMode"];
+            route: string;
+        };
+        OAuthStarted: {
+            /** Format: uri */
+            authorize_url: string;
+            expires_at: number;
+            /** Format: uuid */
+            flow_id: string;
+            /** Format: uuid */
+            grant_id: string;
+            redirect_candidates: string[];
+            redirect_mode: components["schemas"]["OAuthMode"];
+            redirect_uri: string;
+            state: string;
+            /** @enum {string} */
+            status: "pending";
+        };
+        OAuthStatus: {
+            account: string;
+            agent: string;
+            error?: string;
+            expires_at: number;
+            flow_id: string;
+            generation?: number;
+            grant_id: string;
+            route: string;
+            /** @enum {string} */
+            status: "pending" | "completed" | "cancelled" | "expired" | "failed";
         };
         Paired: {
             /** Format: uuid */
@@ -431,6 +564,137 @@ export interface operations {
             403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["ErrorResponse"];
             500: components["responses"]["StoreError"];
+        };
+    };
+    oauthStart: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthStart"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthStarted"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    oauthStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                flow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthStatus"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    oauthCancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                flow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthCancelled"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    oauthComplete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                flow_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OAuthQuery"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthCompleted"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            default: components["responses"]["ErrorResponse"];
+        };
+    };
+    oauthRevoke: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OAuthRevoked"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            default: components["responses"]["ErrorResponse"];
         };
     };
     pair: {

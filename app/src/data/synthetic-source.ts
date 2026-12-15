@@ -9,7 +9,7 @@ import { latestRun } from "../model/items";
 import { compareNotices, olderThan } from "../model/notice";
 import { mergePatch } from "../model/settings";
 import { base64UrlBytes, type PushManagerLike, type PushSubscriptionLike } from "../push";
-import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult } from "./source";
+import { nowSeconds, type AgentTalkResult, type ChangeHandlers, type ChangeSocket, type DeskFile, type DeskSearch, type GoalSources, type ReadResult, type ReportImage, type Source, type WriteResult, type OAuth } from "./source";
 import type { AccessCan } from "../views/access-model";
 import { sourceFiles, type DeskRef, type ViewEdit, type ViewList } from "../views/view-model";
 import { SyntheticAccess } from "./synthetic-access";
@@ -895,6 +895,27 @@ export class SyntheticSource implements Source {
   }
   removePushSubscription = async (body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> => ({ ok: true, data: { ok: true, removed: (this.push.removes += 1, this.push.subscriptions.delete(body.endpoint)) } });
 
+  private oauthFlow?: OAuth["OAuthStatus"];
+  async oauthStatus(id: string): Promise<ReadResult<OAuth["OAuthStatus"]>> {
+    const at = nowSeconds();
+    return this.oauthFlow?.flow_id === id ? { kind: "data", data: this.oauthFlow, at } : { kind: "missing", at };
+  }
+  async startOAuth(input: OAuth["OAuthStart"]): Promise<WriteResult<OAuth["OAuthStarted"]>> {
+    const redirect_candidates = ["http://127.0.0.1:43123/callback", "http://localhost:43123/callback", "lina://oauth/callback"];
+    const redirect_mode = input.redirect_mode ?? "loopback_ip";
+    const redirect_uri = redirect_candidates[redirect_mode === "deep_link" ? 2 : redirect_mode === "loopback_localhost" ? 1 : 0];
+    this.oauthFlow = { flow_id: "demo", grant_id: "demo", status: "pending", expires_at: nowSeconds() + 600, agent: input.agent, route: input.route, account: input.account ?? "default" };
+    return { ok: true, data: { flow_id: "demo", grant_id: "demo", state: "demo", authorize_url: "https://example.invalid/?state=demo", status: "pending", expires_at: nowSeconds() + 600, redirect_candidates, redirect_mode, redirect_uri } };
+  }
+  async completeOAuth(id: string, query: string) {
+    const accepted = new URLSearchParams(query).get("state") === "demo" && this.oauthFlow?.flow_id === id && this.oauthFlow.status === "pending";
+    if (accepted && this.oauthFlow) this.oauthFlow.status = "completed";
+    return accepted ? { ok: true, data: { flow_id: id, status: "completed", grant_id: id, generation: 1 } } as const : { ok: false, status: 400, detail: "Invalid state" } as const;
+  }
+  async cancelOAuth(id: string) {
+    if (this.oauthFlow?.flow_id === id) this.oauthFlow.status = "cancelled";
+    return { ok: true, data: { flow_id: id, status: "cancelled" } } as const; }
+  async revokeOAuth(id: string) { return { ok: true, data: { grant_id: id, revoked: true } } as const; }
   async signInDevice(name: string, tool: string): Promise<WriteResult<DeviceAsk>> {
     const machine = this.scene.devices.nodes.find((e) => e.name === name), found = machine?.tools.find((e) => e.name === tool);
     if (!machine) return fail(404, "no work machine has this name");

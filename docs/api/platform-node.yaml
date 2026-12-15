@@ -92,6 +92,18 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '409': {$ref: '#/components/responses/StaleClaim'}
         '500': {$ref: '#/components/responses/StoreError'}
+  /sign-ins/{ask}/end:
+    post:
+      operationId: nodeSignInEnd
+      description: Only the node that received this request can report its outcome once within ten minutes. Send no tool output.
+      parameters: [{name: ask, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SignInReport'}}}}
+      responses:
+        '204': {description: Recorded}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '409': {description: Request closed, expired or assigned to another node}
+        '400': {description: Invalid outcome or unexpected field}
+        '500': {$ref: '#/components/responses/StoreError'}
   /probes/{probe}/end:
     post:
       operationId: nodeProbeEnd
@@ -175,6 +187,7 @@ components:
       type: object
       required: [room, tools, claims, facts]
       properties:
+        accepts_sign_in: {type: boolean, default: false}
         facts: {$ref: '#/components/schemas/Facts'}
         room: {type: integer, minimum: 0}
         free_gpus: {type: array, items: {type: integer, minimum: 0}}
@@ -200,10 +213,19 @@ components:
         hostname: {type: string, description: "The name the machine gives itself; an ssh target naming it or the node's name is one of the person's own machines."}
         os_only: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
     Held: {type: object, required: [run, claim], properties: {run: {type: string, format: uuid}, claim: {type: string, format: uuid}}}
+    SignIn:
+      type: object
+      required: [ask, tool]
+      properties: {ask: {type: string, format: uuid}, tool: {type: string}}
+    SignInReport:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties: {outcome: {type: string, enum: [signed_in, cancelled, failed]}}
     PollAnswer:
       type: object
       required: [run, stop, notes, lease]
-      properties: {run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
+      properties: {sign_in: {$ref: '#/components/schemas/SignIn'}, run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
     RunAnswer:
       type: object
       description: "One answer on a to-do of the run's task (lina#573). The node writes the answers to runs/<run>/answers/answers.md, a folder of mode 0700 the run cannot write: a container slot mounts it read-only at its own path, a macOS account slot reads it through an entry for that run's account alone, and the brief ends with the line 'Answers file: <path>'."

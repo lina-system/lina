@@ -65,8 +65,12 @@ export const nodeLine = (row: DeviceRow) => [connectionWord(row), ...row.tools.f
 export const joinCommand = (origin: string, invite: NodeInvite) => `lina-node join ${origin} ${invite.code}`;
 export const nodeMeasure = (node: RecordNode) => [node.os && W.osWord[node.os], node.arch, node.cpus !== null && W.cpuCount(node.cpus), node.memory !== null && W.memoryGb(Math.round(node.memory / 1024)), W.gpuCount(node.gpus.length)].filter(Boolean).join(SEP);
 
-export const machineToolLine = ({ state, failure }: MachineTool, now: number) =>
-  failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];
+export const machineToolLine = ({ state, failure, signIn, signingIn }: MachineTool, now: number) => {
+  const health = failure ? [W.failureWord[failure.kind], ago(Math.max(0, now - failure.since))].join(SEP) : W.toolState[state];
+  if (signingIn) return health;
+  const outcome = signIn === "signed_in" ? W.loggedIn : signIn === "cancelled" ? W.loginCancelled : signIn === "failed" ? W.loginFailed : null;
+  return outcome ? [health, outcome].join(SEP) : health;
+};
 export const capField = (role: DeviceRole): "cap" | "named_cap" => (role === "work" ? "cap" : "named_cap");
 export const capOf = (row: DeviceRow) => (row.role === "work" ? row.device.cap : (row.device.named_cap ?? row.device.cap)) ?? CAP_MIN;
 

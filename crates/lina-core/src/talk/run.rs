@@ -822,7 +822,15 @@ async fn start(
         })
     };
     let granted = match setup.kind {
-        Kind::App => servers::read(&services.home, &setup.mcp),
+        Kind::App => {
+            servers::read_for_agent(
+                &services.home,
+                turn.agent.as_str(),
+                &setup.mcp,
+                services.mcp_oauth.as_deref(),
+            )
+            .await
+        }
         Kind::Goal => Granted::default(),
     };
     setup.servers = granted.servers;

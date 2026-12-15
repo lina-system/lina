@@ -659,6 +659,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         embed: model.embedding(),
         forge: None,
         home: run.home,
+        mcp_oauth: None,
         model,
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         refine: Notify::new(),

@@ -44,6 +44,7 @@ pub struct Failing {
 
 #[derive(Deserialize)]
 pub struct Answer {
+    pub sign_in: Option<lina_core::nodes::SignIn>,
     pub run: Option<Given>,
     pub stop: Vec<Uuid>,
     pub lease: f64,
@@ -376,7 +377,7 @@ impl Core {
     ) -> Result<Answer, CallError> {
         let body = json!({
             "facts": facts, "room": room, "free_gpus": free_gpus,
-            "tools": tools, "failing": failing, "claims": claims,
+            "tools": tools, "failing": failing, "claims": claims, "accepts_sign_in": true,
         });
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
@@ -485,7 +486,16 @@ impl Core {
     /// Delivers a probe report; 409 means the probe is no longer open (timed out or not this node's), so the
     /// node stops instead of retrying.
     pub async fn probe_end(&self, probe: Uuid, report: &ProbeReport) -> Result<(), CallError> {
-        let url = Url::parse(&format!("{}/probes/{probe}/end", self.base))?;
+        self.finish_request(&format!("probes/{probe}"), report)
+            .await
+    }
+
+    pub async fn finish_request(
+        &self,
+        path: &str,
+        report: &impl Serialize,
+    ) -> Result<(), CallError> {
+        let url = Url::parse(&format!("{}/{path}/end", self.base))?;
         let status = self
             .req(Method::POST, url)
             .json(report)
