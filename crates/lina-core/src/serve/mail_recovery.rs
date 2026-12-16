@@ -24,6 +24,7 @@ pub(super) struct Hold {
     account: mail::MailAccount,
     base: String,
     attempt: Option<Attempt>,
+    question: Arc<std::sync::OnceLock<ReturnedQuestion>>,
 }
 
 impl Hold {
@@ -33,6 +34,7 @@ impl Hold {
             account,
             base: base.to_owned(),
             attempt: None,
+            question: Arc::default(),
         }
     }
 }
@@ -42,6 +44,11 @@ struct Attempt {
     notice: Uuid,
     device: String,
     expires: Instant,
+}
+
+struct ReturnedQuestion {
+    notice: Uuid,
+    bindings: Vec<(Uuid, i64)>,
 }
 
 #[derive(Deserialize)]
@@ -79,11 +86,20 @@ async fn question(State(app): AppState, device: Device, Path(id): Path<String>) 
         .await
         .map_err(|e| Refusal::store(e.into()))?
         .ok_or_else(unavailable)?;
+    drop(client);
     let now = Instant::now();
     if hold.attempt.as_ref().is_some_and(|a| a.expires <= now) {
         hold.attempt = None;
     }
     let device = device.owner_identity();
+    let bindings = app
+        .mail_periods
+        .lock()
+        .await
+        .values()
+        .filter(|b| mail::MailAccount::of(&b.account) == hold.account)
+        .map(|b| (b.schedule.routine, b.schedule.revision))
+        .collect();
     let attempt = hold.attempt.get_or_insert_with(|| Attempt {
         id: Uuid::new_v4(),
         notice,
@@ -97,7 +113,30 @@ async fn question(State(app): AppState, device: Device, Path(id): Path<String>) 
         "question": "Check whether this mail account can read messages again?",
         "attempt": attempt.id
     });
-    Ok(([("cache-control", "no-store")], Json(reply)).into_response())
+    let returned = hold.question.clone();
+    let body = axum::body::Body::from_stream(futures_util::stream::once(async move {
+        let bytes = reply.to_string();
+        returned.get_or_init(|| ReturnedQuestion { notice, bindings });
+        Ok::<_, std::convert::Infallible>(bytes)
+    }));
+    Ok((
+        [
+            ("cache-control", "no-store"),
+            ("content-type", "application/json"),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+impl Hold {
+    pub(super) fn returned(&self, b: &crate::scheduler::period::Binding) -> Option<(Uuid, String)> {
+        let a = self.question.get()?;
+        (a.bindings
+            .contains(&(b.schedule.routine, b.schedule.revision))
+            && self.account == mail::MailAccount::of(&b.account))
+        .then(|| (a.notice, self.at.clone()))
+    }
 }
 
 async fn answer(

@@ -151,7 +151,76 @@ async fn launch(
     let mail = format!("http://{}", mock.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(mock, app).await.unwrap() });
     let args = server::owner_args(&home);
-    let model = Magpie::start(if period {
+    let model = Magpie::start(if account == "report-period@example.test" {
+        let mut replies = Vec::new();
+        for n in 1..=9 {
+            if n == 6 {
+                replies.push(crate::Reply::Stream(
+                    vec!["Recovered one mail message".into()],
+                    None,
+                ));
+                continue;
+            }
+            let args = match n {
+                4 => json!({"reason":"grant_refused","source":"mail_count"}),
+                5 => json!({"reason":"sign_in_refused"}),
+                _ => json!({"reason":"sign_in_refused","source":"mail_count"}),
+            };
+            replies.push(crate::Reply::Calls(vec![(
+                format!("fail-{n}"),
+                "routine_report_failure".into(),
+                args,
+            )]));
+            replies.push(crate::Reply::Stream(
+                vec!["Mail access refused".into()],
+                None,
+            ));
+        }
+        replies.push(crate::Reply::Calls(vec![(
+            "quiet".into(),
+            "routine_no_update".into(),
+            json!({}),
+        )]));
+        replies.push(crate::Reply::Stream(
+            vec!["Quiet draft must stay hidden".into()],
+            None,
+        ));
+        replies.push(crate::Reply::Calls(vec![
+            (
+                "mail-side".into(),
+                "routine_report_failure".into(),
+                json!({"source":"mail_count","reason":"sign_in_refused"}),
+            ),
+            (
+                "other-side".into(),
+                "routine_report_failure".into(),
+                json!({"reason":"Other check failed"}),
+            ),
+        ]));
+        replies.push(crate::Reply::Stream(
+            vec!["Mail access refused".into()],
+            None,
+        ));
+        replies.push(crate::Reply::Calls(vec![(
+            "other-routine".into(),
+            "routine_report_failure".into(),
+            json!({"source":"mail_count","reason":"sign_in_refused"}),
+        )]));
+        replies.push(crate::Reply::Stream(
+            vec!["Mail access refused".into()],
+            None,
+        ));
+        replies.push(crate::Reply::Calls(vec![(
+            "other-account".into(),
+            "routine_report_failure".into(),
+            json!({"source":"mail_count","reason":"sign_in_refused"}),
+        )]));
+        replies.push(crate::Reply::Stream(
+            vec!["Mail access refused".into()],
+            None,
+        ));
+        replies
+    } else if period {
         (0..8)
             .map(|_| crate::Reply::Stream(vec!["Checked".to_owned()], None))
             .collect()
@@ -511,6 +580,8 @@ impl Fixture {
     }
 }
 
+#[path = "owner_report.rs"]
+mod owner_report;
 #[path = "period_restart.rs"]
 mod period_restart;
 

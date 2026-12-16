@@ -196,7 +196,7 @@ impl MessageList {
 pub struct MailAccount([u8; 32]);
 
 impl MailAccount {
-    fn of(normalized: &str) -> Self {
+    pub(crate) fn of(normalized: &str) -> Self {
         Self(Sha256::digest(normalized.as_bytes()).into())
     }
 }

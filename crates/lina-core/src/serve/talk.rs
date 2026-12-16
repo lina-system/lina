@@ -1385,7 +1385,7 @@ async fn automation_run(
                 conversation,
                 turn_id,
                 Said::Core(Opener::Routine, &prompt),
-                None,
+                Some(serde_json::json!({"manual_revision":line.revision})),
             )
             .await?;
             Ok(Ok((line, Some(turn))))
