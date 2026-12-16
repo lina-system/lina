@@ -259,6 +259,9 @@ fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Opti
 
 struct Setup {
     kind: Kind,
+    // A goal starts fresh on every wake. Only this turn can reopen these lines.
+    goal_lines: Vec<String>,
+    rounds: u32,
     final_record: bool,
     said: Words,
     model: String,
@@ -1010,7 +1013,7 @@ async fn launch(
         round_limit: match setup.kind {
             Kind::App => None,
             Kind::Goal if setup.final_record => std::num::NonZeroU32::new(3),
-            Kind::Goal => Some(crate::goals::ROUND_LIMIT),
+            Kind::Goal => std::num::NonZeroU32::new(crate::goals::ROUND_LIMIT.get() - setup.rounds),
         },
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
@@ -1077,6 +1080,7 @@ async fn launch(
             },
             open,
             launch,
+            Vec::new(),
         )
         .map_err(|e| fail(Cause::Unreachable, e.to_string()));
     }
@@ -1093,7 +1097,14 @@ async fn launch(
             {
                 open.system_prompt.push_str(&format!("\nAccepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n{items}"));
             }
-            kept::start_fresh(&services.store, session, rows, open, launch)
+            kept::start_fresh(
+                &services.store,
+                session,
+                rows,
+                open,
+                launch,
+                setup.goal_lines.clone(),
+            )
         }
     };
     started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
@@ -1195,6 +1206,8 @@ async fn setup(
     };
     Ok(Setup {
         kind,
+        goal_lines: Vec::new(),
+        rounds: 0,
         final_record,
         said: Words {
             text: texts.join("\n\n"),
@@ -1384,6 +1397,7 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.line(&line, &host.tools);
                         self.keep_reads(host, &line).await;
                         host.ended(&line).await;
+                        if self.setup.kind == Kind::Goal { self.setup.goal_lines.push(line); }
                     }
                     // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
                     // not its retry state, its stored usage, or how long it has grown.
@@ -1393,12 +1407,13 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Usage(usage))) => {
                         if usage.failed { self.stream.end_drafts(DraftEnd::Discarded); }
                         retries.usage(&usage);
+                        self.setup.rounds += 1;
                         let object = self.record(&usage).await;
                         *self.usage = object;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
                         if course == Course::Running
                             && matches!(length, Length::Idle)
-                            && self.setup.kind == Kind::App
+                            && !self.setup.final_record
                             && !usage.failed
                             && prompt_tokens(&usage) * 4 >= window * 3
                         {
@@ -1418,17 +1433,34 @@ impl<'a> Conversing<'a, '_> {
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
                         } else if course != Course::Running || pending == 0 {
-                            if course == Course::Running && self.setup.kind == Kind::App
+                            if course == Course::Running && !self.setup.final_record
                                 && matches!(&outcome, Outcome::Failed(f) if too_long(f))
                             {
-                                length = Length::Refused { cover: self.cover(), outcome };
+                                if self.setup.kind == Kind::Goal {
+                                    let end = settled(course, outcome, retries.heard);
+                                    match self.reopen(&host.tools, retries.stripped, &mut stop, Some(end)).await {
+                                        Ok(n) => pending = n,
+                                        Err(ended) => return ended,
+                                    }
+                                } else {
+                                    length = Length::Refused { cover: self.cover(), outcome };
+                                }
                             } else {
                                 return settled(course, outcome, retries.heard);
                             }
                         }
                     }
-                    Some(Report::Event(Event::Rewrite { lines, .. })) => {
+                    Some(Report::Event(Event::Rewrite { from, lines, size })) => {
                         for line in &lines { self.keep_reads(host, line).await; }
+                        if self.setup.kind == Kind::Goal {
+                            let kept = &mut self.setup.goal_lines;
+                            if from > kept.len() as u64 { return Ended::Failed(ended_early(&End::Size)); }
+                            kept.truncate(from as usize);
+                            kept.extend(lines);
+                            if kept.iter().map(|l| l.len() as u64 + 1).sum::<u64>() != size {
+                                return Ended::Failed(ended_early(&End::Size));
+                            }
+                        }
                     }
                     // The call already failed, so only the end of the turn can follow from its count.
                     Some(Report::Event(Event::Unasked(call))) => {
@@ -1526,7 +1558,10 @@ impl<'a> Conversing<'a, '_> {
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
-        if matches!(length, Length::Long) {
+        if matches!(length, Length::Long) && self.setup.kind == Kind::Goal {
+            self.handle.hold();
+            *length = Length::Holding;
+        } else if matches!(length, Length::Long) {
             *length = Length::Covering {
                 cover: self.cover(),
                 kept: Vec::new(),
@@ -1546,6 +1581,9 @@ impl<'a> Conversing<'a, '_> {
         stop: &mut (impl Future<Output = ()> + Unpin),
         on_unchanged: Option<Ended>,
     ) -> Result<u32, Ended> {
+        if self.setup.kind == Kind::Goal && self.setup.rounds >= crate::goals::ROUND_LIMIT.get() {
+            return Err(on_unchanged.unwrap_or(Ended::RoundLimit));
+        }
         let shortened =
             tokio::select! { biased; () = &mut *stop => None, s = self.shorten() => Some(s) };
         let Some(res) = shortened else {
@@ -1600,6 +1638,11 @@ impl<'a> Conversing<'a, '_> {
                 return Err(ended_early(&end));
             }
         }
+        if self.setup.kind == Kind::Goal {
+            return cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
+                .await
+                .map_err(Failure::store);
+        }
         let Some(placed) = compact::place_running(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?
@@ -1625,9 +1668,13 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
-        let mut heard = compact::heard(self.services, self.turn, self.base)
-            .await
-            .map_err(Failure::store)?;
+        let mut heard = if self.setup.kind == Kind::Goal {
+            compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
+        } else {
+            compact::heard(self.services, self.turn, self.base)
+                .await
+                .map_err(Failure::store)?
+        };
         record_prompt_reads(self.services, self.turn, &self.setup).await?;
         (self.handle, self.reports) =
             launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
