@@ -1303,7 +1303,7 @@ export interface components {
         /** @description One check of one run, as it ran on the head that run pushed against the base at base_tip; a result is never read for another run, another head or another base. base_tip is null for a check kept before the core recorded it, and such a check never counts toward a merge. The detail is in the core's own words and is null for a check that passed. */
         PullRequestCheck: {
             at: number;
-            base_tip: components["schemas"]["CommitId"] | null;
+            base_tip: string | null;
             detail: string | null;
             head: components["schemas"]["CommitId"];
             /** @enum {string} */
@@ -1317,7 +1317,7 @@ export interface components {
             at: number;
             base_tip: components["schemas"]["CommitId"];
             head: components["schemas"]["CommitId"];
-            merged: components["schemas"]["CommitId"] | null;
+            merged: string | null;
             refused: string | null;
             /** Format: uuid */
             run: string;
