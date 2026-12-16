@@ -88,12 +88,24 @@ async fn run(f: &Fixture, id: Uuid, n: i64, phase: &str) -> [i64; 5] {
         .await
         .unwrap();
     let rows = reply["messages"].as_array().unwrap();
-    let hits = ["Mail access refused", "Recovered one mail message"]
-        .map(|text| rows.iter().filter(|r| r.to_string().contains(text)).count() as i64);
+    let hits = [
+        ["Mail access refused", "Scheduled check failed"],
+        ["Recovered one mail message", "No check result supplied"],
+    ]
+    .map(|labels| {
+        rows.iter()
+            .filter(|r| labels.iter().any(|label| r.to_string().contains(label)))
+            .count() as i64
+    });
     println!(
         "SCHEDULE {phase} slot={} [ended,failed,quiet,alerts,questions]={stats:?} replies={hits:?} rows={}",
         due(n),
         rows.len()
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.to_string().contains("Scheduled check failure: "))
     );
     let (p, l) = reads();
     println!("READ {phase} profiles={} lists={}", p - profiles, l - lists);
@@ -177,4 +189,90 @@ async fn scheduled_failure_needs_this_reads_cause() {
             [7, 3, 1, 4, 1]
         ]
     );
+}
+
+fn request_only_model() -> Magpie {
+    Magpie::answering(|request| {
+        let messages = request.body["messages"].as_array().unwrap();
+        let last = messages.last().unwrap();
+        if last["role"] == "tool" {
+            return crate::Reply::Stream(vec!["Scheduled check failed".into()], None);
+        }
+        let content = &last["content"];
+        let text = content.as_str().map(str::to_owned).unwrap_or_else(|| {
+            content
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
+        let report = text.lines().find_map(|line| {
+            line.strip_prefix("Scheduled check failure: ")
+                .and_then(|args| serde_json::from_str::<Value>(args).ok())
+        });
+        println!(
+            "REQUEST role={} check={} result={report:?}",
+            last["role"],
+            text.contains("Check the daily inbox count.")
+        );
+        match report {
+            Some(result) => crate::Reply::Calls(vec![(
+                Uuid::new_v4().to_string(),
+                "routine_report_failure".into(),
+                json!({"source":result["output"],"reason":result["error_code"]}),
+            )]),
+            None => crate::Reply::Stream(vec!["No check result supplied".into()], None),
+        }
+    })
+}
+
+#[tokio::test]
+async fn scheduled_report_uses_only_the_current_request() {
+    let db = support::database("scheduled_mail_result");
+    let (mut f, store, id, attempt) = prepare(&db, request_only_model()).await;
+    let first = f.id.clone();
+    let totals = async || {
+        let c = f.store.client().await.unwrap();
+        let row = c.query_one("SELECT (SELECT count(*) FROM talk.notices), (SELECT count(*) FROM public.outgoing)", &[]).await.unwrap();
+        [row.get::<_, i64>(0), row.get::<_, i64>(1)]
+    };
+    let before = totals().await;
+    println!("INCIDENT question_returned=1 initial_notices_outgoing={before:?}");
+    let mut results = Vec::new();
+    for (n, phase) in [(1, "repeat1"), (2, "repeat2"), (3, "repeat3")] {
+        results.push(run(&f, id, n, phase).await);
+    }
+    let after = totals().await;
+    println!("INCIDENT after_three_notices_outgoing={after:?}");
+    assert_eq!(after, before);
+    f.source.lock().unwrap().readable = true;
+    let retry = f.call(Some(&json!({"attempt":attempt,"retry":true}))).await;
+    assert_eq!(retry.status, 200);
+    assert_eq!(retry.json()["recovered"], true);
+    outage(&mut f, &store).await;
+    assert_ne!(first, f.id);
+    println!("INCIDENT recovery={} new_notice=true", retry.status);
+    results.push(run(&f, id, 4, "new_outage").await);
+    assert_eq!(f.call(None).await.status, 200);
+    results.push(run(&f, id, 5, "new_repeat").await);
+    f.source.lock().unwrap().list_error = Some(StatusCode::FORBIDDEN);
+    results.push(run(&f, id, 6, "other_error").await);
+    assert_eq!(
+        results,
+        [
+            [1, 1, 1, 0, 0],
+            [2, 2, 1, 0, 0],
+            [3, 3, 1, 0, 0],
+            [4, 3, 2, 1, 0],
+            [5, 4, 2, 1, 0],
+            [6, 4, 2, 2, 0]
+        ]
+    );
+    let c = f.store.client().await.unwrap();
+    let history=c.query("SELECT reason FROM public.fires WHERE routine_id=$1 AND dispatch='ended' ORDER BY slot",&[&id]).await.unwrap().into_iter().map(|row|row.get::<_,String>(0)).collect::<Vec<_>>();
+    assert!(history[..5].iter().all(|v| v == "sign_in_refused"));
+    assert_eq!(history[5], "grant_refused");
+    assert_eq!(period_restart::counts(&f).await, [6, 0, 0, 0]);
 }
