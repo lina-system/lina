@@ -297,8 +297,18 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
         }
         Some(Ok(Count::Complete(value))) => binding.save(&tx, &e, turn, &message, value).await?,
         failure => {
-            if let (Some(Err(error)), Some(question)) = (failure, asked) {
-                link_report(&tx, turn, &binding, question, Some(error.code())).await?;
+            if let Some(Err(error)) = failure {
+                let result = serde_json::json!({"output":e.output,"error_code":error.code()});
+                crate::talk::insert_note(
+                    &tx,
+                    turn,
+                    &format!("Scheduled check failure: {result}"),
+                    serde_json::json!({"note":true}),
+                )
+                .await?;
+                if let Some(question) = asked {
+                    link_report(&tx, turn, &binding, question, Some(error.code())).await?;
+                }
             }
             routine_outputs::mark_missing(&tx, &e, Gap::ReadFailed).await?
         }
