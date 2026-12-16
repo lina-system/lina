@@ -118,8 +118,11 @@ def test_push_to_dev_runs_only_post_merge_jobs_and_no_merge_queue_duplicates():
 
 
 @pytest.mark.parametrize("event", ["push", "workflow_dispatch", "pull_request", "merge_group"])
-def test_mac_worker_artifact_is_for_push_and_manual_runs_only(event):
+def test_mac_worker_is_checked_on_every_native_run_but_uploaded_only_on_push_and_dispatch(event):
     job = _JOBS["engine-native-darwin-arm64"]
+    for name in ("Build the Apple Silicon worker", "Check the unpacked worker and engine"):
+        [step] = [s for s in job["steps"] if s.get("name") == name]
+        assert gha.condition(step.get("if", "true"), {"github": {"event_name": event}})
     uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == "lina-darwin-arm64"]
     [upload] = uploads
     assert gha.condition(upload["if"], {"github": {"event_name": event}}) == (event in {"push", "workflow_dispatch"})
