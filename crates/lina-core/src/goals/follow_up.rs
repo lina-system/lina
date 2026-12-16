@@ -529,6 +529,8 @@ fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool, particles: bool) -> bo
 
 /// Words after `얼마` that make it a past time rather than a question (`얼마 전에 만든 표`; `얼마 동안` asks).
 const KO_SPAN: &str = "전 전에";
+/// Endings on the noun after `어떤` or `어느` that make it any (`어떤 환경에서도`, `어느 환경에서나`).
+const KO_NOUN_ANY: &str = "에서도 에서나 에서든 에서든지 에도 에나 이든 이든지";
 
 /// Endings of a clause that holds whatever the answer is (`누가 봐도`, `어디서 봐도`): the question word right before it means any, unless `되` follows it and asks for permission (`누가 와도 되는지`).
 const KO_EVEN_IF: &str = "아도 어도 해도 봐도 와도 줘도 가도 써도";
@@ -555,7 +557,17 @@ fn question_word(word: &str, after: &[&str]) -> bool {
     {
         return false;
     }
-    if word == "얼마" && after.first().is_some_and(|next| listed(KO_SPAN, next)) {
+    let asks_when = after.get(1).is_some_and(|w| w.ends_with('지'));
+    if word == "얼마" && !asks_when && after.first().is_some_and(|next| listed(KO_SPAN, next)) {
+        return false;
+    }
+    if matches!(word, "어떤" | "어느")
+        && after.first().is_some_and(|noun| {
+            KO_NOUN_ANY
+                .split_whitespace()
+                .any(|end| noun.ends_with(end))
+        })
+    {
         return false;
     }
     let Some(wh) = KO_WH
@@ -688,6 +700,7 @@ mod tests {
             "누가 와도 되는지 명단으로 정리해 주세요",
             "어디 가도 되는지 표로 보여 줘",
             "오류를 몇이나 고쳤는지 표로 보여 줘",
+            "얼마 전에 배포했는지 표로 보여 줘",
             "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
             "얼마나 빨리 고쳐 줄 수 있어요?",
             "이거 뭐였나",
@@ -842,6 +855,8 @@ mod tests {
             "누가 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
             "어디서 봐도 잘 보이게 바꿔 줄 수 있어요?",
             "누가 승인했는지에 따라 색을 바꿔 줄 수 있어요?",
+            "어떤 환경에서도 실행되게 고쳐 줄 수 있어요?",
+            "어느 환경에서나 실행되게 고쳐 줄 수 있어요?",
             "이거 4월로 바꿔 줄 수 있어요?",
             "몇몇 오류를 고쳐 주세요",
             "누구나 읽기 쉽게 바꿔 주세요",
