@@ -192,7 +192,7 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
     if ids.is_empty() {
         return Ok(Status::Held);
     }
-    let sql = "SELECT routine_id FROM public.fires WHERE turn_id=$1 AND dispatch='queued' AND routine_id=ANY($2)";
+    let sql = "SELECT routine_id FROM public.fires WHERE turn_id=$1 AND (dispatch='queued' OR dispatch IS NULL) AND routine_id=ANY($2)";
     let Some(row) = turn
         .scoped(&app.services.store, async |tx| {
             Ok(tx.query_opt(sql, &[&turn.id, &ids]).await?)
@@ -210,6 +210,42 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
     else {
         return Ok(Status::Held);
     };
+    let asked = app
+        .mail_recovery
+        .lock()
+        .await
+        .as_ref()
+        .and_then(|hold| hold.returned(&binding));
+    if let Some((notice, at)) = asked {
+        let mut c = app.owner_store.client().await?;
+        let tx = c.transaction().await?;
+        scope(&tx, &turn.agent).await?;
+        if binding.current(&tx).await? && routine_message(&tx, turn).await?.is_some() {
+            let sql="INSERT INTO public.mail_report_questions(turn_id,binding_id,notice_id,held_at,code,settings_rev)
+                SELECT f.turn_id,b.id,n.notice_id,p.held_at,p.failed_code,$6
+                FROM public.fires f JOIN memory.routine_bindings b USING(routine_id)
+                JOIN talk.messages m ON m.turn_id=f.turn_id AND m.uid=$2 AND m.role='user'
+                JOIN memory.channel_passes p ON p.channel='mail' AND p.node='core' AND p.told
+                JOIN talk.notices n ON n.notice_id=$3 AND n.at>=p.held_at AND n.kind='channel_failing'
+                WHERE f.turn_id=$1 AND (f.dispatch='queued' OR f.dispatch IS NULL) AND b.revision=$4 AND b.output='mail_count'
+                AND p.held_at=$5::text::timestamptz AND n.data->>'code'=p.failed_code
+                AND n.data->>'machine'=p.node AND n.data->>'channel'=p.channel AND n.data->'held'='true'::jsonb
+                AND (f.routine_revision=b.revision OR (f.routine_revision IS NULL AND m.native->'manual_revision'=to_jsonb(b.revision)))";
+            tx.execute(
+                sql,
+                &[
+                    &turn.id,
+                    &turn.message,
+                    &notice,
+                    &binding.schedule.revision,
+                    &at,
+                    &binding.schedule.settings_rev,
+                ],
+            )
+            .await?;
+            tx.commit().await?;
+        }
+    }
     let ((expected, skipped), rooms) = {
         let mut c = app.owner_store.client().await?;
         let tx = c.transaction().await?;
