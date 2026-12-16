@@ -4,6 +4,7 @@ Start with the [documentation map](docs/README.md) for the design rules and the 
 Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill for your change.
 
 - Issue to merged pull request: `.agents/skills/delivery/SKILL.md`
+- [Review documentation changes offline](docs/development/docs-viewer.md)
 - PostgreSQL migrations and upgrades: `.agents/skills/store-migration/SKILL.md`
 - OpenAPI schemas and generated app client types: `.agents/skills/api-contract/SKILL.md`
 - Web app browser verification: `app/.agents/skills/verify-lina-app/SKILL.md`
