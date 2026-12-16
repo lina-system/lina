@@ -22,7 +22,7 @@ Follow [Core domains](../ARCHITECTURE.md#core-domains). Keep one authority for e
 
 [Playbooks and skills](../WORKFLOWS.md) describe how to judge or perform work. They can refer to the same milestone type. Storing a separate definition in each playbook would leave scheduled work and direct queries with different answers. Keep the definitions in Memory. Keep task procedures in the library and execution checks in the kit. The agent world continues to own subjective state.
 
-The target design uses PostgreSQL and [Neo4j](#trace-the-impact-of-a-correction-with-neo4j) together from the first integration. PostgreSQL alone owns facts, evidence, amounts, bindings, and approvals. Keep keyword and pgvector search in PostgreSQL for finding candidates. The resolver checks identity, scope, dates, and constraints. The separate [embedding migration](https://github.com/lina-system/lina/issues/1533) targets 1,536 dimensions. This design must work before and after it. Neo4j follows dependencies between identified records. Changing vector width never changes a relationship.
+The target design uses PostgreSQL and [Neo4j](#trace-the-impact-of-a-correction-with-neo4j) together from the first integration. PostgreSQL alone owns facts, evidence, amounts, bindings, and approvals. Keep keyword and pgvector search in PostgreSQL for finding candidates. The resolver checks identity, scope, dates, and constraints. The separate [embedding migration](https://github.com/lina-system/lina/issues/1533) targets 2,048 dimensions. This design must work before and after it. Neo4j follows dependencies between identified records. Changing vector width never changes a relationship.
 
 ## What the existing checks cover
 
