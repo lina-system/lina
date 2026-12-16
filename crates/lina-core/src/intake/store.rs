@@ -7,6 +7,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::exchange::Exchange;
 use super::model::OpenGoalCandidate;
 use super::rules::{
     AcceptMode, ExplicitTarget, GroundStrength, Route, Source, SpeakerKind, WorkSize,
@@ -19,7 +20,7 @@ const DECISION_COLS: &str =
     "decision_id, request_key, agent, source, speaker_kind, sender, source_id,
     thread_key, route, decided_by, target_kind, target_id, linked_goal_id, assigned_agent,
     work_kind, work_size, work_kit, placement, accept_mode, would_route, reason, timeline_line,
-    floor(extract(epoch FROM created_at))::bigint, pending_cross_agent";
+    floor(extract(epoch FROM created_at))::bigint, pending_cross_agent, source_conversation, answer_to";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PendingOutsideGrounds {
@@ -77,9 +78,11 @@ pub(crate) enum PendingCrossAgent {
 pub(crate) struct StoredDecision {
     pub decision: IntakeDecision,
     pub pending: Option<PendingCrossAgent>,
+    pub exchange: Option<Exchange>,
 }
 
 pub(crate) struct NewDecision<'a> {
+    pub exchange: Option<Exchange>,
     pub request_key: &'a str,
     pub agent: &'a AgentId,
     pub source: Source,
@@ -151,6 +154,12 @@ fn stored_from_row(row: &Row) -> StoredDecision {
     StoredDecision {
         decision: decision_from_row(row),
         pending,
+        exchange: row
+            .get::<_, Option<Uuid>>("source_conversation")
+            .map(|from| Exchange {
+                from,
+                answer_to: row.get("answer_to"),
+            }),
     }
 }
 
@@ -177,6 +186,20 @@ pub(crate) async fn lock_cross_agent(
     )
     .await?;
     Ok(())
+}
+
+pub(super) async fn find_answer(
+    tx: &Transaction<'_>,
+    question: Uuid,
+) -> Result<Option<StoredDecision>, StoreError> {
+    let sql = format!(
+        "SELECT {DECISION_COLS} FROM public.intake_decisions WHERE answer_to = $1 AND route = 'pass'"
+    );
+    Ok(tx
+        .query_opt(&sql, &[&question])
+        .await?
+        .as_ref()
+        .map(stored_from_row))
 }
 
 pub(crate) async fn find_by_request_key(
@@ -283,11 +306,11 @@ pub(crate) async fn insert_decision(
             request_key, agent, source, speaker_kind, sender, source_id, thread_key,
             route, decided_by, target_kind, target_id, linked_goal_id, assigned_agent,
             work_kind, work_size, work_kit, placement, accept_mode, would_route, reason,
-            timeline_line, pending_cross_agent
+            timeline_line, pending_cross_agent, source_conversation, answer_to
          ) VALUES (
             $1, $2, $3, $4, $5, $6, $7,
             $8, $9, $10, $11, $12, $13,
-            $14, $15, $16, $17, $18, $19, $20, $21, $22
+            $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
          )
          ON CONFLICT (request_key) DO NOTHING
          RETURNING {DECISION_COLS}"
@@ -326,6 +349,8 @@ pub(crate) async fn insert_decision(
                 &new.reason,
                 &new.timeline_line,
                 &pending,
+                &new.exchange.map(|e| e.from),
+                &new.exchange.and_then(|e| e.answer_to),
             ],
         )
         .await?
