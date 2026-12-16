@@ -296,13 +296,25 @@ pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<()
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Destination {
+    pub id: Uuid,
+    pub outcome: bool,
+}
+
 pub(crate) async fn lock_destination(
     tx: &Transaction<'_>,
-    id: Uuid,
+    goal: Destination,
     conversation: Uuid,
 ) -> Result<bool, StoreError> {
     tx.execute(crate::events::LOCK, &[]).await?;
-    Ok(tx.query_opt("SELECT FROM goals.goals WHERE goal_id=$1 AND conversation_id=$2 AND agent=public.lina_current_agent() AND state='open' FOR UPDATE", &[&id, &conversation]).await?.is_some())
+    let state = if goal.outcome { "done" } else { "open" };
+    let sql = "SELECT FROM goals.goals WHERE goal_id=$1 AND conversation_id=$2
+        AND agent=public.lina_current_agent() AND state=$3 FOR UPDATE";
+    Ok(tx
+        .query_opt(sql, &[&goal.id, &conversation, &state])
+        .await?
+        .is_some())
 }
 
 pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<Goal>, StoreError> {

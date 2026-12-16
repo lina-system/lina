@@ -154,13 +154,13 @@ pub(crate) enum Kind {
 pub(crate) struct Target {
     pub(crate) conversation: Option<Uuid>,
     pub(crate) item: Option<Uuid>,
-    pub(crate) direct_goal: bool,
+    pub(crate) direct_goal: Option<goal::Destination>,
     pub(crate) clarification: bool,
 }
 
 impl Target {
     pub(crate) fn goal(&self) -> Option<Uuid> {
-        self.item.filter(|_| self.direct_goal)
+        self.direct_goal.map(|goal| goal.id)
     }
 }
 
@@ -720,7 +720,7 @@ pub(crate) async fn admit(
                 }
                 None => None,
             };
-            if let Some(id)=target.goal() && !goal::lock_destination(tx, id, conversation).await? {
+            if let Some(destination) = target.direct_goal && !goal::lock_destination(tx, destination, conversation).await? {
                 return Ok(Admission::UnavailableGoal);
             }
             let mut native = pointing(target.item);

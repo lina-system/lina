@@ -259,7 +259,7 @@ pub async fn take(services: &Services, turn: &Turn, timezone: &str) -> Result<Ve
         .scoped(&services.store, async |tx| {
             let mut stored = Vec::new();
             for (message, input, target) in &taken {
-                if let Some(goal) = target.goal()
+                if let Some(goal) = target.direct_goal
                     && !crate::goals::session::lock_destination(tx, goal, turn.conversation).await?
                 {
                     stored.push(None);
@@ -380,7 +380,7 @@ mod tests {
             Target {
                 conversation: Some(conversation),
                 item: None,
-                direct_goal: false,
+                direct_goal: None,
                 clarification: false,
             },
             id,

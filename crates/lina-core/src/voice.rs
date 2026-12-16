@@ -1060,7 +1060,7 @@ async fn ask(
     let target = Target {
         conversation: None,
         item: None,
-        direct_goal: false,
+        direct_goal: None,
         clarification: false,
     };
     let (mut messages, mut bubbles, mut opened) = (Vec::new(), Vec::new(), Vec::new());

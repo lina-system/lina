@@ -51,7 +51,8 @@ const TICK: Duration = Duration::from_secs(10);
 /// The goals' rules look at the store at most this often, as the events socket sends its batches.
 const GAP: Duration = Duration::from_millis(300);
 
-const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key, g.goal_id
+const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key,
+           CASE WHEN g.goal_id = i.item_id THEN g.state END
     FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id
     LEFT JOIN goals.todos w ON w.todo_id = i.item_id WHERE i.item_id = $1";
 
@@ -201,7 +202,7 @@ async fn talk(
     let target = Target {
         conversation: None,
         item: None,
-        direct_goal: false,
+        direct_goal: None,
         clarification: false,
     };
     said(
@@ -268,7 +269,12 @@ async fn item_place(app: &App, id: &str) -> Result<(Uuid, AgentId, Target), Refu
                     Target {
                         conversation: row.get(1),
                         item: Some(item),
-                        direct_goal: row.get::<_, Option<Uuid>>(3) == Some(item),
+                        direct_goal: row.get::<_, Option<&str>>(3).map(|state| {
+                            goals::session::Destination {
+                                id: item,
+                                outcome: state == "done",
+                            }
+                        }),
                         clarification: row
                             .get::<_, Option<&str>>(2)
                             .is_some_and(crate::permissions::ask::todo::clarification),
@@ -285,7 +291,7 @@ async fn said(
     app: &Arc<App>,
     caller: Caller,
     agent: AgentId,
-    target: Target,
+    mut target: Target,
     client: Client,
     device: Option<Device>,
     body: Result<Bytes, BytesRejection>,
@@ -300,11 +306,15 @@ async fn said(
              screen_capture, file or reference",
         )
     })?;
-    if request.expected_agent.is_some() && !target.direct_goal {
+    if request.expected_agent.is_some() && target.direct_goal.is_none() {
         return Err(Refusal::bad_request(
             "invalid_talk_body",
             "expected_agent requires a goal",
         ));
+    }
+    // A reply to an already finished result can start a follow-up. A directed draft must still find an open goal.
+    if let Some(goal) = &mut target.direct_goal {
+        goal.outcome &= request.expected_agent.is_none() && request.goal_source.is_none();
     }
     let selected = request.expected_agent.map(AgentId::new);
     let moved = selected.as_ref().is_some_and(|a| a != &agent);
@@ -366,13 +376,13 @@ async fn said(
     };
     let (receiver, envelope) = match taken {
         FastPath::Duplicate(id) => {
-            let conversation = original(app, &agent, &target, id).await?;
-            if request.goal_source.is_some() {
-                super::goal_sources::check_retry(app, &agent, conversation, id).await?;
-            }
+            let conversation =
+                original(app, &agent, &target, id, request.goal_source.is_some()).await?;
             duplicate(&agent, conversation, id)
         }
-        FastPath::Pending(id, pending) if target.direct_goal || request.goal_source.is_some() => {
+        FastPath::Pending(id, pending)
+            if target.direct_goal.is_some() || request.goal_source.is_some() =>
+        {
             let conversation = pending.conversation;
             let outcome = checked(pending).await?;
             if request.goal_source.is_some() && matches!(outcome, Outcome::Committed) {
@@ -534,15 +544,13 @@ async fn enqueue(
             match repeat(&app, &agent, id, target.goal()).await? {
                 Repeat::Fresh => {}
                 Repeat::Owner => {
-                    let conversation = original(&app, &agent, &target, id).await?;
-                    if input.source.is_some() {
-                        super::goal_sources::check_retry(&app, &agent, conversation, id).await?;
-                    }
+                    let conversation =
+                        original(&app, &agent, &target, id, input.source.is_some()).await?;
                     return Ok(duplicate(&agent, conversation, id));
                 }
                 Repeat::Pending(pending) => {
                     drop(waiting);
-                    if target.direct_goal || input.source.is_some() {
+                    if target.direct_goal.is_some() || input.source.is_some() {
                         let conversation = pending.conversation;
                         let outcome = checked(pending).await?;
                         if input.source.is_some() && matches!(outcome, Outcome::Committed) {
@@ -580,7 +588,7 @@ async fn enqueue(
         {
             let steer = Steer::new(agent, target, id, input, frames, stops);
             let envelope = Envelope::new(session_id, id.to_string());
-            let guard = target.direct_goal.then(|| steer.pending(conversation));
+            let guard = target.direct_goal.map(|_| steer.pending(conversation));
             app.services.steers.push(conversation, steer);
             drop(waiting);
             if let Some(pending) = guard {
@@ -800,14 +808,30 @@ fn goal_unavailable() -> Refusal {
     )
 }
 
-async fn original(app: &App, agent: &AgentId, target: &Target, id: Uuid) -> Result<Uuid, Refusal> {
-    if target.direct_goal {
-        return talk::accepted_goal(&app.services.store, agent, id, target.item.unwrap())
+async fn original(
+    app: &App,
+    agent: &AgentId,
+    target: &Target,
+    id: Uuid,
+    has_source: bool,
+) -> Result<Uuid, Refusal> {
+    let conversation = match target.goal() {
+        Some(goal) => talk::accepted_goal(&app.services.store, agent, id, goal)
             .await
             .map_err(Refusal::store)?
-            .ok_or_else(id_in_use);
+            .ok_or_else(|| {
+                if has_source {
+                    super::goal_sources::unavailable()
+                } else {
+                    id_in_use()
+                }
+            })?,
+        None => conversation(app, agent, target).await?,
+    };
+    if has_source {
+        super::goal_sources::check_retry(app, agent, conversation, id).await?;
     }
-    conversation(app, agent, target).await
+    Ok(conversation)
 }
 
 fn unknown_retry() -> Refusal {
