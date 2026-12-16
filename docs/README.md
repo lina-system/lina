@@ -7,7 +7,7 @@ The manifesto sets the purpose. The architecture defines what the system must gu
 | Why does LINA exist? | [Manifesto](MANIFESTO.md) | [선언문](MANIFESTO.ko.md) |
 | What must the system guarantee? | [Architecture](ARCHITECTURE.md) | [아키텍처](ARCHITECTURE.ko.md) |
 | Who am I talking to, who can help, and who owns the result after a handoff? | [Agent roles](AGENT-ROLES.md) | [에이전트 역할](AGENT-ROLES.ko.md) |
-| How does LINA plan, hand off, and verify work? | [Workflows](WORKFLOWS.md) | [워크플로](WORKFLOWS.ko.md) |
+| When does LINA start a goal, coordinate work, and verify the result? | [Workflows](WORKFLOWS.md) | [워크플로](WORKFLOWS.ko.md) |
 
 If an example conflicts with the architecture, follow the architecture. Check the implementation and tests before relying on a capability. Track gaps in issues.
 
