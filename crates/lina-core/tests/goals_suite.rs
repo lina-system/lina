@@ -50,6 +50,8 @@ mod cors;
 mod decisions;
 #[path = "goals_suite/desk.rs"]
 mod desk;
+#[path = "goals_suite/destination.rs"]
+mod destination;
 #[path = "goals_suite/device_sign_in.rs"]
 mod device_sign_in;
 #[path = "goals_suite/devices.rs"]
@@ -62,8 +64,6 @@ mod finish;
 mod follows;
 #[path = "goals_suite/goals.rs"]
 mod goals;
-#[path = "goals_suite/destination.rs"]
-mod destination;
 #[path = "goals_suite/handoff.rs"]
 mod handoff;
 #[path = "goals_suite/home.rs"]
