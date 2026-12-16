@@ -59,7 +59,11 @@ const SETUP: &str =
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting'),
-        conversations.prompt_rules
+        conversations.prompt_rules,
+        (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+         FROM talk.messages m CROSS JOIN LATERAL
+            jsonb_array_elements(m.native#>'{input,parts}') WITH ORDINALITY AS parts(part, n)
+         WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -273,6 +277,7 @@ struct Setup {
     prompt_rules: Vec<crate::memory::briefing::RuleReceipt>,
     timezone: String,
     talk: bool,
+    cut: Cut,
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
     awaiting: bool,
     digest: Option<Value>,
@@ -634,7 +639,7 @@ pub async fn run(
                 handle.may_end_empty();
             }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
-            stream.cut = Cut::new(setup.talk, super::words(&turn.content));
+            stream.cut = setup.cut;
             stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
             let scratch = (setup.kind == Kind::App).then(|| {
                 let f = secrets::scratch(&services.home, turn.conversation);
@@ -941,7 +946,7 @@ async fn launch(
     let session = turn.session();
     let rows = Rows {
         turn: turn.id,
-        cut: Cut::new(setup.talk, super::words(&turn.content)),
+        cut: setup.cut,
         fresh: setup.kind == Kind::Goal,
     };
     let priority = if setup.talk {
@@ -1097,6 +1102,9 @@ async fn setup(
             serde_json::from_value(row.get::<_, Value>(12)).unwrap_or_default(),
         )
     };
+    let talk = kind == Kind::App && row.get::<_, bool>(9);
+    // Expanded references and attachments belong in the prompt, not the language sample.
+    let typed: Option<String> = row.get(13);
     Ok(Setup {
         kind,
         goal_lines: Vec::new(),
@@ -1115,7 +1123,8 @@ async fn setup(
         prompt,
         prompt_rules,
         timezone,
-        talk: kind == Kind::App && row.get::<_, bool>(9),
+        talk,
+        cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),
         awaiting: row.get(11),
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),

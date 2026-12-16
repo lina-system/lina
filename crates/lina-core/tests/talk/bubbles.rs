@@ -58,6 +58,18 @@ async fn only_the_addressed_update_and_answer_reach_the_person() {
     )
     .await;
     check(&db, &f, &[update, quote, version, domain, answer]).await;
+
+    let update = "There are two drafts.";
+    let answer = "The final draft is three pages.";
+    let (db, _wd, m, _core, f) = ask_wd(
+        "talk_source_language",
+        &[("story.txt", "두 번째 초안")],
+        rs! { read_file("one", update), says(answer) },
+        "Compare the drafts in @file:story.txt",
+    )
+    .await;
+    assert!(last_said(&m.requests()[0]).contains("> 두 번째 초안"));
+    check(&db, &f, &[update, answer]).await;
 }
 
 #[tokio::test]
