@@ -41,12 +41,13 @@ async fn only_the_addressed_update_and_answer_reach_the_person() {
     };
     let update = "요청하신 초안은 두 개예요.";
     let quote = "> The deadline is Friday.";
+    let version = "Python 3.12에서 테스트가 통과했어요.";
+    let domain = "example.org에서 결과를 확인했어요.";
     let answer = "최종본은 세 쪽이에요.";
     let replies = rs! {
-        read_file("one", update),
+        read_file("one", &format!("{update}[next]{quote}")),
         read_file("two", "Let me try a few other words."),
-        read_file("three", "다른 단어로 다시 검색해 봐야겠다."),
-        read_file("four", quote),
+        read_file("three", &format!("다른 단어로 다시 검색해 봐야겠다.[next]{version}[next]{domain}")),
         says(answer)
     };
     let (db, _wd, _m, _core, f) = ask_wd(
@@ -56,7 +57,7 @@ async fn only_the_addressed_update_and_answer_reach_the_person() {
         "초안과 최종본을 찾아줘.",
     )
     .await;
-    check(&db, &f, &[update, quote, answer]).await;
+    check(&db, &f, &[update, quote, version, domain, answer]).await;
 }
 
 #[tokio::test]

@@ -94,7 +94,15 @@ fn addressed(language: Language, text: &str) -> bool {
     if text.starts_with('>') {
         return true;
     }
-    let text = text.split_inclusive(ENDS).next().unwrap_or(text);
+    // A version or domain can precede the first word in the person's language.
+    let text = text
+        .match_indices(ENDS)
+        .find_map(|(at, mark)| {
+            let (sentence, rest) = text.split_at(at + mark.len());
+            (mark != "." || rest.is_empty() || rest.starts_with(char::is_whitespace))
+                .then_some(sentence)
+        })
+        .unwrap_or(text);
     let Some(found) = checks::tongue(text) else {
         return true;
     };
