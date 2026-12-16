@@ -1273,32 +1273,27 @@ async fn an_approved_head_merges_into_the_base_only_while_its_checks_hold() {
         "{refused:?}"
     );
 
-    // The run that pushed the new head is checked and approved in its turn, and only then merged.
-    let task = c
-        .shared(async |tx| {
-            let q = "SELECT task_id FROM goals.runs WHERE run_id = $1";
-            Ok(TaskId(tx.query_one(q, &[&run.0]).await?.get(0)))
-        })
-        .await;
-    let next = c.run_ended(task, &later, Some(RESULT)).await;
-    c.drive().await;
-    assert_eq!(c.main_tip(), before);
+    // Another task's approved head, with its checks still holding, merges into the base.
+    let (next, next_head, next_link) = c.checked_run(&before, "d.txt", "four\n").await;
     c.accept(next).await;
     c.drive().await;
 
     let merged = c.main_tip();
-    assert_eq!(c.parents(&merged), [before.clone(), later.clone()]);
-    assert_eq!(c.main_file("c.txt"), "three");
-    let pr = c.pull_request(&link).await;
-    assert_eq!(
-        merges(&pr).last(),
-        Some(&(later.clone(), Ok(merged.clone())))
-    );
-    assert_eq!(pr.merges.last().unwrap().base_tip, before);
+    assert_eq!(c.parents(&merged), [before.clone(), next_head.clone()]);
+    assert_eq!(c.main_file("d.txt"), "four");
+    let pr = c.pull_request(&next_link).await;
+    assert_eq!(merges(&pr), [(next_head, Ok(merged.clone()))]);
+    assert_eq!(pr.merges[0].base_tip, before);
 
     c.drive().await;
     assert_eq!(c.main_tip(), merged, "a merged head is merged once");
-    assert_eq!(c.pull_request(&link).await.merges.len(), 2);
+    // The base moved, so the voided head was checked again, and its branch still holds a later push.
+    let voided = merges(&c.pull_request(&link).await);
+    assert!(
+        matches!(&voided[..], [(h, Err(why))] if *h == head && why.starts_with("required check red: pushed")),
+        "{voided:?}"
+    );
+    assert_ne!(later, head);
 }
 
 #[tokio::test]
