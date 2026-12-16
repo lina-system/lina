@@ -1,6 +1,7 @@
 let agent = 0,
   pinned = false,
   target = null
+const oneShotGoals = new Map()
 const attachments = {},
   drafts = {}
 function composerKey(route = current) {
@@ -19,11 +20,10 @@ function chooseNote(label) {
 function references(k) {
   return k === 'attach'
     ? files.map((f) => btn('attach:' + f.id, fileLabel(f), 'row')).join('')
-    : tasks
-        .map((t, i) =>
-          t.kind === 'work' && t.a === agent ? btn('assign:' + i, icon('goal') + t.title, 'row') : '',
-        )
-        .join('') || btn('assign:topic', agents[agent][1], 'row')
+    : goals
+        .filter((g) => g.a === agent)
+        .map((g) => btn('assign:' + g.id, icon('goal') + g.title, 'row'))
+        .join('')
 }
 const messages = agents.map(() => [])
 function conversation() {
@@ -46,6 +46,7 @@ function conversation() {
 }
 function composer(route = current) {
   const key = composerKey(route),
+    chosen = oneShotGoals.get(key),
     chips = composerAttachments(route)
-  return `<div class="dock"><form id="send" class="composer glass"><div class="chips">${chips.map((s, i) => btn('detach:' + i, esc(s) + icon('close'))).join('')}</div><textarea name="msg" placeholder="${names[agent]}에게 메시지" required>${esc(drafts[key] || '')}</textarea><div class="inline">${btn('attachList', icon('plus'), 'square', '파일 추가')}${btn('assignList', icon('goal') + '목표 지정', 'subtle')}<span class="grow"></span><button class="primary send" aria-label="보내기">${icon('send')}</button></div></form></div>`
+  return `<div class="dock"><form id="send" class="composer glass"><div class="chips">${chosen ? btn('unassign', '보낼 곳 · ' + chosen.title + icon('close')) : ''}${chips.map((s, i) => btn('detach:' + i, esc(s) + icon('close'))).join('')}</div><textarea name="msg" placeholder="${names[agent]}에게 메시지" required>${esc(drafts[key] || '')}</textarea><div class="inline">${btn('attachList', icon('plus'), 'square', '파일 추가')}${btn('assignList', icon('goal') + '목표 지정', 'subtle')}<span class="grow"></span><button class="primary send" aria-label="보내기">${icon('send')}</button></div></form></div>`
 }

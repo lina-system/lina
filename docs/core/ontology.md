@@ -26,6 +26,10 @@ The target design uses PostgreSQL and [Neo4j](#trace-the-impact-of-a-correction-
 
 ## What the existing checks cover
 
+The [reconciliation code](../../crates/lina-core/src/memory/ontology.rs) compares supplied reads. Its [tests](../../crates/lina-core/src/memory/ontology/tests.rs) cover the calculation in isolation. Reading the stores, [retaining prior uses and empty selections](https://github.com/lina-system/lina/issues/1543), and [updating a deadline and reminder](https://github.com/lina-system/lina/issues/1544) require separate integration checks.
+
+In the proposed design, a [judgment](goals.md#proposed-use-of-judgment-candidates) may put two passages first for comparison. Check the original revision, subject, scope, effective time, and time of recording. Count several summaries of the same passage once. A read receipt alone cannot establish which claim a decision used. If a source is withdrawn, check what independent support remains. Replaying a prior decision must preserve withdrawals and deletions.
+
 - [Contested facts](https://github.com/lina-system/lina/issues/152) preserve disagreements on the same page and subject. A free-text subject key alone cannot tell a demo from final delivery. Resolve the milestone first. Under the same key, a later dated value ends the earlier one. An exception recorded that way would end its general rule, so this proposal stores the exception as a separate rule.
 - [Area corrections](https://github.com/lina-system/lina/issues/118) check certain agent decisions against current owner lines on a shared area page. The [watcher](goals.md#how-the-watcher-checks-area-decisions) keeps the decision history. It does not update due dates or send notifications. Use the same decision history for changes that affect a goal.
 - [Scheduled checks](https://github.com/lina-system/lina/issues/671) can avoid unnecessary work. [Period recovery](https://github.com/lina-system/lina/issues/1454) tracks missing results. Neither establishes the project or milestone a correction refers to.

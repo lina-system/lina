@@ -4,7 +4,7 @@ const source = (a) =>
 const reason = (a) => `<div class="reason">${by(a.a)}<small>${a.why}</small></div>`
 const photo = (a) =>
   a.hero
-    ? `<img width="800" height="533" class="hero" src="${a.hero.file}" alt="${a.source} · 녹음 장비">`
+    ? `<img width="800" height="533" class="hero" src="${demoAsset(a.hero.file)}" alt="${a.source} · 녹음 장비">`
     : ''
 const controls = (a) =>
   btn('save:' + a.id, a.saved ? '저장 취소' : '저장') + btn('read:' + a.id, a.read ? '안 읽음' : '다 읽음')

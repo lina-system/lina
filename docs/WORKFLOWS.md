@@ -93,6 +93,8 @@ A new combination does not require another document. Change only the criteria or
 
 If the user asks for a review, LINA explains the issues it found and preserves the original. For "Review and fix it", LINA fixes those issues and rechecks the revised version. Verification belongs at the end of every task. When the user requests verification on its own, the result tells them whether a stated claim holds.
 
+When the person asks “How far have you got with the contract?”, LINA reports verified progress. “Review the new version against the same criteria” links it to the existing goal and prompts a check of the changed clauses. Having editing instructions ready leaves the requested scope of review unchanged.
+
 ## LINA Workers take verifiable tasks
 
 When handing a task to a LINA Worker, the agent responsible for the goal specifies the desired outcome, the completion criteria, and the evidence to submit. The core checks the user's allowed scope and current permissions to set which actions can run. Within those limits, the LINA Worker selects an execution path inside the work kit.
@@ -112,6 +114,8 @@ In Scenario Studio, users describe a recurring job in their own words, preview t
 ## Work state survives interruptions
 
 If the connection drops just after a booking request, the outcome is uncertain. Do not repeat the purchase automatically. “Try again” records a request to retry. The core warns about duplicate bookings on the next approval card. A new purchase requires fresh approval. The [recovery design](core/goals.md#outward-acts-goalsacts) calls for checking the booking service again before retrying and stopping if it already accepted the request. The current core cannot query that service.
+
+The booking screen shows “Paid” for last week’s ticket beside a payment button for this week’s train. The recovery design calls for checking the reservation against this week’s date and train. Payment stays on hold while the outcome is unknown.
 
 Work waiting for a limit to clear, work stopped by the user, and work that only lost a response all have different restart conditions. Every handoff records the last verified result and its evidence, what remains unknown, and who resumes when a given update arrives. The original agent stays responsible until the new agent checks the actual outputs and pending schedules and accepts the handoff. Even after the previous owner finishes its part, LINA keeps track of the outcome promised to the user.
 
