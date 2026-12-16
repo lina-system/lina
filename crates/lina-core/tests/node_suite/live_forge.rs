@@ -101,6 +101,8 @@ fn gateway(repo: String) -> impl FnMut(&Request) -> Reply + Send + 'static {
                     "purpose": "The album repository greets the reader",
                     "direction": "Add hello.txt to the album repository through a pull request.",
                     "area": AREA,
+                    "how": "work-on",
+                    "what": "code",
                 });
                 call("open", "goal_open", open)
             } else {

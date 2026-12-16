@@ -32,9 +32,11 @@ use crate::skills;
 use crate::store::{STORE_FAILED, StoreError, Transaction};
 use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
+use crate::talk::kinds::{self, Pair};
 use crate::talk::running::Running;
-use crate::talk::split::{Piece, Splitter};
+use crate::talk::split::{Cut, Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
+use crate::voice::checks::{Language, language};
 use crate::wire::before;
 use crate::wire::engines::{Engines, Priority};
 use crate::wire::frame::{
@@ -59,7 +61,11 @@ const SETUP: &str =
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND native ? 'awaiting'),
-        conversations.prompt_rules
+        conversations.prompt_rules,
+        (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+         FROM talk.messages m CROSS JOIN LATERAL
+            jsonb_array_elements(m.native#>'{input,parts}') WITH ORDINALITY AS parts(part, n)
+         WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
     WHERE turns.turn_id = $1";
@@ -69,7 +75,7 @@ const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
 const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $3
      WHERE turn_id = $1 AND outside_call IS NULL";
 const NOTES: &str = "SELECT content FROM talk.messages
-    WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note'] ORDER BY message_id";
+    WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note', 'kinds'] ORDER BY message_id";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
 pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
@@ -257,6 +263,9 @@ fn noted(verdict: frame::Verdict, note: Option<String>) -> (frame::Verdict, Opti
 
 struct Setup {
     kind: Kind,
+    // A goal starts fresh on every wake. Only this turn can reopen these lines.
+    goal_lines: Vec<String>,
+    rounds: u32,
     final_record: bool,
     said: Words,
     model: String,
@@ -270,6 +279,7 @@ struct Setup {
     prompt_rules: Vec<crate::memory::briefing::RuleReceipt>,
     timezone: String,
     talk: bool,
+    cut: Cut,
     /// The turn follows messages no reply has followed, and it ends with no words when nothing needs an answer.
     awaiting: bool,
     digest: Option<Value>,
@@ -282,7 +292,7 @@ struct Stream<'a> {
     frames: &'a UnboundedSender<Frame>,
     running: &'a Running,
     turn: &'a Turn,
-    talk: bool,
+    cut: Cut,
     scope: Option<Uuid>,
     answer: Option<Answering>,
     started: HashSet<String>,
@@ -291,6 +301,86 @@ struct Stream<'a> {
     said: HashMap<String, String>,
     /// After a stop, the lines read since; a stopped stream sends no more of an answer.
     late: Option<Vec<String>>,
+    label: Label,
+}
+
+/// Whether and where the turn's reply carries the label of its pair (lina#522): at most one reply of a turn does, and
+/// only where the agent commits. A goal card and an approval-floor card carry their own, and after a goal opened no later
+/// reply of the turn carries one.
+enum Label {
+    Pending {
+        /// The pair the turn named last, and whether a reading came with it.
+        named: Option<(Pair, bool)>,
+        /// A call that does more than look something up started.
+        worked: bool,
+    },
+    Carded,
+    Given {
+        uid: String,
+        phrase: String,
+    },
+}
+
+impl Label {
+    fn owed(&self, said: Language) -> Option<String> {
+        match self {
+            Self::Pending {
+                named: Some((pair, reading)),
+                worked,
+            } if *reading || *worked => Some(pair.label(said)),
+            _ => None,
+        }
+    }
+
+    /// The reply row the label went above, stored so the history can show it again.
+    async fn store(&self, tx: &Transaction<'_>) -> Result<(), StoreError> {
+        match self {
+            Self::Given { uid, phrase } => kinds::label(tx, uid, phrase).await,
+            _ => Ok(()),
+        }
+    }
+
+    fn calling(&mut self, call: &Call) {
+        let Self::Pending { named, .. } = self else {
+            return;
+        };
+        if call.name == "kind" {
+            let args: Value = serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+            if let Some(pair) = args["how"]
+                .as_str()
+                .and_then(|how| Pair::of(how, args["what"].as_str()))
+            {
+                let reading = args["reading"]
+                    .as_str()
+                    .is_some_and(|r| !r.trim().is_empty());
+                *named = Some((pair, reading));
+            }
+        }
+    }
+
+    /// The card of a goal that opened carries the label. A refused `goal_open` opened none, and a reply already
+    /// labelled keeps its label.
+    fn ended(&mut self, tool: &str, failed: bool) {
+        if matches!(self, Self::Pending { .. }) && tool == "goal_open" && !failed {
+            *self = Self::Carded;
+        }
+    }
+
+    fn started(&mut self, call: &ToolCall) {
+        // A lookup reads and starts nothing, so a plain answer that took one stays unlabelled.
+        let lookup = matches!(
+            call.step,
+            Step::ReadingAFile | Step::ReadingAPage | Step::SearchingTheWeb | Step::AskingThePerson
+        ) || matches!(
+            call.tool_name.as_str(),
+            "calculate" | "kind" | "goal_open" | "search" | "open" | "skills_list" | "work_list"
+        );
+        if let Self::Pending { worked, .. } = self
+            && !lookup
+        {
+            *worked = true;
+        }
+    }
 }
 
 /// Where a tool call stands on the stream. The engine asks the core before it runs one of its tools, and a call the core
@@ -353,13 +443,17 @@ impl<'a> Stream<'a> {
             frames,
             running,
             turn,
-            talk: false,
+            cut: Cut::default(),
             scope: None,
             answer: None,
             started: HashSet::new(),
             calls: HashMap::new(),
             said: HashMap::new(),
             late: None,
+            label: Label::Pending {
+                named: None,
+                worked: false,
+            },
         }
     }
 
@@ -401,7 +495,7 @@ impl<'a> Stream<'a> {
                 self.finish_answer(earlier, false);
                 Answering {
                     id: answer,
-                    splitter: Splitter::new(self.talk),
+                    splitter: Splitter::new(self.cut),
                     bubbles: 0,
                 }
             }
@@ -475,7 +569,7 @@ impl<'a> Stream<'a> {
         if let Some(late) = &mut self.late {
             late.push(line.to_owned());
         }
-        let rows = lines::derive(line, Some(self.talk));
+        let rows = lines::derive(line, Some(self.cut));
         let (mut calls, mut answer) = (Vec::new(), false);
         for row in &rows {
             match row {
@@ -496,6 +590,7 @@ impl<'a> Stream<'a> {
                     ..
                 } => match self.calls.remove(call_id) {
                     Some(Shown::Open(call)) => {
+                        self.label.ended(&call.tool_name, *failed);
                         send(
                             self.frames,
                             Frame::ToolEnded {
@@ -527,6 +622,7 @@ impl<'a> Stream<'a> {
         let answer = self.answer.take();
         self.finish_answer(answer, !calls.is_empty());
         for call in calls {
+            self.label.calling(call);
             let call = tool_call(tools, call);
             let id = call.call_id.clone();
             let state = match self.calls.remove(&id) {
@@ -540,7 +636,8 @@ impl<'a> Stream<'a> {
         self.end_drafts(DraftEnd::Discarded);
     }
 
-    fn start(&self, call: ToolCall) -> Shown {
+    fn start(&mut self, call: ToolCall) -> Shown {
+        self.label.started(&call);
         send(self.frames, Frame::ToolStarted(call.clone()));
         Shown::Open(call)
     }
@@ -572,7 +669,15 @@ impl<'a> Stream<'a> {
                         self.running
                             .start(self.turn.conversation, answer, id.clone());
                     }
-                    msg_started(id)
+                    let said = language(super::words(&self.turn.content));
+                    let label = self.label.owed(said).filter(|_| self.scope.is_none());
+                    if let Some(phrase) = &label {
+                        self.label = Label::Given {
+                            uid: id.clone(),
+                            phrase: phrase.clone(),
+                        };
+                    }
+                    msg_started(id, label)
                 }
                 Piece::Text(delta) => {
                     let message_id = lines::uid(
@@ -631,7 +736,7 @@ pub async fn run(
                 handle.may_end_empty();
             }
             handle.say(setup.said.clone(), When::Now, Some(setup.notes.clone()));
-            stream.talk = setup.talk;
+            stream.cut = setup.cut;
             stream.scope = (setup.kind == Kind::Goal).then_some(turn.id);
             let scratch = (setup.kind == Kind::App).then(|| {
                 let f = secrets::scratch(&services.home, turn.conversation);
@@ -683,7 +788,7 @@ pub async fn run(
             if stopped {
                 let rows = Rows {
                     turn: turn.id,
-                    blank: c.setup.talk,
+                    cut: c.stream.cut.stopped(),
                     fresh: c.setup.kind == Kind::Goal,
                 };
                 kept = Some((rows, c.setup.model.clone()));
@@ -734,6 +839,7 @@ pub async fn run(
                 &turn,
                 &frames,
                 &stream.started,
+                &stream.label,
                 usage,
                 matches!(ended, Ended::RoundLimit),
             )
@@ -765,6 +871,12 @@ pub async fn run(
                 {
                     eprintln!("lina-core: a stopped answer the store held past a stop is not kept");
                 }
+            }
+            if let Err(error) = turn
+                .scoped(&services.store, async |tx| stream.label.store(tx).await)
+                .await
+            {
+                crate::store::report(&error);
             }
             carry(services, &turn, said, true).await;
             let last = interrupt(services, &turn).await;
@@ -906,7 +1018,7 @@ async fn launch(
         round_limit: match setup.kind {
             Kind::App => None,
             Kind::Goal if setup.final_record => std::num::NonZeroU32::new(3),
-            Kind::Goal => Some(crate::goals::ROUND_LIMIT),
+            Kind::Goal => std::num::NonZeroU32::new(crate::goals::ROUND_LIMIT.get() - setup.rounds),
         },
         result_max: crate::RESULT_MAX,
         env: CommandEnv(services.shells.given(turn.conversation)),
@@ -916,6 +1028,7 @@ async fn launch(
             ..subagent::LIMITS
         },
         agents: Vec::new(),
+        edit: Default::default(),
         compaction: false,
         worker_activity: false,
         worker_commands: false,
@@ -938,7 +1051,7 @@ async fn launch(
     let session = turn.session();
     let rows = Rows {
         turn: turn.id,
-        blank: setup.talk,
+        cut: setup.cut,
         fresh: setup.kind == Kind::Goal,
     };
     let priority = if setup.talk {
@@ -973,6 +1086,7 @@ async fn launch(
             },
             open,
             launch,
+            Vec::new(),
         )
         .map_err(|e| fail(Cause::Unreachable, e.to_string()));
     }
@@ -989,7 +1103,14 @@ async fn launch(
             {
                 open.system_prompt.push_str(&format!("\nAccepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n{items}"));
             }
-            kept::start_fresh(&services.store, session, rows, open, launch)
+            kept::start_fresh(
+                &services.store,
+                session,
+                rows,
+                open,
+                launch,
+                setup.goal_lines.clone(),
+            )
         }
     };
     started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
@@ -1045,7 +1166,10 @@ async fn setup(
         NaiveDate::parse_from_str(row.get(7), "%Y-%m-%d").expect("to_char writes YYYY-MM-DD");
     let person: Option<String> = row.get(8);
     match kind {
-        Kind::App => skills::note(tx, &services.home, turn, &role).await?,
+        Kind::App => {
+            skills::note(tx, &services.home, turn, &role).await?;
+            kinds::note(tx, turn).await?;
+        }
         Kind::Goal => skills::library_note(tx, &services.home, turn, &role).await?,
     }
     session::note(tx, turn, kind, &timezone).await?;
@@ -1086,8 +1210,13 @@ async fn setup(
             serde_json::from_value(row.get::<_, Value>(12)).unwrap_or_default(),
         )
     };
+    let talk = kind == Kind::App && row.get::<_, bool>(9);
+    // Expanded references and attachments belong in the prompt, not the language sample.
+    let typed: Option<String> = row.get(13);
     Ok(Setup {
         kind,
+        goal_lines: Vec::new(),
+        rounds: 0,
         final_record,
         said: Words {
             text: texts.join("\n\n"),
@@ -1102,7 +1231,8 @@ async fn setup(
         prompt,
         prompt_rules,
         timezone,
-        talk: kind == Kind::App && row.get::<_, bool>(9),
+        talk,
+        cut: Cut::new(talk, typed.as_deref().unwrap_or_default()),
         awaiting: row.get(11),
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
@@ -1277,6 +1407,7 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.line(&line, &host.tools);
                         self.keep_reads(host, &line).await;
                         host.ended(&line).await;
+                        if self.setup.kind == Kind::Goal { self.setup.goal_lines.push(line); }
                     }
                     // A subagent's request is spent on this turn, but it says nothing about the turn's own conversation:
                     // not its retry state, its stored usage, or how long it has grown.
@@ -1286,12 +1417,13 @@ impl<'a> Conversing<'a, '_> {
                     Some(Report::Event(Event::Usage(usage))) => {
                         if usage.failed { self.stream.end_drafts(DraftEnd::Discarded); }
                         retries.usage(&usage);
+                        self.setup.rounds += 1;
                         let object = self.record(&usage).await;
                         *self.usage = object;
                         let window = u64::try_from(self.setup.window).unwrap_or(0);
                         if course == Course::Running
                             && matches!(length, Length::Idle)
-                            && self.setup.kind == Kind::App
+                            && !self.setup.final_record
                             && !usage.failed
                             && prompt_tokens(&usage) * 4 >= window * 3
                         {
@@ -1311,17 +1443,34 @@ impl<'a> Conversing<'a, '_> {
                         } else if course == Course::Running && pending == 0 && let Some(wait) = retries.wait(&outcome) {
                             again = Some(Instant::now() + wait);
                         } else if course != Course::Running || pending == 0 {
-                            if course == Course::Running && self.setup.kind == Kind::App
+                            if course == Course::Running && !self.setup.final_record
                                 && matches!(&outcome, Outcome::Failed(f) if too_long(f))
                             {
-                                length = Length::Refused { cover: self.cover(), outcome };
+                                if self.setup.kind == Kind::Goal {
+                                    let end = settled(course, outcome, retries.heard);
+                                    match self.reopen(&host.tools, retries.stripped, &mut stop, Some(end)).await {
+                                        Ok(n) => pending = n,
+                                        Err(ended) => return ended,
+                                    }
+                                } else {
+                                    length = Length::Refused { cover: self.cover(), outcome };
+                                }
                             } else {
                                 return settled(course, outcome, retries.heard);
                             }
                         }
                     }
-                    Some(Report::Event(Event::Rewrite { lines, .. })) => {
+                    Some(Report::Event(Event::Rewrite { from, lines, size })) => {
                         for line in &lines { self.keep_reads(host, line).await; }
+                        if self.setup.kind == Kind::Goal {
+                            let kept = &mut self.setup.goal_lines;
+                            if from > kept.len() as u64 { return Ended::Failed(ended_early(&End::Size)); }
+                            kept.truncate(from as usize);
+                            kept.extend(lines);
+                            if kept.iter().map(|l| l.len() as u64 + 1).sum::<u64>() != size {
+                                return Ended::Failed(ended_early(&End::Size));
+                            }
+                        }
                     }
                     // The call already failed, so only the end of the turn can follow from its count.
                     Some(Report::Event(Event::Unasked(call))) => {
@@ -1419,7 +1568,10 @@ impl<'a> Conversing<'a, '_> {
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
-        if matches!(length, Length::Long) {
+        if matches!(length, Length::Long) && self.setup.kind == Kind::Goal {
+            self.handle.hold();
+            *length = Length::Holding;
+        } else if matches!(length, Length::Long) {
             *length = Length::Covering {
                 cover: self.cover(),
                 kept: Vec::new(),
@@ -1439,6 +1591,9 @@ impl<'a> Conversing<'a, '_> {
         stop: &mut (impl Future<Output = ()> + Unpin),
         on_unchanged: Option<Ended>,
     ) -> Result<u32, Ended> {
+        if self.setup.kind == Kind::Goal && self.setup.rounds >= crate::goals::ROUND_LIMIT.get() {
+            return Err(on_unchanged.unwrap_or(Ended::RoundLimit));
+        }
         let shortened =
             tokio::select! { biased; () = &mut *stop => None, s = self.shorten() => Some(s) };
         let Some(res) = shortened else {
@@ -1493,6 +1648,11 @@ impl<'a> Conversing<'a, '_> {
                 return Err(ended_early(&end));
             }
         }
+        if self.setup.kind == Kind::Goal {
+            return cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
+                .await
+                .map_err(Failure::store);
+        }
         let Some(placed) = compact::place_running(self.services, self.turn, self.base)
             .await
             .map_err(Failure::store)?
@@ -1518,9 +1678,13 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn resume(&mut self, tools: &Tools, stripped: bool) -> Result<u32, Failure> {
-        let mut heard = compact::heard(self.services, self.turn, self.base)
-            .await
-            .map_err(Failure::store)?;
+        let mut heard = if self.setup.kind == Kind::Goal {
+            compact::user_texts(&compact::parsed_entries(&self.setup.goal_lines, 0))
+        } else {
+            compact::heard(self.services, self.turn, self.base)
+                .await
+                .map_err(Failure::store)?
+        };
         record_prompt_reads(self.services, self.turn, &self.setup).await?;
         (self.handle, self.reports) =
             launch(self.services, self.engine, self.turn, &self.setup, tools).await?;
@@ -1716,11 +1880,12 @@ fn settled(course: Course, outcome: Outcome, heard: bool) -> Ended {
     }
 }
 
-fn msg_started(id: String) -> Frame {
+fn msg_started(id: String, label: Option<String>) -> Frame {
     Frame::MessageStarted {
         id,
         pointer: None,
         call_id: None,
+        label,
     }
 }
 
@@ -1729,6 +1894,7 @@ async fn completed(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
     started: &HashSet<String>,
+    label: &Label,
     usage: Option<Value>,
     rounds_spent: bool,
 ) {
@@ -1743,6 +1909,7 @@ async fn completed(
                     crate::goals::transfer::finish(tx, &turn.agent, turn.id).await?;
                 }
             }
+            label.store(tx).await?;
             let rows = tx.query(SAID, &[&turn.id]).await?;
             let final_answers: Vec<(i64, String)> = rows
                 .iter()
@@ -1765,7 +1932,7 @@ async fn completed(
     };
     for (uid, content) in said {
         if !started.contains(&uid) {
-            send(frames, msg_started(uid.clone()));
+            send(frames, msg_started(uid.clone(), None));
             send(
                 frames,
                 Frame::AssistantDelta {

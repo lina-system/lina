@@ -384,7 +384,7 @@ async fn change(
             let dec = decision(Content::Sentence(&bring), Origin::Agent, None, None, None);
             goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
-            point::card(tx, *chat, linked.0).await?;
+            point::card(tx, *chat, linked.0, None).await?;
         }
     }
     let mut kept_decided = Vec::new();
@@ -456,7 +456,7 @@ async fn change(
                 .await?
                 .expect("a to-do with a once key of this call always opens");
             if let Some(chat) = session::chat(tx, &goal.agent).await? {
-                point::card(tx, chat, todo.0).await?;
+                point::card(tx, chat, todo.0, None).await?;
             }
             grounds.push(todo);
         }
@@ -724,6 +724,28 @@ mod tests {
             "{:?}",
             task.needs
         );
+    }
+
+    #[test]
+    fn a_goal_is_offered_the_entry_skill_of_each_kit_it_can_plan() {
+        let home = home_with(&[]);
+        let offered = skills::goal_index(&home, "lead");
+        let got: Vec<_> = ["research-report", "operations-change"]
+            .into_iter()
+            .map(|entry| {
+                let task = json!({"kind": "other", "repo": null, "proof": [{"kind": "file", "what": "a report"}], "skills": [entry]});
+                (entry, planned(&home, task).map(|t| t.skills))
+            })
+            .collect();
+        std::fs::remove_dir_all(&home).unwrap();
+        for (entry, planned) in got {
+            assert!(
+                offered.contains_key(entry),
+                "{entry} is not offered: {offered:?}"
+            );
+            assert_eq!(planned, Ok(vec![entry.to_owned()]));
+        }
+        assert!(!offered.contains_key("recall"), "{offered:?}");
     }
 
     #[test]
