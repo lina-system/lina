@@ -102,9 +102,10 @@ test("the item endpoint receives the same id after lost transport and a fresh id
   expect(posts[2].body.id).not.toBe(posts[1].body.id);
 });
 
-// The history takes a sent line over from this app while a press is on the goal it names (lina#1479).
-test("the goal named under a sent message opens it, pressed while the history takes the line over", async ({ page }) => {
-  const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = [{ role: "assistant", content: "순서를 확인하는 중이에요.", id: "a", timestamp: now - 60 }];
+// Quoting a goal's card points one message at that goal (lina#800). The history takes the sent line over from this app
+// while a press is on the goal it names (lina#1479).
+test("a quoted goal card takes one message, whose goal name opens it while the history takes the line over", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = [{ role: "assistant", content: "순서를 확인하는 중이에요.", id: "a", timestamp: now - 60 }, { role: "assistant", content: "", id: "card", timestamp: now - 30, ref: { kind: "item", id: "G1" } }];
   let takeOver = () => {};
   const held = new Promise<void>((resolve) => (takeOver = resolve));
   await serveCore(page, {
@@ -117,17 +118,25 @@ test("the goal named under a sent message opens it, pressed while the history ta
         return true;
       }
       if (url.pathname !== agentTalkPath("ag-1")) return false;
-      if (messages.length > 1) await held;
+      if (messages.some((message) => message.to_goal)) await held;
       await route.fulfill({ json: { agent: "ag-1", session_id: "app-ag-1", messages } });
       return true;
     },
   });
   await page.goto("/app/#/talk/ag-1");
-  await page.getByTestId("choose-goal").click();
-  await page.getByTestId("goal-options").getByRole("button", { name: "릴리스 노트 정리" }).click();
+  const quote = page.getByRole("button", { name: "릴리스 노트 정리 인용" }), target = page.getByTestId("talk-target");
+  await quote.click();
+  await expect(quote).toHaveAttribute("aria-pressed", "true");
+  await expect(target).toContainText("릴리스 노트 정리");
+  await expect(page.getByTestId("doing-line")).toHaveCount(0);
   const field = page.getByRole("textbox", { name: "메시지" });
+  await expect(field).toBeInViewport();
   await field.fill("깨지는 변경은 맨 위에 올려 주세요");
-  await field.press("Enter");
+  await page.getByRole("button", { name: "보내기" }).click();
+  await expect(page.getByTestId("talk-mine").filter({ hasText: "깨지는 변경은 맨 위에 올려 주세요" })).toHaveCount(1);
+  await expect(target).toHaveCount(0);
+  await expect(page.getByTestId("doing-line")).toContainText("릴리스 노트 정리");
+  await expect(page.locator(".talk-form")).not.toContainText("보낼 곳");
   await page.getByTestId("talk-to-goal").hover();
   await page.mouse.down();
   messages[0] = { ...messages[0], content: "순서를 확인해 두었어요." };
