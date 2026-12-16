@@ -1067,7 +1067,6 @@ export interface components {
             due: string | null;
             goal: {
                 area: string | null;
-                decided: string[];
                 decisions: {
                     /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
                     data: (components["schemas"]["DecisionVaultWrite"] | components["schemas"]["DecisionSecretGrounds"] | components["schemas"]["DecisionNodeRecovery"] | null) | null;
