@@ -14,6 +14,7 @@ Visual layout and interaction rules for cards rendered by `lina-app` ([ARCHITECT
   - Completed card: green check with a struck-through title.
   - Report: document mark; the whole row opens the report view.
 - Tasks render as rows inside their goal's detail card (not separate chat cards) with three states and no numeric estimate: not started, running, passed.
+- A goal's detail shows its expected line under why. The detail of a done goal is also its [finish report](../core/goals.md#held-judgements-and-linked-goals): the result beside the expected line, the tasks the core proved apart from those the goal's agent accepted, each with its done condition, and the decisions with who made each. A decision on a question the person has not been shown stays closed there. In the chat the goal keeps its card's one status line.
 - The status line shows the `next`, `now`, or `result` line; owner to-dos may also show the due day and keeper agent.
 - A completed card displays its artifact name as a strip under a divider; tapping the strip opens the artifact.
 

@@ -35,7 +35,7 @@ const day = (now: number, offsetDays: number) => localDay(now + offsetDays * DAY
 
 interface Fields { id: string; title: string; state: Item["state"]; since: number; owner: string; doer?: string; line?: string; detail?: string[]; goal?: string; task?: string; due?: string | null; }
 const common = (f: Fields, onPerson: boolean) => ({ id: f.id, title: f.title, state: f.state, detail: f.detail ?? [], since: Math.round(f.since), line: f.line ?? "", agent: f.owner, doer: f.doer ?? null, on_person: onPerson, goal_id: f.goal ?? null, task_id: f.task ?? null, conversation_id: f.goal ? `conv-${f.goal}` : null, due: f.due ?? null });
-const goalRow = (f: Fields & { purpose?: string; direction: string; counts?: GoalCounts; spend?: GoalItem["goal"]["spend"]; waits?: GoalItem["goal"]["waits"]; decisions?: GoalItem["goal"]["decisions"] }): GoalItem => ({ ...common(f, false), kind: "goal", conversation_id: `conv-${f.id}`, goal: { area: null, purpose: f.purpose ?? null, direction: f.direction, expected: null, follows: null, followed_by: [], decisions: f.decisions ?? [], finish: null, ...(f.counts ?? { tasks_verified: null, tasks_planned: null }), spend: f.spend, waits: f.waits ?? [], since: Math.round(f.since), nowLine: null, workers: [], flag: null } });
+const goalRow = (f: Fields & { purpose?: string; direction: string; expected?: string; counts?: GoalCounts; spend?: GoalItem["goal"]["spend"]; waits?: GoalItem["goal"]["waits"]; decisions?: GoalItem["goal"]["decisions"] }): GoalItem => ({ ...common(f, false), kind: "goal", conversation_id: `conv-${f.id}`, goal: { area: null, purpose: f.purpose ?? null, direction: f.direction, expected: f.expected ?? null, follows: null, followed_by: [], decisions: f.decisions ?? [], finish: null, ...(f.counts ?? { tasks_verified: null, tasks_planned: null }), spend: f.spend, waits: f.waits ?? [], since: Math.round(f.since), nowLine: null, workers: [], flag: null } });
 const BRANCH_HEAD = "3f9c2a1b7d4e6f8091a2b3c4d5e6f708192a3b4c";
 // A run on a code task: names the core makes, on a repository of the reserved example domain.
 const syntheticBranch = (task: string): Run["branch"] => ({
@@ -68,7 +68,7 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
   const run = (attempt: number, state: Run["state"], at: number, machine: string | null, line: string | null = null, artifacts: string[] = [], noMachine = false): Run => ({ run: `00000000-0000-4000-8000-${String(++runs).padStart(12, "0")}`, attempt, state, no_node: noMachine, silent_since: null, line, node: machine, at: Math.round(at), pull_request: null, branch: null, artifacts });
 
   const goals: GoalItem[] = [
-    goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), purpose: "배포 뒤에 무엇이 바뀌었는지 다시 묻지 않으려고", direction: "이번 릴리스의 변경이 모두 노트에 실림", line: "릴리스마다 바뀐 점을 한곳에 모으는 중", decisions: [{ sentence: "노트는 기능별로 묶는다", data: null, origin: "person", tier: 3 }, { sentence: "내부 변경은 노트에서 뺀다", data: null, origin: "agent", tier: 1 }, { sentence: "노트는 문서 폴더에 올린다", data: null, origin: "default", tier: null }] }),
+    goalRow({ id: "G1", owner: agentId(0), title: "릴리스 노트 정리", state: "running", since: now - 2 * DAY, due: day(now, 0), purpose: "배포 뒤에 무엇이 바뀌었는지 다시 묻지 않으려고", direction: "이번 릴리스의 변경이 모두 노트에 실림", expected: "변경 17건이 기능별로 한 줄씩 노트에 있음", line: "릴리스마다 바뀐 점을 한곳에 모으는 중", decisions: [{ sentence: "노트는 기능별로 묶는다", data: null, origin: "person", tier: 3 }, { sentence: "내부 변경은 노트에서 뺀다", data: null, origin: "agent", tier: 1 }, { sentence: "노트는 문서 폴더에 올린다", data: null, origin: "default", tier: null }] }),
     goalRow({ id: "G2", owner: agentId(1), title: options.delegatedTodos ? "릴리스 노트 정리" : options.manyTodos ? "결제 화면 개편: 카드사별 실패 문구와 다시 시도 버튼 정리" : "결제 화면 개편", state: "running", since: now - 5 * DAY, due: day(now, -2), direction: "새 결제 화면이 모든 카드사에서 통과", line: "결제 중 이탈이 많다는 의견을 확인함" }),
     goalRow({ id: "G3", owner: agentId(2), title: "백업 주기 점검", state: "waiting", since: now - 3 * DAY, detail: ["person: 복구 연습에 쓸 두 시간 확인 필요"], waits: [{ kind: "todo", todo: "복구 연습에 쓸 두 시간 확인 필요" }], direction: "복구 연습을 한 번 마침", line: "백업이 실제로 복구되는지 확인하는 중" }),
     goalRow({ id: "G4", owner: agentId(0), title: "온보딩 문서 갱신", state: "done", since: now - DAY, direction: "새 가이드가 문서 사이트에 올라감", line: "처음 온 사람이 혼자 시작할 수 있게 정리함" }),
@@ -134,11 +134,13 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       goalRow({ id: "G6", owner: keeper, title: "견적서 양식 정리", state: "running", since: now - 2 * HOUR, detail: ["plan"], direction: "견적서를 한 양식으로 씀", line: "지난 견적서부터 모으는 중" }),
       goalRow({ id: "G7", owner: keeper, title: "가족 사진첩 정리", state: "running", since: now - 2 * DAY, direction: "가족 앨범을 날짜별로 나눠 공유함", line: "사진을 날짜별로 나누는 중", counts: { tasks_verified: 1, tasks_planned: 3 }, spend: { budget: "50", used: "12", left: "38", reserved: "0", results: [{ label: "앨범", url: "https://example.org/album" }] } }),
       goalRow({ id: "G8", owner: keeper, title: "가계부 자동 정리", state: "stuck", since: now - 5 * HOUR, direction: "카드 내역이 매달 가계부에 들어감", line: "은행 파일이 안 열려 다른 내보내기를 찾는 중", counts: { tasks_verified: 1, tasks_planned: 3 } }),
-      goalRow({ id: "G9", owner: keeper, title: "이사 체크리스트", state: "done", since: now - 3 * HOUR, direction: "이사 전에 할 일이 한 장에 정리됨", line: "새 집 체크리스트를 공유 폴더에 올림", counts: { tasks_verified: 3, tasks_planned: 3 } }),
+      goalRow({ id: "G9", owner: keeper, title: "이사 체크리스트", state: "done", since: now - 3 * HOUR, purpose: "이사하는 날 빠뜨리는 일이 없게 하려고", direction: "이사 전에 할 일이 한 장에 정리됨", expected: "이사 전날까지 할 일 14개가 날짜순으로 한 장에 있음", line: "새 집 체크리스트를 공유 폴더에 올림", counts: { tasks_verified: 3, tasks_planned: 3 }, decisions: [{ sentence: "이사는 다음 달 첫 주에 한다", data: null, origin: "person", tier: null }, { sentence: "할 일은 날짜별로 묶는다", data: null, origin: "agent", tier: null }, { sentence: "체크리스트는 공유 폴더에 둔다", data: null, origin: "default", tier: null }] }),
       taskRow({ id: "k-201", goal: "G7", owner: keeper, doer: keeper, title: "앨범 목록 만들기", state: "done", since: now - DAY, line: "앨범 목록을 만듦", n: 1, doneWhen: "앨범마다 날짜와 장수가 있음", runs: [done(now - DAY - 10 * MIN)] }),
       taskRow({ id: "k-202", goal: "G7", owner: keeper, doer: keeper, title: "날짜별로 나누기", state: "running", since: now - HOUR, line: "사진을 날짜별로 나누는 중", n: 2, doneWhen: "사진이 모두 날짜별 앨범에 있음", runs: [run(1, "running", now - HOUR, machines[0])] }),
       taskRow({ id: "k-203", goal: "G7", owner: keeper, doer: keeper, title: "공유 링크 만들기", state: "not_started", since: now - HOUR, n: 3, doneWhen: "가족이 앨범을 열어 봄", runs: [] }),
       taskRow({ id: "k-204", goal: "G9", owner: keeper, doer: keeper, title: "체크리스트 쓰기", state: "done", since: now - 3 * HOUR, line: "체크리스트를 공유 폴더에 올림", n: 1, doneWhen: "할 일이 날짜순으로 한 장에 있음", runs: [{ ...done(now - 3 * HOUR - 10 * MIN, [...RUN_ARTIFACTS]), pull_request: "/forge/pulls/0b9c1f4e-8f3a-4c2e-9d1b-7a6e5f4d3c2b", branch: syntheticBranch("k-204") }] }),
+      taskRow({ id: "k-205", goal: "G9", owner: keeper, doer: keeper, title: "업체 연락처 모으기", state: "done", since: now - 4 * HOUR, line: "업체 세 곳의 연락처를 모음", n: 2, doneWhen: "업체 세 곳의 전화번호가 표에 있음", runs: [run(1, "proven", now - 4 * HOUR, machines[1])] }),
+      taskRow({ id: "k-206", goal: "G9", owner: keeper, doer: keeper, title: "공유 폴더 열어 보기", state: "done", since: now - 3 * HOUR, line: "공유 폴더에서 체크리스트가 열림", n: 3, after: [1], doneWhen: "공유 폴더에서 체크리스트가 열림", runs: [run(1, "proven", now - 3 * HOUR, machines[1])] }),
       movingDay, merge,
       todoRow({ id: CARD_IDS.todo, owner: keeper, title: "세탁소 옷 찾기", since: now - DAY, due: day(now, weekOffset) }),
       { ...ended, state: "done", on_person: false, line: "지난번에 최근 5년만 넣자고 하셨어요.", todo: { ...ended.todo, note: "지난번에 최근 5년만 넣자고 하셨어요.", answered_by: "agent", answer_source: "earlier" } },
@@ -158,6 +160,15 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
       const holed = rows.find((r) => r.id === `k-${300 + FINISHED_HOLED}`);
       if (holed) holed.title = "정산 Sheet 표 한 번 손보기: lina-app#12(지난 판 되돌림) 이후 마무리";
     }
+  }
+  // A done goal's finish, read from its tasks as the core reads it (lina#109).
+  for (const { id, line, goal } of rows.filter((row): row is GoalItem => row.kind === "goal" && row.state === "done")) {
+    const checked = (state: Run["state"]) => rows.filter((row): row is TaskItem => row.kind === "task" && row.goal_id === id && row.task.runs.some((each) => each.state === state))
+      .map(({ id: task, title, task: { n, done_when } }) => ({ task, n, title, done_when }));
+    goal.finish = {
+      proven: checked("proven"), not_proven: checked("accepted"), expected: goal.expected, result: line,
+      decisions: goal.decisions.flatMap(({ origin, sentence, data }, at) => (origin === "person" ? [] : [{ decision: at + 1, origin, sentence, data }])),
+    };
   }
   const filesName = MACHINE_NAMES.find((n) => !machines.includes(n)) ?? MACHINE_NAMES[0];
   return {
