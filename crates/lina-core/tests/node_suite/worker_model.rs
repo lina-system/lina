@@ -34,9 +34,9 @@ async fn harness(name: &str) -> Harness {
                 Some("named other") => Reply::Raw(
                     "data: {\"model\":\"Some Model (free)\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pe\"}}]}\n\ndata: [DONE]\n\n".into(),
                 ),
-                Some(asked) if asked.starts_with("event of ") => {
-                    let mut words = asked["event of ".len()..].split(' ');
-                    let event = event_of(words.next().unwrap().parse().unwrap(), words.next());
+                Some(asked) if asked.contains(" event of ") => {
+                    let words: Vec<_> = asked.split(' ').collect();
+                    let event = event_of(words[0], words[3].parse().unwrap(), words.get(4).copied());
                     Reply::Raw(format!("{event}\n\ndata: [DONE]\n\n"))
                 }
                 Some("empty") => Reply::Stream(vec![], None),
@@ -65,13 +65,17 @@ async fn harness(name: &str) -> Harness {
     }
 }
 
-/// A chat event whose line is `length` bytes long, with `model` behind its text when it names one.
-fn event_of(length: usize, model: Option<&str>) -> String {
+/// A chat event whose lines are `length` bytes long, with `model` behind its text when it names one. The text and what
+/// follows it are on one line, on two lines of the event, or in two events of which neither is whole.
+fn event_of(shape: &str, length: usize, model: Option<&str>) -> String {
     let named = model.map_or(String::new(), |m| format!(",\"model\":\"{m}\""));
-    let (head, tail) = (
-        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"",
-        format!("\"}}}}]{named}}}"),
-    );
+    let between = match shape {
+        "one-line" => "",
+        "two-line" => "\ndata: ",
+        _ => "\n\ndata: ",
+    };
+    let head = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"";
+    let tail = format!("\"}}}}]{between}{named}}}");
     let text = "p".repeat(length - head.len() - tail.len());
     format!("{head}{text}{tail}")
 }
@@ -869,15 +873,20 @@ async fn an_event_of_any_length_names_the_model_of_a_request_settled_after_a_sto
     const OLD: usize = 64 * 1024;
     let named = Some("model-a-2026-12");
     let asked = [
-        (OLD, named),
-        (OLD + 1, named),
-        (OLD + 2, named),
-        (3 * 1024 * 1024, named),
-        (OLD + 1, None),
+        ("one-line", OLD, named),
+        ("one-line", OLD + 1, named),
+        ("one-line", OLD + 2, named),
+        ("one-line", 3 * 1024 * 1024, named),
+        ("one-line", OLD + 1, None),
+        ("two-line", OLD, named),
+        ("two-line", OLD + 1, named),
+        ("two-line", 3 * 1024 * 1024, named),
+        ("two-line", OLD + 1, None),
+        ("halved", OLD + 1, named),
     ]
-    .map(|(length, model)| (Uuid::new_v4(), length, model));
-    for (id, length, model) in asked {
-        let content = format!("event of {length} {}", model.unwrap_or_default());
+    .map(|(shape, length, model)| (Uuid::new_v4(), shape, length, model));
+    for (id, shape, length, model) in asked {
+        let content = format!("{shape} event of {length} {}", model.unwrap_or_default());
         let answer = ask(&t, id, content.trim_end()).await.bytes().await.unwrap();
         assert!(answer.len() > length, "the engine gets the whole event");
         seen_to_end(&t, id).await;
@@ -898,8 +907,10 @@ async fn an_event_of_any_length_names_the_model_of_a_request_settled_after_a_sto
             .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
             .collect()
     };
-    let mut want =
-        asked.map(|(id, _, model)| (id, "model-a".into(), model.map(str::to_owned), false));
+    let mut want = asked.map(|(id, shape, _, model)| {
+        let model = model.filter(|_| shape != "halved").map(str::to_owned);
+        (id, "model-a".into(), model, false)
+    });
     want.sort();
     assert_eq!(read().await, want);
     // Settling passes again.

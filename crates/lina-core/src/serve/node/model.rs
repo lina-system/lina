@@ -313,12 +313,15 @@ struct Sent {
 /// is read as a whole line, so a cut between chunks hides neither, and text of the model that reads like the closing
 /// event is not one, since a line break inside it is escaped. A stream of the closing event alone answered nothing.
 /// Also the model the answer named, as the engine reads it: the first event's `model` that is not empty, kept only when
-/// it is a model id.
+/// it is a model id. An event runs to its blank line or the end of the answer, and its `data:` lines are one text with a
+/// line break between them.
 #[derive(Default)]
 struct Answer {
     /// The start of the line so far.
     line: Vec<u8>,
-    /// The line's event, read until one named a model.
+    /// The last line ended in a carriage return, so a line feed right after it ends no other line.
+    returned: bool,
+    /// The event so far, read until one named a model.
     event: Event,
     said: bool,
     ended: bool,
@@ -331,30 +334,49 @@ const DATA: &[u8] = b"data:";
 
 impl Answer {
     fn passed(&mut self, bytes: &[u8]) {
-        for part in bytes.split_inclusive(|b| *b == b'\n') {
-            let text = part.strip_suffix(b"\n");
-            let more = text.unwrap_or(part);
+        for part in bytes.split_inclusive(|b| matches!(b, b'\r' | b'\n')) {
+            let more = part.strip_suffix(b"\n").or(part.strip_suffix(b"\r"));
+            let ends = more.is_some();
+            let more = more.unwrap_or(part);
+            let returned = std::mem::replace(&mut self.returned, part.ends_with(b"\r"));
+            if returned && part == b"\n" {
+                continue;
+            }
             let prefix = DATA.len().saturating_sub(self.line.len());
             let room = (LINE + 1).saturating_sub(self.line.len());
             self.line.extend_from_slice(&more[..more.len().min(room)]);
-            if self.named == Named::NotYet && self.line.starts_with(DATA) {
+            let data = self.line.starts_with(DATA);
+            if data && self.named == Named::NotYet {
                 self.event.read(&more[prefix..]);
             }
-            if text.is_none() {
+            if !ends {
                 continue;
             }
             let line = std::mem::take(&mut self.line);
-            let event = std::mem::take(&mut self.event);
-            match line.trim_ascii_end() {
-                b"data: [DONE]" => self.ended = self.said,
-                line if line.starts_with(DATA) => {
-                    self.said = true;
-                    if self.named == Named::NotYet {
-                        self.named = event.named();
-                    }
-                }
-                _ => {}
+            if line.is_empty() {
+                self.event_ended();
+            } else if line.trim_ascii_end() == b"data: [DONE]" {
+                self.ended = self.said;
+            } else if data {
+                self.said = true;
+                self.event.read(b"\n");
             }
+        }
+    }
+
+    fn event_ended(&mut self) {
+        let event = std::mem::take(&mut self.event);
+        if self.named == Named::NotYet {
+            self.named = event.named();
+        }
+    }
+
+    /// The model the answer named, once no more of it comes.
+    fn model(&mut self) -> Option<String> {
+        self.event_ended();
+        match std::mem::take(&mut self.named) {
+            Named::Model(model) => Some(model),
+            _ => None,
         }
     }
 }
@@ -375,11 +397,9 @@ impl Drop for Sent {
     fn drop(&mut self) {
         let (store, run, id) = (self.store.clone(), self.run, self.id);
         let seen = self.out.load(Ordering::SeqCst).then(|| {
-            let named = match &self.answer.named {
-                Named::Model(model) => Some(model.as_str()),
-                _ => None,
-            };
-            requests::seen(self.began.elapsed(), self.answer.ended, named, self.status)
+            let named = self.answer.model();
+            let ended = self.answer.ended;
+            requests::seen(self.began.elapsed(), ended, named.as_deref(), self.status)
         });
         tokio::spawn(async move {
             keep(&store, run, id, seen).await;
@@ -716,10 +736,7 @@ mod tests {
         let named = |parts: &[&str]| {
             let mut answer = Answer::default();
             parts.iter().for_each(|p| answer.passed(p.as_bytes()));
-            match answer.named {
-                Named::Model(model) => Some(model),
-                _ => None,
-            }
+            answer.model()
         };
         let whole = "data: {\"choices\":[]}\n\ndata: {\"model\":\"gw-model-1\",\"choices\":[]}\n\ndata: {\"model\":\"gw-model-2\"}\n\n";
         for at in 0..whole.len() {
@@ -752,6 +769,65 @@ mod tests {
             }
             let broken_off = &long[..long.len() - 3];
             assert_eq!(named(&[broken_off]), None, "an event that broke off");
+        }
+    }
+
+    #[test]
+    fn the_data_lines_of_one_event_are_read_as_one_text_and_those_of_two_events_are_not() {
+        let named = |text: &str, at: usize| {
+            let mut answer = Answer::default();
+            let (head, tail) = text.as_bytes().split_at(at);
+            answer.passed(head);
+            answer.passed(tail);
+            answer.model()
+        };
+        let long = "x".repeat(70 * 1024);
+        for (event, model) in [
+            (
+                "data: {\"choices\":[],\ndata: \"model\":\"gw-1\"}\n\n",
+                Some("gw-1"),
+            ),
+            (
+                "data: {\ndata:\ndata:\"model\"\ndata\ndata: :\ndata: \"gw-1\"\ndata: }\n\n",
+                Some("gw-1"),
+            ),
+            (
+                "event: chunk\ndata: {\"model\":\n: wait\nid: 7\ndata: \"gw-1\"}\n\n",
+                Some("gw-1"),
+            ),
+            (
+                "data: {\"a\":1,\ndata: \"model\":\"gw-1\"}\n\ndata: {\"model\":\"gw-2\"}\n\n",
+                Some("gw-1"),
+            ),
+            // The answer ends without the event's blank line.
+            ("data: {\"a\":1,\ndata: \"model\":\"gw-1\"}", Some("gw-1")),
+            // Two events, each a half.
+            ("data: {\"a\":1,\n\ndata: \"model\":\"gw-1\"}\n\n", None),
+            (
+                "data: {\"a\":1,\n\ndata: \"model\":\"gw-1\"}\n\ndata: {\"model\":\"gw-2\"}\n\n",
+                Some("gw-2"),
+            ),
+            // One event that is no JSON: whole only up to its first line, or broken inside a word.
+            (
+                "data: {\"model\":\"gw-1\"}\ndata: {\"model\":\"gw-2\"}\n\n",
+                None,
+            ),
+            ("data: {\"model\":\"gw\ndata: -1\"}\n\n", None),
+            ("data: {\"model\":\"gw-1\",\"a\":tr\ndata: ue}\n\n", None),
+            ("data: {\"choices\":[],\ndata: \"n\":1}\n\n", None),
+        ] {
+            for ends in ["\n", "\r\n", "\r"] {
+                let event = event.replace('\n', ends);
+                for at in 0..=event.len() {
+                    assert_eq!(named(&event, at).as_deref(), model, "{event:?} cut at {at}");
+                }
+                let event = event.replacen("{", &format!("{{\"pad\":\"{long}\",{}", ""), 1);
+                let whole = event.len();
+                for at in [5, 64 * 1024, 70 * 1024, whole - 3, whole] {
+                    // Padding the first half leaves every verdict as it was.
+                    assert_eq!(named(&event, at).as_deref(), model, "long, cut at {at}");
+                }
+            }
         }
     }
 
