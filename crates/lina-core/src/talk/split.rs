@@ -90,6 +90,10 @@ fn ready(language: Language, text: &str, offset: usize) -> bool {
 }
 
 fn addressed(language: Language, text: &str) -> bool {
+    // A Markdown block quote speaks in the source's language, not the agent's.
+    if text.starts_with('>') {
+        return true;
+    }
     let text = text.split_inclusive(ENDS).next().unwrap_or(text);
     let Some(found) = checks::tongue(text) else {
         return true;
