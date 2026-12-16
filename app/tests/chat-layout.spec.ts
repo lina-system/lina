@@ -126,6 +126,7 @@ function traceJump() {
     afterScroll() {
       requestAnimationFrame(() => { frame = sample(); });
       setTimeout(() => { timer = sample(); }, 0);
+      return measureFrameAt;
     },
     read() {
       record("failure");
@@ -153,14 +154,15 @@ test.describe("chat layout", () => {
           await page.screenshot({ path: capturePath });
           const captureReturnedAt = trace ? performance.now() : undefined;
           // Read up to the start: the thread passes under the docked card and the composer, which is the only overlap allowed.
-          const scroll = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate((el, trace) => {
+          const scroll = await page.locator((size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns")).evaluate(async (el, trace) => {
+            // WebKit can return the screenshot with the bottom layout's scroll event still pending (lina#828).
+            await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
             const topBefore = trace ? el.scrollTop : undefined;
             const requestedAt = performance.now();
             el.scrollTo({ top: 0, behavior: "instant" });
             if (trace) {
               const scroll = { topBefore, requestedAt, returnedAt: performance.now(), topAfter: el.scrollTop, visibility: document.visibilityState };
-              (window as JumpWindow).jumpTrace.afterScroll();
-              return scroll;
+              return { ...scroll, frameBeforeScroll: (window as JumpWindow).jumpTrace.afterScroll() };
             }
           }, trace);
           const evaluateReturnedAt = trace ? performance.now() : undefined;
@@ -168,6 +170,7 @@ test.describe("chat layout", () => {
           const assertionStartedAt = trace ? performance.now() : undefined;
           try {
             await expect(page.getByTestId("talk-jump")).toBeVisible();
+            if (scroll) expect(scroll.frameBeforeScroll, "the measured bottom layout reached a frame before scrolling up").not.toBeNull();
           } catch (error) {
             if (trace) {
               const caughtAt = performance.now();
