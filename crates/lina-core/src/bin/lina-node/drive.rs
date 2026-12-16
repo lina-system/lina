@@ -1689,8 +1689,12 @@ pub async fn drive(
     };
     given = delivery;
     let durable = given.supports_end_report;
-    let detached = async |report: Report| {
-        Some(crate::outbox::Pending::prepare(&node_root, task, held, &report, false, durable).await)
+    let prepare = async |stop: &mut oneshot::Receiver<()>, checks, report: Report| {
+        tokio::select! {
+            biased;
+            _ = stop => None,
+            saved = crate::outbox::Pending::prepare(&node_root, task, held, &report, checks, durable) => Some(saved),
+        }
     };
     let container = pinned_container.as_ref();
     let ledger_server = match LedgerServer::start(node_root.clone(), owner.clone()).await {
@@ -1698,10 +1702,14 @@ pub async fn drive(
         Err(error) => {
             let line = format!("could not start run ledger server: {error}");
             note(&folder.log, &line);
-            return detached(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            })
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
             .await;
         }
     };
@@ -1711,10 +1719,14 @@ pub async fn drive(
             Err(error) => {
                 let line = format!("could not start run fetch server: {error}");
                 note(&folder.log, &line);
-                return detached(Report {
-                    line: Some(line),
-                    ..failed(Cause::Exit)
-                })
+                return prepare(
+                    stop,
+                    false,
+                    Report {
+                        line: Some(line),
+                        ..failed(Cause::Exit)
+                    },
+                )
                 .await;
             }
         }
@@ -1726,10 +1738,14 @@ pub async fn drive(
         Err(error) => {
             let line = format!("invalid outbound destination list: {error}");
             note(&folder.log, &line);
-            return detached(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            })
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
             .await;
         }
     };
@@ -1750,10 +1766,14 @@ pub async fn drive(
         Err(error) => {
             let line = format!("could not start run outbound gate: {error}");
             note(&folder.log, &line);
-            return detached(Report {
-                line: Some(line),
-                ..failed(Cause::Exit)
-            })
+            return prepare(
+                stop,
+                false,
+                Report {
+                    line: Some(line),
+                    ..failed(Cause::Exit)
+                },
+            )
             .await;
         }
     };
@@ -1761,10 +1781,14 @@ pub async fn drive(
     if let Some(asked) = given.secrets.iter().find(|h| h.file) {
         let line = lina_core::permissions::secrets::in_a_file(&asked.item, &asked.env);
         note(&folder.log, &line);
-        return detached(Report {
-            line: Some(line),
-            ..failed(Cause::Exit)
-        })
+        return prepare(
+            stop,
+            false,
+            Report {
+                line: Some(line),
+                ..failed(Cause::Exit)
+            },
+        )
         .await;
     }
     // The port is given back when this drive returns, after the tool's group is gone and the report is made.
@@ -1790,7 +1814,7 @@ pub async fn drive(
         _ = &mut *stop => return None,
         () = time::sleep_until(wall) => {
             note(&folder.log, "the set-up reached the wall time");
-            return detached(failed(Cause::Timeout)).await;
+            return prepare(stop, false, failed(Cause::Timeout)).await;
         }
         res = start(
             core,
@@ -1817,8 +1841,8 @@ pub async fn drive(
             Ok(pair) => pair,
             Err(e) => {
                 note(&folder.log, format_args!("the set-up failed: {e}"));
-                if let SetUp::Restore(error)=e {return detached(Report{resume_error:Some(error),..failed(Cause::Exit)}).await}
-                return detached(failed(Cause::Exit)).await;
+                if let SetUp::Restore(error)=e {return prepare(stop,false,Report{resume_error:Some(error),..failed(Cause::Exit)}).await}
+                return prepare(stop, false, failed(Cause::Exit)).await;
             }
         },
     };
@@ -1901,7 +1925,7 @@ pub async fn drive(
             );
             return match error {
                 engine::Failure::Stale => None,
-                _ => detached(failed(Cause::Exit)).await,
+                _ => prepare(stop, false, failed(Cause::Exit)).await,
             };
         }
     }
@@ -1920,10 +1944,9 @@ pub async fn drive(
         || report.result.is_none()
         || report.leak.is_some()
     {
-        return detached(report).await;
+        return prepare(stop, false, report).await;
     }
-    let pending =
-        crate::outbox::Pending::prepare(&node_root, task, held, &report, true, durable).await;
+    let pending = prepare(stop, true, report).await?;
     let mut last_attempt = false;
     loop {
         match pending.deliver(core).await {
