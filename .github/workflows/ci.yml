@@ -666,8 +666,7 @@ jobs:
           source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
           npx playwright install --with-deps chromium webkit
 
-      # tests/oauth.spec.ts starts the core's own test, which starts this Postgres image; pulled from Docker Hub here,
-      # a rate limit there failed the job (lina#649).
+      # tests/oauth.spec.ts runs a core test, which starts this Postgres image.
       - name: Get the core tests' Postgres image
         uses: ./.github/actions/test-image
 

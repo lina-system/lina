@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../src/api/client";
+import { agentTalkPath, sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../src/api/client";
 import { APP, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
 import { longTalk } from "./long-talk";
 
@@ -100,6 +100,51 @@ test("the item endpoint receives the same id after lost transport and a fresh id
   expect(posts[0].body.id).toBeTruthy();
   expect(posts[1].body.id).toBe(posts[0].body.id);
   expect(posts[2].body.id).not.toBe(posts[1].body.id);
+});
+
+// Quoting a goal's card points one message at that goal (lina#800). The history takes the sent line over from this app
+// while a press is on the goal it names (lina#1479).
+test("a quoted goal card takes one message, whose goal name opens it while the history takes the line over", async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = [{ role: "assistant", content: "순서를 확인하는 중이에요.", id: "a", timestamp: now - 60 }, { role: "assistant", content: "", id: "card", timestamp: now - 30, ref: { kind: "item", id: "G1" } }];
+  let takeOver = () => {};
+  const held = new Promise<void>((resolve) => (takeOver = resolve));
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["item", "G1"]],
+    onApi: async (route, url) => {
+      if (url.pathname === talkPath("G1") && route.request().method() === "POST") {
+        const body = route.request().postDataJSON() as TalkRequest;
+        messages.push({ role: "user", id: sentMessageId("ag-1", body.id!), content: talkText(body), timestamp: now, ref: { kind: "item", id: "G1" }, to_goal: true });
+        await route.fulfill({ contentType: "text/event-stream", body: "event: done\ndata: {}\n\n" });
+        return true;
+      }
+      if (url.pathname !== agentTalkPath("ag-1")) return false;
+      if (messages.some((message) => message.to_goal)) await held;
+      await route.fulfill({ json: { agent: "ag-1", session_id: "app-ag-1", messages } });
+      return true;
+    },
+  });
+  await page.goto("/app/#/talk/ag-1");
+  const quote = page.getByRole("button", { name: "릴리스 노트 정리 인용" }), target = page.getByTestId("talk-target");
+  await quote.click();
+  await expect(quote).toHaveAttribute("aria-pressed", "true");
+  await expect(target).toContainText("릴리스 노트 정리");
+  await expect(page.getByTestId("doing-line")).toHaveCount(0);
+  const field = page.getByRole("textbox", { name: "메시지" });
+  await expect(field).toBeInViewport();
+  await field.fill("깨지는 변경은 맨 위에 올려 주세요");
+  await page.getByRole("button", { name: "보내기" }).click();
+  await expect(page.getByTestId("talk-mine").filter({ hasText: "깨지는 변경은 맨 위에 올려 주세요" })).toHaveCount(1);
+  await expect(target).toHaveCount(0);
+  await expect(page.getByTestId("doing-line")).toContainText("릴리스 노트 정리");
+  await expect(page.locator(".talk-form")).not.toContainText("보낼 곳");
+  await page.getByTestId("talk-to-goal").hover();
+  await page.mouse.down();
+  messages[0] = { ...messages[0], content: "순서를 확인해 두었어요." };
+  takeOver();
+  await expect(page.getByTestId("talk-reply")).toHaveText(/확인해 두었어요/);
+  await page.mouse.up();
+  await expect(page).toHaveURL(/#\/talk\/ag-1\/items\/G1$/);
+  await expect(page.getByTestId("side-panel")).toContainText("릴리스 노트 정리");
 });
 
 test("an agent history returned in place of a goal never opens the goal composer", async ({ page }) => {
