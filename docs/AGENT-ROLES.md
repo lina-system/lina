@@ -18,6 +18,8 @@ The deadline and the consent requirement matter whoever answers. The creative pa
 
 LINA can be the agent a user turns to first. LINA can take on unassigned work and help reconcile commitments across goals. That can make LINA feel like the team lead. Each goal’s agent remains responsible for its result. Coordination gives LINA no extra access to private memories and no power to override another agent’s decision, verification, or the person’s approval.
 
+The design for [preparing an opportunity](WORKFLOWS.md#when-an-interest-meets-an-opportunity) keeps one agent responsible. Reuse a sufficient result. If work is under way, give its owner only new evidence they may see. LINA owns the preparation it starts through to completion. The user decides whether to take up the opportunity. Noticing delays at the same handoff across projects gives LINA no authority to change team procedures or assignments.
+
 ## The same agent can take different assignments
 
 Each agent has a voice, tastes, and a relationship with the user. An agent can pick up a shared joke or disagree with the user. A conversation matters even when it creates no work.
@@ -36,7 +38,7 @@ The colleague knows what to decide, what counts as evidence, and where to stop. 
 
 The consultation may end before the release is ready. The agent giving the final answer keeps every condition that could change the user’s decision, even outside its usual field. If someone is still checking a condition, say so.
 
-The user need not fill in a form. The agent can assemble the request from facts it already has. The [built-in library](../library/README.md) provides playbooks and work kits for the task, whoever takes it. A title grants neither qualifications nor access.
+The user need not fill in a form. The agent gathers the facts from current sources it can access. The design calls for choosing playbooks and work kits by the work involved, whoever takes it. [Selection today](../library/README.md) differs between conversations and worker runs. A title grants neither qualifications nor access.
 
 ## Bring in a colleague for a reason
 
@@ -52,7 +54,7 @@ If everyone lacks the same document, look for it. A unanimous vote cannot establ
 
 The agent the user chose can consult a colleague and continue the conversation. When the user wants to speak directly with the specialist, share only the context that specialist may receive. Changing conversation partners leaves the original agent responsible for the goal.
 
-Each goal has one agent responsible for checking the final outcome. When responsibility moves, the receiving agent confirms the scope and outstanding conditions. Until then, the original agent remains responsible. Delegating one part opens a linked goal for that part. Include verified facts, the latest change, open questions, and the next action. The user should never have to relay messages between agents.
+Each goal has one agent responsible for checking the final outcome. The original agent stays responsible until the receiving agent confirms the scope and outstanding conditions and accepts the handoff. Delegating one part opens a linked goal for that part. Include verified facts, the latest change, open questions, and the next action. The user should never have to relay messages between agents.
 
 For consultations, conversation changes, handoffs, and worker runs, share only what the recipient needs and may see. A summary of a private conversation stays private. A worker receives the material and completion criteria for the current run. An observer who spots a delay gains no authority to approve the result or change the original.
 
@@ -74,7 +76,7 @@ Keep contrary evidence visible even when the user wants a different answer. Agre
 
 ## Check whether the arrangement helps
 
-Give the same task to a different agent. Check that shared facts and approval requirements survive. Recheck current access. When a colleague joins, ask which missing condition they found and how much repeated explanation or rework they prevented. If one person achieves the same quality and no separate review is required, let one person handle the next case.
+Give the same task to a different agent. Check that shared facts and approval requirements survive. Recheck current access. When a colleague joins, check which missing condition they found and whether the team as a whole spent less time waiting or repeating work. If one person achieves the same quality and no separate review is required, let one person handle the next case.
 
 Evaluate the relationship separately. Users may have a reason to return to a particular conversation partner even when task scores are identical.
 
