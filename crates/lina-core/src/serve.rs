@@ -15,6 +15,7 @@ mod intake;
 mod items;
 mod large_files;
 mod magpie;
+mod mail_period;
 mod mail_recovery;
 mod node;
 mod notebook;
@@ -125,6 +126,8 @@ struct App {
     activity: Arc<Notify>,
     night: Notify,
     mail_recovery: Mutex<Option<mail_recovery::Hold>>,
+    mail_periods: Mutex<HashMap<Uuid, crate::scheduler::period::Binding>>,
+    mail_endpoint: String,
     owner: Owner,
     owner_store: OwnerStore,
     previews: preview::Previews,
@@ -301,6 +304,8 @@ pub async fn serve_with_readers(
         activity: Arc::default(),
         night: Notify::new(),
         mail_recovery: Mutex::default(),
+        mail_periods: Mutex::default(),
+        mail_endpoint: endpoints.mail.clone(),
         owner: core.owner,
         owner_store: core.owner_store,
         previews: preview::Previews::new(core.preview_life),
@@ -431,6 +436,13 @@ pub async fn serve_with_readers(
                 && let Err(error) = state.save(&state_path)
             {
                 eprintln!("lina-core: saving channel reader state failed: {error}");
+            }
+            if reports
+                .iter()
+                .any(|r| r.channel == "mail" && !r.skipped_held && r.error_code.is_none())
+                && let Err(error) = mail_period::recover(&reading).await
+            {
+                crate::store::report(&error);
             }
             if reports.iter().any(|r| r.written > 0) {
                 reading.services.refine.notify_one();

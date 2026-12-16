@@ -13,6 +13,7 @@ pub mod reads;
 pub(crate) mod recall;
 pub mod reembed;
 pub(crate) mod refine;
+pub mod routine_outputs;
 pub(crate) mod source_times;
 pub(crate) mod sources;
 pub mod trust;

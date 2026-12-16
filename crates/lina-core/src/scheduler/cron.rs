@@ -42,6 +42,16 @@ pub fn next_slot(
     slot(&parse(cron)?, zone, after)
 }
 
+pub(super) fn previous_slot(cron: &str, zone: &str, end: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let tz: Tz = zone.parse().ok()?;
+    let pattern = parse(cron).ok()?;
+    let previous = pattern
+        .find_previous_occurrence(&end.with_timezone(&tz), false)
+        .ok()?
+        .to_utc();
+    (slot(&pattern, zone, previous).ok()? == end).then_some(previous)
+}
+
 pub(super) fn checked_slot(
     cron: &str,
     zone: &str,
