@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -126,6 +128,24 @@ def test_mac_worker_is_checked_on_every_native_run_but_uploaded_only_on_push_and
     uploads = [step for step in job["steps"] if step.get("with", {}).get("name") == "lina-darwin-arm64"]
     [upload] = uploads
     assert gha.condition(upload["if"], {"github": {"event_name": event}}) == (event in {"push", "workflow_dispatch"})
+
+
+def test_mac_archive_checks_both_unpacked_files_with_the_input_before_verify_arch(tmp_path):
+    steps = _JOBS["engine-native-darwin-arm64"]["steps"]
+    [check] = [s["run"] for s in steps if s.get("name") == "Check the unpacked worker and engine"]
+    for path in ("target/release/lina-node", "engine/packages/coding-agent/dist/lina-engine"):
+        binary = tmp_path / path
+        binary.parent.mkdir(parents=True)
+        binary.write_text('#!/bin/sh\n[ "$1" = --version ] && echo "${0##*/} version"\n', encoding="utf-8")
+        binary.chmod(0o755)
+    result = subprocess.run(
+        ["bash", "-eo", "pipefail", "-c", 'lipo() { echo "$@"; }\n' + check],
+        cwd=tmp_path, env={**os.environ, "RUNNER_TEMP": str(tmp_path)}, check=True, capture_output=True, text=True,
+    )
+    assert result.stdout.splitlines() == [
+        "lina-node -verify_arch arm64", "lina-node version",
+        "lina-engine -verify_arch arm64", "lina-engine version",
+    ]
 
 
 def test_engine_jobs_skip_cleanly_when_engine_lane_is_off():
