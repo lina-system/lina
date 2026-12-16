@@ -63,7 +63,7 @@ test.describe("drawn design", () => {
       const report = await page.evaluate(() => {
         const probe = document.body.appendChild(document.createElement("div"));
         const allowed = new Set(["0px"]);
-        for (const name of ["row", "ctl", "box", "bubble", "round", "card", "block", "pill"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
+        for (const name of ["row", "ctl", "block", "box", "bubble", "item", "card", "round", "pill"]) { probe.style.borderTopLeftRadius = `var(--r-${name})`; allowed.add(getComputedStyle(probe).borderTopLeftRadius); }
         probe.remove();
         const corners = ["borderTopLeftRadius", "borderTopRightRadius", "borderBottomRightRadius", "borderBottomLeftRadius"] as const;
         const bad = new Set<string>();
@@ -71,11 +71,18 @@ test.describe("drawn design", () => {
         for (const el of document.querySelectorAll<HTMLElement>("#app *:not(svg *)")) { const s = getComputedStyle(el); seen += 1; for (const c of corners) if (!allowed.has(s[c])) bad.add(`${el.tagName.toLowerCase()}.${el.className}: ${s[c]}`); }
         return { allowed: allowed.size, seen, bad: [...bad] };
       });
-      expect(report.allowed).toBe(9);
+      expect(report.allowed).toBe(10);
       expect(report.seen).toBeGreaterThan(20);
       expect(report.bad).toEqual([]);
     });
   }
+
+  test("a settings row is at least 52 px tall, so a label and its second line fit", async ({ page }) => {
+    await gotoSynthetic(page, "#/settings");
+    const heights = await page.locator(".settings .rows > .row").evaluateAll((rows) => rows.filter((row) => row.getClientRects().length > 0).map((row) => row.getBoundingClientRect().height));
+    expect(heights.length).toBeGreaterThan(5);
+    expect(Math.min(...heights)).toBeGreaterThanOrEqual(52);
+  });
 
   test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {
     await page.goto(APP);
@@ -105,7 +112,7 @@ test.describe("phone head", () => {
         await expectCounts([[page.getByTestId("screen-title"), 1]]);
         const [head, mark] = [await bar(page), (await page.locator(".navbar .talk-head > .mark").boundingBox())!];
         expect(mark.height >= 36 && mark.height <= 40 && mark.width === mark.height && mark.y - head.top >= 8 && head.bottom - (mark.y + mark.height) >= 8).toBe(true);
-        expect(await page.evaluate(() => ({ name: parseFloat(getComputedStyle(document.querySelector(".navbar .talk-head > h1")!).fontSize), body: parseFloat(getComputedStyle(document.querySelector(".stack")!).fontSize) }))).toEqual({ name: 20, body: 17 });
+        expect(await page.evaluate(() => ({ name: parseFloat(getComputedStyle(document.querySelector(".navbar .talk-head > h1")!).fontSize), body: parseFloat(getComputedStyle(document.querySelector(".stack")!).fontSize) }))).toEqual({ name: 16, body: 15 });
       });
 
       test("the conversation is on screen and the card is absent", async ({ page }) => {
