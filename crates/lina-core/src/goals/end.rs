@@ -182,6 +182,7 @@ async fn material(tx: &Transaction<'_>, end: &Row, finish: &Value) -> Result<Str
         state.to_owned()
     };
     let mut lines = vec![format!("{title} (goal {goal}) ended: {ended}")];
+    super::transfer::outstanding(tx, end.get("conversation_id"), &mut lines).await?;
     if !line.is_empty() {
         lines.push(format!("Line: {line}"));
     }

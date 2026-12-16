@@ -903,6 +903,11 @@ async fn the_handoff_migration_keeps_every_task_and_run_and_gives_the_tasks_no_p
     let cmp = &read_json(&compared)["compared"];
     eq! { (&cmp["missing"], &cmp["changed"]), (&serde_json::json!([]), &serde_json::json!([])) };
 
+    let keepers: Vec<(String, bool)> = rows! { c, "SELECT g.agent, s.scope IS NOT NULL AND r.recipient_turn IS NULL
+        FROM goals.goals g LEFT JOIN goals.transfer_scopes s USING(goal_id)
+        LEFT JOIN goals.handoff_receipts r USING(goal_id) WHERE g.title='Chairs'"
+    => |r| (r.get(0), r.get(1)) };
+    eq! { keepers, [("alpha".to_owned(), true)] };
     let tasks: Vec<(String, String, String, String)> = rows! { c, "SELECT title, state, proof::text, outward::text FROM goals.tasks ORDER BY n"
     => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
     let task = |title: &str, state: &str| {

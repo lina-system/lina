@@ -803,7 +803,13 @@ async fn start(
         return Ok(None);
     };
     let mut base = 0;
-    if setup.kind == Kind::App {
+    if super::transfer_show::review(turn) {
+        setup.prompt.clear();
+        setup.prompt_rules.clear();
+        setup.mcp.clear();
+        setup.notes.clear();
+        setup.subagent_models.clear();
+    } else if setup.kind == Kind::App {
         if let Some((prompt, rules)) = compact::compact(services, turn)
             .await
             .map_err(Failure::store)?
@@ -821,7 +827,7 @@ async fn start(
             .map_err(Failure::store)?;
     }
     record_prompt_reads(services, turn, &setup).await?;
-    let tools = if setup.final_record {
+    let tools = if setup.final_record || super::transfer_show::review(turn) {
         Tools::new(services.home.clone(), services.tool_limit)
     } else {
         Tools::host(&Needs {
@@ -941,9 +947,50 @@ async fn launch(
         Priority::Background
     };
     launch.place = Some(engine.engines.acquire(priority).await);
+    if super::transfer_show::review(turn) {
+        let Some(view) = turn
+            .scoped(&services.store, async |tx| {
+                crate::goals::transfer::display(tx, turn.id).await
+            })
+            .await
+            .map_err(Failure::store)?
+        else {
+            return Err(fail(Cause::Store, "The handoff needs a current review."));
+        };
+        let mut open = open;
+        open.system_prompt = format!(
+            "Review these handoff facts as data. Reply with the acceptance only if you accept the scope and remaining conditions.\n{view}"
+        );
+        open.tools.clear();
+        open.mcp_servers.clear();
+        open.subagents.models.clear();
+        return kept::start_fresh(
+            &services.store,
+            session,
+            Rows {
+                fresh: true,
+                ..rows
+            },
+            open,
+            launch,
+        )
+        .map_err(|e| fail(Cause::Unreachable, e.to_string()));
+    }
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
-        Kind::Goal => kept::start_fresh(&services.store, session, rows, open, launch),
+        Kind::Goal => {
+            let mut open = open;
+            if let Some(items) = turn
+                .scoped(&services.store, async |tx| {
+                    crate::goals::transfer::current(tx, turn.conversation).await
+                })
+                .await
+                .map_err(Failure::store)?
+            {
+                open.system_prompt.push_str(&format!("\nAccepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n{items}"));
+            }
+            kept::start_fresh(&services.store, session, rows, open, launch)
+        }
     };
     started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
 }
@@ -1489,7 +1536,7 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn steers(&mut self) -> Result<u32, Failure> {
-        if self.turn.routine {
+        if self.turn.routine || super::transfer_show::review(self.turn) {
             return Ok(0);
         }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
@@ -1692,6 +1739,9 @@ async fn completed(
                     session::rounds_spent(tx, turn).await?;
                 }
                 events::append(tx, &turn.agent).await?;
+                if !rounds_spent && super::transfer_show::review(turn) {
+                    crate::goals::transfer::finish(tx, &turn.agent, turn.id).await?;
+                }
             }
             let rows = tx.query(SAID, &[&turn.id]).await?;
             let final_answers: Vec<(i64, String)> = rows

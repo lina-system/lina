@@ -29,6 +29,7 @@ pub(crate) mod split;
 pub(crate) mod steer;
 pub mod subagent;
 pub(crate) mod tool_notice;
+pub(crate) mod transfer_show;
 
 pub(crate) use notice::notice_reference;
 pub use notice::{

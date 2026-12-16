@@ -129,6 +129,11 @@ impl Magpie {
         })
     }
 
+    pub fn concurrent(answer: impl FnMut(&Request) -> Reply + Send + 'static) -> Self {
+        let answer = Mutex::new(answer);
+        Self::listen(None, true, None, move |req| answer.lock().unwrap()(req))
+    }
+
     pub fn keyed(key: fn(&Request) -> &'static str, replies: Vec<(&'static str, Reply)>) -> Self {
         let replies = Mutex::new(replies);
         Self::listen(None, true, None, move |req| {
