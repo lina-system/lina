@@ -524,7 +524,7 @@ fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool, particles: bool) -> bo
     })
 }
 
-/// Words after `얼마` that make it a past time rather than a question (`얼마 전에 만든 표`; `얼마 동안` asks).
+/// Words after `얼마` that make it a past time or a small amount rather than a question (`얼마 전에 만든 표`; `얼마 동안` asks).
 const KO_SPAN: &str = "전 전에";
 /// Endings on the noun after `어떤` or `어느` that make it any (`어떤 환경에서도`, `어느 환경에서나`).
 const KO_NOUN_ANY: &str = "에서도 에서나 에서든 에서든지 에도 에나 이든 이든지";
@@ -554,8 +554,13 @@ fn question_word(word: &str, after: &[&str]) -> bool {
     {
         return false;
     }
-    let asks_when = after.get(1).is_some_and(|w| w.ends_with('지'));
-    if word == "얼마" && !asks_when && after.first().is_some_and(|next| listed(KO_SPAN, next)) {
+    let closed = after.iter().any(|w| w.ends_with('지'));
+    if word == "얼마"
+        && !closed
+        && after
+            .first()
+            .is_some_and(|next| *next == "안" || listed(KO_SPAN, next))
+    {
         return false;
     }
     if matches!(word, "어떤" | "어느")
@@ -854,6 +859,7 @@ mod tests {
             "누가 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
             "어디서 봐도 잘 보이게 바꿔 줄 수 있어요?",
             "누가 승인했는지에 따라 색을 바꿔 줄 수 있어요?",
+            "얼마 안 남은 예산에 맞게 비용을 줄여 줄 수 있어요?",
             "어떤 환경에서도 실행되게 고쳐 줄 수 있어요?",
             "어느 환경에서나 실행되게 고쳐 줄 수 있어요?",
             "이거 4월로 바꿔 줄 수 있어요?",
