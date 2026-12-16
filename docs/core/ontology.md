@@ -22,7 +22,7 @@ Follow [Core domains](../ARCHITECTURE.md#core-domains). Keep one authority for e
 
 [Playbooks and skills](../WORKFLOWS.md) describe how to judge or perform work. They can refer to the same milestone type. Storing a separate definition in each playbook would leave scheduled work and direct queries with different answers. Keep the definitions in Memory. Keep task procedures in the library and execution checks in the kit. The agent world continues to own subjective state.
 
-Use PostgreSQL alongside the existing Memory records. Keyword and vector search suggest candidate references. The resolver checks identity, scope, dates, and constraints. A second graph store would need its own visibility checks and withdrawal path. The first version needs indexed lookups in both directions and a reverse dependency lookup. It has no dependency on vector width.
+Use PostgreSQL alongside the existing Memory records. Keyword and vector search suggest candidate references. The resolver checks identity, scope, dates, and constraints. PostgreSQL is the only authority and keeps pgvector for vector search. It needs indexed lookups in both directions and a reverse dependency lookup. An optional [Neo4j projection](#trace-the-impact-of-a-correction-with-neo4j) can serve one of those lookups from a disposable copy. Neither depends on vector width.
 
 ## What the existing checks cover
 
@@ -103,14 +103,59 @@ Ask the person when two plausible interpretations would change a consequential r
 
 A question outside the gate carries a recommendation. Follow [Questions nobody answers](goals.md#questions-nobody-answers). When a claim is contested, unknown, or partial, or its evidence ranks equally, the recommendation is to keep the current value and deadline. A change that depends on the claim does not go ahead, even if it can be undone. Send no notice or message based on it. Continue only permitted preparation that does not depend on the claim. This adds no question or confirmation beyond the existing rules. A later answer is a correction. Approval cards, matching of people's accounts, and [decisions on the person's ground](goals.md#held-judgements-and-linked-goals) wait for the person. An approval permits the action shown. It neither settles the claim nor adds authority.
 
+## Trace the impact of a correction with Neo4j
+
+[The follow-up issue](https://github.com/lina-system/lina/issues/1536) covers an optional Neo4j adapter and an isolated integration check for one query. Which pending actions depend on a corrected claim? PostgreSQL remains the sole source of truth. Memory keeps keyword and pgvector search for finding candidates. The graph holds a disposable copy of selected dependencies. LINA starts and answers the same query with PostgreSQL alone. The adapter, the query, and the checks in this section are proposals. None has run.
+
+A person corrects the final deadline for an original recording. Follow incoming `DEPENDS_ON` edges from that claim to the final delivery milestone, then to its preparation task and the reminder for that task. The milestone is an intermediate record. Return exactly two pending consumers, one task and one reminder. Exclude the demo and the remix even when they share the same project and date.
+
+### Read the same impact set through either adapter
+
+`impact(context, changedRef, revision, validAt, knownAt) -> Complete(set of consumer references) | Unavailable` belongs to Memory. The core supplies the access context and captures the PostgreSQL snapshot, scope generation, and revision. Both adapters walk intermediate records and return only distinct pending consumers in stable order. A known empty set requires complete coverage. After an unavailable result, follow [Act on an unsettled meaning](#act-on-an-unsettled-meaning).
+
+The PostgreSQL reader follows indexed links from inputs to consumers with a recursive query and a visited set. It includes dependencies that existed immediately before a correction and selectors newly matched by the change. A deleted edge must not hide the old consumer. Capture affected references in the change transaction. Keep any protected references in PostgreSQL. Use the PostgreSQL reader for historical requests outside the graph snapshot and for impacts that require removed links. Union old and new dependents before reconciliation.
+
+The Neo4j adapter runs a fixed, parameterized Cypher query over the current authorized projection. It follows incoming `DEPENDS_ON` relationships from the changed reference. The core chooses the query. A model cannot supply or modify Cypher. Use bounded traversal with a visited set. If a depth, row, or time limit leaves an unexplored frontier, discard the partial answer. During this stage compare every graph result against the PostgreSQL set at the same revision. A difference returns the PostgreSQL result and marks the projection for repair. This checks omissions as well as extra matches.
+
+For each frontier the adapter can use this one-hop query. The core validates each returned hop before expanding the next frontier. A revision check surrounds the walk.
+
+```cypher
+MATCH (input:Ref)<-[link:DEPENDS_ON]-(consumer:Ref)
+WHERE input.id IN $frontier
+  AND all(x IN [input, link, consumer]
+          WHERE x.scope = $scope AND x.generation = $generation)
+RETURN DISTINCT input.id AS source, link.id AS edge, consumer.id AS dependent
+ORDER BY source, edge, dependent
+```
+
+### Keep the projection small and replaceable
+
+Export only eligible opaque IDs, allowlisted types and edges, scope and generation keys, revisions, and interval bounds. Exclude source text, labels, embeddings, private notes, credentials, and approval data. Keep the query contract in Memory. Package the optional Neo4j integration separately and keep the database software outside the core tree. Use an isolated projection for each authorized visibility set. Disable graph reads when that boundary cannot be enforced. Do not expose hidden paths through counts, explanations, or errors.
+
+1. Write the source revision, affected selectors, and an outbox event in one PostgreSQL transaction. Assign a gap-free sequence under the scope lock in commit order. Include the generation and stable event ID. Delivery can repeat.
+2. Load a consistent PostgreSQL snapshot into an inactive generation at its sequence. Replay later events in order. Apply each change and advance the contiguous checkpoint in one graph transaction. Acknowledge after commit. Ignore duplicate revisions. A gap blocks the checkpoint. A deletion marker rejects older writes. Preserve only opaque suppression metadata until stale generations and replay sources expire.
+3. On withdrawal, erasure, or an access change, make the old generation ineligible in PostgreSQL immediately. Remove affected graph data from active and rebuilding copies. A retry reads the current authorized state before writing. Rebuild from a clean snapshot after damage or restore. Validate coverage and scoped edge sets, catch up through the target revision, then switch generations atomically in PostgreSQL. Discard superseded copies.
+4. Use Neo4j only when the authorized generation and contiguous checkpoint match the requested snapshot. Check visibility, effective time, and current erasure status for every node and edge, including intermediate hops. Recheck the entire supporting path in PostgreSQL. Retry once against a fresh snapshot if the scope or revision changes. Fall back to PostgreSQL on lag, partial results, timeout, outage, or an invalid path. If PostgreSQL cannot establish the answer, the result is unavailable.
+5. Treat results as candidates for reconciliation. Before changing a due date, dispatching a worker, or sending a notice, reread the current binding and evidence in PostgreSQL and apply Permissions. Reuse the existing action key. No graph record authorizes execution.
+
+### Verify this stage in isolation
+
+Run the real PostgreSQL and Neo4j adapters against disposable databases and synthetic records. For the healthy case, disable fallback so that no PostgreSQL lookup can replace the graph result. Require evidence that Neo4j executed the Cypher query. Still compare both sets at the same PostgreSQL snapshot. A difference fails the check. Enable fallback for fault cases. Record which adapter ran, its generation and checkpoint, and the exact expected and actual reference sets. Use a local delivery recorder with no external sends.
+
+- Verify that the three-hop example returns exactly the preparation task and its reminder, without the milestone, the demo, or the remix. Add a cycle, a duplicate path, and the first match for a previously empty selector. Include a dependency removed by the correction, which the PostgreSQL reader supplies.
+- Remove access to a middle node while leaving both endpoints visible. No result, count, or reminder may disclose that path. Repeat with two holders using the same label.
+- Interrupt bootstrap and replay. Deliver duplicates, a missing event, and an older update after deletion. Change a source during rebuild. Verify that the rebuilt graph agrees with PostgreSQL and that erased data never reappears.
+- Force an incomplete path, a stale checkpoint, a missing edge at a current checkpoint, a timeout, and a stopped graph. Each must return the complete PostgreSQL set. With no authoritative read, send nothing.
+- Correct the date again after lookup and revoke approval before dispatch. The stale action must not run. Replaying the valid correction must update the pending reminder once. Stop both databases and discard the test data after verification.
+
 ## Withdrawal and rollout
 
-A withdrawal ends the claim's applicability and invalidates its dependents. A correction or withdrawal deletes no source. An authorized forget request removes only the items the person designated. A channel exclusion covers the excluded room. Either one also removes the content derived from that evidence from every readable path, including history, receipts, indexes, summaries, queued notifications, and cached briefs. Apply the visibility change before asynchronous cleanup. Recompute from remaining independent sources. Retain only permitted audit metadata. A replay, backup restore, or old worker must not restore erased content. Reapply erasures before serving restored data.
+A withdrawal ends the claim's applicability and invalidates its dependents. A correction or withdrawal deletes no source. An authorized forget request removes only the items the person designated. A channel exclusion covers the excluded room. Either one also removes the content derived from that evidence from every readable path, including history, receipts, indexes, graph projections, summaries, queued notifications, and cached briefs. Apply the visibility change before asynchronous cleanup. Recompute from remaining independent sources. Retain only permitted audit metadata. A replay, backup restore, or old worker must not restore erased content. Reapply erasures before serving restored data.
 
 1. Start with milestones in an isolated owner scope. Keep existing source records and original wording. Build proposed links from visible records in batches with restart checkpoints. Leave ambiguous records unlinked. Backfill never schedules work or shares a definition.
 2. Resolve in parallel with current reads without changing answers or actions. Review mismatches against original evidence. Check old and new readers on corrections, withdrawals, and concurrent edits. A missing vector must still allow lookup by exact ID.
-3. Enable reads for a verified scope, then enable one bound reminder path. The current [scope rules](pages.md#scopes-rls-and-trust-grades) isolate agents. They do not establish a holder boundary across all memory rows. Keep cross-holder use disabled until [holder isolation](https://github.com/lina-system/lina/issues/144) and [forgetting](https://github.com/lina-system/lina/issues/95) pass their checks. Verify [handoff](https://github.com/lina-system/lina/issues/1259) and [outward approval](https://github.com/lina-system/lina/issues/572) before enabling those paths.
-4. To roll back, stop new bindings and drain or hold pending effects. Return to existing reads with current visibility and erasure rules. Retain source records, corrections, and completed action receipts. Rebuild from these records before retrying. Never undo a confirmed correction by restoring an older reminder.
+3. Enable reads for a verified scope, then enable one bound reminder path. The current [scope rules](pages.md#scopes-rls-and-trust-grades) isolate agents. They do not establish a holder boundary across all memory rows. Keep cross-holder use disabled until [holder isolation](https://github.com/lina-system/lina/issues/144) and [forgetting](https://github.com/lina-system/lina/issues/95) pass their checks. Enable [graph reads](https://github.com/lina-system/lina/issues/1536) for a scope only after its isolated checks pass. Verify [handoff](https://github.com/lina-system/lina/issues/1259) and [outward approval](https://github.com/lina-system/lina/issues/572) before enabling those paths.
+4. To roll back, stop new bindings and drain or hold pending effects. Turn off graph reads and discard the projection. Return to existing reads with current visibility and erasure rules. Retain source records, corrections, and completed action receipts. Rebuild from these records before retrying. Never undo a confirmed correction by restoring an older reminder.
 
 ## Acceptance cases
 
@@ -128,4 +173,4 @@ A withdrawal ends the claim's applicability and invalidates its dependents. A co
 
 - **Invariant.** A definition, claim, or exception applies only within its stated scope and interval. It supplies evidence and grants no access or approval. Memory holds this boundary. Permissions decides each action.
 - **Forcing failure.** [The proposal issue](https://github.com/lina-system/lina/issues/1534) records the gap. A page and a free-text subject key cannot express which person, milestone, or period a term covers.
-- **Proof.** Existing tests cover only the behavior this proposal reuses: [contested facts](../../crates/lina-core/tests/store_rules/contested_facts.rs), [trusted sides in search and briefings](../../crates/lina-core/tests/talk/contested.rs), and [area corrections](../../crates/lina-core/tests/goal_suite/goal_watch.rs). The seven acceptance cases above are design examples. No test has run them. Each implementation issue must turn the cases it covers into tests.
+- **Proof.** Existing tests cover only the behavior this proposal reuses: [contested facts](../../crates/lina-core/tests/store_rules/contested_facts.rs), [trusted sides in search and briefings](../../crates/lina-core/tests/talk/contested.rs), and [area corrections](../../crates/lina-core/tests/goal_suite/goal_watch.rs). The seven acceptance cases above are design examples. No test has run them. Each implementation issue must turn the cases it covers into tests. [The graph lookup issue](https://github.com/lina-system/lina/issues/1536) reports its integration evidence separately.
