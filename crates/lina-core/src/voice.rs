@@ -646,6 +646,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
     let engine_home = run.home.join("engine");
     fs::create_dir_all(&engine_home)?;
     let engine = Engine {
+        engines: crate::wire::engines::Engines::new(1),
         program: run.engine,
         home: engine_home,
     };
@@ -659,6 +660,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         embed: model.embedding(),
         forge: None,
         home: run.home,
+        mcp_oauth: None,
         model,
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         refine: Notify::new(),
@@ -1058,6 +1060,7 @@ async fn ask(
     let target = Target {
         conversation: None,
         item: None,
+        direct_goal: None,
         clarification: false,
     };
     let (mut messages, mut bubbles, mut opened) = (Vec::new(), Vec::new(), Vec::new());

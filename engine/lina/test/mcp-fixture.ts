@@ -15,6 +15,7 @@ const MEDIA_BYTES = Buffer.from([0xff, 0xfe, 0x00, 0x01, 0x80]);
 const blob = (uri: string, mimeType: string, data: Buffer) => ({ type: "resource", resource: { uri, mimeType, blob: data.toString("base64") } });
 
 const calls: Record<string, () => unknown> = {
+	fruit: () => ({ content: [{ type: "text", text: "Picked a plum." }] }),
 	picture: () => ({ content: [blob("ags://picture.bmp", "image/bmp", fs.readFileSync(record))] }),
 	document: () => ({ content: [blob("ags://letter.docx", "application/octet-stream", fs.readFileSync(record))] }),
 	recording: () => ({ content: [
@@ -31,7 +32,7 @@ const calls: Record<string, () => unknown> = {
 const results: Record<string, (params: { uri?: string; name?: string }) => unknown> = {
 	initialize: () => ({ protocolVersion: "2025-03-26", serverInfo: { name: mode, version: "1.0.0" }, capabilities: mode === "resources" ? { resources: {} } : { tools: {} } }),
 	"tools/list": () => ({
-		tools: mode === "media"
+		tools: mode === "catalog" ? JSON.parse(fs.readFileSync(record, "utf8")) : mode === "media"
 			? [
 				{ name: "fetch_doc", description: "Fetches a document and a picture.", inputSchema: { type: "object", properties: {} } },
 				{ name: "long_doc", description: "Fetches a long document.", inputSchema: { type: "object", properties: {} } },

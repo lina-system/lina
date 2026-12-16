@@ -21,7 +21,8 @@ pub struct Frame {
 
 type P<'a> = &'a [&'a (dyn ToSql + Sync)];
 
-pub const NO_EMBEDDINGS: &str = "missing: magpie returned HTTP 404: no embeddings";
+pub const NO_EMBEDDINGS: &str =
+    "missing: HTTP 404: the provider refused the request; its message of 13 characters is not kept";
 pub const WAIT: Duration = Duration::from_secs(90);
 pub const CARD: &str = "This call did not run: it needs the person's yes.";
 pub const CARD_FULL: &str = "This call did not run: it needs the person's yes. A card now asks them, and their answer comes as a new message. Do not ask again, and do not try another way to the same end. End the turn now.";

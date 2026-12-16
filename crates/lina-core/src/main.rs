@@ -17,6 +17,8 @@ use lina_core::forge::Git;
 use lina_core::forge::sync::OutsideSync;
 use lina_core::grade::{self, GradeError};
 use lina_core::judge;
+use lina_core::kits::evidence::{Evidence, Ran};
+use lina_core::kits::{self, refs::Library};
 use lina_core::large_files::{self, Address, LargeFiles};
 use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
@@ -48,6 +50,10 @@ const USAGE: &str = "usage: lina-core --version
        lina-core data report <file> [--before <report>]
        lina-core goals grade <set folder> <runs folder> <output folder>
        lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>
+       lina-core library impact <changed path>...
+       lina-core library offer <kind of work> [<opened skill>...]
+       lina-core library record <results file>
+       lina-core library recheck <evidence file> <conditions file>
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels leave-out <channel> <account> <room>
@@ -58,7 +64,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core routine set <agent> <name> [--cron <expr>] [--zone <zone>] [--prompt <text>]
-                                             [--state on|off]
+                                             [--check-script <filename>] [--state on|off]
        lina-core roster answer <pair> same|different|later
        lina-core roster split <channel> <account>
        lina-core node invite <name> --keeper <agent> --core <url>
@@ -68,10 +74,11 @@ const USAGE: &str = "usage: lina-core --version
        lina-core node probe <name>
        lina-core secrets check --secrets <vault>
        lina-core goal receipt <goal-id>
-       lina-core intake file <agent> [--source owner|agent|outside] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
+       lina-core intake file <agent> [--source owner|agent|outside] [--from-conversation <uuid>] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
        lina-core turn failure <turn-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
+                       [--engine-limit <count>] [--store-pool <connections>]
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
@@ -98,6 +105,8 @@ enum Error {
     Connect,
     #[error("--app {0} has no index.html")]
     NoApp(String),
+    #[error("--store-pool {0} is below the required {1}")]
+    SmallPool(usize, usize),
     #[error("no agent has the id {0}")]
     NoAgent(String),
     #[error("no goal has the id {0}")]
@@ -126,6 +135,10 @@ enum Error {
     Storage(String),
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
+    #[error("cannot offer the requested skills for work kind {0}")]
+    NoKit(String),
+    #[error("{0} results are to be checked again")]
+    Recheck(usize),
     #[error(transparent)]
     Keep(#[from] KeepError),
     #[error(transparent)]
@@ -255,9 +268,13 @@ fn magpie() -> Result<Magpie, Error> {
     let url = env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3425/v1".into());
     let m = Magpie::new(&url, &key).map_err(|e| Error::Model(e.into_message()))?;
     Ok(match env::var("LINA_EMBEDDING_MODEL") {
-        Ok(e) => m.with_embedding_model(e),
-        Err(_) => m,
+        Ok(e) if !e.trim().is_empty() => m.with_embedding_model(e.trim().to_owned()),
+        _ => m,
     })
+}
+
+async fn recording_magpie() -> Result<Magpie, Error> {
+    Ok(magpie()?.recording(Store::connect(&required("LINA_STORE_DSN")?, 1).await?))
 }
 
 async fn levels() -> agent::Levels {
@@ -340,6 +357,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
+    let mut engine_limit = lina_core::serve::DEFAULT_ENGINE_LIMIT;
+    let mut store_pool = None;
     let mut preview_life = Duration::from_secs(30 * 60);
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
@@ -389,11 +408,24 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--tailscale" => value.clone_into(&mut tailscale),
             "--ticket-life" => ticket_life = secs(value)?,
             "--tool-limit" => tool_limit = secs(value)?,
+            "--engine-limit" => engine_limit = value.parse().map_err(|_| Error::Usage)?,
+            "--store-pool" => store_pool = Some(value.parse::<usize>().map_err(|_| Error::Usage)?),
             _ => return Err(Error::Usage),
         }
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
+    const BACKGROUND_CONNECTIONS: usize = 12;
+    const MESSAGE_ADMISSION: usize = 1;
+    let required_pool =
+        usize::from(engine_limit.get()) + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION;
+    let pool = store_pool.unwrap_or(required_pool);
+    if pool > tokio::sync::Semaphore::MAX_PERMITS {
+        return Err(Error::Usage);
+    }
+    if pool < required_pool {
+        return Err(Error::SmallPool(pool, required_pool));
+    }
     if stall.wake.is_zero() || stall.stop <= stall.wake {
         return Err(Error::Usage);
     }
@@ -447,7 +479,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     );
     let lock = CoreLock::take(&dsn).await?;
     let (store, owner_store) = (
-        Store::connect(&dsn, 8).await?,
+        Store::connect(&dsn, pool).await?,
         OwnerStore::connect(owner_config()?, 2).await?,
     );
     let model = {
@@ -468,6 +500,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         app: app.map(PathBuf::from),
         cors,
         engine: PathBuf::from(engine),
+        engine_limit,
         forge: forge.map(|u| Git::new(u, &home)),
         forge_sync,
         goal_driver,
@@ -510,6 +543,38 @@ async fn serve_until_stop(
     }
 }
 
+/// Checks of the checkout's `library/`. The kits are the ones this build holds, so run it from the checkout it was
+/// built in. It prints what it found and changes nothing.
+fn library(args: &[&str]) -> Result<(), Error> {
+    fn print(found: &impl serde::Serialize) {
+        let text = serde_json::to_string_pretty(found).expect("names serialize");
+        println!("{text}");
+    }
+    fn read<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, Error> {
+        Ok(serde_json::from_slice(&std::fs::read(path)?).map_err(std::io::Error::from)?)
+    }
+    let (library, kits) = (Library::read(Path::new("library"))?, kits::bundled());
+    match args {
+        ["impact", changed @ ..] if !changed.is_empty() => print(&library.impact(changed, kits)),
+        ["offer", kind, opened @ ..] => {
+            let opened: Vec<String> = opened.iter().map(|name| (*name).to_owned()).collect();
+            let offer = library.offer(kind, &opened, kits);
+            print(&offer.ok_or_else(|| Error::NoKit((*kind).to_owned()))?);
+        }
+        ["record", results] => print(&Evidence::of(read::<Vec<Ran>>(results)?, &library)),
+        ["recheck", evidence, conditions] => {
+            let evidence: Evidence = read(evidence)?;
+            let standing = evidence.against(&library, &read(conditions)?, kits);
+            print(&standing);
+            if !standing.again.is_empty() {
+                return Err(Error::Recheck(standing.again.len()));
+            }
+        }
+        _ => return Err(Error::Usage),
+    }
+    Ok(())
+}
+
 async fn judge_check(args: &[&str]) -> Result<(), Error> {
     let (mut model, mut effort) = (None, "low");
     let mut folders = Vec::new();
@@ -527,7 +592,7 @@ async fn judge_check(args: &[&str]) -> Result<(), Error> {
     let run = judge::Run {
         sets: PathBuf::from(sets),
         output: PathBuf::from(output),
-        gateway: magpie()?.recording(Store::connect(&required("LINA_STORE_DSN")?, 1).await?),
+        gateway: recording_magpie().await?,
         model: judge::Model {
             id: model.to_owned(),
             effort: effort.to_owned(),
@@ -785,6 +850,7 @@ async fn routine_set(agent: &str, name: &str, flags: &[&str]) -> Result<(), Erro
         match flag {
             "--cron" => change.cron = Some(value),
             "--zone" => change.zone = Some(value),
+            "--check-script" => change.check_script = Some(value),
             "--prompt" => change.prompt = Some(value),
             "--state" => change.on = Some(switch(value)?),
             _ => return Err(Error::Usage),
@@ -829,6 +895,7 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
     let mut file_path: Option<String> = None;
     let mut thread_key: Option<String> = None;
     let mut reply_to: Option<Uuid> = None;
+    let mut from_conversation = None;
     let mut channel: Option<String> = None;
     let mut when: Option<String> = None;
     let mut source_id: Option<String> = None;
@@ -840,6 +907,10 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
         }
         "--key" => {
             request_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--from-conversation" => {
+            from_conversation = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
             Ok(())
         }
         "--sender" => {
@@ -916,14 +987,17 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
     let config = store
         .shared(async |tx| intake::load_config(tx).await)
         .await?;
-    let model = if config.model_enabled {
-        magpie().ok().map(|m| m.recording(store.clone()))
+    let decision = if let Some(from) = from_conversation {
+        intake::send_from(&store, &request, &config, from).await
     } else {
-        None
-    };
-    let decision = intake::receive_with_model(&store, &request, &config, model.as_ref())
-        .await
-        .map_err(|e| Error::Storage(e.to_string()))?;
+        let model = if config.model_enabled {
+            magpie().ok().map(|m| m.recording(store.clone()))
+        } else {
+            None
+        };
+        intake::receive_with_model(&store, &request, &config, model.as_ref()).await
+    }
+    .map_err(|e| Error::Storage(e.to_string()))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&decision).map_err(|e| Error::Storage(e.to_string()))?
@@ -992,7 +1066,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             set: PathBuf::from(set),
             runs: PathBuf::from(runs),
             output: PathBuf::from(output),
-            model: magpie()?,
+            model: recording_magpie().await?,
         })
         .await?),
         ["keep", "channels", export] => {
@@ -1001,6 +1075,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(people::propose(&mut owner).await?)
         }
         ["judge", "check", args @ ..] => judge_check(args).await,
+        ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
@@ -1038,12 +1113,37 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     }
 }
 
+// Tokio can unwind a single task while the service keeps answering requests.
+fn abort_on_panic() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        std::process::abort();
+    }));
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
+    if !cfg!(debug_assertions) {
+        abort_on_panic();
+    }
     let args: Option<Vec<String>> = env::args_os()
         .skip(1)
         .map(|a| a.into_string().ok())
         .collect();
+    if let Some([flag, name, id, deadline]) = args.as_deref()
+        && flag == "--routine-check"
+    {
+        use lina_core::scheduler::{Decision, supervised_check};
+        return match (id.parse(), deadline.parse()) {
+            (Ok(id), Ok(deadline))
+                if supervised_check(name, id, deadline).await == Decision::Skip =>
+            {
+                ExitCode::SUCCESS
+            }
+            _ => ExitCode::FAILURE,
+        };
+    }
     let res = match args {
         Some(args) => run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await,
         None => Err(Error::Usage),
@@ -1075,6 +1175,24 @@ mod tests {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
     use super::{Error, account, serve_until_stop};
+
+    #[tokio::test]
+    async fn a_panicking_task_aborts_the_core() {
+        use std::os::unix::process::ExitStatusExt;
+        const CHILD: &str = "LINA_TEST_PANIC_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            super::abort_on_panic();
+            let _ = tokio::spawn(async { panic!("background task failed") }).await;
+            return;
+        }
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::a_panicking_task_aborts_the_core", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&child.stderr).contains("background task failed"));
+        assert_eq!(child.status.signal(), Some(Signal::ABORT.as_raw()));
+    }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 
@@ -1125,7 +1243,7 @@ mod tests {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None,
-            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false,
+            subagents: lina_core::talk::subagent::LIMITS, agents: vec![], compaction: false, worker_activity: false, worker_commands: false, request_ids: false,
         };
         let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
         let engine_pid = i32::try_from(handle.pid().expect("engine pid")).unwrap();

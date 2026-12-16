@@ -74,6 +74,8 @@ fn open(write: Option<&Path>) -> Open {
         agents: Vec::new(),
         compaction: false,
         worker_activity: false,
+        worker_commands: false,
+        request_ids: false,
         write: write.map(|p| p.to_str().unwrap().to_owned()),
     }
 }

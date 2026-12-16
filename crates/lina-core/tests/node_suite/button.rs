@@ -14,7 +14,7 @@ use super::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
 use super::{Harness, LEASE, MachineId, TaskOpts, eventually, nodes, spawn_joined, spawn_node};
 
 /// A core that gates its writes on the owner's device, as the app's button meets it, with `extra` serve arguments.
-async fn gated(name: &str, extra: &[&str]) -> (Harness, Scratch) {
+pub(super) async fn gated(name: &str, extra: &[&str]) -> (Harness, Scratch) {
     let gate = Scratch::new(&format!("{name}-gate"));
     let mut args: Vec<String> = extra.iter().map(|a| (*a).to_owned()).collect();
     args.extend(owner_args(&gate.0));
@@ -24,7 +24,12 @@ async fn gated(name: &str, extra: &[&str]) -> (Harness, Scratch) {
     (h, gate)
 }
 
-async fn api(h: &Harness, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+pub(super) async fn api(
+    h: &Harness,
+    method: Method,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut request = reqwest::Client::new()
         .request(
             method,

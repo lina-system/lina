@@ -17,7 +17,8 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 use crate::goals::run_result::{Outcome as Ended, RunResult};
-use crate::model::{Magpie, ModelError, Purpose, Request};
+use crate::model::{Magpie, Purpose, Request};
+use crate::talk::failure::Cause;
 use crate::voice::repository_holding;
 
 const COMMAND_LIMIT: Duration = Duration::from_secs(30 * 60);
@@ -73,6 +74,8 @@ pub enum GradeError {
     },
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    Recording(String),
     #[error(transparent)]
     Io(#[from] io::Error),
 }
@@ -386,6 +389,7 @@ pub async fn grade(g: Grade) -> Result<(), GradeError> {
         .timeout(FETCH_LIMIT)
         .build()
         .map_err(|e| GradeError::Invalid(format!("no HTTP client: {e}")))?;
+    let model = g.model.require_recording();
     let mut graded = Vec::new();
     for goal in &set.goals {
         let mine: Vec<&(String, RunFile)> =
@@ -401,12 +405,12 @@ pub async fn grade(g: Grade) -> Result<(), GradeError> {
         let readable: Vec<usize> = (0..texts.len()).filter(|&i| texts[i].is_ok()).collect();
         let shown: Vec<&str> = texts.iter().filter_map(|t| t.as_deref().ok()).collect();
         let reviewed = if shown.is_empty() {
-            Ok(Vec::new())
+            Review::Read(Vec::new())
         } else {
-            review(&g.model, &set.review, goal, &shown).await
+            review(&model, &set.review, goal, &shown).await?
         };
         let mut reviews: Vec<Option<Reviewed>> = vec![None; texts.len()];
-        if let Ok(r) = &reviewed {
+        if let Review::Read(r) = &reviewed {
             for (&i, one) in readable.iter().zip(r) {
                 reviews[i] = Some(one.clone());
             }
@@ -435,7 +439,7 @@ pub async fn grade(g: Grade) -> Result<(), GradeError> {
                 checks,
                 review,
                 review_fault: match (&reviewed, read) {
-                    (Err(why), true) => why.clone(),
+                    (Review::Fault(why), true) => why.clone(),
                     _ => String::new(),
                 },
                 reference_grade: reference.filter(|_| run.maker != Maker::Reference),
@@ -1311,6 +1315,11 @@ fn whole_jpeg(b: &[u8]) -> bool {
     }
 }
 
+enum Review {
+    Read(Vec<Reviewed>),
+    Fault(String),
+}
+
 /// Reviews every result of one goal in one pass, shown in a random order under letters, with nothing of who made
 /// it or how. Returns the reviews in the order of `texts`.
 async fn review(
@@ -1318,7 +1327,7 @@ async fn review(
     choice: &ReviewModel,
     goal: &Goal,
     texts: &[&str],
-) -> Result<Vec<Reviewed>, String> {
+) -> Result<Review, GradeError> {
     let order = shuffled(texts.len());
     let results: serde_json::Map<String, serde_json::Value> = order
         .iter()
@@ -1337,25 +1346,30 @@ async fn review(
     };
     let mut why = String::new();
     for _ in 0..2 {
-        let reply = model
-            .complete(request)
-            .await
-            .map_err(ModelError::into_message)?
-            .text;
+        let reply = match model.complete(request).await {
+            Ok(reply) => reply.text,
+            Err(error) => {
+                let failure = error.into_failure();
+                if failure.cause == Cause::Store {
+                    return Err(GradeError::Recording(failure.text));
+                }
+                return Ok(Review::Fault(failure.text));
+            }
+        };
         match read_review(&reply, order.len(), goal.done_when.len()) {
             Ok(mut by_label) => {
                 let mut out: Vec<Option<Reviewed>> = vec![None; texts.len()];
                 for (shown, &i) in order.iter().enumerate() {
                     out[i] = by_label.remove(LABELS[shown]);
                 }
-                return Ok(out.into_iter().flatten().collect());
+                return Ok(Review::Read(out.into_iter().flatten().collect()));
             }
             Err(e) => why = e,
         }
     }
-    Err(format!(
+    Ok(Review::Fault(format!(
         "the reviewer's reply twice was not the review asked for: {why}"
-    ))
+    )))
 }
 
 fn read_review(

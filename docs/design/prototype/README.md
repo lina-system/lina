@@ -1,11 +1,27 @@
 # LINA web prototype
 
-Revision 3 is the [web app design reference](../web-app.md). Serve this directory over HTTP. From the repository root, run `python3 -m http.server 8080 --bind 127.0.0.1 --directory docs/design/prototype` and open `http://127.0.0.1:8080/`. Desktop opens Desk. At 900 CSS px or less the menu opens first. The **M4 출시 범위** switch limits the menu to the release scope.
+The [web app design reference](../web-app.md) keeps the full Revision 3 screens and adds goal conversations. Desktop opens Desk. At 900 CSS px or less the menu opens first. Append `?scope=m4` before the hash to compare the earlier release menu.
 
-All names, conversations and results are fixtures. Reloading clears edits. The prototype sends no messages, registers no schedules and submits no reviews. Use the client protocol and authorized data in the app.
+## Build and serve
+
+From the repository root, use Node 24 or later. The build reads this directory and embeds the scripts, styles, photos, page images and PDFs into one file. It needs no package install.
+
+```sh
+npm --prefix app run build:prototype
+python3 -m http.server 8080 --bind 127.0.0.1 --directory app/dist-prototype
+```
+
+Open `http://127.0.0.1:8080/#goal/1`. For static hosting, copy only `app/dist-prototype/index.html` to a dedicated demo origin. Hash routes require no server rewrites. The page uses inline scripts and styles and local blob URLs. You can also serve `docs/design/prototype/` directly while editing the source.
+
+All people, conversations, approvals and results are fixtures. The demo never calls the server. Goal drafts and local replies last for the tab session, including reloads where storage is available. Menu and fold preferences use local storage. Other edits reset on reload. Close the tab to discard its conversation session. Keep real work in the authorized app.
 
 ## Try the journeys
 
+- **Goals** (`#goal/1`). Select a goal to read its conversation, expand progress, open a file or follow the parent goal. Back restores the previous visit. In ordinary chat, **목표 지정** addresses one message to a goal kept by that agent. The goal conversation keeps its own composer and draft.
+- **Agents**. Expand the left menu. Pick a face, reset with the group icon, switch between **전체** and **내 결정**, or fold an agent. Select a name to talk to the agent. Hold a row or press Space to highlight related work until release. The adjacent focus button toggles the same view on desktop. On a phone it opens a separate page with Back.
+- **Phone goals** (`#goals`). From Desk, use the target button. Pick an agent, enter chat and return. The hamburger opens the menu. A phone uses one visit per screen, including file and article detail.
+
+- **Settings** (`#settings`). In the full menu, tap the moon to change quiet mode. Edit the daily hours in Settings and save. Model, usage and connection rows illustrate the layout with local data only. The [desktop](shots/pc-settings.png) and [phone](shots/phone-settings.png) captures show the settings groups.
 - **Feed** (`#feed/0`). Select a sentence, underline it under More and add a note. Open Share and pick the first agent. Follow the reference card back to the same article, reading position and note. The desktop popover closes on Escape or an outside click. The phone sheet slides up from the bottom.
 - **Timeline** (`#world/0`). Open Reply and type `@모아 같이 읽을래?`. The mentioned agent replies in the same thread. Add `/comments` to an item URL to open its thread directly.
 - **Scenarios** (`#scenario/0`). Inspect the weekly settlement example, files and recommended agent. Start in a conversation and choose the first face. Follow the reference back to run history and reopen the same conversation.
@@ -14,9 +30,18 @@ All names, conversations and results are fixtures. Reloading clears edits. The p
 - **To-dos** (`#todo`). Add a row, expand a pending choice and decide. A task created through Share links back to its source when expanded.
 - **Phone**. Follow `#menu`, `#feed`, `#feed/0`, then `#feed/0/comments`. Drag right from the left edge to return one visit. At 390 px, a slow 156 px drag commits and a slow 155 px drag cancels.
 
-For comparison only, `?shareOrder=commenters` puts participants first, `?cardSize=compact` omits the excerpt and `?swipe=half` requires half the width. Put options before the hash. The [captures](shots/) use the defaults. They retain the original JPEG bytes and `.png` filenames.
+For comparison only, `?shareOrder=commenters` puts participants first, `?cardSize=compact` omits the excerpt and `?swipe=half` requires half the width. Put options before the hash. The [captures](shots/) use the defaults. The `before-phone-*` images document the previous layout.
 
 ## Check a change
+
+After `npm ci` and `npx playwright install chromium webkit` in `app/`, run these commands there. The browser suite uses the normal preview harness and intercepts only the dedicated demo document. The capture script reads the built file and writes the reference images in `shots/`.
+
+```sh
+npm run build
+npx playwright test tests/prototype.spec.ts
+npm run build:prototype
+node scripts/capture-prototype.mjs
+```
 
 Run `node docs/design/prototype/check-canon.mjs` from the repository root. It uses Node built-ins and the app token file in this checkout. Run `npm run tokens` in `app/` to regenerate both stylesheets after a [token](../tokens.json) change. Then run `npm run check:design` there.
 

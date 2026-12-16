@@ -28,11 +28,11 @@ LINA Helper (`helper/macos`) reads KakaoTalk and then the Mac's Messages (`chat.
 - **Failure and empty pass reporting:** Every 10-minute pass is reported to `POST /api/lina/channels/intake`, including passes with no new messages. Unopenable stores (key mismatch after a new Mac or reinstall, revoked Full Disk Access, missing or unreadable store) are reported as failed passes with channel and machine, never passed over.
 - **Data boundary:** Text read from channels is external source material. The core passes channel text to models only inside `<external-data>` blocks marked line by line (`> `), never as the owner's words.
 
-## Channel readers (Discord, mail, Slack)
+## Channel readers (Discord, mail, Slack, calendar)
 
 ### Where the readers run and why
 
-The Discord, mail, and Slack readers (`crates/lina-core/src/memory/readers/`) run as a 10-minute background routine inside `lina-core serve` rather than as a separate daemon beside the core:
+The Discord, mail, Slack, and calendar readers (`crates/lina-core/src/memory/readers/`) run as a 10-minute background routine inside `lina-core serve` rather than as a separate daemon beside the core:
 
 - **Single credential boundary:** only the core holds the install vault (`--secrets` and `LINA_SECRETS_TOKEN`). Running the readers in the core keeps sign-in tokens inside one process and avoids handing vault access or raw secrets to another program.
 - **Single database writer:** only the core holds `LINA_STORE_OWNER_DSN` to write `memory.channel_*` and `memory.channel_passes`. A separate daemon would require either its own owner DSN or new HTTP ingest and pass-reporting endpoints.
@@ -44,16 +44,59 @@ Each reader runs only when both switched on in `settings.channels.<name>` (`true
 
 - `item` (required): vault item title in the install vault; never a secret value in settings or files.
 - `field` (optional, default `credential`): vault field label holding the read-only token.
-- `account` (`discord` only, required): the person's own Discord user ID, so server rooms associate with the person (and memory extraction can detect their participation) rather than the read-only bot.
+- `account` is required for Discord and calendar. Use the person's Discord user ID for Discord so rooms belong to the person. Use a specific calendar ID for calendar.
 - `shared_mailboxes` (`mail` only, optional): mailbox addresses or labels marked as shared by a group; matching mailboxes and messages are left out.
 
 ### Read-only call sets and pass reporting
 
-Each reader is built in its own module with a closed `Call` enum and HTTP `GET` only, capped at 50 calls per pass, resuming from the last message stored per room and skipping `left_out` rooms. Non-secret pagination and room-traversal continuation state is carried across passes (`channel-readers-state.json` under the core home) so hitting the per-pass call cap never skips older mail or Slack pages or starves later rooms. Passes are recorded in `memory.channel_passes` under node `core`. A revoked grant (`401`, `403`, `429`, or Slack auth/scope errors) records a refusal code (`sign_in_refused`, `grant_refused`, `rate_limited`), sets `held_at`, and stops further passes until lifted.
+Each reader has its own module, allows only HTTP `GET`, skips `left_out` rooms, and makes at most 50 calls per pass. Calendar uses a sync token. Message readers resume from stored messages and reader state. Non-secret pagination and room-traversal continuation state is carried across passes (`channel-readers-state.json` under the core home) so hitting the per-pass call cap never skips older mail or Slack pages or starves later rooms. Passes are recorded in `memory.channel_passes` under node `core`. A revoked grant (`401`, `403`, `429`, or Slack auth/scope errors) records a refusal code (`sign_in_refused`, `grant_refused`, `rate_limited`), sets `held_at`, and stops further passes until lifted.
 
 - **Discord (`readers/discord.rs`):** bot token (`Authorization: Bot`), server text and announcement channels only (no direct messages), rooms owned by `channel_readers.discord.account`. Allowed calls: `GET /users/@me/guilds`, `GET /guilds/{guild_id}/channels`, `GET /channels/{channel_id}/messages`.
 - **Mail (`readers/mail.rs`):** account read-only OAuth token (`Authorization: Bearer`), inbox and sent with `nextPageToken` pagination, skipping `shared_mailboxes`, keeping attachments as `{name, kind}` only. Allowed calls: `GET /gmail/v1/users/me/profile`, `GET /gmail/v1/users/me/messages`, `GET /gmail/v1/users/me/messages/{id}`.
 - **Slack (`readers/slack.rs`):** user token with read grants (`Authorization: Bearer`), channels the user is in and direct messages, draining `conversations.history` pagination before advancing the room watermark. Allowed calls: `GET /auth.test`, `GET /users.conversations`, `GET /conversations.history`.
+
+### Calendar reads (lina#1463)
+
+The calendar reader takes one explicit Google Calendar ID in `channel_readers.calendar.account`. The `primary` alias can refer to a different calendar after a sign-in change. The reader expects a vault `item` with a `calendar.events.readonly` grant. The optional `field` defaults to `credential`. Enable `channels.calendar` to run the configured reader on the same ten-minute schedule as mail.
+
+The only provider request is `GET /calendar/v3/calendars/{calendarId}/events`. The reader refuses redirects. `calendar::probe` requests one entry and validates the list without changing the cursor. An empty `items` array is valid. Missing items, a profile, and a refusal fail the read.
+
+`CalendarState::coverage` reports the selected calendar's sync progress in Unix seconds. These bounds describe changes the reader checked. They cannot establish that no appointment occurred on a given day. `through` is the start of the last scan that reached a final sync token. `in_progress_since` identifies an unfinished scan. A partial read can succeed without extending coverage. On HTTP 410 the reader starts a new snapshot. Only its last page identifies missing events. `last_gap` records the latest interval whose intermediate changes the provider can no longer establish.
+
+Each calendar is one room. Search and open use the room label `Calendar` so the configured calendar ID stays out of the source line. Each event keeps its ID across edits. A deleted event becomes `cancelled`. An event missing from a fresh snapshot becomes `unavailable`. The message date records the update time so a future appointment cannot shift the roster window. The searchable text includes the local start, exclusive end, and time zone. `search` with `channel` set to `calendar` returns external quotes. `open` reads the `chan:` reference with grade `external`.
+
+A cancelled occurrence keeps its original start time or all-day date. The reader links it to its series across pages and restarts. Even if only the exception arrives, the series keeps its recurrence rule and lists the cancelled start on the same reference. Restoring that occurrence removes its cancellation from the series.
+
+### Owner read coverage (lina#1449, lina#1463)
+
+`GET /api/lina/channels/coverage` reads saved progress without contacting the provider. It requires the session token and an owner device. The server returns `401` for a missing or invalid token and `403` for another device. A successful response carries `Cache-Control: no-store`.
+
+`channels.mail` and `channels.calendar` describe enabled, configured readers. The server omits disabled or missing readers and excluded calendars. The response has no account identifier, so clients cannot match the status to an individual account on another screen.
+
+| `status` | Evidence |
+| --- | --- |
+| `uncollected` | No successful pass is recorded. |
+| `unknown` | The server cannot match a previous success to the current reader. This includes a restart before the first verified read, a configuration change and a mismatch between the saved cursor and the pass record. |
+| `failed` | The latest read failed or the reader is on hold for this connection. |
+| `read` | The saved progress matches a successful pass on this server for the current mailbox or calendar. |
+
+Mail includes progress only for `read`. A failed calendar read can retain verified progress for the same calendar if the reader is still active. `last_success` gives the pass time and `last_pass_items` counts items handed to intake. A zero count can occur during pagination. `in_progress` marks an unfinished scan. `completed_through` is the upper bound of the last completed scan in Unix seconds, or `null` before one completes. `last_gap` is `null` if no gap was recorded. For mail it otherwise reports `kind: unavailable`, a positive `count` and the scan bounds `after` and `before` in Unix seconds. `after` can be `null` for an initial scan.
+
+For calendar, a completed replacement scan after an expired sync token reports `kind: unknown_history` with `after` and `before` in Unix seconds. There is no count because the intermediate changes are unknown. An empty search alone cannot establish whether a reader ran or whether a period contained any mail or events.
+
+### Mail read failures and gaps (lina#1369)
+
+A mail list response must contain a message array, a zero `resultSizeEstimate`, or a nonempty `nextPageToken`. A profile alone fails the list read. The failed pass leaves `memory.channel_passes.good_at` and the saved cursor unchanged. The next pass resumes from that cursor. A successful pass can still have pages or messages left to fetch.
+
+In `channel-readers-state.json`, `mail.watermark` advances only when the reader finishes both labels and all pending messages. If a listed message returns HTTP 404, the reader continues and counts it as unavailable. `mail.last_gap` keeps the latest completed interval with unavailable messages, including its `after` and `before` bounds in Unix seconds and the `unavailable` count. A null `after` means the reader had no lower bound.
+
+### Retry a held mail read (lina#1382)
+
+When a profile identifies the account and listing messages returns HTTP 401 or 403, the core can offer a retry on the existing failure notice. A registered owner device calls `GET /notices/{id}/mail-recovery` for the question. The same device can send `POST` to that path with the returned `attempt` and `retry: true` once within five minutes. Reading or dismissing the notice triggers no mail request. This flow creates no additional outgoing notice or to-do.
+
+The core compares the current profile with the account that failed, then requests at most one inbox entry. Only a valid list response releases that specific hold. The next scheduled pass resumes from the saved cursor. A failed retry leaves the hold in place and the owner can request a fresh attempt on the same notice.
+
+The account comparison and attempt live in memory. A core restart, a change to the mail reader configuration, or a missing profile leaves the hold in place without offering a retry. This operation does not sign in, grant access or return login credentials.
 
 ## Identity linking (`roster`)
 

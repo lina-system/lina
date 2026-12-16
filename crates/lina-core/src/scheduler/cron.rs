@@ -29,6 +29,8 @@ pub enum RoutineError {
     Secret,
     #[error("give a single public condition separately from the action")]
     Condition,
+    #[error("check_script must be a single filename with no path or arguments")]
+    CheckScript,
 }
 
 /// The first instant strictly after `after` at which `cron` matches the wall clock of `zone`.
@@ -38,6 +40,16 @@ pub fn next_slot(
     after: DateTime<Utc>,
 ) -> Result<DateTime<Utc>, RoutineError> {
     slot(&parse(cron)?, zone, after)
+}
+
+pub(super) fn previous_slot(cron: &str, zone: &str, end: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let tz: Tz = zone.parse().ok()?;
+    let pattern = parse(cron).ok()?;
+    let previous = pattern
+        .find_previous_occurrence(&end.with_timezone(&tz), false)
+        .ok()?
+        .to_utc();
+    (slot(&pattern, zone, previous).ok()? == end).then_some(previous)
 }
 
 pub(super) fn checked_slot(

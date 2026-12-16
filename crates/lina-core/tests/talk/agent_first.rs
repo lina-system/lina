@@ -51,6 +51,7 @@ async fn opened_with(name: &str, bodies: Vec<Value>) -> (Database, Magpie) {
         cron: Some("0 0 1 1 *"),
         zone: Some("UTC"),
         prompt: Some(ROUTINE),
+        check_script: None,
         condition: None,
         on: None,
     };

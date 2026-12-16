@@ -215,7 +215,19 @@ pub(super) async fn open(
     purpose: Option<&str>,
     area: Option<&str>,
 ) -> Result<GoalId, StoreError> {
-    let (system, rules) = system(tx, agent, row).await?;
+    let conv = fresh_conversation(tx, agent, system(tx, agent, row).await?).await?;
+    let goal = goals::goal_open(tx, agent, conv, title, direction, area, purpose).await?;
+    if let Some(task) = task {
+        goals::goal_link(tx, goal, task).await?;
+    }
+    Ok(goal)
+}
+
+pub(super) async fn fresh_conversation(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    (system, rules): (String, Vec<briefing::RuleReceipt>),
+) -> Result<Uuid, StoreError> {
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     let conv = Uuid::new_v4();
     tx.execute(
@@ -223,11 +235,7 @@ pub(super) async fn open(
         &[&conv, &agent.as_str(), &system, &rules_json],
     )
     .await?;
-    let goal = goals::goal_open(tx, agent, conv, title, direction, area, purpose).await?;
-    if let Some(task) = task {
-        goals::goal_link(tx, goal, task).await?;
-    }
-    Ok(goal)
+    Ok(conv)
 }
 
 async fn system(
@@ -296,6 +304,27 @@ pub(crate) async fn rounds_spent(tx: &Transaction<'_>, turn: &Turn) -> Result<()
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Destination {
+    pub id: Uuid,
+    pub outcome: bool,
+}
+
+pub(crate) async fn lock_destination(
+    tx: &Transaction<'_>,
+    goal: Destination,
+    conversation: Uuid,
+) -> Result<bool, StoreError> {
+    tx.execute(crate::events::LOCK, &[]).await?;
+    let state = if goal.outcome { "done" } else { "open" };
+    let sql = "SELECT FROM goals.goals WHERE goal_id=$1 AND conversation_id=$2
+        AND agent=public.lina_current_agent() AND state=$3 FOR UPDATE";
+    Ok(tx
+        .query_opt(sql, &[&goal.id, &conversation, &state])
+        .await?
+        .is_some())
+}
+
 pub async fn of_conversation(tx: &Transaction<'_>, conv: Uuid) -> Result<Option<Goal>, StoreError> {
     Ok(tx
         .query_opt(OF_CONVERSATION, &[&conv])
@@ -360,6 +389,7 @@ async fn digest(
     if let Some(expected) = record.get::<_, Option<&str>>("expected") {
         lines.push(format!("Expected: {expected}"));
     }
+    super::transfer::outstanding(tx, goal.conversation, &mut lines).await?;
     lines.push(format!("Stand: {reading}"));
     let col = |i| record.get::<_, Vec<String>>(i);
     lines.extend(bullets(&col(2)));

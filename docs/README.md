@@ -1,107 +1,103 @@
 # LINA documentation map
 
-Start with the question you need to answer. The manifesto sets the purpose. The architecture defines what the system must guarantee. Both require the owner's approval to change. Agent roles and workflows apply those principles to product design and follow the regular review process.
+The manifesto sets the purpose. The architecture defines what the system must guarantee. Both require the owner's approval to change. Agent roles and workflows apply those principles to product design and follow the regular review process.
 
 | Question | English | 한국어 |
 | --- | --- | --- |
 | Why does LINA exist? | [Manifesto](MANIFESTO.md) | [선언문](MANIFESTO.ko.md) |
 | What must the system guarantee? | [Architecture](ARCHITECTURE.md) | [아키텍처](ARCHITECTURE.ko.md) |
 | Who am I talking to, who can help, and who owns the result after a handoff? | [Agent roles](AGENT-ROLES.md) | [에이전트 역할](AGENT-ROLES.ko.md) |
-| How does LINA plan, hand off, and verify work? | [Workflows](WORKFLOWS.md) | [워크플로](WORKFLOWS.ko.md) |
+| When does LINA start a goal, coordinate work, and verify the result? | [Workflows](WORKFLOWS.md) | [워크플로](WORKFLOWS.ko.md) |
 
-If an example conflicts with the architecture, follow the architecture. Examples illustrate the design. Check the relevant implementation and tests before relying on a capability. Track gaps in issues.
+If an example conflicts with the architecture, follow the architecture. Check the implementation and tests before relying on a capability. Track gaps in issues.
 
-- To assign work, use the [assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)). To write a reusable entry, use the [library guide](../library/LIBRARY-GUIDE.md) ([한국어](../library/LIBRARY-GUIDE.ko.md)).
-- For a code change, find the matching architecture section below. Read its **Primary** documents first. **Supplementary** links lead to related contracts and examples.
-- For the app, start with [design notes](design/README.md). For a service interface, check the [core](core/README.md) and [API schemas](api/).
-- To submit a change, follow [delivery](development/delivery.md) and [CI checks](development/ci.md). For a release, see [versioning](development/versioning.md) and [release notes](releases/). To run a server, see [installation and upgrades](operations/install.md).
+| Task | Start here |
+| --- | --- |
+| Give an agent a specific assignment | [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md)) |
+| Write a reusable library entry | [Library guide](../library/LIBRARY-GUIDE.md) ([한국어](../library/LIBRARY-GUIDE.ko.md)) |
+| Design a screen or try the prototype | [Design notes](design/README.md) and the [client-core contract](#client-core-ux-contract) |
+| Trace work through the system | [Work and knowledge](#work-knowledge-and-client-contract), [core domains](#core-domains), and [domain rules](#core-domain-rules) |
+| Look up a request or response | [API schemas by task](api/README.md) and the [core server](core/README.md) |
+| Locate a process or its data | [Runtime](#runtime-layout), [storage](#storage-layout), [device boundaries](#device-and-execution-boundaries), and [recovery](#concurrency-and-failure-recovery) |
+| Follow an agent run | [Sessions](#sessions-and-execution-flow) and [nodes and workers](#nodes-and-workers) |
+| Find a built-in skill or connect a service | [Built-in library](#built-in-library) and [extensions](#optional-extensions-connectors-plugins-and-custom-skills) |
+| Submit a change or evaluate a run | [Development](development/README.md) and [evaluation tools](development/README.md#evaluation-tools) |
+| Install a server or check a release | [Server operations](operations/README.md) and [release notes](releases/README.md) |
+
+For each architecture topic, read the **Primary** documents first. The other links take you to the architecture rule, related contracts, examples, and tools.
 
 ## Work, knowledge, and client contract
 
-- **Primary:** [docs/core/goals.md](core/goals.md), [docs/core/pages.md](core/pages.md), [docs/core/routines.md](core/routines.md), [docs/core/storage.md](core/storage.md), [docs/core/views.md](core/views.md)
-- **Supplementary:** [docs/core/channels.md](core/channels.md), [docs/api/goals.yaml](api/goals.yaml), [docs/api/platform.yaml](api/platform.yaml)
-- Product loop across goals, Desk, Brain, Forge, automations, external channel ingestion, proactive notices, feed, and world timeline.
+- **Primary:** [Goals and verification](core/goals.md), [memory and Brain](core/pages.md), [routine results](core/routines.md), [storage](core/storage.md), [views](core/views.md)
+- [Architecture](ARCHITECTURE.md#work-knowledge-and-client-contract) · [External channels](core/channels.md) · [Goals API](api/goals.yaml) · [Platform API](api/platform.yaml)
 
-## Client-core UX contract
+### Client-core UX contract
 
-- **Primary:** [docs/design/cards.md](design/cards.md), [docs/design/chat.md](design/chat.md), [docs/design/web-app.md](design/web-app.md)
-- **Supplementary:** [docs/core/goals.md#questions-nobody-answers](core/goals.md#questions-nobody-answers), [docs/core/talk.md](core/talk.md), [docs/core/README.md#telegram-bridge-lina-telegram](core/README.md#telegram-bridge-lina-telegram), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml), [docs/api/platform.yaml](api/platform.yaml)
-- Visual card and chat layout rules in `docs/design/`; core-side completion, unanswered-question, kind-label, and input-normalization contracts in `docs/core/` and `docs/api/`.
+- **Primary:** [Cards](design/cards.md), [chat layout](design/chat.md), [web app screens](design/web-app.md)
+- [Architecture](ARCHITECTURE.md#client-core-ux-contract) · [Unanswered questions](core/goals.md#questions-nobody-answers) · [Conversation](core/talk.md) · [Telegram bridge](core/README.md#telegram-bridge-lina-telegram)
+- API schemas for [talk](api/talk.yaml), [goals](api/goals.yaml), [world](api/world.yaml), [permissions](api/permissions.yaml), and the [shared platform](api/platform.yaml)
 
 ## Runtime layout
 
-- **Primary:** [docs/core/README.md](core/README.md), [app/README.md](../app/README.md), [app/native/README.md](../app/native/README.md), [engine/README.md](../engine/README.md)
-- **Supplementary:** [docs/operations/install.md](operations/install.md), [helper/macos/README.md](../helper/macos/README.md), [docs/core/mock.md](core/mock.md)
-- Entry points for `lina-core`, `lina-server`, `lina-engine`, `lina-app`, native apps, `lina-telegram`, `lina-helper`, and the Magpie gateway.
+- **Primary:** [Core server](core/README.md), [web app](../app/README.md), [native apps](../app/native/README.md), [engine](../engine/README.md)
+- [Architecture](ARCHITECTURE.md#runtime-layout) · [Installation](operations/install.md) · [macOS helper](../helper/macos/README.md) · [Mock gateway](core/mock.md)
 
-## Storage layout
+### Storage layout
 
-- **Primary:** [docs/core/storage.md](core/storage.md), [docs/store.md](store.md)
-- Three-store placement, Forge, large-file store, backups, and consistency checks (`storage.md`); PostgreSQL schemas, RLS, and migrations (`store.md`).
+- **Primary:** [File placement, backups, and consistency](core/storage.md), [PostgreSQL schemas, row-level security, and migrations](store.md)
+- [Architecture](ARCHITECTURE.md#storage-layout)
 
-## Device and execution boundaries
+### Device and execution boundaries
 
-- **Primary:** [helper/macos/README.md](../helper/macos/README.md), [docs/core/machines.md](core/machines.md)
-- **Supplementary:** [docs/core/README.md#owner-client-gate](core/README.md#owner-client-gate), [docs/core/nodes.md](core/nodes.md), [app/README.md](../app/README.md)
-- Owner-device screen control (`lina-helper`), owner-client authentication gate, client/helper/node role separation, and upkeep of the person's machines from one roster (`machines.md`).
+- **Primary:** [macOS helper](../helper/macos/README.md), [machine roles and upkeep](core/machines.md)
+- [Architecture](ARCHITECTURE.md#device-and-execution-boundaries) · [Owner-client gate](core/README.md#owner-client-gate) · [Nodes](core/nodes.md) · [Web app](../app/README.md)
 
-## Concurrency and failure recovery
+### Concurrency and failure recovery
 
-- **Primary:** [docs/core/README.md](core/README.md), [docs/core/talk.md](core/talk.md)
-- **Supplementary:** [docs/core/engine.md#process-isolation-and-lina-entry](core/engine.md#process-isolation-and-lina-entry), [docs/store.md](store.md)
-- Single-core exclusive lock, event `seq` stream, `ETag`/`If-Match` settings locking (`core/README.md`); turn serialization, steering, and startup recovery (`core/talk.md`).
+- **Primary:** [Core locks and events](core/README.md), [turns and recovery](core/talk.md)
+- [Architecture](ARCHITECTURE.md#concurrency-and-failure-recovery) · [Process isolation](core/engine.md#process-isolation-and-lina-entry) · [Database](store.md)
 
 ## Core domains
 
-- **Primary:** [docs/core/talk.md](core/talk.md), [docs/core/goals.md](core/goals.md), [docs/core/model-uses.md](core/model-uses.md), [docs/core/pages.md](core/pages.md), [docs/core/learn.md](core/learn.md), [docs/core/channels.md](core/channels.md), [docs/core/world.md](core/world.md), [docs/core/permissions.md](core/permissions.md), [How agents work together](AGENT-ROLES.md) ([한국어](AGENT-ROLES.ko.md)), [Assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
-- **Supplementary:** [docs/store.md#schemas](store.md#schemas), [docs/core/voice.md](core/voice.md), [docs/api/talk.yaml](api/talk.yaml), [docs/api/goals.yaml](api/goals.yaml), [docs/api/world.yaml](api/world.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
-- Logical module and schema contracts for `talk`, `goals`, `memory` (`pages.md`, `channels.md`), `world`, and `permissions`. The role guide distinguishes responsibility for a result from proposed ways to consult another agent.
+- **Primary:** [Conversation](core/talk.md), [goals](core/goals.md), [model choices](core/model-uses.md), [memory](core/pages.md), [ontology proposal](core/ontology.md), [learning](core/learn.md), [channels](core/channels.md), [world](core/world.md), [permissions](core/permissions.md), [agent roles](AGENT-ROLES.md) ([한국어](AGENT-ROLES.ko.md)), [assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
+- [Architecture](ARCHITECTURE.md#core-domains) · [Database schemas](store.md#schemas) · [Voice evaluation](core/voice.md)
+- API schemas for [talk](api/talk.yaml), [goals](api/goals.yaml), [world](api/world.yaml), and [permissions](api/permissions.yaml)
 
-## Core domain rules
+### Core domain rules
 
-- **Primary:** [docs/core/permissions.md](core/permissions.md), [docs/core/spend.md](core/spend.md), [docs/core/secrets.md](core/secrets.md), [docs/core/channels.md](core/channels.md)
-- **Supplementary:** [docs/core/README.md#shared-core-platform](core/README.md#shared-core-platform), [docs/core/pages.md](core/pages.md), [docs/design/cards.md#questions-and-approvals](design/cards.md#questions-and-approvals), [docs/api/platform.yaml](api/platform.yaml), [docs/api/permissions.yaml](api/permissions.yaml)
-- Shared core platform separation, approval-floor and snapshot/undo rules, secret isolation and redaction, memory trust grades, lineage cascade, and `leave-out`/`roster` rules.
+- **Primary:** [Permissions and approvals](core/permissions.md), [budgets](core/spend.md), [secrets and redaction](core/secrets.md), [channels and roster](core/channels.md)
+- [Architecture](ARCHITECTURE.md#core-domain-rules) · [Shared core platform](core/README.md#shared-core-platform) · [Memory](core/pages.md) · [Approval cards](design/cards.md#questions-and-approvals) · [Platform API](api/platform.yaml) · [Permissions API](api/permissions.yaml)
 
 ## Sessions and execution flow
 
-- **Primary:** [docs/core/engine.md](core/engine.md)
-- **Supplementary:** [engine/README.md](../engine/README.md), [docs/core/goals.md](core/goals.md), [docs/core/talk.md](core/talk.md), [docs/core/mock.md](core/mock.md)
-- `lina-engine` wire v1 protocol, [subagents](core/engine.md#subagents), `env_clear` process isolation, session files, and database cut-over runbook.
+- **Primary:** [Engine protocol and session state](core/engine.md)
+- [Architecture](ARCHITECTURE.md#sessions-and-execution-flow) · [Engine](../engine/README.md) · [Subagents](core/engine.md#subagents) · [Goals](core/goals.md) · [Conversation](core/talk.md) · [Mock gateway](core/mock.md)
 
 ## Nodes and workers
 
-- **Primary:** [docs/core/nodes.md](core/nodes.md), [docs/core/preview.md](core/preview.md)
-- **Supplementary:** [docs/api/platform-node.yaml](api/platform-node.yaml), [docs/core/secrets.md#worker-runs-and-current-limits](core/secrets.md#worker-runs-and-current-limits)
-- `lina-node` join/poll protocol, placement, worker runs, confinement, leases, and pre-egress secret scanning.
+- **Primary:** [Node protocol and worker runs](core/nodes.md), [web previews](core/preview.md)
+- [Architecture](ARCHITECTURE.md#nodes-and-workers) · [Node API](api/platform-node.yaml) · [Worker access to secrets](core/secrets.md#worker-runs-and-current-limits)
 
 ## Built-in library
 
-- **Primary:** [library/README.md](../library/README.md)
-- **Supplementary:** [library/base/how-lina-works.md](../library/base/how-lina-works.md), [library/base/talking-to-the-person.md](../library/base/talking-to-the-person.md), [library/base/cards-and-questions.md](../library/base/cards-and-questions.md), [Two-axis routing](core/talk.md#two-axis-request-routing-and-kind-labels), [permissions](core/permissions.md)
-- Certified built-in assets across four layers: base rules, composable playbooks, work kits, and official scenarios ([scenario review](../library/README.md#scenario-review)).
+- **Primary:** [Library contents and structure](../library/README.md)
+- [Architecture](ARCHITECTURE.md#built-in-library) · [How LINA works](../library/base/how-lina-works.md) · [Talking to the person](../library/base/talking-to-the-person.md) · [Cards and questions](../library/base/cards-and-questions.md) · [Request routing](core/talk.md#two-axis-request-routing-and-kind-labels) · [Permissions](core/permissions.md) · [Scenario review](../library/README.md#scenario-review)
 
 ## Optional extensions (connectors, plugins, and custom skills)
 
-- **Primary:** [docs/core/mcp.md](core/mcp.md)
-- MCP server connectors and per-agent allowlists; third-party plugins and owner custom skills are tracked in follow-up milestones.
+- **Primary:** [MCP servers and agent allowlists](core/mcp.md)
+- [Architecture](ARCHITECTURE.md#optional-extensions-connectors-plugins-and-custom-skills)
 
 ## Development and evaluation tools
 
-- [docs/core/mock.md](core/mock.md): `lina-mock-magpie` scripted gateway and `scripts/mock-core.sh`
-- [docs/core/voice.md](core/voice.md): `lina-core voice check` offline persona evaluation harness
-- [docs/core/grade.md](core/grade.md): `lina-core goals grade` real checks and blind review of hard goals
-- [docs/core/browser.md](core/browser.md): `tests/browser` fixture task suite and scorer for the browser host
-- [docs/core/bench.md](core/bench.md): `turn_path` benchmark of turn, first-text, tool, search and engine-start latency
+- Follow [delivery](development/delivery.md) for issues and pull requests. Use [CI](development/ci.md) to find required checks.
+- Choose an [evaluation tool](development/README.md#evaluation-tools) for scripted runs, voice, goal verification, browser tasks, or turn latency.
+- After changing this map, [check the links in both directions](development/README.md#check-the-documentation-map).
+- [Review documentation changes offline](development/docs-viewer.md) in Korean or English.
 
 ## Operations and delivery
 
-- [docs/operations/install.md](operations/install.md): installing and upgrading `lina-server`
-- [docs/development/ci.md](development/ci.md): GitHub Actions workflows, required checks, and anti-slop lint rules
-- [docs/development/delivery.md](development/delivery.md): issue, pull request, review, and merge-queue process
-- [docs/development/versioning.md](development/versioning.md): alpha version scheme, release checklist, and version pins
-- [docs/licenses.md](licenses.md): AGPL-3.0 licensing and inherited third-party notices
-- [docs/operations/upgrade-domain-names.md](operations/upgrade-domain-names.md): one-time upgrade notes from `v0.0.1-alpha.1`
-- [docs/design/README.md](design/README.md): rules for authoring design notes under `docs/design/` and `docs/core/`
+- [Install or upgrade a server](operations/install.md). See [server operations](operations/README.md) for backups and recovery.
+- Follow [versioning](development/versioning.md) to prepare a release. Check [licenses](licenses.md) for third-party notices.
 
-Run `python3 scripts/ci/check_arch_doc_links.py` after editing the map. It checks the architecture editions for matching line counts, heading positions, and links. Each mapped section ends with a link here. Each **Primary** document links back through its `> Architecture:` header. The design principles and the `Library and extensions` heading span multiple sections and have no single implementation document.
+Older links for [delivery](delivery.md), [versioning](versioning.md), and the [domain name upgrade](upgrade-domain-names.md) point to the current guides.

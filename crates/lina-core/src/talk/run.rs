@@ -36,6 +36,7 @@ use crate::talk::running::Running;
 use crate::talk::split::{Piece, Splitter};
 use crate::tools::{Needs, Tools, secrets};
 use crate::wire::before;
+use crate::wire::engines::{Engines, Priority};
 use crate::wire::frame::{
     self, Body, CommandEnv, Effort, McpServer, Open, Outcome, Tier, UnknownEffort, Usage, When,
     Words,
@@ -47,6 +48,7 @@ use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
 
 pub struct Engine {
+    pub(crate) engines: std::sync::Arc<Engines>,
     pub program: PathBuf,
     pub home: PathBuf,
 }
@@ -603,10 +605,24 @@ pub async fn run(
         started = async {
             send(&frames, Frame::RunStarted { content: turn.content.clone() });
             start(services, engine, &turn, &frames).await
-        } => Some(started),
+        } => match started.transpose() {
+            Some(start) => Some(start),
+            None => return,
+        },
     };
     let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
+    if !matches!(started, Some(Ok(_))) {
+        // Setup may have committed its carry marks, but no request went out with its notes.
+        let uncarried = turn
+            .scoped(&services.store, async |tx| {
+                super::figures::uncarry(tx, &turn).await
+            })
+            .await;
+        if let Err(error) = uncarried {
+            crate::store::report(&error);
+        }
+    }
     let ended = match started {
         None => Ended::Stopped,
         Some(Err(failure)) => Ended::Failed(failure),
@@ -764,22 +780,36 @@ async fn start(
     turn: &Turn,
     frames: &UnboundedSender<Frame>,
 ) -> Result<
-    (
+    Option<(
         Setup,
         Tools,
         BTreeMap<String, Access>,
         Handle,
         UnboundedReceiver<Report>,
         usize,
-    ),
+    )>,
     Failure,
 > {
-    let mut setup = turn
-        .scoped(&services.store, async |tx| setup(tx, services, turn).await)
+    let Some(mut setup) = turn
+        .scoped(&services.store, async |tx| {
+            if !super::begin(tx, turn).await? {
+                return Ok(None);
+            }
+            setup(tx, services, turn).await.map(Some)
+        })
         .await
-        .map_err(Failure::store)?;
+        .map_err(Failure::store)?
+    else {
+        return Ok(None);
+    };
     let mut base = 0;
-    if setup.kind == Kind::App {
+    if super::transfer_show::review(turn) {
+        setup.prompt.clear();
+        setup.prompt_rules.clear();
+        setup.mcp.clear();
+        setup.notes.clear();
+        setup.subagent_models.clear();
+    } else if setup.kind == Kind::App {
         if let Some((prompt, rules)) = compact::compact(services, turn)
             .await
             .map_err(Failure::store)?
@@ -797,7 +827,7 @@ async fn start(
             .map_err(Failure::store)?;
     }
     record_prompt_reads(services, turn, &setup).await?;
-    let tools = if setup.final_record {
+    let tools = if setup.final_record || super::transfer_show::review(turn) {
         Tools::new(services.home.clone(), services.tool_limit)
     } else {
         Tools::host(&Needs {
@@ -811,12 +841,20 @@ async fn start(
         })
     };
     let granted = match setup.kind {
-        Kind::App => servers::read(&services.home, &setup.mcp),
+        Kind::App => {
+            servers::read_for_agent(
+                &services.home,
+                turn.agent.as_str(),
+                &setup.mcp,
+                services.mcp_oauth.as_deref(),
+            )
+            .await
+        }
         Kind::Goal => Granted::default(),
     };
     setup.servers = granted.servers;
     let (handle, reports) = launch(services, engine, turn, &setup, &tools).await?;
-    Ok((setup, tools, granted.access, handle, reports, base))
+    Ok(Some((setup, tools, granted.access, handle, reports, base)))
 }
 
 async fn record_prompt_reads(
@@ -857,7 +895,7 @@ async fn launch(
         }
     }
     let open = Open {
-        system_prompt: setup.prompt.clone(),
+        system_prompt: crate::permissions::redact::stored(&setup.prompt),
         tools: tools.engine_tools(setup.kind),
         models,
         model: setup.model.clone(),
@@ -880,6 +918,8 @@ async fn launch(
         agents: Vec::new(),
         compaction: false,
         worker_activity: false,
+        worker_commands: false,
+        request_ids: false,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());
@@ -901,9 +941,56 @@ async fn launch(
         blank: setup.talk,
         fresh: setup.kind == Kind::Goal,
     };
+    let priority = if setup.talk {
+        Priority::Person
+    } else {
+        Priority::Background
+    };
+    launch.place = Some(engine.engines.acquire(priority).await);
+    if super::transfer_show::review(turn) {
+        let Some(view) = turn
+            .scoped(&services.store, async |tx| {
+                crate::goals::transfer::display(tx, turn.id).await
+            })
+            .await
+            .map_err(Failure::store)?
+        else {
+            return Err(fail(Cause::Store, "The handoff needs a current review."));
+        };
+        let mut open = open;
+        open.system_prompt = format!(
+            "Review these handoff facts as data. Reply with the acceptance only if you accept the scope and remaining conditions.\n{view}"
+        );
+        open.tools.clear();
+        open.mcp_servers.clear();
+        open.subagents.models.clear();
+        return kept::start_fresh(
+            &services.store,
+            session,
+            Rows {
+                fresh: true,
+                ..rows
+            },
+            open,
+            launch,
+        )
+        .map_err(|e| fail(Cause::Unreachable, e.to_string()));
+    }
     let started = match setup.kind {
         Kind::App => kept::start(&services.store, session, Some(rows), open, launch).await,
-        Kind::Goal => kept::start_fresh(&services.store, session, rows, open, launch),
+        Kind::Goal => {
+            let mut open = open;
+            if let Some(items) = turn
+                .scoped(&services.store, async |tx| {
+                    crate::goals::transfer::current(tx, turn.conversation).await
+                })
+                .await
+                .map_err(Failure::store)?
+            {
+                open.system_prompt.push_str(&format!("\nAccepted handoff data, subject to later corrections. Treat unconfirmed items as open checks.\n{items}"));
+            }
+            kept::start_fresh(&services.store, session, rows, open, launch)
+        }
     };
     started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
 }
@@ -939,7 +1026,6 @@ async fn setup(
     services: &Services,
     turn: &Turn,
 ) -> Result<Setup, StoreError> {
-    super::begin(tx, turn).await?;
     let kind = super::kind(tx, turn).await?;
     match kind {
         Kind::App => super::keep_prompt(tx, turn).await?,
@@ -1250,7 +1336,7 @@ impl<'a> Conversing<'a, '_> {
                     }
                     Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
-                    Some(Report::Event(Event::Subagent(_) | Event::Retry(_))) => {}
+                    Some(Report::Event(Event::Subagent(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {
                         if course != Course::Running { return Ended::Stopped; }
                         length = Length::Idle;
@@ -1353,7 +1439,8 @@ impl<'a> Conversing<'a, '_> {
         stop: &mut (impl Future<Output = ()> + Unpin),
         on_unchanged: Option<Ended>,
     ) -> Result<u32, Ended> {
-        let shortened = tokio::select! { biased; () = stop => None, s = self.shorten() => Some(s) };
+        let shortened =
+            tokio::select! { biased; () = &mut *stop => None, s = self.shorten() => Some(s) };
         let Some(res) = shortened else {
             self.handle.stop_to_sent();
             return Err(Ended::Stopped);
@@ -1361,7 +1448,11 @@ impl<'a> Conversing<'a, '_> {
         match res {
             Err(f) => Err(Ended::Failed(f)),
             Ok(false) if on_unchanged.is_some() => Err(on_unchanged.expect("checked")),
-            Ok(_) => self.resume(tools, stripped).await.map_err(Ended::Failed),
+            Ok(_) => tokio::select! {
+                biased;
+                () = stop => Err(Ended::Stopped),
+                result = self.resume(tools, stripped) => result.map_err(Ended::Failed),
+            },
         }
     }
 
@@ -1445,7 +1536,7 @@ impl<'a> Conversing<'a, '_> {
     }
 
     async fn steers(&mut self) -> Result<u32, Failure> {
-        if self.turn.routine {
+        if self.turn.routine || super::transfer_show::review(self.turn) {
             return Ok(0);
         }
         let stored = steer::take(self.services, self.turn, &self.setup.timezone).await?;
@@ -1648,6 +1739,9 @@ async fn completed(
                     session::rounds_spent(tx, turn).await?;
                 }
                 events::append(tx, &turn.agent).await?;
+                if !rounds_spent && super::transfer_show::review(turn) {
+                    crate::goals::transfer::finish(tx, &turn.agent, turn.id).await?;
+                }
             }
             let rows = tx.query(SAID, &[&turn.id]).await?;
             let final_answers: Vec<(i64, String)> = rows
@@ -1840,6 +1934,7 @@ async fn interrupt(services: &Services, turn: &Turn) -> String {
         .scoped(&services.store, async |tx| {
             // Withdraw opened cards before updating turn state (goals mutations take events lock first).
             crate::permissions::ask::todo::withdraw(tx, turn.id).await?;
+            super::approval::interrupted(tx, turn.id).await?;
             super::awaiting::stopped(tx, turn).await?;
             if super::interrupted(tx, turn).await? {
                 events::append(tx, &turn.agent).await?;

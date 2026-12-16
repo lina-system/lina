@@ -2,6 +2,52 @@ openapi: 3.0.3
 info: {title: LINA permissions API, version: 0.1.0, description: LINA permissions API}
 servers: [{url: /api/lina}]
 paths:
+  /oauth/flows:
+    post:
+      operationId: oauthStart
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthStart'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthStarted'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
+  /oauth/flows/{flow_id}:
+    get:
+      operationId: oauthStatus
+      parameters: [{name: flow_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthStatus'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
+  /oauth/flows/{flow_id}/complete:
+    post:
+      operationId: oauthComplete
+      parameters: [{name: flow_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthQuery'}}}}
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthCompleted'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
+  /oauth/flows/{flow_id}/cancel:
+    post:
+      operationId: oauthCancel
+      parameters: [{name: flow_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthCancelled'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
+  /oauth/grants/{grant_id}/revoke:
+    post:
+      operationId: oauthRevoke
+      parameters: [{name: grant_id, in: path, required: true, schema: {type: string, format: uuid}}]
+      responses:
+        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthRevoked'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/NotOwnerDevice'}
+        default: {$ref: '#/components/responses/ErrorResponse'}
   /decisions/{id}/undo:
     post:
       operationId: undoDecision
@@ -55,6 +101,27 @@ components:
     Unauthorized: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StoreError: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    OAuthMode: {type: string, enum: [loopback_ip, loopback_localhost, deep_link, manual_paste]}
+    OAuthStart: {type: object, additionalProperties: false, required: [agent, route], properties: {agent: {type: string}, route: {type: string}, account: {type: string}, redirect_mode: {$ref: '#/components/schemas/OAuthMode'}}}
+    OAuthQuery: {type: object, additionalProperties: false, required: [query], properties: {query: {type: string}}}
+    OAuthStarted:
+      type: object
+      additionalProperties: false
+      required: [flow_id, grant_id, state, authorize_url, redirect_mode, redirect_uri, redirect_candidates, expires_at, status]
+      properties:
+        flow_id: {type: string, format: uuid}
+        grant_id: {type: string, format: uuid}
+        state: {type: string, minLength: 1}
+        authorize_url: {type: string, format: uri}
+        redirect_mode: {$ref: '#/components/schemas/OAuthMode'}
+        redirect_uri: {type: string}
+        redirect_candidates: {type: array, items: {type: string}}
+        expires_at: {type: integer}
+        status: {type: string, enum: [pending]}
+    OAuthStatus: {type: object, required: [flow_id, grant_id, agent, route, account, status, expires_at], properties: {flow_id: {type: string}, grant_id: {type: string}, agent: {type: string}, route: {type: string}, account: {type: string}, status: {type: string, enum: [pending, completed, cancelled, expired, failed]}, expires_at: {type: integer}, generation: {type: integer}, error: {type: string}}}
+    OAuthCompleted: {type: object, required: [flow_id, status, grant_id, generation], properties: {flow_id: {type: string}, status: {type: string, enum: [completed]}, grant_id: {type: string}, generation: {type: integer}}}
+    OAuthCancelled: {type: object, required: [flow_id, status], properties: {flow_id: {type: string}, status: {type: string}}}
+    OAuthRevoked: {type: object, required: [grant_id, revoked], properties: {grant_id: {type: string}, revoked: {type: boolean}}}
     Undone: {type: object, additionalProperties: false, required: [decision, undone_by], properties: {decision: {type: integer, format: int64}, undone_by: {type: integer, format: int64}}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     PairingRequest: {type: object, required: [name], properties: {name: {type: string}}}

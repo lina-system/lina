@@ -22,6 +22,10 @@ The next call over a limit shows the tool, service, quantity, price, remaining a
 
 The goal card shows the budget, actual cost, amount left after reservations, and links to results. It counts service allowances only as they fund this goal. The model usage receipt is separate.
 
+## Proposed metered judgments
+
+Before a directly billed [core judgment](goals.md#proposed-use-of-judgment-candidates), check that the owner approved the amount for that use and that the call fits the remaining budget and caps. An allowance for a worker's tool cannot fund an unrelated call. If the price or coverage is unknown, skip the optional call and use the point's default. Any increase still requires the existing approval process. This proposal adds no grant to the kit contract.
+
 ## Kit contract
 
 `kits::parse` reads the `paid_tools` part of a kit's manifest into `permissions::spend::Manifest`, as `kits::Manifest::paid_tools`. Each tool has one declaration, and an entry the gate would refuse fails the kit.

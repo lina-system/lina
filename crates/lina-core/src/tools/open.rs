@@ -60,7 +60,7 @@ const LINE: &str = "SELECT l.at::text, l.grade, 'page:' || l.page_slug, substr(l
     WHERE l.line_id = $1";
 
 const SPAN: &str = "SELECT to_char(s.read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
-        'external'::text, substr(checked.text, $2 + 1, $3) AS text, length(checked.text) AS length, s.origin
+        'external'::text AS grade, substr(checked.text, $2 + 1, $3) AS text, length(checked.text) AS length, s.origin
     FROM memory.spans AS p
     JOIN memory.sources AS s USING (source_id)
     CROSS JOIN LATERAL memory.read_span(p.span_id) AS checked
@@ -277,7 +277,7 @@ pub(super) async fn open(
             answer["external"] = json!(quoted::block(&q));
             answer.as_object_mut().expect("an answer is an object").remove("text");
         }
-        Ok(answer)
+        Ok(crate::permissions::redact::stored_json(&answer))
     }).await)
 }
 

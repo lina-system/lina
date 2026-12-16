@@ -86,7 +86,18 @@ async fn work(d: &Desk, instruction: Uuid, worker: &str) -> (TaskId, RunId, Clai
     let facts = json!({"os":"linux", "arch":"x86_64", "cpus":1, "memory":1, "slots":1, "steady":true, "fast_link":true});
     let response = api_req(Method::POST, &d.core, "/node/poll", None, None)
         .bearer_auth("synthetic-box-token")
-        .json(&json!({"room":1, "tools":["codex"], "claims":[], "facts":facts}))
+        .json(&json!({"build":lina_core::VERSION,"room":1, "tools":["codex"], "claims":[], "facts":facts}))
+        .send()
+        .await
+        .unwrap();
+    let reservation = ok_json(response).await;
+    let prepare = &reservation["prepare"];
+    assert!(reservation["run"].is_null());
+    assert_eq!(prepare["run"], json!(run.0));
+    let response = api_req(Method::POST, &d.core, "/node/poll", None, None)
+        .bearer_auth("synthetic-box-token")
+        .json(&json!({"start": {"run":run.0, "claim":prepare["claim"],
+            "observed":{"node":lina_core::VERSION,"setup":prepare["setup"],"kit":prepare["kit"]}}}))
         .send()
         .await
         .unwrap();

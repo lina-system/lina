@@ -6,6 +6,7 @@ mod app;
 mod channels;
 mod decisions;
 mod desk;
+mod device_sign_in;
 mod devices;
 mod forge;
 mod gate;
@@ -14,8 +15,11 @@ mod intake;
 mod items;
 mod large_files;
 mod magpie;
+mod mail_period;
+mod mail_recovery;
 mod node;
 mod notebook;
+mod oauth;
 mod outgoing;
 mod preview;
 mod push;
@@ -75,6 +79,8 @@ pub use crate::wire::pump::end_engines;
 pub use gate::{HalfOwner, Origin, Owner};
 pub use receipt::goal_receipt;
 
+pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
+
 const VERSION: u32 = 1;
 type AppState = State<Arc<App>>;
 type Res<T = Response> = Result<T, Refusal>;
@@ -89,6 +95,7 @@ pub struct Core {
     /// The outside host the Forge's branches are copied to. Unset copies them nowhere.
     pub forge_sync: Option<OutsideSync>,
     pub engine: PathBuf,
+    pub engine_limit: std::num::NonZeroU16,
     /// Off is for tests: a core started so drives no goal.
     pub goal_driver: bool,
     pub hold: Duration,
@@ -111,12 +118,16 @@ pub struct Core {
 }
 
 struct App {
+    prompts: device_sign_in::Prompts,
     engine: Engine,
     hold: Duration,
     large_files: LargeFiles,
     lease: Duration,
     activity: Arc<Notify>,
     night: Notify,
+    mail_recovery: Mutex<Option<mail_recovery::Hold>>,
+    mail_periods: Mutex<HashMap<Uuid, crate::scheduler::period::Binding>>,
+    mail_endpoint: String,
     owner: Owner,
     owner_store: OwnerStore,
     previews: preview::Previews,
@@ -128,11 +139,12 @@ struct App {
     stall: crate::goals::Stall,
     /// When this core started. No silent run is taken before one lease after it.
     started: Instant,
+    reports: Mutex<node::live::Reports>,
     /// Agents the owner stopped; subscribed before reference expansion so stops never block on locks.
     stops: broadcast::Sender<AgentId>,
     tickets: Tickets,
     token: String,
-    /// Turns waiting per conversation in `seq` order; entries exist exactly while their task lives.
+    driving: Mutex<()>,
     waiting: Mutex<talk::Queues>,
 }
 
@@ -238,7 +250,24 @@ impl IntoResponse for Refusal {
     }
 }
 
-pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
+pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
+    serve_with_readers(listener, core, crate::memory::readers::Endpoints::default()).await
+}
+
+pub async fn serve_with_readers(
+    listener: TcpListener,
+    core: Core,
+    endpoints: crate::memory::readers::Endpoints,
+) -> io::Result<()> {
+    serve_with_routine_clock(listener, core, endpoints, SystemTime::now).await
+}
+
+pub async fn serve_with_routine_clock(
+    listener: TcpListener,
+    mut core: Core,
+    endpoints: crate::memory::readers::Endpoints,
+    routine_now: impl Fn() -> SystemTime + Send + Sync + 'static,
+) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
             "lina-core: moved {0}/profiles/{1} to {0}/agents/{1}",
@@ -263,8 +292,19 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     // Engine runs in its home when the agent has no workdir, so it must exist before the first turn.
     let home = core.home.join(crate::permissions::policy::ENGINE);
     std::fs::create_dir_all(&home)?;
+    let mcp_oauth = Arc::new(
+        permissions::mcp_oauth::McpOAuthRuntime::serving(
+            core.home.clone(),
+            core.store.clone(),
+            core.owner_store.clone(),
+        )
+        .await?,
+    );
+    mcp_oauth.proxy.start().await?;
     let app = Arc::new(App {
+        prompts: Default::default(),
         engine: Engine {
+            engines: crate::wire::engines::Engines::new(usize::from(core.engine_limit.get())),
             program: core.engine,
             home,
         },
@@ -273,6 +313,9 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         lease: core.lease,
         activity: Arc::default(),
         night: Notify::new(),
+        mail_recovery: Mutex::default(),
+        mail_periods: Mutex::default(),
+        mail_endpoint: endpoints.mail.clone(),
         owner: core.owner,
         owner_store: core.owner_store,
         previews: preview::Previews::new(core.preview_life),
@@ -283,6 +326,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
             embed: model.embedding(),
             forge: core.forge.map(Arc::new),
             home: core.home,
+            mcp_oauth: Some(mcp_oauth),
             model,
             refine: Notify::new(),
             running: Running::default(),
@@ -295,14 +339,18 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         spool: core.spool,
         stall: core.stall,
         started: Instant::now(),
+        reports: Mutex::new(node::live::Reports::new(core.hold)),
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: Tickets::new(core.ticket_life),
         token: core.token,
+        driving: Mutex::default(),
         waiting: Mutex::default(),
     });
+    items::recover_registrations(&app).await;
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
         .merge(channels::routes())
+        .merge(mail_recovery::routes())
         .merge(decisions::routes())
         .merge(desk::routes())
         .merge(views::routes())
@@ -316,6 +364,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         .route("/goals/search", post(work_search::search))
         .merge(magpie::routes())
         .merge(notebook::routes())
+        .merge(oauth::routes())
         .merge(outgoing::routes())
         .merge(preview::routes())
         .merge(push::routes())
@@ -346,6 +395,15 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
     if let Some(folder) = app_folder {
         router = router.merge(app::routes(folder));
     }
+    let pending = crate::scheduler::pending(&app.services.store)
+        .await
+        .map_err(io::Error::other)?;
+    {
+        let mut waiting = app.waiting.lock().await;
+        for turn in pending {
+            talk::push_quiet(&app, &mut waiting, turn);
+        }
+    }
     if let Some(vapid) = vapid {
         tokio::spawn(push::sender(Arc::clone(&app), vapid));
     }
@@ -360,13 +418,14 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
+    tokio::spawn(node::requests_settling(Arc::clone(&app)));
+    tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
     let reading = Arc::clone(&app);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let endpoints = crate::memory::readers::Endpoints::default();
         let state_path = reading.services.home.join("channel-readers-state.json");
         let mut state = crate::memory::readers::ReaderState::load(&state_path);
         loop {
@@ -382,10 +441,21 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
                 now,
             )
             .await;
+            if let Some(account) = reports.iter().find_map(|r| r.refused_mail) {
+                *reading.mail_recovery.lock().await =
+                    Some(mail_recovery::Hold::new(now, account, &endpoints.mail));
+            }
             if state != before
                 && let Err(error) = state.save(&state_path)
             {
                 eprintln!("lina-core: saving channel reader state failed: {error}");
+            }
+            if reports
+                .iter()
+                .any(|r| r.channel == "mail" && !r.skipped_held && r.error_code.is_none())
+                && let Err(error) = mail_period::recover(&reading).await
+            {
+                crate::store::report(&error);
             }
             if reports.iter().any(|r| r.written > 0) {
                 reading.services.refine.notify_one();
@@ -401,7 +471,7 @@ pub async fn serve(listener: TcpListener, mut core: Core) -> io::Result<()> {
         app.services.store.clone(),
         app.activity.clone(),
     ));
-    tokio::spawn(talk::routines(app));
+    tokio::spawn(talk::routines(app, routine_now));
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(
         listener,

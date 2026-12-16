@@ -416,17 +416,6 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
     let room =
         keep::store_size(&kept) - keep::room(&kept, &rows[0].1) - keep::room(&kept, &rows[1].1);
     decision::sweep_within(&s, &kept, now, Duration::from_secs(3600), room).await;
-    let removed = |s: &Store| {
-        let s = s.clone();
-        async move {
-            s.shared(async |tx| {
-                let r = tx.query("SELECT (evidence->>'decision')::bigint FROM permissions.decisions WHERE kind = 'removed' ORDER BY decision_id", &[]).await?;
-                Ok(r.iter().map(|r| r.get::<_, i64>(0)).collect::<Vec<_>>())
-            })
-            .await
-            .unwrap()
-        }
-    };
     assert_eq!(removed(&s).await, vec![rows[0].0, rows[1].0]);
     assert!(
         !keep::stored(&kept, rows[0].1.id).exists() && keep::stored(&kept, rows[2].1.id).exists()
@@ -445,3 +434,411 @@ async fn kept_copies_past_their_time_or_above_their_room_are_removed_each_as_a_r
         "{st} {body}"
     );
 }
+
+#[tokio::test]
+async fn overlapping_sweeps_spend_each_copy_once_and_leave_room_for_the_newer_copy() {
+    let db = db_init("sweep_overlap", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "sweep_overlap");
+    let s = store(&db, 4).await;
+    let work = work("sweep_overlap_work");
+    let dir = core.home.join(keep::FOLDER);
+    let mut copies = Vec::new();
+    for content in ["first", "second", "third"] {
+        fs::write(work.join("notes"), content).unwrap();
+        copies.push(kept(&s, &core, &work, "echo new > notes", "overwrite").await);
+    }
+    let room = keep::store_size(&dir) - keep::room(&dir, &copies[0].1);
+    let sweep = |now| decision::sweep_within(&s, &dir, now, Duration::from_secs(3600), room);
+    tokio::join!(sweep(0), sweep(0));
+    sweep(0).await;
+    assert_eq!(removed(&s).await, [copies[0].0]);
+    assert!(!keep::stored(&dir, copies[0].1.id).exists());
+    for (_, handle) in &copies[1..] {
+        assert!(keep::stored(&dir, handle.id).exists());
+    }
+    tokio::join!(sweep(i64::MAX), sweep(i64::MAX));
+    sweep(i64::MAX).await;
+    assert_eq!(
+        removed(&s).await,
+        copies.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+    let links = "SELECT count(*) FROM permissions.decisions k
+        JOIN permissions.decisions r ON r.decision_id = k.spent_by
+        WHERE k.kind = 'kept' AND r.kind = 'removed'
+          AND (r.evidence->>'decision')::bigint = k.decision_id";
+    let linked = s
+        .shared(async |tx| Ok(tx.query_one(links, &[]).await?.get::<_, i64>(0)))
+        .await
+        .unwrap();
+    assert_eq!(linked, 3);
+}
+
+#[tokio::test]
+async fn a_sweep_and_an_undo_cannot_both_spend_the_same_copy() {
+    let db = db_init("sweep_undo", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "sweep_undo");
+    let s = store(&db, 2).await;
+    let work = work("sweep_undo_work");
+    let dir = core.home.join(keep::FOLDER);
+    let notes = work.join("notes");
+    fs::write(&notes, b"before").unwrap();
+    let (id, handle) = kept(&s, &core, &work, "echo new > notes", "overwrite").await;
+    fs::write(&notes, b"new").unwrap();
+    settle(&s, &core, id, &handle).await;
+    let (undo, ()) = tokio::join!(
+        decision::undo(&s, &dir, id),
+        decision::sweep(&s, &dir, i64::MAX)
+    );
+    let by = match undo.unwrap() {
+        Ok(by) => {
+            assert_eq!(fs::read(&notes).unwrap(), b"before");
+            assert!(removed(&s).await.is_empty());
+            by
+        }
+        Err(decision::Unundone::Spent(by)) => {
+            assert_eq!(fs::read(&notes).unwrap(), b"new");
+            assert_eq!(removed(&s).await, [id]);
+            by
+        }
+        Err(other) => panic!("{}", other.why()),
+    };
+    assert!(
+        matches!(decision::undo(&s, &dir, id).await.unwrap(), Err(decision::Unundone::Spent(again)) if again == by)
+    );
+}
+
+#[tokio::test]
+async fn a_sweep_counts_the_space_freed_by_another_undo_before_removing_the_oldest_copy() {
+    for (name, still_over) in [("space_fits", false), ("space_over", true)] {
+        let db = db_init(name, &["alpha"]);
+        let magpie = Magpie::start(Vec::new());
+        let (core, _) = start_gated(&db, &magpie, name);
+        let s = store(&db, 4).await;
+        let dir = core.home.join(keep::FOLDER);
+        let save = async |text: &str| {
+            let root = work(&format!("{name}_{text}"));
+            let path = root.join("notes");
+            fs::write(&path, text).unwrap();
+            let (id, handle) = kept(&s, &core, &root, "echo new > notes", "overwrite").await;
+            fs::write(&path, b"new").unwrap();
+            settle(&s, &core, id, &handle).await;
+            (id, path)
+        };
+        let (first, original) = save("first").await;
+        let limit = keep::store_size(&dir);
+        let (second, restored) = save("other").await;
+        let survivor = if still_over {
+            save("third").await
+        } else {
+            (first, original)
+        };
+        assert!(keep::store_size(&dir) > limit);
+
+        let sweep = s.shared(async |tx| {
+            tx.query_one("SELECT decision_id FROM permissions.decisions WHERE decision_id = $1 FOR UPDATE", &[&first]).await?;
+            let sweep = tokio::spawn({
+                let s = s.clone();
+                let dir = dir.clone();
+                async move { decision::sweep_within(&s, &dir, 0, Duration::from_secs(3600), limit).await }
+            });
+            // Only the sweep can be waiting on this transaction's row lock.
+            let waiting = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+            let until = std::time::Instant::now() + Duration::from_secs(5);
+            while !tx.query_one(waiting, &[]).await?.get::<_, bool>(0) {
+                assert!(std::time::Instant::now() < until, "sweep never reached the oldest copy");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            decision::undo(&s, &dir, second).await?.unwrap();
+            assert_eq!(fs::read(&restored).unwrap(), b"other");
+            assert_eq!(keep::store_size(&dir) > limit, still_over);
+            Ok(sweep)
+        }).await.unwrap();
+        sweep.await.unwrap();
+        assert_eq!(
+            removed(&s).await,
+            Vec::from_iter(still_over.then_some(first))
+        );
+        assert_eq!(keep::store_size(&dir), limit);
+        decision::undo(&s, &dir, survivor.0).await.unwrap().unwrap();
+        assert_eq!(
+            fs::read(survivor.1).unwrap(),
+            if still_over { b"third" } else { b"first" }
+        );
+    }
+}
+
+async fn removed(s: &Store) -> Vec<i64> {
+    s.shared(async |tx| {
+        let r = tx.query("SELECT (evidence->>'decision')::bigint FROM permissions.decisions WHERE kind = 'removed' ORDER BY decision_id", &[]).await?;
+        Ok(r.iter().map(|r| r.get::<_, i64>(0)).collect())
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn daily_sweep_applies_the_configured_store_limits_and_logs_each_removal() {
+    if std::env::var_os("TEST_RETENTION_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("TEST_RETENTION_CHILD", "1")
+            .env("LINA_KEEP_DAYS", "2")
+            .env("LINA_KEEP_STORE_BYTES", "1048576")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let db = db_init("decisions_limits", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "decisions_limits");
+    let s = store(&db, 2).await;
+    let work = work("decisions_limits_work");
+    let dir = core.home.join(keep::FOLDER);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    fs::write(work.join("notes.txt"), vec![b'x'; 2 << 20]).unwrap();
+    let (large, first) = kept(&s, &core, &work, "echo new > notes.txt", "overwrite").await;
+    decision::sweep(&s, &dir, now).await;
+    assert!(!keep::stored(&dir, first.id).exists());
+    fs::write(work.join("notes.txt"), b"small").unwrap();
+    let (small, second) = kept(&s, &core, &work, "echo new > notes.txt", "overwrite").await;
+    decision::sweep(&s, &dir, now + 86_400).await;
+    assert!(keep::stored(&dir, second.id).exists());
+    decision::sweep(&s, &dir, now + 3 * 86_400).await;
+    assert!(!keep::stored(&dir, second.id).exists());
+    assert_eq!(removed(&s).await, [large, small]);
+}
+
+#[tokio::test]
+async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
+    use lina_core::nodes;
+    use sha2::{Digest, Sha256};
+    if let Ok(url) = std::env::var("TEST_KEPT_URL") {
+        let local = PathBuf::from(std::env::var_os("TEST_KEPT_DIR").unwrap());
+        assert!(url.starts_with("http://127.0.0.1:"));
+        assert!(local.starts_with(env!("CARGO_TARGET_TMPDIR")));
+        assert!(!local.exists());
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let list = client.get(&url).bearer_auth("north").send().await.unwrap();
+        assert_eq!(list.status(), 200);
+        let copies: Vec<Value> = list.json().await.unwrap();
+        assert_eq!(copies.len(), 1);
+        let id = Uuid::parse_str(copies[0]["snapshot"].as_str().unwrap()).unwrap();
+        let digest = copies[0]["digest"].as_str().unwrap();
+        let data = client
+            .get(format!("{url}/{id}"))
+            .bearer_auth("north")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .bytes()
+            .await
+            .unwrap();
+        let mut changed = data.to_vec();
+        changed.insert(0, b' ');
+        assert!(keep::archive::unpack(&local, id, digest, &changed).is_err());
+        assert!(!local.exists());
+        let recovered = keep::archive::unpack(&local, id, digest, &data).unwrap();
+        assert_eq!(recovered.roots.len(), 1);
+        let root = &recovered.roots[0].path;
+        assert!(root.starts_with(env!("CARGO_TARGET_TMPDIR")));
+        let result = keep::restore(&local, &recovered);
+        if std::env::var_os("TEST_KEPT_CHANGED").is_some() {
+            let why = result.unwrap_err();
+            assert!(
+                matches!(&why, keep::Unrestored::Changed(paths) if paths.contains(&root.join("notes"))),
+                "{why:?}"
+            );
+        } else {
+            result.unwrap();
+        }
+        return;
+    }
+    let db = db_init("node_kept", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "node_kept");
+    let s = store(&db, 2).await;
+    use std::os::unix::fs::PermissionsExt;
+    let mut machines = BTreeMap::new();
+    for name in ["north", "south"] {
+        let machine = s
+            .shared(async |tx| {
+                nodes::machine_invite(
+                    tx,
+                    name,
+                    &AgentId::new("alpha"),
+                    name,
+                    Duration::from_secs(600),
+                )
+                .await?
+                .unwrap();
+                nodes::machine_join(tx, name, name).await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        machines.insert(name, machine.0);
+    }
+    let dir = work("node_kept_work");
+    let local = tmp_dir("node_kept_home").join(keep::FOLDER);
+    let path = dir.join("notes");
+    fs::write(&path, b"original").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o751)).unwrap();
+    let mut handle = keep::command(
+        "echo new > notes",
+        &Place {
+            workdir: &dir,
+            home: None,
+            scratch: None,
+            kept: &local,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    fs::write(&path, b"new").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    handle.after = Some(keep::prints(&local, &handle));
+    let body = fs::read(keep::stored(&local, handle.id)).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!(
+        "{}/node/kept/{}",
+        core.agents.strip_suffix("/agents").unwrap(),
+        handle.id
+    );
+    let put = |token: &str, bytes: &[u8]| {
+        client
+            .put(&url)
+            .bearer_auth(token)
+            .header("x-lina-sha256", format!("{:x}", Sha256::digest(bytes)))
+            .body(bytes.to_vec())
+            .send()
+    };
+    assert_eq!(put("north", &body).await.unwrap().status(), 422);
+    let get = |token: &str| client.get(&url).bearer_auth(token).send();
+    let bytes = keep::archive::pack(&local, &handle).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let mut broken = bytes.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    assert_eq!(put("north", &broken).await.unwrap().status(), 422);
+    assert_eq!(
+        put("north", &bytes[..bytes.len() - 1])
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    assert_eq!(get("north").await.unwrap().status(), 404);
+    assert_eq!(put("unknown", &bytes).await.unwrap().status(), 401);
+    let server = core.home.join(keep::FOLDER);
+    fs::create_dir_all(&server).unwrap();
+    let blocked = server.join("nodes");
+    fs::write(&blocked, b"blocked").unwrap();
+    assert_eq!(put("north", &bytes).await.unwrap().status(), 507);
+    assert_eq!(get("north").await.unwrap().status(), 404);
+    fs::remove_file(&blocked).unwrap();
+    let (first, retry) = tokio::join!(put("north", &bytes), put("north", &bytes));
+    assert_eq!(first.unwrap().status(), 204);
+    assert_eq!(retry.unwrap().status(), 204);
+    let saved = blocked
+        .join(machines["north"].to_string())
+        .join(handle.id.to_string());
+    let catalog = format!("{}/node/kept", core.agents.strip_suffix("/agents").unwrap());
+    let list = |token: &str| client.get(&catalog).bearer_auth(token).send();
+    assert_eq!(list("unknown").await.unwrap().status(), 401);
+    assert_eq!(
+        list("south").await.unwrap().json::<Value>().await.unwrap(),
+        serde_json::json!([])
+    );
+    fs::write(&saved, &broken).unwrap();
+    let receipts = list("north")
+        .await
+        .unwrap()
+        .json::<Vec<Value>>()
+        .await
+        .unwrap();
+    assert_eq!(receipts[0]["digest"], digest);
+    assert_eq!(receipts[0]["snapshot"], handle.id.to_string());
+    let older = client
+        .get(format!("{catalog}?before={}", receipts[0]["decision"]))
+        .bearer_auth("north")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(older.json::<Value>().await.unwrap(), serde_json::json!([]));
+    assert_eq!(get("north").await.unwrap().status(), 500);
+    assert_eq!(put("north", &bytes).await.unwrap().status(), 204);
+    assert_eq!(get("south").await.unwrap().status(), 404);
+    let mut other = bytes.clone();
+    other.insert(0, b' ');
+    assert_eq!(put("north", &other).await.unwrap().status(), 409);
+    assert_eq!(put("south", &other).await.unwrap().status(), 204);
+    let ids = s.shared(async |tx| {
+        let rows = tx.query("SELECT decision_id FROM permissions.decisions WHERE kind='kept' ORDER BY decision_id", &[]).await?;
+        Ok(rows.iter().map(|r| r.get::<_, i64>(0)).collect::<Vec<_>>())
+    }).await.unwrap();
+    assert_eq!(ids.len(), 2);
+    let returned = get("north")
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(returned.as_ref(), bytes);
+    assert!(keep::archive::unpack(&local, handle.id, &digest, &other).is_err());
+    let recovered = keep::archive::unpack(&local, handle.id, &digest, &returned).unwrap();
+    assert_eq!(recovered, handle);
+    fs::remove_dir_all(&local).unwrap();
+    let mut restart = std::process::Command::new(std::env::current_exe().unwrap());
+    restart
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env("TEST_KEPT_URL", &catalog)
+        .env("TEST_KEPT_DIR", &local);
+    assert!(restart.status().unwrap().success());
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o751
+    );
+    fs::write(&path, b"later").unwrap();
+    fs::remove_dir_all(&local).unwrap();
+    assert!(
+        restart
+            .env("TEST_KEPT_CHANGED", "1")
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"later");
+    decision::sweep_within(
+        &s,
+        &server,
+        0,
+        Duration::from_secs(86400),
+        other.len() as u64,
+    )
+    .await;
+    assert_eq!(removed(&s).await, ids[..1]);
+    assert!(!saved.exists());
+    assert_eq!(
+        list("north").await.unwrap().json::<Value>().await.unwrap(),
+        serde_json::json!([])
+    );
+    assert_eq!(get("north").await.unwrap().status(), 404);
+    assert_eq!(put("north", &bytes).await.unwrap().status(), 409);
+    assert_eq!(get("south").await.unwrap().status(), 200);
+    decision::sweep(&s, &server, i64::MAX).await;
+    assert_eq!(removed(&s).await, ids);
+    assert_eq!(get("south").await.unwrap().status(), 404);
+}
+
+#[path = "decisions/mixed.rs"]
+mod mixed;

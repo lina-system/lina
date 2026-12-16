@@ -328,7 +328,7 @@ export interface HostedSubagents {
 		signal?: AbortSignal,
 	): Promise<AgentPreModelCallStop | undefined> | AgentPreModelCallStop | undefined;
 	/** Each session builds its own catalog from the tools it received. */
-	toolCatalog?(tools: readonly Pick<CustomTool, "name" | "loadMode">[]):
+	toolCatalog?(tools: readonly Pick<CustomTool, "name" | "loadMode" | "mcpServerName">[]):
 		| {
 				search: CustomTool;
 				toolsForRequest(tools: Tool[]): Tool[];
@@ -348,6 +348,8 @@ export interface PartPlan {
 	agent?: string;
 	model?: string;
 	assignment?: string;
+	/** What is left of the part's time budget, which caps this start in place of `task.maxRuntimeMs`. */
+	maxRuntimeMs?: number;
 }
 
 /** The host does not run an item; its message is the item's result. */
@@ -355,8 +357,8 @@ export class PartRefused extends Error {}
 
 export interface HostedParts {
 	plan(item: { agent?: string; task: string; again?: string; size?: TaskSize }, spot: PartSpot): PartPlan | undefined;
-	/** A new plan replaces a failed start. An absent result releases a reservation after an exception. */
-	settled(result: SingleResult | undefined, spot: PartSpot): PartPlan | undefined;
+	/** A new plan replaces a failed start, after any wait it takes, which `signal` ends. An absent result releases a reservation after an exception. */
+	settled(result: SingleResult | undefined, spot: PartSpot, signal?: AbortSignal): Promise<PartPlan | undefined>;
 }
 
 /** The agents `task` offers: the host's first, then each bundled or discovered one the host's do not replace. */

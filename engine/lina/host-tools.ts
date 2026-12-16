@@ -25,7 +25,7 @@ import {
 } from "../packages/coding-agent/src/tools/earlier-calls";
 import type { SearchGate, SearchGateRequest } from "../packages/coding-agent/src/tools/search-gate";
 import { TOOL_TIMEOUTS } from "../packages/coding-agent/src/tools/tool-timeouts";
-import { isToolSearch } from "./tool-search";
+import { type Discovery, isToolSearch, kDiscovery } from "./tool-search";
 import {
 	type EngineFrame,
 	type HostToolSpec,
@@ -562,8 +562,9 @@ function touchesFolder(agent: string, toolName: string, input: unknown, folder: 
 /** Where a tool's answer came from when it is outside text: a web page, a search result, or another tool's answer. */
 function outsideSource(toolName: string, details: unknown): string | undefined {
 	if (toolName === "web_search" || toolName === "browser") return toolName;
-	const d = details as (WithReadOriginals & WithMcpOriginal) | undefined;
-	return d?.[kMcpOriginal]?.source ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
+	const d = details as (WithReadOriginals & WithMcpOriginal & Partial<Discovery> & { serverName?: string; mcpToolName?: string }) | undefined;
+	const server = d?.mcpToolName && typeof d.serverName === "string" ? d.serverName : undefined;
+	return d?.[kDiscovery]?.server ?? d?.[kMcpOriginal]?.source ?? server ?? d?.[kReadOriginals]?.find(o => o.kind !== "file")?.source;
 }
 
 function strings(value: unknown, found: string[] = []): string[] {
@@ -594,11 +595,14 @@ export function limitedTimeout(asked: unknown, limit: number): number | undefine
 	return typeof asked === "number" && (asked === 0 || asked > limit) ? limit : undefined;
 }
 
-export function createToolLimitExtension(limit: number): ExtensionFactory {
+export function createToolLimitExtension(limit: number, workerCommands = false): ExtensionFactory {
 	return pi => {
 		if (limit === 0) return;
-		pi.on("tool_call", event => {
+		pi.on("tool_call", (event, ctx) => {
 			if (event.toolName !== "bash") return undefined;
+			if (workerCommands && ctx.agent.kind !== "sub" && event.input.timeout === 0) {
+				sendFrame({ type: "command_declared", call: event.toolCallId });
+			}
 			const timeout = limitedTimeout(event.input.timeout, limit);
 			return timeout === undefined ? undefined : { input: { ...event.input, timeout } };
 		});

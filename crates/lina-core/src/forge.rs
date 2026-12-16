@@ -122,6 +122,11 @@ pub enum Change<'a> {
     Remove(&'a [(String, Vec<u8>)]),
 }
 
+enum Edit<'a> {
+    Apply(Change<'a>),
+    RevertDeletion { path: &'a str, commit: &'a str },
+}
+
 pub struct Writes<'a> {
     _held: MutexGuard<'a, ()>,
 }
@@ -310,7 +315,7 @@ impl Git {
     async fn write(
         &self,
         repo: &str,
-        change: Change<'_>,
+        change: Edit<'_>,
         author: &Author,
         message: &str,
         expect: Option<(&str, Option<&str>)>,
@@ -318,8 +323,10 @@ impl Git {
         let url = self.url(repo);
         let mut written = None;
         let commit = {
-            let (scratch, dir, head) = match self.open_clone(repo, "--depth=1").await {
-                Err(error) if repository_absent(&error) => {
+            let reverting = matches!(change, Edit::RevertDeletion { .. });
+            let how = if reverting { NO_CONTENTS } else { "--depth=1" };
+            let (scratch, dir, head) = match self.open_clone(repo, how).await {
+                Err(error) if !reverting && repository_absent(&error) => {
                     self.make_repository(repo).await?;
                     self.open_clone(repo, "--depth=1").await?
                 }
@@ -344,9 +351,34 @@ impl Git {
             let tree_arg = head.as_deref().unwrap_or("--empty");
             git_idx(&dir, &idx, &["read-tree", tree_arg]).await?;
             let (files, add) = match change {
-                Change::Write(files) => (files, false),
-                Change::Add(files) => (files, true),
-                Change::Remove(files) => {
+                Edit::RevertDeletion { path, commit } => {
+                    let args = ["log", "--format=%H %P", "--", path];
+                    let history = line(&dir, &args).await?;
+                    let (position, parent) = history
+                        .lines()
+                        .enumerate()
+                        .find_map(|(i, row)| {
+                            let (id, parent) = row.split_once(' ')?;
+                            (id == commit && !parent.contains(' ')).then_some((i, parent))
+                        })
+                        .ok_or(ForgeError::Missing)?;
+                    if position != 0 {
+                        return Err(ForgeError::Stale(None));
+                    }
+                    let listed = git(&dir, &["ls-tree", "-z", parent, "--", path]).await?;
+                    let (mode, _, oid, _, _) = parse_ls_tree(&listed)
+                        .next()
+                        .filter(|(mode, ..)| matches!(mode.as_str(), "100644" | "100755"))
+                        .ok_or(ForgeError::Missing)?;
+                    let entry = format!("{mode},{oid},{path}");
+                    let update = ["update-index", "--add", "--cacheinfo", &entry];
+                    git_idx(&dir, &idx, &update).await?;
+                    written = Some(oid);
+                    (&[][..], false)
+                }
+                Edit::Apply(Change::Write(files)) => (files, false),
+                Edit::Apply(Change::Add(files)) => (files, true),
+                Edit::Apply(Change::Remove(files)) => {
                     if let Some(h) = &head {
                         for (path, bytes) in files {
                             let hash = ["hash-object", "--stdin"];
@@ -447,13 +479,33 @@ impl Git {
         let (commit, version) = self
             .write(
                 repo,
-                Change::Write(&files),
+                Edit::Apply(Change::Write(&files)),
                 author,
                 message,
                 Some((path, was)),
             )
             .await?;
         Ok((commit, version.expect("the replaced file was written")))
+    }
+
+    pub(crate) async fn revert_deletion(
+        &self,
+        repo: &str,
+        path: &str,
+        commit: &str,
+        author: &Author,
+    ) -> Result<(String, String), ForgeError> {
+        let _writes = self.lock().await;
+        let (revert, version) = self
+            .write(
+                repo,
+                Edit::RevertDeletion { path, commit },
+                author,
+                &format!("Revert deletion of {path} in {commit}"),
+                Some((path, None)),
+            )
+            .await?;
+        Ok((revert, version.expect("the deleted file was restored")))
     }
 
     /// A file's bytes and its version (the git blob id) at `commit`, or at the head.
@@ -978,7 +1030,9 @@ impl Forge for Git {
         author: &Author,
         message: &str,
     ) -> Result<String, ForgeError> {
-        let (commit, _) = self.write(repo, change, author, message, None).await?;
+        let (commit, _) = self
+            .write(repo, Edit::Apply(change), author, message, None)
+            .await?;
         Ok(commit)
     }
 

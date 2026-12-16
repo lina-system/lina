@@ -1614,6 +1614,9 @@ async fn mail_reader_skips_permanently_deleted_pending_messages_and_finishes_dra
         Some(vec!["m-gone-2"])
     );
 
+    let path = crate::helpers::tmp_dir("mail_gap").join("channel-readers-state.json");
+    state.save(&path).unwrap();
+    let mut state = ReaderState::load(&path);
     // Pass 3 (budget 2): Profile + m-gone-2 (404 skipped); drain completes with 0 written.
     let r3 = readers::run_once_with_budget(
         &s,
@@ -1636,6 +1639,16 @@ async fn mail_reader_skips_permanently_deleted_pending_messages_and_finishes_dra
          WHERE own.channel = 'mail' ORDER BY m.key"
     };
     eq! { keys, vec!["m-alive"] };
+    state.save(&path).unwrap();
+    let saved = crate::helpers::read_json(&path);
+    assert_eq!(
+        saved["mail"]["last_gap"],
+        json!({
+            "after": null,
+            "before": ts("2026-12-01T16:00:00Z").timestamp(),
+            "unavailable": 2
+        })
+    );
 }
 
 #[derive(Clone)]
@@ -1849,4 +1862,244 @@ async fn mail_reader_bounds_drain_cycle_with_shared_upper_watermark() {
          WHERE own.channel = 'mail' ORDER BY m.ts"
     };
     eq! { keys, vec!["m-in-early", "m-in-late", "m-sent-new"] };
+}
+
+#[tokio::test]
+async fn mail_requires_a_list_read_and_resumes_from_the_last_success() {
+    let db = support::database("mail_read_proof");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+    let settings =
+        json!({"channels":{"mail":true},"channel_readers":{"mail":{"item":"Mail Reader"}}});
+    assert!(matches!(
+        apply_settings(&s, settings).await,
+        SettingsWrite::Written { .. }
+    ));
+    crate::helpers::set_agents(&db, &["alpha"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let vault = vault_with(&[("Mail Reader", "credential", "test-reader-value")]).await;
+    let mut endpoints = Endpoints {
+        mail: start_mock((), |_, _, uri, _, _| {
+            let data = if uri.path().ends_with("/profile") {
+                json!({"emailAddress":"rin@example.test"})
+            } else {
+                json!({"resultSizeEstimate":0})
+            };
+            axum::Json(data).into_response()
+        })
+        .await,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+    let start = DateTime::from_timestamp(1_764_590_000, 0).unwrap();
+    let first = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, start).await;
+    assert_eq!(first[0].error_code, None);
+    assert_eq!(state.mail.watermark, Some(start.timestamp()));
+    endpoints.mail = start_mock((), |_, _, _, _, _| {
+        axum::Json(json!({"emailAddress":"rin@example.test"})).into_response()
+    })
+    .await;
+    let health = "SELECT extract(epoch FROM good_at)::bigint, failed_at > good_at
+                  FROM memory.channel_passes WHERE channel = 'mail' AND node = 'core'";
+    for attempt in 1..=4 {
+        let now = start + chrono::Duration::minutes(attempt * 10);
+        let pass = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, now).await;
+        assert_eq!(pass[0].error_code, Some("bad_response"));
+        assert_eq!(state.mail.watermark, Some(start.timestamp()));
+        let row = c.query_one(health, &[]).await.unwrap();
+        assert_eq!(row.get::<_, i64>(0), start.timestamp());
+        assert!(row.get::<_, bool>(1));
+        lina_core::memory::channel_notices(&s, now).await;
+        let notice = c
+            .query_one("SELECT kind, data FROM talk.notices", &[])
+            .await
+            .unwrap();
+        assert_eq!(notice.get::<_, String>(0), "channel_failing");
+        assert_eq!(notice.get::<_, Value>(1)["channel"], "mail");
+    }
+    let mock = BoundedMailMock {
+        calls: Default::default(),
+        late_inbox_arrived: Arc::new(Mutex::new(true)),
+    };
+    endpoints.mail = start_mock(mock, handle_bounded_mail).await;
+    let recovered = start + chrono::Duration::minutes(50);
+    let pass = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, recovered).await;
+    assert_eq!(pass[0].written, 2);
+    assert_eq!(state.mail.watermark, Some(recovered.timestamp()));
+    let row = c.query_one(health, &[]).await.unwrap();
+    assert_eq!(row.get::<_, i64>(0), recovered.timestamp());
+    assert!(!row.get::<_, bool>(1));
+}
+
+#[tokio::test]
+async fn mail_cursor_only_resumes_for_the_verified_profile() {
+    let db = support::database("mail_profile_resume");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+    let settings =
+        json!({"channels":{"mail":true},"channel_readers":{"mail":{"item":"Mail Reader"}}});
+    assert!(matches!(
+        apply_settings(&s, settings).await,
+        SettingsWrite::Written { .. }
+    ));
+    crate::helpers::set_agents(&db, &["alpha"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let vault = vault_with(&[("Mail Reader", "credential", "test-reader-value")]).await;
+    let mock = BoundedMailMock {
+        calls: Default::default(),
+        late_inbox_arrived: Arc::new(Mutex::new(false)),
+    };
+    let profile = Arc::new(Mutex::new("rin@example.test"));
+    let endpoints = Endpoints {
+        mail: start_mock(
+            (mock.clone(), profile.clone()),
+            |State((mock, profile)), method, uri, headers, query| {
+                if uri.path().ends_with("/profile") {
+                    return axum::Json(json!({"emailAddress":*profile.lock().unwrap()}))
+                        .into_response();
+                }
+                handle_bounded_mail(State(mock), method, uri, headers, query)
+            },
+        )
+        .await,
+        ..Endpoints::default()
+    };
+    let start = DateTime::from_timestamp(1_764_590_000, 0).unwrap();
+    let mut state = ReaderState::default();
+    let first =
+        readers::run_once_with_budget(&s, &os, Some(&vault), &endpoints, &mut state, 2, start)
+            .await;
+    assert_eq!(first[0].error_code, None);
+    assert_eq!(mock.calls.lock().unwrap().len(), 1);
+    let saved = serde_json::to_string(&state).unwrap();
+    assert!(!saved.contains("rin@example.test"));
+    let mut state: ReaderState = serde_json::from_str(&saved).unwrap();
+    for (i, account) in [
+        "other@example.test",
+        "   ",
+        "other@example.test",
+        "other@example.test",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        *profile.lock().unwrap() = account;
+        let now = start + chrono::Duration::minutes((i as i64 + 1) * 10);
+        let pass = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, now).await;
+        assert_eq!(
+            mock.calls.lock().unwrap().len(),
+            1,
+            "a different or unknown account used the pending cursor"
+        );
+        assert!(pass[0].error_code.is_some());
+        assert_eq!(serde_json::to_string(&state).unwrap(), saved);
+        lina_core::memory::channel_notices(&s, now).await;
+        let row = c
+            .query_one(
+                "SELECT extract(epoch FROM good_at)::bigint, failed_at > good_at,
+                    (SELECT count(*) FROM talk.notices WHERE kind='channel_failing')
+             FROM memory.channel_passes WHERE channel='mail' AND node='core'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, i64>(0), start.timestamp());
+        assert!(row.get::<_, bool>(1));
+        assert_eq!(row.get::<_, i64>(2), 1);
+    }
+    *profile.lock().unwrap() = " RIN@example.test ";
+    let resumed = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        start + chrono::Duration::minutes(50),
+    )
+    .await;
+    assert_eq!(resumed[0].written, 2);
+    assert_eq!(state.mail.watermark, Some(start.timestamp()));
+    assert!(state.mail.drain.is_none());
+
+    let completed = state.clone();
+    let calls = mock.calls.lock().unwrap().len();
+    *profile.lock().unwrap() = "other@example.test";
+    let changed = readers::run_once(
+        &s,
+        &os,
+        Some(&vault),
+        &endpoints,
+        &mut state,
+        start + chrono::Duration::minutes(60),
+    )
+    .await;
+    assert!(changed[0].error_code.is_some());
+    assert_eq!(mock.calls.lock().unwrap().len(), calls);
+    assert_eq!(state, completed);
+}
+
+#[tokio::test]
+async fn mail_cursor_does_not_skip_ids_stored_for_another_account() {
+    let db = support::database("mail_profile_history");
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let mut c = owner(&db).await;
+    let settings =
+        json!({"channels":{"mail":true},"channel_readers":{"mail":{"item":"Mail Reader"}}});
+    assert!(matches!(
+        apply_settings(&s, settings).await,
+        SettingsWrite::Written { .. }
+    ));
+    let vault = vault_with(&[("Mail Reader", "credential", "test-reader-value")]).await;
+    let other = ChannelMessage {
+        channel: "mail".into(),
+        account: "other@example.test".into(),
+        room: "t-1".into(),
+        room_name: None,
+        id: "m-in-early".into(),
+        sender: "sender@example.test".into(),
+        sender_name: None,
+        sender_phone: None,
+        sender_mail: None,
+        ts: "2026-12-01T11:00:00Z".into(),
+        text: "Other inbox".into(),
+        attachments: Vec::new(),
+    };
+    assert_eq!(ingest(&mut c, &[other]).await.unwrap(), 1);
+    let mock = BoundedMailMock {
+        calls: Default::default(),
+        late_inbox_arrived: Arc::new(Mutex::new(false)),
+    };
+    let endpoints = Endpoints {
+        mail: start_mock(mock, handle_bounded_mail).await,
+        ..Endpoints::default()
+    };
+    let mut state: ReaderState = serde_json::from_value(json!({"mail": {
+        "watermark": 1764599999,
+        "last_gap": {"after":null,"before":1764599999,"unavailable":1}
+    }}))
+    .unwrap();
+    let start = DateTime::from_timestamp(1_764_590_000, 0).unwrap();
+    let pass = readers::run_once(&s, &os, Some(&vault), &endpoints, &mut state, start).await;
+    assert_eq!(pass[0].written, 2);
+    assert_eq!(state.mail.watermark, Some(start.timestamp()));
+    assert!(state.mail.last_gap.is_none());
+    let rows = c
+        .query(
+            "SELECT a.key FROM memory.channel_messages m
+         JOIN memory.channel_rooms r USING(room_id)
+         JOIN memory.channel_accounts a ON a.account_id=r.account_id
+         WHERE m.key='m-in-early' ORDER BY a.key",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.get::<_, &str>(0))
+            .collect::<Vec<_>>(),
+        ["other@example.test", "rin@example.test"]
+    );
 }

@@ -110,8 +110,7 @@ async fn a_goal_turn_reads_what_its_agent_may_and_names_skills_from_the_index() 
     let hits = tool_result(&goal[1], "call_find");
     assert_eq!(hits["hits"][0]["ref"], format!("msg:{alpha}"));
     assert!(hits["hits"][0]["excerpt"].as_str().unwrap().contains(ALPHA));
-    let no_emb =
-        json!({"hits": [], "vector_leg": "missing: magpie returned HTTP 404: no embeddings"});
+    let no_emb = json!({"hits": [], "vector_leg": "missing: HTTP 404: the provider refused the request; its message of 13 characters is not kept"});
     assert_eq!(tool_result(&goal[1], "call_hide"), no_emb);
     assert!(
         tool_result(&goal[1], "call_read")["text"]

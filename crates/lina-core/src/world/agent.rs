@@ -184,6 +184,16 @@ pub enum SetError {
     Postgres(#[from] tokio_postgres::Error),
 }
 
+pub(crate) async fn with_model(tx: &Transaction<'_>) -> Result<Vec<AgentId>, StoreError> {
+    let sql = "SELECT id FROM world.agent_list WHERE model IS NOT NULL";
+    Ok(tx
+        .query(sql, &[])
+        .await?
+        .iter()
+        .map(|row| AgentId::new(row.get::<_, String>(0)))
+        .collect())
+}
+
 /// Whether the roster holds this agent. Asked in the agent's own scope, where the row of an agent is visible.
 pub async fn known(store: &Store, agent: &AgentId) -> Result<bool, StoreError> {
     store
@@ -319,3 +329,40 @@ pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres
     }
     Ok(())
 }
+
+pub(crate) async fn add_mcp_server(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    route: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .execute(
+            "UPDATE world.agents SET mcp_servers=array_append(mcp_servers,$2)
+        WHERE agent_id=$1 AND deleted_at IS NULL AND NOT EXISTS
+        (SELECT FROM world.agents WHERE $2=ANY(mcp_servers))",
+            &[&agent.as_str(), &route],
+        )
+        .await?
+        == 1)
+}
+
+pub(crate) async fn remove_mcp_server(
+    tx: &Transaction<'_>,
+    agent: &str,
+    route: &str,
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .execute(
+            "UPDATE world.agents SET mcp_servers=array_remove(mcp_servers,$2)
+        WHERE agent_id=$1 AND NOT EXISTS
+        (SELECT FROM world.agents WHERE agent_id<>$1 AND $2=ANY(mcp_servers))",
+            &[&agent, &route],
+        )
+        .await?
+        == 1)
+}
+
+macro_rules! allowed_mcp_agent {
+    () => { "SELECT agent_id FROM world.agents WHERE agent_id=$1 AND deleted_at IS NULL AND $2=ANY(mcp_servers)" };
+}
+pub(crate) use allowed_mcp_agent;

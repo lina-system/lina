@@ -7,7 +7,7 @@ use crate::magpie::Embed;
 use super::*;
 
 const FACT: &str = "우리 고양이 이름은 나비야";
-const MODEL: &str = "qwen3-embedding-8b";
+const MODEL: &str = "test-embedding";
 
 fn concept(text: &str) -> Option<Vec<f32>> {
     let axis = if text.contains("고양이") || text.contains("반려동물") {
@@ -17,7 +17,7 @@ fn concept(text: &str) -> Option<Vec<f32>> {
         text.hash(&mut h);
         1 + (h.finish() % 500) as usize
     };
-    let mut v = vec![0.0; 1536];
+    let mut v = vec![0.0; 2048];
     v[axis] = 2.0;
     Some(v)
 }
@@ -27,7 +27,7 @@ fn search(query: &str) -> Reply {
 }
 
 async fn embedded(db: &Database, messages: i64) {
-    let q = "SELECT count(*) FROM talk.messages AS m JOIN memory.embeddings AS e ON e.kind = 'msg' AND e.item_id = m.message_id WHERE m.role IN ('user', 'assistant') AND e.agent_id = 'alpha' AND e.model = $1 AND e.dim = 1024";
+    let q = "SELECT count(*) FROM talk.messages AS m JOIN memory.embeddings_2048 AS e ON e.kind = 'msg' AND e.item_id = m.message_id WHERE m.role IN ('user', 'assistant') AND e.agent_id = 'alpha' AND e.model = $1";
     until("embedded messages", || async {
         (q1::<i64>(db, q, &[&MODEL]).await == messages).then_some(())
     })
@@ -48,7 +48,7 @@ async fn fact_uid(db: &Database) -> String {
 }
 
 async fn page_vector(db: &Database, wanted: impl Fn(f32) -> bool) {
-    let q = "SELECT (embedding::real[])[1] FROM memory.embeddings WHERE kind = 'page' AND item_id = 7 AND model = $1";
+    let q = "SELECT (embedding::real[])[1] FROM memory.embeddings_2048 WHERE kind = 'page' AND item_id = 7 AND model = $1";
     until("page 7 vector", || async {
         let first: Option<f32> = owner(db)
             .await
@@ -125,7 +125,7 @@ async fn vectors_semantic_search_fallback_and_page_reembedding() {
                 f["vector_leg"]
                     .as_str()
                     .unwrap_or_default()
-                    .starts_with("missing: magpie returned HTTP 500")
+                    .starts_with("missing: HTTP 500: the model call failed")
             );
         }
     }
@@ -185,7 +185,7 @@ async fn vectors_errors_too_long_and_model_checks() {
         });
         let core = Core::start(&db, &m);
         say(&core, "POISON 우리 고양이 이름은 나비야").await;
-        let q = "SELECT m.content, e.item_id IS NOT NULL FROM talk.messages AS m LEFT JOIN memory.embeddings AS e ON e.kind = 'msg' AND e.item_id = m.message_id AND e.model = $1 WHERE m.role IN ('user', 'assistant') ORDER BY m.message_id";
+        let q = "SELECT m.content, e.item_id IS NOT NULL FROM talk.messages AS m LEFT JOIN memory.embeddings_2048 AS e ON e.kind = 'msg' AND e.item_id = m.message_id AND e.model = $1 WHERE m.role IN ('user', 'assistant') ORDER BY m.message_id";
         until("other embedded", || async {
             let rows: Vec<(String, bool)> = qrows(&db, q, &[&MODEL])
                 .await
@@ -235,7 +235,8 @@ async fn vectors_errors_too_long_and_model_checks() {
         // The core prints the startup check's line before it listens; stderr is read on a thread of its own.
         core.logged("does not know the embedding model").await;
         let refused = lines_about(&core, "does not know the embedding model");
-        has! { &refused[0]; "LINA_EMBEDDING_MODEL", "qwen3-embedding-8b", "magpie knows no model" };
+        has! { &refused[0]; "LINA_EMBEDDING_MODEL", MODEL, "HTTP 404", "refused" };
+        lacks! { &refused[0]; "magpie knows no model" };
         stays(&calls, 1).await;
         say(&core, FACT).await;
         stays(&calls, 1).await;
@@ -252,21 +253,23 @@ async fn vectors_errors_too_long_and_model_checks() {
         stays(&calls, 2).await;
         assert!(about(&core.stop_reading(), "does not know the embedding model").len() == 1);
     }
-    {
-        let db = alpha_db("talk_vectors_narrow");
+    for (db_name, answered) in [("talk_vectors_narrow", 1024), ("talk_vectors_wide", 4096)] {
+        let db = alpha_db(db_name);
         let calls = Arc::new(AtomicUsize::new(0));
         let m = Magpie::start(rs! { says("네, 기억해 둘게요.") });
         let seen = Arc::clone(&calls);
         m.embeddings(move |_| {
             seen.fetch_add(1, Ordering::SeqCst);
-            Some(vec![1.0; 8])
+            Some(vec![1.0; answered])
         });
         let mut core = Core::start(&db, &m);
-        core.logged("narrower than").await;
-        assert!(lines_about(&core, "narrower than")[0].contains("LINA_EMBEDDING_MODEL"));
+        let refused = format!("a vector of {answered} values, not the 2048 asked for");
+        core.logged(&refused).await;
+        assert!(lines_about(&core, &refused)[0].contains("LINA_EMBEDDING_MODEL"));
+        assert_eq!(m.embedding_requests()[0].body["dimensions"], 2048);
         say(&core, FACT).await;
         stays(&calls, 1).await;
-        assert!(about(&core.stop_reading(), "narrower than").len() == 1);
+        assert!(about(&core.stop_reading(), &refused).len() == 1);
     }
     {
         let db = alpha_db("talk_vectors_start_fails");
@@ -307,4 +310,46 @@ async fn vectors_errors_too_long_and_model_checks() {
         stays(&calls, 1).await;
         assert!(about(&core.stop_reading(), "does not know the embedding model").len() == 1);
     }
+}
+
+#[tokio::test]
+async fn memory_requests_protect_index_and_reused_page() {
+    let db = alpha_db("memory_requests_page");
+    db_batch(&db, "INSERT INTO memory.pages (slug, page_id, path, type, title, compiled_truth, content_sha256) VALUES ('orchard', 7, 'concepts/orchard.md', 'concept', 'orchard', '고양이 Honey 42000 won. password=orchidDemo\nX-Api-Key: placeholder\nAmount=42000', 'x')").await;
+    let m = Magpie::start(
+        rs! { says("Ready."), search("고양이 Honey password: lilacDemo"), rcall!("open_page", open {"ref":"page:orchard"}), says("Done.") },
+    );
+    m.embeddings(concept);
+    let core = Core::start(&db, &m);
+    say(&core, "Hello.").await;
+    page_vector(&db, |_| true).await;
+    say(&core, "Read the note.").await;
+    let inputs = m
+        .embedding_requests()
+        .iter()
+        .map(|r| r.body["input"].to_string())
+        .collect::<Vec<_>>();
+    assert!(inputs.iter().any(|s| s.contains("Honey 42000 won")));
+    assert!(inputs.iter().any(|s| s.contains("Honey password: ")));
+    assert!(
+        inputs
+            .iter()
+            .all(|s| !s.contains("orchidDemo") && !s.contains("lilacDemo"))
+    );
+    for i in [2, 3] {
+        let result = found(&m, i);
+        assert!(result.is_object());
+        let text = result.to_string();
+        has! { &text; "Honey 42000 won", "page:orchard" };
+        lacks! { &text; "orchidDemo", "placeholder" };
+        has! { &text; "Amount=42000" };
+    }
+    assert_eq!(
+        db_one::<String>(
+            &db,
+            "SELECT compiled_truth FROM memory.pages WHERE page_id = 7"
+        )
+        .await,
+        "고양이 Honey 42000 won. password=orchidDemo\nX-Api-Key: placeholder\nAmount=42000"
+    );
 }

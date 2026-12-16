@@ -27,7 +27,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Engine checks** | `ci.yml` | `bun lina/checks/provider-login.ts` and `bun run check:ts` pass when `engine/`, `crates/lina-mock-magpie/`, `ci.yml`, or `.github/actions/` change. |
 | **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-engine` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `dev` cache on `dev` push). |
 | **Engine add-on and binary (linux-arm64)** | `ci.yml` | Same on `ubuntu-24.04-arm`. |
-| **Engine add-on and binary (darwin-arm64)** | `ci.yml` | Same on `macos-15`. |
+| **Engine add-on and binary (darwin-arm64)** | `ci.yml` | On `macos-15`, build the native add-on and package `lina-node` and `lina-engine`. Every run of this job checks both unpacked binaries for arm64 support and runs both `--version` commands. Only `dev` pushes and manual runs upload the archive. |
 | **Engine tests (lina)** | `ci.yml` | `bun test lina/test` passes against `lina-mock-magpie` when the `engine` lane is on. |
 | **Engine tests (workspace)** | `ci.yml` | `bun run ci:test:ts:workspace` passes when the `engine` lane is on. |
 | **Engine tests (native packages)** | `ci.yml` | `bun run ci:test:ts:native` passes when the `engine` lane is on. |
@@ -37,14 +37,28 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **dev green** | `codex-review-gate.yml` | Latest `dev` push CI run passed, or the pull request carries `dev-red-fix` (fixing dev's red without adding new failures) or `dev-red-approved`. |
-| **Manifesto freeze** | `codex-review-gate.yml` | Changing either edition of the manifesto in `docs/` requires `manifesto-approved`. Changing either edition of the architecture requires `architecture-approved`. The same rules cover their former root paths and either side of a rename. Each label needs explicit owner approval. A repository admin must add it last. [PR authors must never add these labels](../../AGENTS.md#rules-that-apply-everywhere). |
+| **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. The queue checks the reviewed editions again. |
+
+## Protected document review
+
+Only the owner approves the text. One explicit reply in conversation can cover several documents when the review identifies each document and its exact revision. The owner needs no key, signature or GitHub action. Protection covers the English and Korean editions of the manifesto and architecture under `docs/` and at their former root paths, including either side of a rename.
+
+1. The designated delegate checks the original decision, its scope and any withdrawal against the exact text in both editions. Keep that evidence private. A prior decision still applies to identical reviewed text within its scope. Stop if the decision is missing or unclear. Changed protected text needs a new decision.
+2. The delegate may use the same administrator account that opened the pull request. Apply `manifesto-approved` or `architecture-approved` for each approved document. Find its latest `labeled` event ID in the pull request's issue events.
+3. From that account, post one new comment per document in this exact format, replacing the placeholders. Use the full pull request head SHA. Keep private details out of the comment.
+
+   `Owner approval recorded for <repository>#<number> at <head> (<label>, event <id>).`
+
+4. To withdraw a decision, remove its label immediately. Record a new decision only after the owner reviews the document again. A new head or a reapplied label needs a new record after checking the text. An edited or deleted comment no longer counts.
+
+GitHub verifies the current administrator, label event, comment author, revision and queued file contents. It cannot verify the private conversation or distinguish people using the same account. The delegate is responsible for recording the owner's actual decision and checking it again before enqueueing.
 
 ## Merge queue and `dev` push split
 
 The `dev` merge queue verifies every merge commit before it lands on `dev`, so `ci.yml` splits work across events instead of running the same jobs twice.
 
 - **Pull request and `merge_group`:** run `Lint`, `Rust tests (Linux)`, `Engine contract`, `Engine contract (goal)`, `Engine checks`, the three `Engine add-on and binary` targets, the six `Engine tests` buckets, `CI script tests`, `Library script tests`, `LINA Helper (macOS)`, `App (build, test and capture)`, `App glasses lens (simulator)`, `Browser task suite` (not required: the type check and self-tests of `tests/browser/` when it changes, [browser.md](../core/browser.md)), and `Rust tests (macOS)` on macOS-specific changes. In `merge_group`, `scripts/ci/queue_tested.py` skips any lane job that already passed on an identical pull-request tree.
-- **Push to `dev`:** skips the merge-queue jobs above and runs post-merge verification and release builds only: `Rust tests (macOS)`, `Rust tests (Linux arm64)`, `Linux binaries (x64)`, `Linux binaries (arm64)`, the three `Engine add-on and binary` targets when the `engine` lane changed (warming the `dev` add-on cache), and `Test image cache (x64)`. A pull request with the `dev-red-fix` label also runs these post-merge jobs so a fix proves itself before merging.
+- **Push to `dev`:** skips the merge-queue jobs above and runs post-merge verification and release builds only: `Rust tests (macOS)`, `Rust tests (Linux arm64)`, `Linux binaries (x64)`, `Linux binaries (arm64)`, the Apple Silicon worker and engine, the Linux engine targets when the `engine` lane changed, and `Test image cache (x64)`. A pull request with the `dev-red-fix` label also runs the post-merge checks. Only pushes to `dev` and manual runs upload the `lina-darwin-arm64` artifact. Extract `lina-darwin-arm64.tar.gz` from the download and unpack it with `tar -xzf lina-darwin-arm64.tar.gz`. The archive preserves executable permissions. Run `./lina-node --version` and `./lina-engine --version` to check the pair before use.
 - **`workflow_dispatch`:** runs every job as a full manual sweep.
 
 ## The tests' Postgres image

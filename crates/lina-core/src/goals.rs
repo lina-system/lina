@@ -21,6 +21,7 @@ pub mod assign;
 pub(crate) mod attempts;
 pub(crate) mod branch;
 pub mod check;
+pub mod delivery;
 pub mod drift;
 pub(crate) mod drive;
 pub(crate) mod end;
@@ -39,14 +40,19 @@ pub mod progress;
 mod pull_request;
 mod read;
 pub mod recovery;
+pub(crate) mod requests;
+pub mod resume;
 mod run;
 pub mod run_after;
 pub mod run_result;
 pub mod run_skills;
+pub mod runtime;
 pub(crate) mod session;
+pub mod sizing;
 pub mod spend;
 mod stall;
 mod todo;
+pub(crate) mod transfer;
 pub mod verify;
 pub mod worker;
 
@@ -94,10 +100,14 @@ pub use pull_request::{
     Checked, CodeRun, Opened, PullRequest, Review, Reviewer, RunCheck, RunHead, code_checking,
     pull_request, pull_request_link, pull_request_record,
 };
-pub(crate) use read::item_for_board;
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
+};
+pub(crate) use read::{item_for_board, items_with_contacts};
+pub(crate) use run::{
+    Availability, claim_queued, machine_can_take, recover_with_contacts, run_round_limit,
+    runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
     Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills, run_cancel,
@@ -106,9 +116,7 @@ pub use run::{
     run_take, run_unjoined, run_unstarted, run_verdict, run_waits, runs_recover_quiet,
     runs_running, runs_with_skills, task_needs_set,
 };
-pub(crate) use run::{machine_can_take, run_round_limit, runs_recover_revoked};
 pub use stall::{STALL, Stall, runs_stall};
-pub(crate) use todo::todo_lock_reply;
 pub use todo::{
     Answer, Answered, AskedIn, EndedBy, Ending, Held, NewTodo, OpenedBy, Prepared, Reopened,
     Revision, Same, Source, goal_busy, question_answered_before, question_wait, todo_answer,
@@ -117,6 +125,7 @@ pub use todo::{
     todo_revise, todo_same, todo_show, todo_wait, todos_default_due, todos_due, todos_idle,
     went_ahead,
 };
+pub(crate) use todo::{approved_mcp, todo_lock_reply};
 
 macro_rules! id_types {
     ($($name:ident $(($($extra:ident),+))?),* $(,)?) => {

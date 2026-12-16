@@ -15,12 +15,14 @@ class FrameMcpManager extends MCPManager {
 		this.#servers = new Map(servers.map(server => [server.name, server]));
 	}
 	override getTools(...args: Parameters<MCPManager["getTools"]>): CustomTool<TSchema, MCPToolDetails>[] {
-		return super.getTools(...args).map(tool => {
+		return super.getTools(...args).flatMap(tool => {
 			const server = tool.mcpServerName && this.#servers.get(tool.mcpServerName);
 			if (!server || !tool.mcpToolName) throw new Error(`No server for MCP tool ${tool.name}`);
+			if (masked(tool.name, server) !== tool.name || masked(tool.mcpToolName, server) !== tool.mcpToolName) return [];
+			tool.approval = tool.mcpReadOnlyHint === true ? "read" : "write";
 			const modes = server.tool_modes;
 			tool.loadMode = modes && Object.hasOwn(modes, tool.mcpToolName) ? modes[tool.mcpToolName] : server.load_mode;
-			return keepingAnswers(tool);
+			return [keepingAnswers(tool)];
 		});
 	}
 	// Never reconnect a server that timed out at open; only recover already-connected servers.

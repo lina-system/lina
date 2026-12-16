@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::acts::{Begun, NewAct, Standing, act_begin};
+use super::acts::{Begun, NewAct, Standing, act_begin, asked_again};
 use super::{
     Claim, GoalId, NewTodo, OpenedBy, RunId, TaskId, TodoId, drive, run_refused, todo_approval,
     todo_open,
@@ -80,10 +80,11 @@ async fn ask(
         conversation: row.get(4),
     };
     let card = Card::new(run.0, claim.0, holder.n, act.kind, key, act.content);
+    let again = asked_again(tx, holder.task, key).await?;
     // The grant the person's approval wrote, like the card and its pointer, is a row of the goal's agent, which only
     // that agent's scope reads. The caller's scope comes back before the transaction goes on, on an error too.
     let decided = store::within(tx, &holder.agent, async || {
-        decide(tx, &card, run, &holder).await
+        decide(tx, &card, run, &holder, again).await
     });
     decided.await
 }
@@ -93,6 +94,7 @@ async fn decide(
     card: &Card,
     run: RunId,
     holder: &Holder,
+    again: bool,
 ) -> Result<Standing, StoreError> {
     if let Some(floor) = card.spend(tx, holder.conversation).await? {
         return Ok(Standing::Go { floor });
@@ -105,11 +107,17 @@ async fn decide(
     let options = [APPROVE.to_owned(), REJECT.to_owned()];
     // What the act would send, masked, for the card's detail.
     let material = card.material();
+    // A new attempt the person asked for while the earlier one's outcome was unknown is not a first attempt.
+    let why = if again {
+        format!("{} {}", outward::WHY, outward::MAY_BE_TWICE)
+    } else {
+        outward::WHY.to_owned()
+    };
     let new = NewTodo {
         goal: Some(holder.goal),
         task: Some(holder.task),
         what: &card.what,
-        why: outward::WHY,
+        why: &why,
         recommend: "",
         material: &material,
         once_key: Some(&card.once),
