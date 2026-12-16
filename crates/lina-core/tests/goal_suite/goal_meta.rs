@@ -245,7 +245,7 @@ async fn goal_open_refuses_a_goal_with_no_purpose() {
 
 #[tokio::test]
 async fn goal_open_flags_a_catch_all_title_and_opens_nothing() {
-    let bucket = json!({"title": "Misc tasks", "purpose": PURPOSE, "direction": DIRECTION});
+    let bucket = json!({"title": "Misc tasks", "purpose": PURPOSE, "direction": DIRECTION, "how": "organize"});
     let replies = vec![
         ("app", call_id("call_bucket", "goal_open", bucket)),
         ("app", text("Nothing was opened.")),

@@ -207,7 +207,7 @@ async fn a_goal_plans_an_engine_task_that_names_a_skill_its_kit_gives_on_request
 async fn a_goal_turn_refuses_a_program_a_redirect_and_even_cat() {
     let (db, s) = store_agents("goal_bash", &["alpha"]).await;
     let home = temp_dir(&format!("goal-bash-{}", std::process::id()));
-    let open = json!({"title": "Check a note", "purpose": "Find a note", "direction": "Check it."});
+    let open = json!({"title": "Check a note", "purpose": "Find a note", "direction": "Check it.", "how": "verify"});
     let m = keyed(vec![
         ("app", call_id("call_open_goal", "goal_open", open)),
         ("app", text("The goal is open.")),
