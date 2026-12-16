@@ -51,9 +51,9 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
   if (!list) {
     const next = nextMorning(scene.now), fired = (slot: number, n: number) => ({ at: slot, missed: 0, slot, turn: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}` });
     list = agent === AUTOMATION_AGENT ? [
-      { id: AUTOMATION_ID, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] },
+      { id: AUTOMATION_ID, revision: 1, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] },
       {
-        id: "00000000-0000-4000-8000-0000000a0002", kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
+        id: "00000000-0000-4000-8000-0000000a0002", revision: 1, kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
         fires: [
           { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
           { at: next - 2 * DAY_S, missed: 0, slot: next - 2 * DAY_S, outcome: "skipped_by_check" },
@@ -563,9 +563,13 @@ export class SyntheticSource implements Source {
     const routine = list.find((e) => e.id === id);
     if (!routine) return fail(404, `no routine ${id}`);
     const now = Math.floor(nowSeconds());
-    if (action === "pause") Object.assign(routine, { state: "off", next_run: null });
-    else if (action === "resume") Object.assign(routine, { state: "on", next_run: nextMorning(now) });
-    else routine.fires = [{ at: now, missed: 0, slot: now, turn: newMessageId() }, ...routine.fires].slice(0, AUTOMATION_FIRES);
+    if (action === "pause") {
+      if (routine.state === "off") return okData(routine);
+      Object.assign(routine, { state: "off", next_run: null, revision: routine.revision + 1 });
+    } else if (action === "resume") {
+      if (routine.state === "on") return okData(routine);
+      Object.assign(routine, { state: "on", next_run: nextMorning(now), revision: routine.revision + 1 });
+    } else routine.fires = [{ at: now, missed: 0, slot: now, turn: newMessageId() }, ...routine.fires].slice(0, AUTOMATION_FIRES);
     this.changed(work("routine", id));
     return okData(routine);
   }

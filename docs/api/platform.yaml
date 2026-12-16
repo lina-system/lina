@@ -27,6 +27,31 @@ paths:
       operationId: runAutomation
       parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Automation'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}}
+  /agents/{agent}/automations/{id}/mail-count:
+    put:
+      operationId: declareMailCount
+      description: An owner device requests one mail count per scheduled period for the current routine revision. The server verifies the mailbox with a read.
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MailCountDeclaration'}}}}
+      responses:
+        '204': {description: The current binding is active.}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+    delete:
+      operationId: releaseMailCount
+      description: Stop counting and filling missed periods for the bound mailbox. The routine remains scheduled.
+      parameters: [{name: agent, in: path, required: true, schema: {type: string}}, {name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MailCountDeclaration'}}}}
+      responses:
+        '204': {description: The specified declaration has been released.}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /channels/coverage:
     get:
       operationId: getChannelCoverage
@@ -299,11 +324,19 @@ components:
     Stale: {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     InvalidSettings: {content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    MailCountDeclaration:
+      type: object
+      additionalProperties: false
+      required: [revision, account]
+      properties:
+        revision: {type: integer, format: int64, minimum: 1}
+        account: {type: string, minLength: 1, writeOnly: true}
     Automation:
       type: object
-      required: [id, kind, name, when, state, next_run, fires]
+      required: [id, revision, kind, name, when, state, next_run, fires]
       properties:
         id: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
         kind: {type: string, enum: [routine, monitor]}
         name: {type: string}
         when: {type: string, description: 'Cron and time zone for a routine, or the condition checked by a monitor.'}

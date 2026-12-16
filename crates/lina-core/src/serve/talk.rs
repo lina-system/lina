@@ -114,6 +114,10 @@ pub(super) fn routes() -> Router<Arc<App>> {
             post(automation_resume),
         )
         .route("/agents/{agent}/automations/{id}/run", post(automation_run))
+        .route(
+            "/agents/{agent}/automations/{id}/mail-count",
+            axum::routing::put(super::mail_period::put).delete(super::mail_period::delete),
+        )
 }
 
 fn too_large() -> Refusal {
@@ -1105,6 +1109,26 @@ async fn first_queued(app: &App, next: Waiting) -> Waiting {
     next
 }
 
+pub(super) async fn routine_message(
+    tx: &crate::store::Transaction<'_>,
+    turn: &Turn,
+) -> Result<Option<tokio_postgres::Row>, StoreError> {
+    let sql="SELECT message_id,turn_id,agent_id,conversation_id::uuid AS conversation_id,forgotten_at IS NULL AS live
+        FROM talk.messages WHERE uid=$1 AND turn_id=$2 AND agent_id=$3 AND conversation_id=$4::uuid::text
+        AND source='agent' AND role='user' AND forgotten_at IS NULL FOR SHARE";
+    Ok(tx
+        .query_opt(
+            sql,
+            &[
+                &turn.message,
+                &turn.id,
+                &turn.agent.as_str(),
+                &turn.conversation,
+            ],
+        )
+        .await?)
+}
+
 /// Runs one turn of the conversation.
 async fn turn(app: &App, (turn, frames, stops): Waiting) -> Ended {
     let ended = Ended {
@@ -1114,6 +1138,11 @@ async fn turn(app: &App, (turn, frames, stops): Waiting) -> Ended {
         owed: None,
     };
     let stop = stopped(stops, turn.agent.clone());
+    if turn.routine
+        && let Err(error) = super::mail_period::produce(app, &turn).await
+    {
+        crate::store::report(&error);
+    }
     talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
     // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
     app.services.refine.notify_one();

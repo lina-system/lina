@@ -46,7 +46,7 @@ const RUN: &str = "WITH live AS (
         SELECT routine_id, $3::timestamptz, 0, $4::uuid FROM live)
     SELECT conversation_id, prompt FROM live";
 const AUTOMATIONS: &str = "SELECT routine_id, name, cron || ' ' || zone, state,
-        CASE WHEN state = 'on' THEN extract(epoch FROM next_due)::bigint END, prompt
+        CASE WHEN state = 'on' THEN extract(epoch FROM next_due)::bigint END, prompt, routine_revision
     FROM public.routines
     WHERE keeper = $1 AND state <> 'removed' AND ($2::uuid IS NULL OR routine_id = $2)
     ORDER BY name, routine_id";
@@ -126,6 +126,7 @@ pub struct Fired {
 #[derive(Clone, Debug, Serialize)]
 pub struct Automation {
     pub id: Uuid,
+    pub revision: i64,
     pub kind: &'static str,
     pub name: String,
     pub when: String,
@@ -451,6 +452,7 @@ async fn read(
             when,
             state: row.get(3),
             next_run: row.get(4),
+            revision: row.get(6),
             fires: Vec::new(),
         }
     })
