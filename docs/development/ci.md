@@ -27,7 +27,7 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Engine checks** | `ci.yml` | `bun lina/checks/provider-login.ts` and `bun run check:ts` pass when `engine/`, `crates/lina-mock-magpie/`, `ci.yml`, or `.github/actions/` change. |
 | **Engine add-on and binary (linux-x64)** | `ci.yml` | Native add-on and `lina-engine` build and `--version` check pass on `ubuntu-24.04` when the `engine` lane is on (also warms the `dev` cache on `dev` push). |
 | **Engine add-on and binary (linux-arm64)** | `ci.yml` | Same on `ubuntu-24.04-arm`. |
-| **Engine add-on and binary (darwin-arm64)** | `ci.yml` | Same on `macos-15`. |
+| **Engine add-on and binary (darwin-arm64)** | `ci.yml` | On `macos-15`, build the native add-on and package `lina-node` and `lina-engine`. Every run of this job checks both unpacked binaries for arm64 support and runs both `--version` commands. Only `dev` pushes and manual runs upload the archive. |
 | **Engine tests (lina)** | `ci.yml` | `bun test lina/test` passes against `lina-mock-magpie` when the `engine` lane is on. |
 | **Engine tests (workspace)** | `ci.yml` | `bun run ci:test:ts:workspace` passes when the `engine` lane is on. |
 | **Engine tests (native packages)** | `ci.yml` | `bun run ci:test:ts:native` passes when the `engine` lane is on. |

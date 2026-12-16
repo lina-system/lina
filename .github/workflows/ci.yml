@@ -845,19 +845,17 @@ jobs:
         with:
           target: darwin-arm64
       - name: Build the Apple Silicon worker
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |
           rustup toolchain install
           cargo build --release --locked --bin lina-node
       - name: Check the unpacked worker and engine
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |
           tar -czf lina-darwin-arm64.tar.gz -C "$PWD/target/release" lina-node -C "$PWD/engine/packages/coding-agent/dist" lina-engine
           mkdir "$RUNNER_TEMP/worker"
           tar -xzf lina-darwin-arm64.tar.gz -C "$RUNNER_TEMP/worker"
           cd "$RUNNER_TEMP/worker"
           for bin in lina-node lina-engine; do
-            lipo -verify_arch arm64 "$bin"
+            lipo "$bin" -verify_arch arm64
             version=$("./$bin" --version)
             test -n "$version"
             echo "$version"
