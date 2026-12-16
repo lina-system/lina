@@ -5,6 +5,7 @@ mod act;
 pub(super) mod check;
 mod kept;
 mod model;
+mod named;
 mod probe;
 mod usage;
 

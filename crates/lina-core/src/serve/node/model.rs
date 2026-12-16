@@ -15,6 +15,7 @@ use futures_util::{Stream, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use super::named::{Event, Named};
 use super::{AGENT, TICK};
 use crate::goals::recovery::{Cause, classify};
 use crate::goals::requests::{self, asks_under_claim};
@@ -315,66 +316,46 @@ struct Sent {
 /// it is a model id.
 #[derive(Default)]
 struct Answer {
-    /// The line so far: up to [`NAMING_LINE`] bytes until an event named a model, then up to [`LINE`].
+    /// The start of the line so far.
     line: Vec<u8>,
+    /// The line's event, read until one named a model.
+    event: Event,
     said: bool,
     ended: bool,
     named: Named,
 }
 
-#[derive(Default, PartialEq)]
-enum Named {
-    #[default]
-    NotYet,
-    Model(String),
-    /// An event named a model that is no model id; the engine leaves it out, and so does the record.
-    Other,
-}
-
 /// Enough to tell the closing event from any other.
 const LINE: usize = 16;
-/// A chat event whole, so its `model` can be read; a longer one is read for its kind alone.
-const NAMING_LINE: usize = 64 * 1024;
+const DATA: &[u8] = b"data:";
 
 impl Answer {
     fn passed(&mut self, bytes: &[u8]) {
         for part in bytes.split_inclusive(|b| *b == b'\n') {
             let text = part.strip_suffix(b"\n");
             let more = text.unwrap_or(part);
-            let most = if self.named == Named::NotYet {
-                NAMING_LINE
-            } else {
-                LINE
-            };
-            let room = (most + 1).saturating_sub(self.line.len());
+            let prefix = DATA.len().saturating_sub(self.line.len());
+            let room = (LINE + 1).saturating_sub(self.line.len());
             self.line.extend_from_slice(&more[..more.len().min(room)]);
+            if self.named == Named::NotYet && self.line.starts_with(DATA) {
+                self.event.read(&more[prefix..]);
+            }
             if text.is_none() {
                 continue;
             }
             let line = std::mem::take(&mut self.line);
+            let event = std::mem::take(&mut self.event);
             match line.trim_ascii_end() {
                 b"data: [DONE]" => self.ended = self.said,
-                line if line.starts_with(b"data:") => {
+                line if line.starts_with(DATA) => {
                     self.said = true;
-                    if self.named == Named::NotYet && line.len() <= most {
-                        self.named = named(&line[b"data:".len()..]);
+                    if self.named == Named::NotYet {
+                        self.named = event.named();
                     }
                 }
                 _ => {}
             }
         }
-    }
-}
-
-/// The model an event names: not yet when it names none.
-fn named(event: &[u8]) -> Named {
-    let Ok(event) = serde_json::from_slice::<Value>(event) else {
-        return Named::NotYet;
-    };
-    match event["model"].as_str() {
-        Some(model) if super::usage::model_id(model) => Named::Model(model.to_owned()),
-        Some(model) if !model.is_empty() => Named::Other,
-        _ => Named::NotYet,
     }
 }
 
@@ -757,15 +738,21 @@ mod tests {
         ] {
             assert_eq!(named(&[none]), None, "{none}");
         }
-        let long = format!(
-            "data: {{\"model\":\"gw-model-1\",\"pad\":\"{}\"}}\n\n",
-            "x".repeat(NAMING_LINE)
-        );
-        assert_eq!(
-            named(&[&long]),
-            None,
-            "an event too long to read whole names nothing"
-        );
+        for length in [64 * 1024 - 1, 64 * 1024, 64 * 1024 + 1, 3 * 1024 * 1024] {
+            let around = "data: {\"choices\":[\"\"],\"model\":\"gw-model-1\"}";
+            let pad = "x".repeat(length - around.len());
+            let long = format!("{}\n\n", around.replace("[\"", &format!("[\"{pad}")));
+            for at in [1, 6, 16, 17, 64 * 1024, long.len() - 14, long.len() - 1] {
+                let parts = [&long[..at.min(long.len())], &long[at.min(long.len())..]];
+                assert_eq!(
+                    named(&parts).as_deref(),
+                    Some("gw-model-1"),
+                    "{length} {at}"
+                );
+            }
+            let broken_off = &long[..long.len() - 3];
+            assert_eq!(named(&[broken_off]), None, "an event that broke off");
+        }
     }
 
     #[test]

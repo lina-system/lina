@@ -34,6 +34,11 @@ async fn harness(name: &str) -> Harness {
                 Some("named other") => Reply::Raw(
                     "data: {\"model\":\"Some Model (free)\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pe\"}}]}\n\ndata: [DONE]\n\n".into(),
                 ),
+                Some(asked) if asked.starts_with("event of ") => {
+                    let mut words = asked["event of ".len()..].split(' ');
+                    let event = event_of(words.next().unwrap().parse().unwrap(), words.next());
+                    Reply::Raw(format!("{event}\n\ndata: [DONE]\n\n"))
+                }
                 Some("empty") => Reply::Stream(vec![], None),
                 Some("no end") => Reply::Broken(vec!["pears".into()]),
                 Some("long") => Reply::Status(
@@ -58,6 +63,17 @@ async fn harness(name: &str) -> Harness {
         scratch,
         bin,
     }
+}
+
+/// A chat event whose line is `length` bytes long, with `model` behind its text when it names one.
+fn event_of(length: usize, model: Option<&str>) -> String {
+    let named = model.map_or(String::new(), |m| format!(",\"model\":\"{m}\""));
+    let (head, tail) = (
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"",
+        format!("\"}}}}]{named}}}"),
+    );
+    let text = "p".repeat(length - head.len() - tail.len());
+    format!("{head}{text}{tail}")
 }
 
 struct Taken {
@@ -845,4 +861,48 @@ async fn a_stop_while_the_relay_still_streams_settles_the_request_with_what_the_
         (vec![cut_off(id, None)], Some("model-a-2026-12"))
     );
     drop(held);
+}
+
+#[tokio::test]
+async fn an_event_of_any_length_names_the_model_of_a_request_settled_after_a_stop() {
+    let t = taken("requests_named_long").await;
+    const OLD: usize = 64 * 1024;
+    let named = Some("model-a-2026-12");
+    let asked = [
+        (OLD, named),
+        (OLD + 1, named),
+        (OLD + 2, named),
+        (3 * 1024 * 1024, named),
+        (OLD + 1, None),
+    ]
+    .map(|(length, model)| (Uuid::new_v4(), length, model));
+    for (id, length, model) in asked {
+        let content = format!("event of {length} {}", model.unwrap_or_default());
+        let answer = ask(&t, id, content.trim_end()).await.bytes().await.unwrap();
+        assert!(answer.len() > length, "the engine gets the whole event");
+        seen_to_end(&t, id).await;
+    }
+    stop(&t).await;
+    settled(&t, asked.len()).await;
+    let run: Uuid = t.run.parse().unwrap();
+    let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let sql =
+        "SELECT request_id, model, response_model, failed FROM public.model_calls WHERE run_id = $1
+        ORDER BY request_id";
+    let read = async || -> Vec<(Uuid, String, Option<String>, bool)> {
+        let rows = db.query(sql, &[&run]).await.unwrap();
+        rows.iter()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3)))
+            .collect()
+    };
+    let mut want =
+        asked.map(|(id, _, model)| (id, "model-a".into(), model.map(str::to_owned), false));
+    want.sort();
+    assert_eq!(read().await, want);
+    // Settling passes again.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert_eq!(read().await, want);
 }
