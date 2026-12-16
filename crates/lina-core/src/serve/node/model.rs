@@ -545,8 +545,9 @@ fn refusal_of(status: u16, message: String) -> Refusal {
     Refusal::new(status, code, message)
 }
 
-/// The answer to a refused request. `error.gateway` says what the gateway itself answered, for the attempt's record
-/// only: the status and the code beside it stay what the engine acts on. An answer the gateway did not give has none.
+/// The answer to a refused request. `error.gateway` says what the gateway itself answered, for the attempt's record and
+/// for a part whose model is not served; on any other failure the engine acts on the status and the code beside it. An
+/// answer the gateway did not give has none.
 fn refused(refused: Refused) -> Response {
     let refusal = refusal_of(refused.status, refused.message);
     let limited = refusal.status == StatusCode::TOO_MANY_REQUESTS;

@@ -457,6 +457,70 @@ fn parts_model(parts: &'static [&'static str], reply: fn(&str, usize) -> Reply) 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_part_whose_model_the_gateway_does_not_serve_is_asked_once_and_ends_failed() {
+    let magpie = parts_model(&["unserved"], |_, _| {
+        let error = json!({"error": {"message": "synthetic-text", "code": "model_not_found"}});
+        Reply::Status(404, error.to_string())
+    });
+    let (h, _gate) = start_on("live_code_not_served", magpie).await;
+    install_library(&h);
+    let origin = origin_with_agents(&h.scratch.0);
+    let (_, run) = queue_engine(
+        &h,
+        TaskOpts {
+            kind: TaskKind::Code {
+                repo: origin.to_str().unwrap().to_owned(),
+                base: None,
+            },
+            brief: BRIEF,
+            ..Default::default()
+        },
+    )
+    .await;
+    let (_, token) = h.join("box").await;
+    let _node = h.runner("machine", &token, 1, &[]);
+    wait("the run did not end", async || {
+        ended(&h.run_state(run).await).then_some(())
+    })
+    .await;
+
+    let (lead, part) = asked(&h);
+    assert_eq!(part.len(), 1, "the part's model was asked again");
+    assert!(lead.len() >= 2, "the lead asked {} times", lead.len());
+    let db = super::owner(&h).await;
+    let sql = "SELECT model, failed, failure, status FROM public.model_calls
+        WHERE run_id = $1 AND purpose = 'subagent'";
+    let rows = db
+        .query(sql, &[&run.0])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let kind: Option<String> = r.get(2);
+            let status: Option<i16> = r.get(3);
+            (r.get::<_, String>(0), r.get::<_, bool>(1), kind, status)
+        })
+        .collect::<Vec<_>>();
+    let model = part[0].body["model"].as_str().unwrap().to_owned();
+    let not_served = (model, true, Some("not_served".to_owned()), Some(404));
+    assert_eq!(
+        rows,
+        [not_served],
+        "one row of the part, with the gateway's answer"
+    );
+    let ids =
+        "SELECT count(*), count(DISTINCT request_id) FROM public.model_calls WHERE run_id = $1";
+    let row = db.query_one(ids, &[&run.0]).await.unwrap();
+    let (calls, ids): (i64, i64) = (row.get(0), row.get(1));
+    assert_eq!(
+        calls,
+        i64::try_from(lead.len() + 1).unwrap(),
+        "one row per request"
+    );
+    assert_eq!(ids, calls, "each request has an id of its own");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_request_of_a_live_run_is_one_row_with_the_gateways_own_status_and_its_kind() {
     const PARTS: &[&str] = &[
         "overload", "unserved", "absent", "limited", "spent", "denied", "empty", "gone",

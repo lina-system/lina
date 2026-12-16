@@ -57,7 +57,8 @@ export function failureKind(message: Failed, wait: number | undefined): FailureK
 
 /**
  * The kind a request's record keeps: by the gateway's own answer when the core's relay passed it on, since the relay
- * answers `502` for most of them. What a part does next reads {@link failureKind} alone.
+ * answers `502` for most of them. What a part does next reads {@link failureKind}, but for a model not served
+ * (`parts.ts`).
  */
 export function recordedKind(message: Failed, wait: number | undefined): FailureKind {
 	if (message.gatewayStatus === undefined) return failureKind(message, wait);
