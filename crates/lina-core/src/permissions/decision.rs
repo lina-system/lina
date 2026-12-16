@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use crate::nodes::{self, MachineId};
 use crate::permissions::keep::{self, Handle, Unrestored};
 use crate::scheduler::{self, Move, RoutineId};
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -81,11 +82,7 @@ pub(crate) async fn kept_on_node(
     remote: &Remote,
     paths: &[std::path::PathBuf],
 ) -> Result<i64, StoreError> {
-    tx.query_one(
-        "SELECT node_id FROM public.nodes WHERE node_id=$1 FOR SHARE",
-        &[&remote.ssh_node],
-    )
-    .await?;
+    nodes::lock_snapshot_registration(tx, MachineId(remote.ssh_node)).await?;
     let evidence = json!({"rules":rules,"kept":paths,"node":remote.ssh_node});
     Ok(tx
         .query_one(
@@ -262,7 +259,7 @@ pub async fn undo(
                 match store
                     .copies
                     .call(
-                        crate::nodes::MachineId(remote.ssh_node),
+                        MachineId(remote.ssh_node),
                         Operation::Undo {
                             id: remote.snapshot,
                         },
@@ -328,10 +325,10 @@ pub(crate) async fn retain_on_node(
     let keeper = if inventory.expired.is_empty() {
         None
     } else {
-        let Some(row) = tx.query_opt("SELECT keeper FROM public.nodes WHERE node_id=$1 AND removed_at IS NULL FOR UPDATE SKIP LOCKED", &[&node]).await? else {
+        let Some(keeper) = nodes::try_lock_snapshot_cleanup(tx, MachineId(node)).await? else {
             return Ok(Retention::Retry);
         };
-        Some(row.get::<_, String>(0))
+        Some(keeper)
     };
     let rows = tx
         .query(

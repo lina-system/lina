@@ -329,6 +329,30 @@ pub(crate) async fn ssh_machine(
     Ok(first.filter(|_| ids.next().is_none()))
 }
 
+pub(crate) async fn lock_snapshot_registration(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<(), StoreError> {
+    tx.query_one(
+        "SELECT node_id FROM public.nodes WHERE node_id=$1 FOR SHARE",
+        &[&machine.0],
+    )
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn try_lock_snapshot_cleanup(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT keeper FROM public.nodes WHERE node_id=$1 AND removed_at IS NULL
+        FOR UPDATE SKIP LOCKED";
+    Ok(tx
+        .query_opt(sql, &[&machine.0])
+        .await?
+        .map(|row| row.get(0)))
+}
+
 pub(crate) async fn last_polls(
     tx: &Transaction<'_>,
 ) -> Result<(Vec<Uuid>, Vec<Option<SystemTime>>), StoreError> {
