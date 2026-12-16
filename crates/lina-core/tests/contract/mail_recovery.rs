@@ -26,10 +26,13 @@ struct Source {
     account: &'static str,
     readable: bool,
     lists: usize,
+    profiles: usize,
     partial: Option<i64>,
+    fail_profile_after: Option<usize>,
     bulk: bool,
     range_calls: Vec<String>,
     gate: Option<Arc<tokio::sync::Barrier>>,
+    gate_query: String,
 }
 
 const CREDENTIAL: &str = "fixture-mail-recovery-value";
@@ -92,10 +95,13 @@ async fn launch(
         account,
         readable: period,
         lists: 0,
+        profiles: 0,
         partial: None,
+        fail_profile_after: None,
         bulk: false,
         range_calls: Vec::new(),
         gate: None,
+        gate_query: String::new(),
     }));
     let app = Router::new()
         .fallback(get(
@@ -103,12 +109,20 @@ async fn launch(
                 assert_eq!(headers["Authorization"],format!("Bearer {CREDENTIAL}"));
                 assert_eq!(method, Method::GET);
                 if uri.query().is_some_and(|q|q.contains("after%3A") && q.contains("INBOX")) {
-                    let gate=source.lock().unwrap().gate.take();
+                    let gate={
+                        let mut s=source.lock().unwrap();
+                        if uri.query().unwrap_or_default().contains(&s.gate_query) {s.gate.take()} else {None}
+                    };
                     if let Some(gate)=gate {gate.wait().await;gate.wait().await;}
                 }
                 let mut state = source.lock().unwrap();
                 match uri.path() {
                     "/gmail/v1/users/me/profile" => {
+                        state.profiles += 1;
+                        if let Some(left) = state.fail_profile_after.take() {
+                            if left == 0 {return StatusCode::SERVICE_UNAVAILABLE.into_response();}
+                            state.fail_profile_after=Some(left-1);
+                        }
                         if state.account.is_empty() {
                             return refused();
                         }
@@ -580,6 +594,8 @@ impl Fixture {
     }
 }
 
+#[path = "mail_check.rs"]
+mod mail_check;
 #[path = "owner_report.rs"]
 mod owner_report;
 #[path = "period_restart.rs"]
