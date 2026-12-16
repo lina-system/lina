@@ -554,7 +554,11 @@ fn question_word(word: &str, after: &[&str]) -> bool {
     {
         return false;
     }
-    let closed = after.iter().any(|w| w.ends_with('지'));
+    let closed = after.iter().any(|w| closes(w, true));
+    // A standalone `몇` before a counter means a few (`몇 가지 오타를`); only a clause closed by `-지` makes it ask.
+    if word == "몇" && !closed {
+        return false;
+    }
     if word == "얼마"
         && !closed
         && after
@@ -860,6 +864,8 @@ mod tests {
             "어디서 봐도 잘 보이게 바꿔 줄 수 있어요?",
             "누가 승인했는지에 따라 색을 바꿔 줄 수 있어요?",
             "얼마 안 남은 예산에 맞게 비용을 줄여 줄 수 있어요?",
+            "몇 줄만 더 추가해 줄 수 있어요?",
+            "몇 가지 오타를 고쳐 줄 수 있어요?",
             "어떤 환경에서도 실행되게 고쳐 줄 수 있어요?",
             "어느 환경에서나 실행되게 고쳐 줄 수 있어요?",
             "이거 4월로 바꿔 줄 수 있어요?",
