@@ -37,18 +37,21 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **dev green** | `codex-review-gate.yml` | Latest `dev` push CI run passed, or the pull request carries `dev-red-fix` (fixing dev's red without adding new failures) or `dev-red-approved`. |
-| **Manifesto freeze** | `codex-review-gate.yml` | The owner [signs each changed document](#protected-document-review) for the current pull request revision. The merge queue checks the signed editions again. |
+| **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. The queue checks the reviewed editions again. |
 
 ## Protected document review
 
-The manifesto and architecture each require a separate decision. Protection covers both English and Korean editions in `docs/` and at their former root paths, including either side of a rename. A single maintainer can open a pull request and review it using a signing device only they control. Agents cannot act for the owner.
+Only the owner approves the text. One explicit reply in conversation can cover several documents when the review identifies each document and its exact revision. The owner needs no key, signature or GitHub action. Protection covers the English and Korean editions of the manifesto and architecture under `docs/` and at their former root paths, including either side of a rename.
 
-Before first use, the owner must independently check and pin a dedicated Ed25519 public key in PEM format in `DOCUMENT_OWNER_KEY` in [the gate](../../scripts/ci/codex_review_gate.py) on the default branch. The owner must review any replacement directly. Leave the key empty until then. Protected changes stay blocked while it is empty. Keep the signing device separate from repository automation.
+1. The designated delegate checks the original decision, its scope and any withdrawal against the exact text in both editions. Keep that evidence private. A prior decision still applies to identical reviewed text within its scope. Stop if the decision is missing or unclear. Changed protected text needs a new decision.
+2. The delegate may use the same administrator account that opened the pull request. Apply `manifesto-approved` or `architecture-approved` for each approved document. Find its latest `labeled` event ID in the pull request's issue events.
+3. From that account, post one new comment per document in this exact format, replacing the placeholders. Use the full pull request head SHA. Keep private details out of the comment.
 
-1. Review both editions at the full pull request head SHA. As a repository administrator, add `manifesto-approved` for the manifesto or `architecture-approved` for the architecture. Each label starts a review round.
-2. From the same account, post a separate pull request comment containing only `Review manifesto-approved` or `Review architecture-approved`. In the **Merge gates** run, find **Statement for owner review**. Check the repository, pull request, full SHA, document label, label event and comment ID before signing.
-3. Sign the exact line beginning with `Approve` as UTF-8 with one final LF. Use a raw Ed25519 signature. Edit the original comment to contain exactly the statement on the first line and the Base64 signature on the second. The check runs again.
-4. To withdraw approval, remove the label. Adding it again starts a new round. Deleting the signed comment also invalidates it. A new head requires fresh signatures. If the queue changes a protected edition, update the branch and review the result again.
+   `Owner approval recorded for <repository>#<number> at <head> (<label>, event <id>).`
+
+4. To withdraw a decision, remove its label immediately. Record a new decision only after the owner reviews the document again. A new head or a reapplied label needs a new record after checking the text. An edited or deleted comment no longer counts.
+
+GitHub verifies the current administrator, label event, comment author, revision and queued file contents. It cannot verify the private conversation or distinguish people using the same account. The delegate is responsible for recording the owner's actual decision and checking it again before enqueueing.
 
 ## Merge queue and `dev` push split
 

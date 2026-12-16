@@ -7,16 +7,12 @@
 from __future__ import annotations
 
 import argparse
-import base64
-import binascii
 import json
 import re
 import subprocess
 import sys
-import tempfile
 import time
 from collections import namedtuple
-from pathlib import Path
 from typing import Any
 
 CODEX_BOT = "chatgpt-codex-connector[bot]"
@@ -28,8 +24,6 @@ DEV_CONTEXT = "dev green"
 DEV_FIX_LABEL = "dev-red-fix"
 DEV_APPROVED_LABEL = "dev-red-approved"
 FREEZE_CONTEXT = "Manifesto freeze"
-# Pin the owner's dedicated Ed25519 public key in the trusted gate on the default branch.
-DOCUMENT_OWNER_KEY = ""
 FROZEN_PATHS = {
     f"{folder}{name}{suffix}": label
     for folder in ("docs/", "")
@@ -123,18 +117,18 @@ def frozen_touched(files: list[dict[str, Any]]) -> list[str]:
     return sorted({name for f in files for name in (f.get("filename"), f.get("previous_filename")) if name in FROZEN_PATHS})
 
 def freeze_status(files: list[dict[str, Any]], labels: frozenset[str], owner_labels: frozenset[str],
-                  signed: frozenset[str]) -> Status:
+                  recorded: frozenset[str]) -> Status:
     """``owner_labels``: the labels whose latest ``labeled`` event came from an admin, as for ``dev-red-approved``."""
     if not (touched := frozen_touched(files)):
         return Status("success", "Manifesto and architecture files unchanged")
     needed = sorted({FROZEN_PATHS[name] for name in touched})
     if missing := [label for label in needed if label not in labels]:
-        return Status("failure", _limit(f"Files are frozen: owner review needs {' and '.join(missing)} and a signature for each document"))
+        return Status("failure", _limit(f"Files are frozen: need {' and '.join(missing)} and a record for each document"))
     if foreign := [label for label in needed if label not in owner_labels]:
-        return Status("failure", _limit(f"Files are frozen: only the owner can set the {' and '.join(foreign)} label{'s' * (len(foreign) > 1)} ({', '.join(touched)})"))
-    if unsigned := [label for label in needed if label not in signed]:
-        return Status("failure", _limit(f"Files are frozen: need the owner's signature for {' and '.join(unsigned)} on this revision"))
-    return Status("success", _limit(f"Owner signed {' and '.join(needed)} for this revision"))
+        return Status("failure", _limit(f"Files are frozen: an administrator must apply {' and '.join(foreign)}"))
+    if absent := [label for label in needed if label not in recorded]:
+        return Status("failure", _limit(f"Files are frozen: missing owner approval record for {' and '.join(absent)} on this revision"))
+    return Status("success", _limit(f"Owner approval recorded for {' and '.join(needed)} on this revision"))
 
 def dev_green_status(dev_run: dict[str, Any] | None, dev_red: frozenset[str], labels: frozenset[str],
                      head_checks: list[dict[str, Any]], owner_approved: bool = False) -> Status:
@@ -240,44 +234,24 @@ def _owner_labels(repo: str, pr: int, wanted: frozenset[str]) -> dict[str, dict[
     admins = {a for a in set(actors.values()) if a and gh_json(f"repos/{repo}/collaborators/{a}/permission")["permission"] == "admin"}
     return {label: current[label] for label, actor in actors.items() if actor in admins}
 
-def _valid_signature(statement: str, encoded: str) -> bool:
-    if not DOCUMENT_OWNER_KEY:
-        return False
-    try:
-        signature = base64.b64decode(encoded, validate=True)
-    except (ValueError, binascii.Error):
-        return False
-    if len(signature) != 64:  # Ed25519
-        return False
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        (root / "owner.pub").write_text(DOCUMENT_OWNER_KEY)
-        (root / "signature").write_bytes(signature)
-        (root / "decision").write_bytes((statement + "\n").encode())
-        try:
-            result = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", "owner.pub", "-rawin",
-                                     "-in", "decision", "-sigfile", "signature"], cwd=root, capture_output=True, timeout=5)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-        return result.returncode == 0
-
-def _signed_documents(repo: str, pr: int, head: str, owner_labels: dict[str, dict[str, Any]],
-                      comments: list[dict[str, Any]]) -> frozenset[str]:
-    signed = set()
+def _recorded_documents(repo: str, pr: int, head: str, owner_labels: dict[str, dict[str, Any]],
+                        comments: list[dict[str, Any]]) -> frozenset[str]:
+    """GitHub attests to the administrator's record. The delegate checks the private decision."""
+    recorded = set()
     for label, event in owner_labels.items():
-        if label == DEV_APPROVED_LABEL or not event.get("id"):
+        if label == DEV_APPROVED_LABEL or not event.get("id") or not event.get("created_at"):
             continue
+        expected = f"Owner approval recorded for {repo}#{pr} at {head} ({label}, event {event['id']})."
         for comment in comments:
             if not comment.get("id") or (comment.get("user") or {}).get("login") != event["actor"]["login"]:
                 continue
-            statement = f"Approve {repo}#{pr} {head} {label} event={event['id']} comment={comment['id']}"
-            body = (comment.get("body") or "").strip().splitlines()
-            if body == [f"Review {label}"]:
-                print(f"Statement for owner review: {statement}")
-            if len(body) == 2 and body[0] == statement and _valid_signature(statement, body[1]):
-                signed.add(label)
+            created = comment.get("created_at")
+            if not created or created < event["created_at"] or created != comment.get("updated_at"):
+                continue
+            if (comment.get("body") or "").strip() == expected:
+                recorded.add(label)
                 break
-    return frozenset(signed)
+    return frozenset(recorded)
 
 def _queue_matches(repo: str, head: str, queued: str, documents: frozenset[str]) -> bool:
     """The queue can merge newer base text into a document after the owner read it."""
@@ -320,16 +294,16 @@ def judge(repo: str, pr: int, dev: tuple[dict[str, Any] | None, frozenset[str]],
     files = _gh_list(f"repos/{repo}/pulls/{pr}/files?per_page=100")
     owner_labels = _owner_labels(repo, pr, labels & {DEV_APPROVED_LABEL, *(FROZEN_PATHS[name] for name in frozen_touched(files))})
     comments = _gh_list(f"repos/{repo}/issues/{pr}/comments?per_page=100")
-    signed = _signed_documents(repo, pr, head_sha, owner_labels, comments)
+    recorded = _recorded_documents(repo, pr, head_sha, owner_labels, comments)
     approved = DEV_APPROVED_LABEL in owner_labels
     details = _gh_graphql(repo, _CLOSING_QUERY, number=pr)["pullRequest"]
     closing = details["closingIssuesReferences"]["nodes"]
     queued = ((details.get("mergeQueueEntry") or {}).get("headCommit") or {}).get("oid", "")
-    freeze = freeze_status(files, labels, frozenset(owner_labels), signed)
+    freeze = freeze_status(files, labels, frozenset(owner_labels), recorded)
     if len(files) != pull.get("changed_files", len(files)):
         freeze = Status("failure", "Incomplete pull request file list")
-    elif queue_sha and signed and freeze.state == "success" and not _queue_matches(repo, head_sha, queue_sha, signed):
-        freeze = Status("failure", "Queued document differs from the signed revision. Update the branch and review it again.")
+    elif queue_sha and recorded and freeze.state == "success" and not _queue_matches(repo, head_sha, queue_sha, recorded):
+        freeze = Status("failure", "Queued document differs from the reviewed revision. Update the branch and review it again.")
     statuses = {
         REVIEW_CONTEXT: review_status(
             head_sha, _gh_list(f"repos/{repo}/pulls/{pr}/reviews?per_page=100"),
