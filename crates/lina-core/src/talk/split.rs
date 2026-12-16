@@ -506,7 +506,7 @@ mod tests {
     fn pre_tool_bubbles_agree_at_every_delta_boundary() {
         let code = "~~~python\nprint(1)\n~~~";
         let link = "[API docs](https://example.org/?q=test)에서 확인했어요.";
-        let reply = format!("한국어 자료는 example.org에서 찾아봐야겠다.[next]결과는 두 개예요.[next]다음 안내예요.[next]{code}[next]{link}");
+        let reply = format!("한국어 자료는 example.org에서 찾아봐야겠다.[next]결과는 두 개예요.[next]다음 안내예요.[next]{code}\n[next]{link}");
         for (cut, _) in reply.char_indices() {
             let mut s = Splitter::new(Cut::new(true, "자료를 찾아줘."));
             let mut pieces = s.push(&reply[..cut]);
