@@ -1,5 +1,12 @@
 import path from 'node:path';
 import { esc } from './markdown.mjs';
+import { readFileSync } from 'node:fs';
+import { digest } from './changes.mjs';
+
+export const assets = new Map(
+  ['reader.js', 'reader.css'].map((name) => [name, readFileSync(new URL(name, import.meta.url), 'utf8')]),
+);
+const assetURL = (name) => name + '?v=' + digest(assets.get(name)).slice(0, 16);
 export const icon = (name) =>
   `<svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><use href="#${name}-icon"></use></svg>`;
 const icons = `<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
@@ -24,7 +31,7 @@ export function entries(node, current) {
     .join('')}</ul>`;
 }
 export function skeleton(title, content, cur) {
-  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"><title>${esc(title)} · LINA 문서</title><link rel="stylesheet" href="reader.css"><script defer src="reader.js"></script></head><body id="top" data-page="${cur ? 'doc' : 'index'}">${icons}${content}</body></html>`;
+  return `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"><title>${esc(title)} · LINA 문서</title><link rel="stylesheet" href="${assetURL('reader.css')}"><script defer src="${assetURL('reader.js')}"></script></head><body id="top" data-page="${cur ? 'doc' : 'index'}">${icons}${content}</body></html>`;
 }
 export const brand = '<a class="brand" href="index.html">LINA</a>';
 
@@ -47,7 +54,7 @@ function fileRow(d, current) {
     <span class="filename">${esc(path.basename(d.path))}</span><span class="description">${esc(d.title)} <small>${language}</small></span></a>${flags}</li>`;
 }
 
-export function explorer({ docs, roots, groups, report }) {
+export function explorer({ docs, roots, groups, scopes, report }) {
   const folder = (dir) => ({ dir, children: new Map(), items: [], total: 0 });
   const tree = folder('');
   for (const d of roots) {
@@ -66,9 +73,10 @@ export function explorer({ docs, roots, groups, report }) {
       ? `<button type="button" data-filter="${id}" aria-pressed="${id === 'all'}">${esc(label)} <span>${n}</span></button>`
       : '';
   };
+  const choices = Array.from(scopes, ([id, name]) => button(id, name)).join('');
   const filters = Array.from(groups, ([name, id]) => button(id, name)).join('');
   return (current) => `<div class="explorer" data-scope="all"><div class="tools">
-    <div class="picker" role="group" aria-label="문서 범위">${button('all', '전체')}${button('changed', '바뀐 문서')}</div>
+    <div class="picker" role="group" aria-label="문서 범위">${button('all', '전체')}${button('changed', '바뀐 문서')}${choices}</div>
     <label class="search">${icon('search')}<input type="search" placeholder="파일명, 경로, 제목 검색" aria-label="파일명, 경로, 제목 검색" autocomplete="off"></label></div>
     ${filters ? `<div class="subtypes">${filters}</div>` : ''}
     <div class="scope-note">파일 ${docs.length}개 · 한영 ${report.pairs}쌍 · 변경 ${report.changes.length}개</div>

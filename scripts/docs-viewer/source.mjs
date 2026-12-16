@@ -194,11 +194,20 @@ export async function load({ base = 'HEAD', compare, current = 'HEAD', input } =
 
   const reviews = new Map();
   for (const review of list(bundle.reviews, 'reviews')) {
-    const path = markdownPath(object(review, ['path', 'sha256', 'text', 'group', 'hunks'], 'A review').path);
+    const path = markdownPath(
+      object(review, ['path', 'sha256', 'text', 'group', 'scope', 'hunks'], 'A review').path,
+    );
     if (!paths.includes(path)) fail(`The review for ${path} is not for a selected document`);
     if (reviews.has(path)) fail(`Duplicate review for ${path}`);
     markdown(review.text, `The review text for ${path}`);
     if (review.group !== undefined) string(review.group, `The review group for ${path}`);
+    if (
+      review.scope !== undefined &&
+      (!review.group ||
+        !/^[a-z][a-z-]{0,39}$/.test(string(review.scope, 'scope')) ||
+        ['all', 'changed', 'scope', 'constructor'].includes(review.scope))
+    )
+      fail('Invalid review scope');
     reviews.set(path, review);
   }
 
@@ -236,6 +245,7 @@ export async function load({ base = 'HEAD', compare, current = 'HEAD', input } =
         ...doc,
         review: review.text,
         group: review.group ?? '',
+        ...(review.scope && { scope: review.scope }),
         ...('hunks' in review && { hunks: review.hunks }),
       };
     })

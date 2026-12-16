@@ -35,6 +35,7 @@ export function documents({ docs, translations, base, compare, current }) {
     issues,
   };
   const groups = new Map();
+  const scopes = new Map();
   for (const d of docs) {
     const ko = d.path.endsWith('.ko.md');
     d.lang = ko || d.note ? 'ko' : 'en';
@@ -45,6 +46,10 @@ export function documents({ docs, translations, base, compare, current }) {
       d.hunks = checkedHunks(d);
       if (!d.hunks.length) d.hunks.push({ before: d.base ?? '', after: d.review ?? '', oldStart: 1, newStart: 1 });
       report.changes.push({ path: d.path, state: d.state, count: d.hunks.length, group: d.group });
+      if (d.scope) {
+        if (scopes.has(d.scope) && scopes.get(d.scope) !== d.group) throw new Error('Conflicting scope labels');
+        scopes.set(d.scope, d.group);
+      }
       d.groups = new Set(d.hunks.map((h) => h.group ?? d.group).filter(Boolean));
       for (const group of d.groups) {
         if (typeof group !== 'string' || group.length > 160) throw new Error('Invalid group');
@@ -77,7 +82,12 @@ export function documents({ docs, translations, base, compare, current }) {
     const first = d.pages.get('current') ?? d.pages.get('review') ?? d.pages.get('base');
     const preferred = d.pages.get(first.translation) ?? first;
     d.start = preferred.mode;
-    d.title = preferred.heads[0]?.label || d.path.split('/').at(-1);
+    const title = preferred.text.match(/^<h1(?:\s[^>]*)?>([^<>\n]+)<\/h1>\s*$/im)?.[1];
+    d.title =
+      preferred.heads.find((h) => h.level === 1)?.label ||
+      title ||
+      preferred.heads[0]?.label ||
+      d.path.split('/').at(-1);
   }
   for (const d of docs.filter((d) => d.path.endsWith('.ko.md'))) {
     if (d.peer) report.pairs++;
@@ -95,7 +105,10 @@ export function documents({ docs, translations, base, compare, current }) {
     d.changed = editions.filter((e) => e.state !== 'unchanged');
     d.scopes = ['all'];
     if (d.changed.length) d.scopes.push('changed');
-    for (const e of d.changed) for (const group of e.groups) d.scopes.push(groups.get(group));
+    for (const e of d.changed) {
+      if (e.scope) d.scopes.push(e.scope);
+      for (const group of e.groups) d.scopes.push(groups.get(group));
+    }
   }
-  return { docs, roots, byPath, report, groups };
+  return { docs, roots, byPath, report, groups, scopes };
 }

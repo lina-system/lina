@@ -151,3 +151,43 @@ test('a deeply indented item cannot take the following item’s link', () => {
     expect(review).toContain('id="L2" class="line-target"></span>Child');
   });
 });
+
+test('every page loads the script and stylesheet for the generated site', () => {
+  repository({ 'docs/a.md': '# A' }, (build) => {
+    const site = build('site');
+    for (const asset of ['reader.js', 'reader.css']) {
+      const version = digest(site.read(asset)).slice(0, 16);
+      for (const name of site.names.filter((file) => file.endsWith('.html'))) {
+        expect(site.read(name)).toContain(`"${asset}?v=${version}"`);
+      }
+    }
+  });
+});
+
+test('a named scope groups editions, folds paired English and keeps English-only changes visible', () => {
+  const base = 'Old';
+  const paths = ['docs/a.md', 'docs/a.ko.md', 'docs/b.md'];
+  repository(
+    {
+      ...Object.fromEntries(paths.map((path) => [path, base])),
+      'docs/start.md': '<h1 align="center">Guide</h1>\n\n## Details',
+    },
+    (build) => {
+      const reviews = paths.map((path) => ({
+        path,
+        sha256: digest(base),
+        text: 'New',
+        group: 'Vocabulary',
+        scope: 'terms',
+      }));
+      const html = build('site', { reviews }).read('index.html');
+      expect(html).toContain('data-filter="terms" aria-pressed="false">Vocabulary <span>2</span>');
+      expect(html).toContain('class="description">Guide ');
+      expect(html).not.toContain(' · 비교 ');
+      expect(html.match(/<details class="edition">/g)).toHaveLength(1);
+      expect(html).toContain('<summary>English · docs/a.md');
+      expect(html).toContain('href="doc-docs--b.html?view=changes"');
+      expect(() => build('bad', { reviews: [{ ...reviews[0], scope: 'all' }] })).toThrow();
+    },
+  );
+});

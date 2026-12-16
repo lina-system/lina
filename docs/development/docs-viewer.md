@@ -37,7 +37,7 @@ bun scripts/docs-viewer/build.mjs --input review.json --out review-site
 | Field | Meaning |
 | --- | --- |
 | `paths` | Exact list of tracked Markdown paths to include. Defaults to tracked Markdown under `docs/` across the selected revisions. |
-| `reviews` | Each entry supplies `path`, the base file's `sha256`, and the complete replacement `text`. It overrides the comparison for that path. Assign the same `group` to show related changes together. |
+| `reviews` | Each entry supplies `path`, the base file's `sha256`, and the complete replacement `text`. It overrides the comparison for that path. Assign the same `group` to show related changes together. An optional `scope` such as `terms` adds a document filter at `index.html?scope=terms`. |
 | `translations` | Each entry supplies `path`, `sha256` of the exact English edition, and Korean Markdown in `text`. Supply one entry per distinct source digest. |
 | `aliases` | Map a selected path to a unique HTML file name to preserve an existing URL. |
 | `notes` | Explicit supplementary pages with `path`, `file`, and `text`. Their contents appear in the output. |

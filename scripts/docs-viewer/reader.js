@@ -316,5 +316,9 @@
     }
     revealHash();
   });
-  if (location.hash) requestAnimationFrame(revealHash);
+  if (location.hash) {
+    history.scrollRestoration = 'manual';
+    requestAnimationFrame(revealHash);
+    addEventListener('pageshow', () => requestAnimationFrame(revealHash), { once: true });
+  }
 })();
