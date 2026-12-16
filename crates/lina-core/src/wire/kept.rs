@@ -44,8 +44,9 @@ pub fn start_fresh(
     rows: Rows,
     open: Open,
     launch: Launch,
+    lines: Vec<String>,
 ) -> Result<(Handle, mpsc::UnboundedReceiver<Report>), StartError> {
-    let (handle, inner) = pump::start(open, Vec::new(), launch)?;
+    let (handle, inner) = pump::start(open, lines, launch)?;
     Ok(relay(store, session, Some(rows), true, handle, inner))
 }
 
