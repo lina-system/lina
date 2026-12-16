@@ -150,6 +150,7 @@ async fn only_the_watcher_corrects_an_area_decision_once_without_asking() {
     const AREA: &str = "Print";
     const OWNER: &str = "The only output format is PDF.";
     const BEFORE: &str = "The only output format is PNG.";
+    const SCALE: &str = "The only scale is large.";
     let (db, s) = store_agents("watch_area", &["alpha", "beta", "gamma"]).await;
     db.lina_core(&["person", "set", "--watch-agent", "alpha"]);
     let (goal, conv, _) = open_goal(&s, "beta", "Print a map", "Make a map", &[]).await;
@@ -181,7 +182,7 @@ async fn only_the_watcher_corrects_an_area_decision_once_without_asking() {
     let _: i64 = q1(&s, add, &[&aligned.0, &OWNER, &"agent"]).await;
     let _: i64 = q1(&s, add, &[&aligned.0, &BEFORE, &"person"]).await;
     let before: i64 = q1(&s, add, &[&goal.0, &BEFORE, &"agent"]).await;
-    let _: i64 = q1(&s, add, &[&goal.0, &"The only scale is large.", &"agent"]).await;
+    let _: i64 = q1(&s, add, &[&goal.0, &SCALE, &"agent"]).await;
     let lines = "SELECT jsonb_agg(l ORDER BY line_id) FROM memory.lines l";
     let original: Value = q1(&s, lines, &[]).await;
     let m = keyed(vec![
@@ -189,8 +190,21 @@ async fn only_the_watcher_corrects_an_area_decision_once_without_asking() {
         ("app", text("OK")),
         ("app", text("OK")),
         ("app", text("OK")),
+        ("goal", text("Noted.")),
+        ("goal", text("Noted.")),
+        ("goal", text("Noted.")),
     ]);
     let core = Core::start(&db, &m);
+    // The goal's current decisions, in order, as its own session reads them.
+    let current = async |wake: usize| {
+        talk_item(&core, goal.0, "Where is it?").await;
+        let told = digest(&m, wake);
+        let (_, listed) = told.split_once("Decided:\n").expect("a list of decisions");
+        let lines = listed.lines().map_while(|line| line.strip_prefix("- "));
+        lines.map(str::to_owned).collect::<Vec<_>>()
+    };
+    let decided = |first: &str| [first, SCALE].map(|line| format!("{line} (agent, tier 2)"));
+    let said = "SELECT count(*) FROM talk.messages";
     let original_goal = item(&core, goal.0).await["goal"].clone();
     let unchanged = item(&core, inbox.0).await["goal"].clone();
     let matches = item(&core, aligned.0).await["goal"].clone();
@@ -203,13 +217,12 @@ async fn only_the_watcher_corrects_an_area_decision_once_without_asking() {
     assert_eq!(q1::<i64>(&s, count, &[]).await, 6);
     let corrected = &item(&core, goal.0).await["goal"];
     assert_eq!(
-        corrected["decided"],
-        json!([OWNER, "The only scale is large."])
-    );
-    assert_eq!(
         corrected["decisions"][2],
         json!({"sentence": OWNER, "data": null, "origin":"agent", "tier":null})
     );
+    assert_eq!(sq1::<i64>(&s, "beta", said, &[]).await, 2);
+    assert_eq!(current(0).await, decided(OWNER));
+    let before_undo: i64 = sq1(&s, "beta", said, &[]).await;
     let (handle, data): (i64, Value) = row2(&s,
         "SELECT decision_id, data FROM goals.decisions WHERE goal_id = $1 AND data IS NOT NULL AND why IS NULL",
         &[&goal.0]).await;
@@ -233,7 +246,6 @@ async fn only_the_watcher_corrects_an_area_decision_once_without_asking() {
     .await;
     talk(&core, "Check after undo").await;
     let restored = &item(&core, goal.0).await["goal"];
-    assert_eq!(restored["decided"], original_goal["decided"]);
     let history = restored["decisions"].as_array().unwrap();
     assert_eq!(history.len(), 4);
     assert_eq!(
@@ -253,14 +265,12 @@ async fn only_the_watcher_corrects_an_area_decision_once_without_asking() {
         q1::<i64>(&s, "SELECT count(*) FROM goals.todos", &[]).await,
         0
     );
-    assert_eq!(
-        sq1::<i64>(&s, "beta", "SELECT count(*) FROM talk.messages", &[]).await,
-        2
-    );
+    assert_eq!(sq1::<i64>(&s, "beta", said, &[]).await, before_undo);
     assert_eq!(
         sq1::<i64>(&s, "beta", "SELECT count(*) FROM talk.notices", &[]).await,
         0
     );
+    assert_eq!(current(1).await, decided(BEFORE));
     shared(&s, async |tx| {
         tx.execute("SELECT memory.index('withdrawn', '[]'::jsonb)", &[])
             .await?;
@@ -269,9 +279,10 @@ async fn only_the_watcher_corrects_an_area_decision_once_without_asking() {
     .await;
     let withdrawn = &item(&core, goal.0).await["goal"];
     assert!(!withdrawn.to_string().contains(OWNER));
-    assert_eq!(withdrawn["decided"], original_goal["decided"]);
-    assert_eq!(m.requests().len(), 4);
-    for req in m.requests() {
+    assert_eq!(current(2).await, decided(BEFORE));
+    let watched = asked(&m, "app");
+    assert_eq!(watched.len(), 4);
+    for req in watched {
         let body = req.body.to_string();
         assert!(!body.contains(PRIVATE) && !body.contains(OWNER) && !body.contains(BEFORE));
     }
