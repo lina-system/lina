@@ -3,10 +3,11 @@
 -- pgvector indexes the vector type up to 2,000 dimensions, so these are kept as halfvec, which HNSW indexes up to 4,000.
 -- memory.embeddings keeps its rows and its type: search reads it until lina-core reembed has a 2,048-value vector for
 -- every indexed row, and the release before this one reads and writes it as before.
--- Rollback: start the previous release on this store. It knows memory.embeddings alone, whose rows are still there and
--- follow every change and deletion of their sources (the triggers below), and it embeds the rows added since. To remove
--- this migration too: recreate memory.search as in 0248, memory.put_vector, memory.drop_vector and
--- memory.drop_page_vector as in 0206, then drop memory.embeddings_2048 and memory.embedding_model.dimensions.
+-- Rollback: start the previous release on this store. It knows memory.embeddings and memory.embedding_model.model
+-- alone: the rows are still there and follow every change and deletion of their sources (the triggers below), the model
+-- is still theirs, and it embeds the rows added since. To remove this migration too: recreate memory.search as in 0248,
+-- memory.put_vector, memory.drop_vector and memory.drop_page_vector as in 0206, then drop memory.embeddings_2048 and
+-- memory.embedding_model.model_2048.
 
 CREATE TABLE memory.embeddings_2048 (
     kind text NOT NULL CHECK (kind IN ('msg', 'sum', 'line', 'page')),
@@ -22,10 +23,10 @@ CREATE INDEX embeddings_2048_agent_kind ON memory.embeddings_2048 (agent_id, kin
 GRANT SELECT, INSERT, UPDATE, DELETE ON memory.embeddings_2048 TO lina_app;
 CREATE POLICY lina_shared_vectors ON memory.embeddings_2048 FOR SELECT TO lina_app USING (agent_id = '*');
 
--- The served index is a model and a width. A store that already names its model serves 1,024, and so does the previous
--- release, which names the model alone.
-ALTER TABLE memory.embedding_model
-    ADD COLUMN dimensions integer NOT NULL DEFAULT 1024 CHECK (dimensions IN (1024, 2048));
+-- The served index is a model and a width. model stays the model of the 1,024 values, the one the previous release
+-- reads; model_2048 names the model of the 2,048 values once they serve, and until then is empty. A store that already
+-- names its model serves 1,024.
+ALTER TABLE memory.embedding_model ADD COLUMN model_2048 text CHECK (model_2048 <> '');
 
 -- A source that is deleted, forgotten or changed takes its vectors of both widths, so neither index can bring back
 -- what its source no longer says, whichever release serves.

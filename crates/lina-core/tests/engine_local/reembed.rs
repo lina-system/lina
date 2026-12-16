@@ -26,6 +26,10 @@ fn reembed(db: &Database, gateway: &Magpie) -> Output {
 
 const PREVIOUS: &str = "memory.embeddings";
 const CURRENT: &str = "memory.embeddings_2048";
+/// The served index as lina-core reads it.
+const SERVED: &str =
+    "SELECT coalesce(model_2048, model), CASE WHEN model_2048 IS NULL THEN 1024 ELSE 2048 END
+    FROM memory.embedding_model";
 
 /// Gives every message `filter` names a vector of `model` in `table`, along one axis, and serves that index.
 fn index(table: &str, model: &str, axis: usize, filter: &str) -> String {
@@ -40,12 +44,17 @@ fn index(table: &str, model: &str, axis: usize, filter: &str) -> String {
     } else {
         "halfvec"
     };
+    let served = if table == PREVIOUS {
+        "NULL".to_owned()
+    } else {
+        format!("'{model}'")
+    };
     format!(
         "INSERT INTO {table} (kind, item_id, agent_id, model{dim}, embedding)
             SELECT 'msg', message_id, agent_id, '{model}'{value},
                 (SELECT array_agg((n = {axis})::int::real ORDER BY n)::{column} FROM generate_series(1, {width}) AS n)
             FROM talk.messages WHERE {filter};
-        INSERT INTO memory.embedding_model (model, dimensions) VALUES ('{model}', {width}) ON CONFLICT DO NOTHING;"
+        INSERT INTO memory.embedding_model (model, model_2048) VALUES ('{model}', {served}) ON CONFLICT DO NOTHING;"
     )
 }
 
@@ -393,10 +402,7 @@ async fn indexes(client: &Client) -> (Vec<String>, Vec<String>, String, i32) {
         let rows = client.query(&sql, &[]).await.unwrap();
         rows.iter().map(|r| r.get(0)).collect::<Vec<String>>()
     };
-    let served = client
-        .query_one("SELECT model, dimensions FROM memory.embedding_model", &[])
-        .await
-        .unwrap();
+    let served = client.query_one(SERVED, &[]).await.unwrap();
     (
         of(PREVIOUS).await,
         of(CURRENT).await,
@@ -751,4 +757,115 @@ async fn without_a_model_named_a_new_store_embeds_nothing_and_an_upgraded_one_ke
         "{asked:?}"
     );
     assert_eq!(indexes(&owner).await.3, 1024);
+}
+
+/// The previous release's model at 1,024 values and another at 2,048, which refuses any other width. After the switch
+/// the record the previous release reads still names its model, and its vectors are kept. A row that release indexes,
+/// adds or changes while it serves is found again by the next start, which serves its vectors until reembed gives every
+/// row 2,048 values of the other model; a change has already taken the row's stale 2,048 values.
+#[tokio::test]
+async fn the_previous_release_keeps_its_own_model_after_a_switch_to_another_and_an_upgrade_again_resumes()
+ {
+    let db = support::database("rollback_models");
+    let owner = orchard(&db).await;
+    owner
+        .batch_execute(
+            &(index(PREVIOUS, "previous", 1, NEAR) + &index(PREVIOUS, "previous", 2, FAR)),
+        )
+        .await
+        .unwrap();
+    let gateway = Magpie::start(vec![]);
+    gateway.embeddings_asked(|body, text| {
+        let width = body["dimensions"].as_u64().unwrap();
+        if body["model"] == "next" && width != 2048 {
+            return Embed::Unknown;
+        }
+        let mut vector = vec![0.0; usize::try_from(width).unwrap()];
+        vector[usize::from(text != "orchard" && !text.starts_with("apple"))] = 1.0;
+        Embed::Vector(vector)
+    });
+    let near = ["msg:fruit-1", "msg:fruit-2"];
+    let engine = StandIn::new("rollback_models", "before");
+    let core = launch(&db, &gateway, &engine, "next");
+    search(&core, &engine, "before", near).await;
+    drop(core);
+    let output = reembed(&db, &gateway);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let all = fruit(&[1, 2, 3, 4]);
+    assert_eq!(
+        indexes(&owner).await,
+        (all.clone(), all, "next".to_owned(), 2048)
+    );
+    let read_by_the_previous_release: String =
+        scalar(&owner, "SELECT model FROM memory.embedding_model", &[]).await;
+    assert_eq!(read_by_the_previous_release, "previous");
+
+    // The previous release serves: it embeds a row it changed and one it added, at 1,024 values of its model.
+    owner
+        .batch_execute(&format!(
+            "UPDATE talk.messages SET content = 'apple 2 ripe' WHERE uid = 'fruit-2';
+            DELETE FROM talk.messages WHERE uid = 'fruit-4';
+            INSERT INTO talk.messages (uid, source, agent_id, role, scope, speaker, content, content_sha256, ts)
+                VALUES ('fruit-5', 'agent', 'alpha', 'user', 'agent', 'owner', 'apple 5', 'x', now());
+            {}",
+            index(PREVIOUS, "previous", 1, "uid = 'fruit-2'") + &index(PREVIOUS, "previous", 2, "uid = 'fruit-5'")
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        indexes(&owner).await,
+        (
+            fruit(&[1, 2, 3, 5]),
+            fruit(&[1, 3]),
+            "next".to_owned(),
+            2048
+        )
+    );
+
+    let engine = StandIn::new("rollback_models", "again");
+    let mut core = launch(&db, &gateway, &engine, "next");
+    search(&core, &engine, "again", near).await;
+    let lines = core.stop_reading();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("the previous release indexed 2 rows at 1,024 dimensions")),
+        "{lines:?}"
+    );
+    assert_eq!(indexes(&owner).await.2, "previous");
+    drop(core);
+    let output = reembed(&db, &gateway);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let kept = fruit(&[1, 2, 3, 5]);
+    assert_eq!(
+        indexes(&owner).await,
+        (kept.clone(), kept, "next".to_owned(), 2048)
+    );
+    let asked: Vec<(Value, Value)> = gateway
+        .embedding_requests()
+        .iter()
+        .filter(|r| r.body["input"] == json!(["orchard"]))
+        .map(|r| (r.body["model"].clone(), r.body["dimensions"].clone()))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (json!("previous"), json!(1024)),
+            (json!("previous"), json!(1024))
+        ]
+    );
+    assert!(
+        gateway
+            .embedding_requests()
+            .iter()
+            .all(|r| (r.body["model"] == "next") == (r.body["dimensions"] == 2048)),
+    );
 }

@@ -1394,14 +1394,14 @@ async fn the_wider_vectors_migration_keeps_every_stored_vector_and_goes_on_servi
     store.migrate("lina");
     let after: String = q1! { c, rows };
     eq! { after, before };
-    let serving: (String, i32) = {
+    let serving: (String, Option<String>) = {
         let row = c
-            .query_one("SELECT model, dimensions FROM memory.embedding_model", &[])
+            .query_one("SELECT model, model_2048 FROM memory.embedding_model", &[])
             .await
             .unwrap();
         (row.get(0), row.get(1))
     };
-    eq! { serving, ("m".to_owned(), 1024) };
+    eq! { serving, ("m".to_owned(), None) };
     batch! { c, "SET lina.agent_id = 'a'" };
     let found: Vec<String> =
         rows! { c, &format!("SELECT ref FROM memory.search(ARRAY['nothing'], {VECTOR}, 'm', 5)") };

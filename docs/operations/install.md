@@ -201,11 +201,12 @@ new install sets the same line before its first start: without it, memory search
 
 To go back to the previous release after this migration, stop `lina-server`, put back the previous binaries, `skills/`
 and `app/`, and start it. Do not restore the dump for this: the store still holds the 1,024-dimensional vectors, without
-those of sources deleted or changed since, and the previous release embeds the rows added since in the background. Until
-it has, search finds those rows by their words. This holds between a release with `memory.embeddings_2048` and the one
+those of sources deleted or changed since, and the name of their model, which the previous release reads. The previous
+release embeds the rows added since in the background. Until it has, search finds those rows by their words. This holds between a release with `memory.embeddings_2048` and the one
 before it. For any other migration, follow [The way back](../core/engine.md#the-way-back).
 
-After upgrading again, run the command once more. It embeds what the previous release added.
+After upgrading again, the release finds the rows the previous one embedded and searches the 1,024-dimensional vectors
+until you run the command once more. It embeds those rows and switches back.
 
 ### Upgrading from `v0.0.1-alpha.1`
 

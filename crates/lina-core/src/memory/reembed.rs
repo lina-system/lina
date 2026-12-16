@@ -7,10 +7,14 @@ use super::refine::{embed::Batch, served_rows};
 use crate::model::{Embedding, Index, Magpie, ModelError, Width};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
-const ACTIVE: &str = "SELECT model, dimensions FROM memory.embedding_model";
+// `model` stays the model of the 1,024 values, the one the previous release reads; `model_2048` names the model of the
+// 2,048 values once they serve.
+const ACTIVE: &str =
+    "SELECT coalesce(model_2048, model), CASE WHEN model_2048 IS NULL THEN 1024 ELSE 2048 END
+    FROM memory.embedding_model";
 // A store with no record was indexed before there was one, at 1,024 values, or was never indexed.
-const INITIALIZE: &str = "INSERT INTO memory.embedding_model (model, dimensions)
-    SELECT coalesce(stored.model, $1), CASE WHEN stored.model IS NULL THEN $2 ELSE 1024 END
+const INITIALIZE: &str = "INSERT INTO memory.embedding_model (model, model_2048)
+    SELECT coalesce(stored.model, $1), CASE WHEN stored.model IS NULL AND $2 = 2048 THEN $1 END
     FROM (SELECT (SELECT model FROM memory.embeddings
         WHERE kind IN ('msg', 'sum', 'line', 'page')
         GROUP BY model ORDER BY count(*) DESC, model COLLATE \"C\" LIMIT 1) AS model) AS stored
@@ -61,7 +65,7 @@ pub async fn serving(owner: &Client, configured: Magpie) -> Result<Magpie, tokio
     let target = configured.embedding();
     let target = target.index();
     initialize(owner, target).await?;
-    let Some(serving) = owner.query_opt(ACTIVE, &[]).await?.map(|row| index(&row)) else {
+    let Some(mut serving) = owner.query_opt(ACTIVE, &[]).await?.map(|row| index(&row)) else {
         // A new store and no model named: nothing is embedded, and search finds rows by their words.
         configured.embedding().stop();
         eprintln!(
@@ -69,6 +73,25 @@ pub async fn serving(owner: &Client, configured: Magpie) -> Result<Magpie, tokio
         );
         return Ok(configured);
     };
+    // Only the previous release writes a vector of 1,024 values while 2,048 serve: a row it embedded, added or changed
+    // while it served (a change takes the row's vectors of both widths). Its index is the whole one again until
+    // lina-core reembed has given those rows their 2,048 values.
+    if serving.width == Width::Current {
+        let left: i64 = owner
+            .query_one(&missing(Width::Current), &[&serving.model])
+            .await?
+            .get(0);
+        if left != 0 {
+            owner
+                .execute("UPDATE memory.embedding_model SET model_2048 = NULL", &[])
+                .await?;
+            serving = index(&owner.query_one(ACTIVE, &[]).await?);
+            eprintln!(
+                "lina-core: the previous release indexed {left} rows at 1,024 dimensions; search uses the stored vectors of {} at 1024 dimensions until lina-core reembed gives them 2,048",
+                serving.model
+            );
+        }
+    }
     if target.model.is_empty() {
         eprintln!(
             "lina-core: LINA_EMBEDDING_MODEL is not set; search uses the stored vectors of {} at {} dimensions. Set it to the model the gateway answers at 2,048 dimensions and run lina-core reembed",
@@ -124,11 +147,11 @@ async fn finish(owner: &mut Client, target: &Index) -> Result<bool, Error> {
     }
     let served = index(&tx.query_one(ACTIVE, &[]).await?);
     if served != *target {
-        tx.execute(
-            "UPDATE memory.embedding_model SET model = $1, dimensions = $2",
-            &[&target.model, &target.width.dimensions()],
-        )
-        .await?;
+        let set = match target.width {
+            Width::Current => "UPDATE memory.embedding_model SET model_2048 = $1",
+            Width::Previous => "UPDATE memory.embedding_model SET model = $1, model_2048 = NULL",
+        };
+        tx.execute(set, &[&target.model]).await?;
         let others = format!("DELETE FROM {} WHERE model <> $1", target.width.table());
         tx.execute(&others, &[&target.model]).await?;
         // The vectors of the width just left stay, so that the previous release can serve this store again. The next

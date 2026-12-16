@@ -75,7 +75,7 @@ A single background task spawned by `lina-core serve` runs six one-shot refiners
 
 ### Vector index
 
-An index is one model at one width. `memory.embedding_model` names the index that search and the embed refiner use. A row without a vector in that index is due for embedding. `LINA_EMBEDDING_MODEL` has no default. Without it a new store embeds nothing and search uses words alone, and an upgraded store keeps serving and filling its stored index.
+An index is one model at one width. `memory.embedding_model` names the index that search and the embed refiner use: `model` the model of the 1,024 vectors, which the previous release reads, and `model_2048` the model of the 2,048 vectors once they serve. A row without a vector in that index is due for embedding. `LINA_EMBEDDING_MODEL` has no default. Without it a new store embeds nothing and search uses words alone, and an upgraded store keeps serving and filling its stored index.
 
 | Width | Table | Column | Used by |
 | --- | --- | --- | --- |
