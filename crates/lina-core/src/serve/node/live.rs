@@ -38,20 +38,21 @@ impl Live {
 }
 
 pub(in crate::serve) struct Reports {
-    started: SystemTime,
+    recorded_since: f64,
     current: HashMap<Uuid, (SystemTime, Option<Live>)>,
 }
 
-impl Default for Reports {
-    fn default() -> Self {
+impl Reports {
+    pub(in crate::serve) fn new(hold: std::time::Duration) -> Self {
+        let started = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap();
         Self {
-            started: SystemTime::now(),
+            recorded_since: started.saturating_sub(hold).as_secs_f64(),
             current: HashMap::new(),
         }
     }
-}
 
-impl Reports {
     pub(super) fn record(&mut self, machine: MachineId, at: SystemTime, live: Option<Live>) {
         self.current.insert(machine.0, (at, live));
     }
@@ -71,12 +72,7 @@ impl Reports {
                 )
             })
             .collect();
-        times["started"] = serde_json::json!(
-            self.started
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .unwrap()
-                .as_secs_f64()
-        );
+        times["recorded_since"] = serde_json::json!(self.recorded_since);
         times
     }
 

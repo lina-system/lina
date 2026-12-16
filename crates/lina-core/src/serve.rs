@@ -330,7 +330,7 @@ pub async fn serve_with_readers(
         spool: core.spool,
         stall: core.stall,
         started: Instant::now(),
-        reports: Mutex::default(),
+        reports: Mutex::new(node::live::Reports::new(core.hold)),
         stops: broadcast::Sender::new(talk::STOPS),
         tickets: Tickets::new(core.ticket_life),
         token: core.token,

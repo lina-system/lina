@@ -136,8 +136,7 @@ macro_rules! item_select {
                                         AND r.lease_until < now() - make_interval(secs => ",
             $hold,
             ")
-                                    THEN CASE WHEN ", $contacts, "::jsonb IS NULL THEN floor(extract(epoch FROM m.seen_at))::bigint
-                                        WHEN m.token_sha256 IS NOT NULL THEN (", $contacts, "->>m.node_id::text)::bigint END END,
+                                    THEN ", crate::nodes::contact_time!($contacts), " END,
                                 'at', floor(extract(epoch FROM r.state_at))::bigint,
                                 'limit_until', CASE WHEN r.limit_spent OR (r.state = 'queued' AND r.limit_until > now())
                                     THEN floor(extract(epoch FROM r.limit_until))::bigint END,

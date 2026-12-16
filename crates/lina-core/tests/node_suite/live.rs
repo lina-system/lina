@@ -182,6 +182,30 @@ async fn current_contact_reaches_both_views_and_only_a_returning_node_can_omit_a
 }
 
 #[tokio::test]
+async fn restart_preserves_a_recent_legacy_record_but_drops_live_contact() {
+    let (mut h, gate) = gated("livelegacy", &[]).await;
+    let (_, legacy) = h.join("a-old").await;
+    let (_, live) = h.join("b-live").await;
+    h.scripted(&legacy).poll(0, &[]).await;
+    assert_eq!(send(&h.scripted(&live), &report()).await, StatusCode::OK);
+    let (_, before) = api(&h, Method::GET, "/nodes", None).await;
+    assert!(before["nodes"][1]["seenAt"].is_number());
+    let args = owner_args(&gate.0);
+    drop(h.core);
+    h.core = Core::start_with_args(
+        &h.db,
+        &h.magpie,
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let (status, after) = api(&h, Method::GET, "/nodes", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(after["nodes"][0]["name"], "a-old");
+    assert!(after["nodes"][0]["seenAt"].is_number());
+    assert_eq!(after["nodes"][1]["name"], "b-live");
+    assert!(after["nodes"][1]["seenAt"].is_null());
+}
+
+#[tokio::test]
 async fn renewing_a_node_discards_its_contact_and_rejects_the_old_reporter() {
     let (h, _gate) = gated("liveforget", &[]).await;
     let (id, token) = h.join("box").await;
