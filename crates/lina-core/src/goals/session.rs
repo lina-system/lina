@@ -847,8 +847,6 @@ fn task_item(rows: &[Row]) -> fit::Item {
     let (title, state, done_when, after): (&str, &str, &str, Vec<i32>) =
         (row.get(1), row.get(2), row.get(3), row.get(4));
     let mut line = format!("{n}. {title} [{state}] done when: {done_when}");
-    push_opt(&mut line, "; replaces task ", row.get(20));
-    push_opt(&mut line, "; purpose: ", row.get(19));
     if let Some(doer) = row.get::<_, Option<&str>>(10) {
         let _ = write!(line, "; handed to {doer}");
         if let Some(why) = row.get::<_, Option<&str>>(12) {
@@ -862,6 +860,8 @@ fn task_item(rows: &[Row]) -> fit::Item {
     for (i, a) in after.iter().enumerate() {
         let _ = write!(line, "{}{a}", if i == 0 { "; after " } else { ", " });
     }
+    push_opt(&mut line, "; replaces task ", row.get(20));
+    push_opt(&mut line, "; purpose: ", row.get(19));
     let short = format!("{n}. {} [{state}]", fit::clip(title));
     let mut lines = vec![line];
     for row in rows {
