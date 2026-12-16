@@ -1942,6 +1942,9 @@ pub async fn drive(
             Err(error) => note(&folder.log, error),
         }
         if last_attempt {
+            if let Some(file) = pending.file {
+                crate::outbox::retry(&node_root, core, file);
+            }
             return None;
         }
         // A lost end response can race a stop for the released claim. Ask once for the pending request.
