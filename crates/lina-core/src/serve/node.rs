@@ -6,6 +6,7 @@ pub(super) mod check;
 mod kept;
 pub(super) mod live;
 mod model;
+mod named;
 mod probe;
 mod usage;
 
