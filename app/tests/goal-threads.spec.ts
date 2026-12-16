@@ -170,9 +170,18 @@ test("holding a goal or Space previews links until release and restores a previo
     expect(await panel.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(edge);
   }
   await page.mouse.up();
-  await expect.soft(panel).toHaveCount(0, { timeout: 800 });
+  await expect(panel).toHaveCount(0);
+  if (!phoneViewport(page)) {
+    // Dragging a link in WebKit can end the hold with dragend alone.
+    await page.getByLabel("메뉴 펼치기").click();
+    await row.hover();
+    await page.mouse.down();
+    await expect(panel).toBeVisible();
+    await page.mouse.move(page.viewportSize()!.width - 4, 400);
+    await page.mouse.up();
+    await expect(panel).toHaveCount(0);
+  }
   await expect(page).toHaveURL(before);
-  await page.keyboard.press("Escape");
   const other = list(page).locator('[data-goal="G2"] button');
   await other.click();
   await expect(panel.getByTestId("goal-plan").getByRole("list", { name: "계획" })).toBeVisible();

@@ -69,6 +69,7 @@ function Row({ goal, decision, active, muted, preview }: { goal: GoalLine; decis
         }, 500);
       }}
       onPointerUp={release} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
+      onDragStart={cancel} onDragEnd={release}
       onContextMenu={e => { if (held.current) e.preventDefault(); }} onBlur={release}
       onKeyDown={e => { if (e.key === " ") { e.preventDefault(); if (!e.repeat) preview(id); } }}
       onKeyUp={e => { if (e.key === " ") { e.preventDefault(); release(); } }}
