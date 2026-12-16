@@ -143,13 +143,13 @@ pub fn worker_index(home: &Path, role: &str) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The skills a goal may name on a task: `worker_index`, and the entry skills of the kits a task other than code gets
-/// by naming them. A kit gives its skills by kind of work and not by role, so a skill marked for no model still enters
-/// its kit this way.
-pub fn goal_index(home: &Path, role: &str) -> BTreeMap<String, String> {
-    let mut index = worker_index(home, role);
+/// Only explicit multi-model requests belong in the goal's index. The kit supplies the rest.
+pub const GATED: [&str; 3] = ["arena", "swarm", "interrogate"];
+
+pub fn goal_index(home: &Path, _role: &str) -> BTreeMap<String, String> {
+    let mut index = BTreeMap::new();
     for (name, skills) in read_tier(&home.join("skills"), true) {
-        if crate::goals::worker::kit_entries().any(|entry| entry == name)
+        if GATED.contains(&name.as_str())
             && let Ok([skill]) = <[Skill; 1]>::try_from(skills)
         {
             index.insert(name, one_line(&skill.description));
