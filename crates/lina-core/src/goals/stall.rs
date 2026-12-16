@@ -63,6 +63,33 @@ const QUIET: &str = "SELECT r.run_id, r.claim, t.goal_id, r.task_id,
 const TOLD: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1
     AND data @> jsonb_build_object('kind', 'progress_stalled', 'run_id', $2::uuid, 'since_us', $3::bigint))";
 
+/// Parts (subagents) of running runs that have not ended and wrote nothing of their own past `$2` seconds, with the time
+/// they went quiet (lina#1660). Only rows of the current claim count, so a replaced claim's rows neither start nor clear
+/// a part's quiet time. A part is quiet from the latest of its own rows, its `retry` rows included, and the end of its
+/// own time budget (`until` on its latest `start`). A part the engine queued has sent no `start` and is not read. The
+/// run must wait on nothing the run-level rule reads as a wait: an open to-do on its task holds every part.
+const PARTS: &str = "SELECT r.run_id, t.goal_id, r.task_id, p.id, p.agent, p.seq,
+        floor(extract(epoch FROM $1::timestamptz - p.since))::bigint AS quiet,
+        (extract(epoch FROM p.since) * 1000000)::bigint AS since,
+        (extract(epoch FROM r.state_at) * 1000000)::bigint AS claim_us
+    FROM goals.runs r JOIN goals.tasks t USING (task_id),
+    LATERAL (SELECT a.data->>'id' AS id, max(a.seq) AS seq,
+            greatest(max(a.at), to_timestamp((array_agg((a.data->>'until')::bigint ORDER BY a.seq DESC)
+                FILTER (WHERE a.kind = 'subagent'))[1])) AS since,
+            (array_agg(a.data->>'state' ORDER BY a.seq DESC) FILTER (WHERE a.kind = 'subagent'))[1] AS state,
+            (array_agg(a.data->>'agent' ORDER BY a.seq DESC) FILTER (WHERE a.kind = 'subagent'))[1] AS agent
+        FROM goals.run_activity a WHERE a.run_id = r.run_id AND a.kind IN ('subagent', 'retry')
+          AND (a.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
+        GROUP BY a.data->>'id') p
+    WHERE r.state = 'running' AND r.lease_until > $1 AND p.state = 'start'
+      AND NOT EXISTS (SELECT FROM goals.end_reports e WHERE e.run_id=r.run_id AND e.claim=r.claim AND e.state='pending')
+      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = r.task_id AND w.state = 'open'
+          AND NOT goals.went_ahead(w.todo_id))
+      AND p.since <= $1::timestamptz - make_interval(secs => $2)
+    ORDER BY r.run_id, p.id";
+const PART_TOLD: &str = "SELECT EXISTS (SELECT FROM goals.decisions WHERE goal_id = $1
+    AND data @> jsonb_build_object('kind', 'part_stalled', 'run_id', $2::uuid, 'part', $3::text, 'since_us', $4::bigint))";
+
 /// Marks each run quiet past `stall.wake` as `progress_stalled` once per quiet spell, and stops each run quiet past
 /// `stall.stop`. `now` is the clock the thresholds are read on.
 pub async fn runs_stall(
@@ -72,7 +99,9 @@ pub async fn runs_stall(
 ) -> Result<(), StoreError> {
     lock(tx).await?;
     let wake = stall.wake.as_secs_f64();
+    let mut quiet_runs = Vec::new();
     for row in tx.query(QUIET, &[&now, &wake]).await? {
+        quiet_runs.push(row.get::<_, uuid::Uuid>("run_id"));
         let quiet: i64 = row.get("quiet");
         if quiet >= i64::try_from(stall.stop.as_secs()).unwrap_or(i64::MAX) {
             let cause = format!("{STALLED}: no activity for {} minutes", quiet / 60);
@@ -87,7 +116,46 @@ pub async fn runs_stall(
             mark(tx, &row, quiet, stall.stop).await?;
         }
     }
+    // A quiet run is the run-level rule's alone: its parts add no notice of their own, so it wakes the session once.
+    for row in tx.query(PARTS, &[&now, &wake]).await? {
+        if !quiet_runs.contains(&row.get("run_id")) {
+            mark_part(tx, &row).await?;
+        }
+    }
     Ok(())
+}
+
+/// Records one `part_stalled` decision for each quiet spell of a part. It stops nothing, starts nothing again and fails
+/// nothing: the goal session decides, and the run's own clock and recovery stay as they are.
+async fn mark_part(tx: &Transaction<'_>, row: &Row) -> Result<(), StoreError> {
+    let (goal, run, part, since) = (
+        GoalId(row.get("goal_id")),
+        RunId(row.get("run_id")),
+        row.get::<_, &str>("id"),
+        row.get::<_, i64>("since"),
+    );
+    if tx
+        .query_one(PART_TOLD, &[&goal.0, &run.0, &part, &since])
+        .await?
+        .get::<_, bool>(0)
+    {
+        return Ok(());
+    }
+    let data = json!({
+        "kind": "part_stalled", "run_id": run.0, "task_id": row.get::<_, uuid::Uuid>("task_id"),
+        "part": part, "agent": row.get::<_, Option<&str>>("agent"), "seq": row.get::<_, i64>("seq"),
+        "claim_at_us": row.get::<_, i64>("claim_us"), "since_us": since, "quiet_seconds": row.get::<_, i64>("quiet"),
+    });
+    let decision = Decision {
+        content: Content::Data(&data),
+        origin: Origin::Default,
+        tier: None,
+        todo: None,
+        message: None,
+        why: Some("A part of the run wrote nothing of its own while the run went on."),
+        turn: None,
+    };
+    decision_add(tx, goal, decision).await
 }
 
 async fn mark(
@@ -141,7 +209,7 @@ pub(super) async fn wake(
     after: Option<SystemTime>,
 ) -> Result<Option<String>, StoreError> {
     let Some(row) = tx.query_opt(UNTOLD, &[&goal.0, &after]).await? else {
-        return Ok(None);
+        return part_wake(tx, goal, after).await;
     };
     let (run, n, quiet, stop): (RunId, i32, i64, i64) =
         (RunId(row.get(0)), row.get(1), row.get(2), row.get(3));
@@ -178,4 +246,53 @@ pub(super) async fn wake(
     why.push_str("\n\n");
     why.push_str(&run_result::quote(run, latest, "last activity", &text));
     Ok(Some(why))
+}
+
+/// Every `part_stalled` mark recorded after `after` whose part is still quiet: its run is running under the claim the
+/// mark was made in, and that claim has no newer row of the part. A part's own progress clears its mark; a row of
+/// another claim does not.
+const PARTS_UNTOLD: &str = "SELECT r.run_id, t.n, d.data->>'part', (d.data->>'quiet_seconds')::bigint,
+        a.seq, a.kind, a.data::text, a.at
+    FROM goals.decisions d JOIN goals.runs r ON r.run_id = (d.data->>'run_id')::uuid JOIN goals.tasks t USING (task_id)
+    JOIN goals.run_activity a ON a.run_id = r.run_id AND a.seq = (d.data->>'seq')::bigint
+    WHERE d.goal_id = $1 AND d.origin = 'default' AND d.data->>'kind' = 'part_stalled'
+      AND d.at > coalesce($2::timestamptz, '-infinity') AND r.state = 'running'
+      AND (d.data->>'claim_at_us')::bigint = (extract(epoch FROM r.state_at) * 1000000)::bigint
+      AND NOT EXISTS (SELECT FROM goals.run_activity n WHERE n.run_id = r.run_id AND n.seq > a.seq
+          AND n.kind IN ('subagent', 'retry') AND n.data->>'id' = d.data->>'part'
+          AND n.data->>'claim_at_us' = d.data->>'claim_at_us')
+    ORDER BY d.at, d.data->>'part'";
+
+/// Why the goal session is woken for parts that stopped making progress while their run goes on: one reason for each,
+/// with the part's last confirmed row quoted as the run's data.
+async fn part_wake(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    after: Option<SystemTime>,
+) -> Result<Option<String>, StoreError> {
+    let rows = tx.query(PARTS_UNTOLD, &[&goal.0, &after]).await?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let reasons = rows
+        .iter()
+        .map(|row| {
+            let (run, n, part, quiet) = (
+                RunId(row.get(0)),
+                row.get::<_, i32>(1),
+                row.get::<_, &str>(2),
+                row.get::<_, i64>(3),
+            );
+            let line = format!("#{} {} {}", row.get::<_, i64>(4), row.get::<_, &str>(5), row.get::<_, &str>(6));
+            format!(
+                "part {part} of run {} of task {n} wrote nothing of its own for {} minutes while the run went on. The \
+                 core does not stop the part or the run for it. If its last activity shows it stuck, send the run a note \
+                 with run_note or change the plan.\n\n{}",
+                run.0,
+                quiet / 60,
+                run_result::quote(run, row.get(7), "last activity of the part", &line)
+            )
+        })
+        .collect::<Vec<_>>();
+    Ok(Some(reasons.join("\n\n")))
 }

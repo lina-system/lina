@@ -182,6 +182,23 @@ export class Parts implements HostedParts {
 			failed && run.closed !== "declined" && run.answers === 1 && message.content.length === 0
 				? sortFailure(message)
 				: undefined;
+		if (!failed) this.progressed(id);
+	}
+
+	/**
+	 * The part's own progress (lina#1660): an answer or a finished tool. The core reads each part's quiet time from these,
+	 * apart from its siblings', and `until` tells it the part's budget runs that long.
+	 */
+	progressed(id: string): void {
+		const run = this.#runsBySubagent.get(id);
+		if (run?.frameId === undefined) return;
+		const left = this.#left(run);
+		this.#send?.({
+			type: "subagent_progress",
+			id: run.frameId,
+			tokens: run.tokens,
+			...(Number.isFinite(left) && left > 0 && { until: Math.ceil((Date.now() + left) / 1000) }),
+		});
 	}
 
 	async settled(result: SingleResult | undefined, spot: PartSpot, signal?: AbortSignal): Promise<PartPlan | undefined> {

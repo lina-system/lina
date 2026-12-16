@@ -760,6 +760,11 @@ export interface components {
             /** @enum {string} */
             state: "start" | "end" | "failed";
             tokens: components["schemas"]["ActivityCount"];
+            /**
+             * Format: int64
+             * @description Only on a start: the end of the part's own time budget in Unix seconds. The part is not quiet before it.
+             */
+            until?: number;
         };
         ActivitySubagentLine: {
             at: components["schemas"]["ActivityAt"];
