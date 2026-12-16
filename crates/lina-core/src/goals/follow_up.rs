@@ -576,7 +576,8 @@ fn question_word(word: &str, after: &[&str]) -> bool {
     if !joined {
         return false;
     }
-    let any = KO_ANY.split_whitespace().any(|end| indefinite(rest, end));
+    // `몇이나` asks how many; `몇` has no indefinite form besides `몇몇`.
+    let any = wh != "몇" && KO_ANY.split_whitespace().any(|end| indefinite(rest, end));
     let none = indefinite(rest, "도")
         && after
             .iter()
@@ -686,6 +687,7 @@ mod tests {
             "얼마 동안 작동했는지 표로 보여 줘",
             "누가 와도 되는지 명단으로 정리해 주세요",
             "어디 가도 되는지 표로 보여 줘",
+            "오류를 몇이나 고쳤는지 표로 보여 줘",
             "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
             "얼마나 빨리 고쳐 줄 수 있어요?",
             "이거 뭐였나",
