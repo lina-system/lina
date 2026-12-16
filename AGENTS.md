@@ -29,8 +29,9 @@ Read `engine/AGENTS.md` before editing under `engine/`. Open the matching skill 
   name the boundary that fails with a repro on `dev`.
 - **Manifesto and architecture:** every change follows `docs/MANIFESTO.md` and `docs/ARCHITECTURE.md`.
   Keep `docs/ARCHITECTURE.md` and `docs/ARCHITECTURE.ko.md` in sync, track
-  gaps as issues, and never write "not yet" in architecture docs. PR authors never add
-  `manifesto-approved` or `architecture-approved`; each requires the owner's explicit approval.
+  gaps as issues, and never write "not yet" in architecture docs. Only the owner may start or sign a
+  [document review](docs/development/ci.md#protected-document-review), even on their own PR.
+  Agents must never set the approval labels, sign, or change the trusted key.
 - For a user-visible change, add `changelog.d/<issue>.md` ([format](changelog.d/README.md)).
   Only the release pull request edits `CHANGELOG.md`.
 - **Commits and PRs:** merge `dev` into the branch before merging; PRs join `dev` as merge

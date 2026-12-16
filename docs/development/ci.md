@@ -37,7 +37,18 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **dev green** | `codex-review-gate.yml` | Latest `dev` push CI run passed, or the pull request carries `dev-red-fix` (fixing dev's red without adding new failures) or `dev-red-approved`. |
-| **Manifesto freeze** | `codex-review-gate.yml` | Changing either edition of the manifesto in `docs/` requires `manifesto-approved`. Changing either edition of the architecture requires `architecture-approved`. The same rules cover their former root paths and either side of a rename. Each label needs explicit owner approval. A repository admin must add it last. [PR authors must never add these labels](../../AGENTS.md#rules-that-apply-everywhere). |
+| **Manifesto freeze** | `codex-review-gate.yml` | The owner [signs each changed document](#protected-document-review) for the current pull request revision. The merge queue checks the signed editions again. |
+
+## Protected document review
+
+The manifesto and architecture each require a separate decision. Protection covers both English and Korean editions in `docs/` and at their former root paths, including either side of a rename. A single maintainer can open a pull request and review it using a signing device only they control. Agents cannot act for the owner.
+
+Before first use, the owner must independently check and pin a dedicated Ed25519 public key in PEM format in `DOCUMENT_OWNER_KEY` in [the gate](../../scripts/ci/codex_review_gate.py) on the default branch. The owner must review any replacement directly. Leave the key empty until then. Protected changes stay blocked while it is empty. Keep the signing device separate from repository automation.
+
+1. Review both editions at the full pull request head SHA. As a repository administrator, add `manifesto-approved` for the manifesto or `architecture-approved` for the architecture. Each label starts a review round.
+2. From the same account, post a separate pull request comment containing only `Review manifesto-approved` or `Review architecture-approved`. In the **Merge gates** run, find **Statement for owner review**. Check the repository, pull request, full SHA, document label, label event and comment ID before signing.
+3. Sign the exact line beginning with `Approve` as UTF-8 with one final LF. Use a raw Ed25519 signature. Edit the original comment to contain exactly the statement on the first line and the Base64 signature on the second. The check runs again.
+4. To withdraw approval, remove the label. Adding it again starts a new round. Deleting the signed comment also invalidates it. A new head requires fresh signatures. If the queue changes a protected edition, update the branch and review the result again.
 
 ## Merge queue and `dev` push split
 
