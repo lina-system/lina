@@ -1,0 +1,134 @@
+import { expect, test, type Page } from "@playwright/test";
+import { sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../src/api/client";
+import { APP, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
+
+test.use({ serviceWorkers: "block" });
+
+const list = (page: Page) => page.getByTestId("goal-list");
+const openList = async (page: Page) => {
+  if (phoneViewport(page)) await page.getByRole("link", { name: "목표 목록" }).click();
+  await expect(list(page)).toBeVisible();
+};
+const goal = (page: Page, id: string) => list(page).locator(`[data-goal="${id}"] a`);
+const backToList = async (page: Page) => {
+  if (phoneViewport(page)) await page.getByTestId("back").click();
+  await expect(list(page)).toBeVisible();
+};
+
+test("goal filter, independent menu, solo, private drafts and return", async ({ page }) => {
+  await page.goto(`${APP}#/talk/ag-1`);
+  const field = page.locator(".agent-talk-form textarea");
+  await field.fill("ordinary");
+  await openList(page);
+  if (!phoneViewport(page)) {
+    await page.getByLabel("메뉴 펼치기").click();
+    await page.getByLabel("고정 해제", { exact: true }).click();
+    await page.getByTestId("nav-talk-1").getByRole("link").click();
+    await expect(list(page)).toBeVisible();
+    await page.getByLabel("메뉴 접기").click();
+    await page.getByLabel("목표 닫기").click();
+    await expect(list(page)).toHaveCount(0);
+    await page.getByLabel("목표 열기").click();
+  }
+  await list(page).getByRole("button", { name: /^내 결정/ }).click();
+  await expect(goal(page, "G12")).toHaveCount(0);
+  await list(page).getByRole("button", { name: /^전체 [0-9]/ }).click();
+  await expect(goal(page, "G12")).toBeVisible();
+  await list(page).getByLabel("Pesk 접기").click();
+  await expect(goal(page, "G1")).toHaveCount(0);
+  await list(page).getByLabel("Pesk 펼치기").click();
+  await list(page).getByLabel("Pesk 목표만 보기").click();
+  await expect(goal(page, "G2")).toHaveCount(0);
+  await list(page).getByRole("button", { name: /솔로/ }).first().click();
+  await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
+  await goal(page, "G1").click();
+  const thread = page.getByTestId("goal-thread");
+  await expect(thread).toContainText("깨지는 변경은 맨 위에 올려 주세요.");
+  if (phoneViewport(page)) await expect(list(page)).toHaveCount(0);
+  await expect(field).toHaveValue("");
+  await field.fill("release draft");
+  await backToList(page);
+  await expect(goal(page, "G2")).toHaveCount(0);
+  await list(page).getByLabel("전체 에이전트").click();
+  await goal(page, "G2").click();
+  await expect(field).toHaveValue("");
+  await field.fill("other draft");
+  await backToList(page);
+  await goal(page, "G1").click();
+  await expect(field).toHaveValue("release draft");
+  const ordinary = page.getByRole("link", { name: "Pesk 일반 대화" });
+  await expect(ordinary.locator(".mark")).toBeVisible();
+  await ordinary.click();
+  await expect(field).toHaveValue("ordinary");
+});
+
+test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {
+  const posts: { path: string; body: TalkRequest }[] = [], messages: AgentTalkHistory["messages"] = [];
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["item", "G1"]],
+    onApi: async (route, url) => {
+      if (route.request().method() === "POST" && url.pathname.endsWith("/talk")) {
+        const body = route.request().postDataJSON() as TalkRequest;
+        posts.push({ path: url.pathname, body });
+        if (posts.length === 1) await route.abort();
+        else if (posts.length === 4) await route.fulfill({ status: 409, json: { code: "goal_unavailable" } });
+        else {
+          messages.push({ role: "user", id: sentMessageId("ag-1", body.id!), content: talkText(body), timestamp: 1800000000 + posts.length });
+          await route.fulfill({ contentType: "text/event-stream", body: 'event: done\ndata: {}\n\n' });
+        }
+        return true;
+      }
+      if (url.pathname !== talkPath("G1")) return false;
+      await route.fulfill({ json: { agent: "ag-1", session_id: "conv-G1", messages } });
+      return true;
+    },
+  });
+  await page.goto("/app/#/talk/ag-1");
+  await openList(page);
+  await goal(page, "G1").click();
+  const thread = page.getByTestId("goal-thread"), field = thread.locator("textarea");
+  const send = async (words: string) => { await field.fill(words); await thread.locator(".talk-send").click(); };
+  await send("first");
+  await thread.getByTestId("talk-resend").click();
+  await expect(thread.getByTestId("talk-unsent")).toHaveCount(0);
+  await send("second");
+  await expect(thread.getByTestId("talk-mine")).toHaveCount(2);
+  await send("refused");
+  await expect(field).toHaveValue("refused");
+  expect(posts.map(p => [p.path, p.body.expected_agent, talkText(p.body)])).toEqual(["first", "first", "second", "refused"].map(text => [talkPath("G1"), "ag-1", text]));
+  expect(posts[0].body.id).toBeTruthy();
+  expect(posts[1].body.id).toBe(posts[0].body.id);
+  expect(posts[2].body.id).not.toBe(posts[1].body.id);
+});
+
+test("an agent history returned in place of a goal never opens the goal composer", async ({ page }) => {
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["item", "G1"]],
+    onApi: async (route, url) => {
+      if (url.pathname !== talkPath("G1")) return false;
+      await route.fulfill({ json: { agent: "ag-1", session_id: "ordinary", messages: [{ role: "assistant", content: "wrong conversation", id: "a", timestamp: 1 }] } });
+      return true;
+    },
+  });
+  await page.goto("/app/#/threads/ag-1/G1");
+  await expect(page.getByText("지난 대화를 읽지 못함")).toBeVisible();
+  await expect(page.locator("textarea")).toHaveCount(0);
+  await expect(page.getByText("wrong conversation")).toHaveCount(0);
+});
+
+test("a narrow goal list returns to the previous scroll position and the full Desk date fits", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 520 });
+  await page.goto(`${APP}#/threads`);
+  const main = page.locator(".phone-main");
+  await goal(page, "G11").scrollIntoViewIfNeeded();
+  const position = await main.evaluate(el => el.scrollTop);
+  expect(position).toBeGreaterThan(0);
+  await goal(page, "G11").click();
+  await expect(page.getByTestId("goal-thread")).toBeVisible();
+  await backToList(page);
+  await expect.poll(() => main.evaluate(el => el.scrollTop)).toBe(position);
+  await page.goto(`${APP}#/desk`);
+  const date = page.locator(".desk-entry time").first();
+  await expect(date).toBeVisible();
+  expect(await date.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});

@@ -10,6 +10,8 @@ A goal's detail has no talk box. Its head names the keeper and gives one way to 
 
 ## Intended behavior
 
+- The goal list opens `#/threads/<agent>/<goal>` in the main pane. The conversation uses the goal's item history and keeps a separate draft per agent, goal and conversation. On phones `#/threads` is its own screen. Back returns to the list. A goal detail remains a separate record.
+
 - A goal's detail (`#/goals/<id>`, or `#/items/<id>` of a goal) shows `<agent> 챙김` and `<agent>와 대화 ›` (`item-chat`). It has no `대화` box, no `메시지` field and no row per message of the goal's session (lina-app#430).
 - The way opens the agent's chat at the goal's card. It is not drawn when the detail is in that agent's sidebar, where the chat stays beside it or under it (lina-app#514).
 - The 할 일 panel head of a goal has no `대화` button (`panel-chat`); it keeps the agent's name and `panel-wide`.
@@ -18,6 +20,7 @@ A goal's detail has no talk box. Its head names the keeper and gives one way to 
 
 ## Sub-features
 
+- `goal-thread` the list, goal history and return to ordinary chat
 - `talk-way` the keeper and the one way from a goal's detail to the agent's chat
 
 ## How to get to it (user POV)
@@ -31,6 +34,7 @@ Preconditions:
 - `verify.mjs doctor` reports `"healthy": true` for this run.
 - The page is `/app/?source=synthetic`.
 
+- **Open a conversation.** From `#/talk/ag-1`, open 목표 on a phone, filter to Pesk, open 릴리스 노트 정리 and type a draft. Check the item history and return to Pesk 일반 대화 with an empty field. The list stays beside the thread only on desktop.
 - **Open it.** On `#/items/G2`, run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive talk`. The goal shows `<agent> 챙김` and `<agent>와 대화 ›`; no `talk`, no `item-talk-history`, no text field, no `대화` box.
 - **Way.** Choose `<agent>와 대화 ›`: the agent's chat opens.
 

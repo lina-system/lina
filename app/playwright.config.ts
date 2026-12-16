@@ -25,6 +25,8 @@ export default defineConfig({
     timeout: 60_000,
   },
   projects: [
+    { name: "goal-webkit", testMatch: /goal-threads\.spec\.ts/, use: { browserName: "webkit", viewport: { width: 1280, height: 800 } } },
+    { name: "goal-phone-webkit", testMatch: /goal-threads\.spec\.ts/, use: { browserName: "webkit", viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } },
     // The chat layout checks run in both engines the owner's devices use (docs/design/chat.md); they set their own sizes.
     { name: "layout-chromium", testMatch: /chat-layout\.spec\.ts/, use: { browserName: "chromium", deviceScaleFactor: 1 } },
     { name: "layout-webkit", testMatch: /chat-layout\.spec\.ts/, use: { browserName: "webkit", deviceScaleFactor: 1 } },

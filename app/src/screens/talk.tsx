@@ -208,7 +208,7 @@ function DockedApproval({ id, label }: { id: string; label?: string }) {
   return <div class="talk-dock" ref={dock} data-testid="talk-dock">{label ? <KindLabel text={label} /> : null}<ItemCard id={id} docked /></div>;
 }
 
-function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
+export function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
   const listed = store.listed(), itemOf = (id: string) => listed.find((row) => row.id === id) ?? store.get("item", id);
   const parts = threadOf(lapsedInPlace(lines, itemOf), now);
   const waiting = parts.flatMap((part) => {
@@ -221,7 +221,7 @@ function threadLayout(lines: readonly ThreadLine[], store: Store, now: number) {
   return { parts, docked, itemOf, approval };
 }
 
-function Thread({ lines, historyPending, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
+export function Thread({ lines, historyPending, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
   const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
   const box = agent && !inPage ? outbox(store.source, agent) : null;
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
@@ -902,7 +902,7 @@ function WaitingBar({ agent, lines }: { agent: string; lines: readonly ThreadLin
   );
 }
 
-function goalStatus(store: Store, agent: string, goal: string) {
+export function goalStatus(store: Store, agent: string, goal: string) {
   const list = store.get("items");
   if (!list || store.status("items") !== "ok") return "unknown";
   return list.items.some(item => item.kind === "goal" && item.id === goal && item.agent === agent && itemOpen(item)) ? "open" : "gone";

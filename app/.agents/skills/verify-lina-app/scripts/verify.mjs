@@ -1324,6 +1324,21 @@ const drivers = {
   },
 
   async talk(page, step) {
+    await step("open a goal conversation, then switch to the keeper's ordinary conversation", async () => {
+      await openApp(page, "#/talk/ag-1");
+      const phone = page.viewportSize().width <= 900;
+      if (phone) await page.getByRole("link", { name: "목표 목록" }).click();
+      const list = page.getByTestId("goal-list");
+      await list.getByLabel("Pesk 목표만 보기").click();
+      await list.locator('[data-goal="G1"] a').click();
+      const thread = page.getByTestId("goal-thread");
+      await thread.getByText("깨지는 변경은 맨 위에 올려 주세요.").waitFor();
+      check((await list.isVisible()) === !phone, "the wrong number of panes remained open");
+      await thread.locator("textarea").fill("Release draft");
+      await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
+      check((await page.getByTestId("agent-talk").locator("textarea").inputValue()) === "", "a goal draft crossed into chat");
+      return new URL(page.url()).hash;
+    });
     await step("open a goal: its keeper and one way to the agent's chat, no talk box, field or history (lina-app#430)", async () => {
       await openApp(page, "#/items/G2");
       const goal = page.getByTestId("screen-goal");

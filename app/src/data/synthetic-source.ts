@@ -675,7 +675,7 @@ export class SyntheticSource implements Source {
       { id: "goal-G1-reply", role: "assistant", content: "변경 목록은 모았고, 항목별 설명을 쓰고 있어요.", timestamp: row.since + 60 },
       { id: "goal-G1-more", role: "user", content: "깨지는 변경은 맨 위에 올려 주세요.", timestamp: row.since + 120 },
     ] : [];
-    return { kind: "data", data: { agent: row?.agent ?? "", session_id: messages.length ? `goal-${id}` : null, messages }, at: nowSeconds() };
+    return { kind: "data", data: { agent: row?.agent ?? "", session_id: row?.conversation_id ?? null, messages }, at: nowSeconds() };
   }
 
   async reopen(id: string): Promise<WriteResult<Item>> {
