@@ -90,7 +90,7 @@ Requests to the 2,048 index:
 
 - A stored row is sent as `extra.input_type` `document`, and a search as `query`: the model encodes them apart. Requests to the 1,024 index carry no `extra`.
 - A request holds at most 8,000 characters in all, and an input at most 4,000. The gateway refused one of about 10,600 characters, and an input holds at most 8,192 tokens.
-- A longer row is not cut. It goes in pieces, and its vector is the mean of its pieces' vectors weighted by their length. A piece the model refuses as too long is split in two, again until a half holds 250 characters or fewer. Then the row gets no vector: the refiner records it in `memory.refine_passed`, and `lina-core reembed` stops with the reason. A row never gets a vector of only some of its pieces.
+- A longer row is not cut. It goes in pieces, and its vector is the mean of its pieces' vectors weighted by their length. A piece the model refuses as too long is split in two, again until a half holds 250 characters or fewer. Then the row gets no vector: the refiner records it in `memory.refine_passed` for that width, and `lina-core reembed` stops with the reason. A row the 1,024 index passed over is due again at 2,048. A row never gets a vector of only some of its pieces.
 
 `lina-core reembed` builds the index of `LINA_EMBEDDING_MODEL` at 2,048 dimensions while the server runs:
 

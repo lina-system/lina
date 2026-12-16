@@ -28,7 +28,7 @@ const DUE: &str = "WITH raw AS (
                 OR EXISTS (SELECT FROM memory.embeddings_2048 AS e WHERE e.kind = raw.kind AND e.item_id = raw.item_id))
             AND ($5 OR NOT EXISTS (SELECT FROM memory.refine_passed AS skipped
                             WHERE skipped.refiner = 'embed'
-                                AND skipped.subject = raw.kind || ':' || raw.item_id::text || ':' || $1 || ':' || md5(raw.body)))
+                                AND skipped.subject = $6::text || raw.kind || ':' || raw.item_id::text || ':' || $1 || ':' || md5(raw.body)))
         ORDER BY n LIMIT $3
     ), sized AS (SELECT newest.*, sum(length(newest.body)) OVER (ORDER BY newest.n) AS total FROM newest)
     SELECT kind, item_id, body, digest FROM sized WHERE total <= $4 OR n = 1 ORDER BY n";
@@ -53,6 +53,18 @@ struct Row {
     digest: String,
 }
 
+/// A passed row's record. The 1,024 index writes it as the previous release writes and reads it, `kind:item:model:digest`,
+/// so every record from before the 2,048 index is one of the 1,024 index. The 2,048 index puts its width first: such a
+/// record starts with a digit where the previous one starts with a kind, so no model's name can make the two meet. A row
+/// the 1,024 index refused whole may fit in the pieces the 2,048 index sends: it is passed over there only once that
+/// index refuses it.
+fn passed_width(index: &Index) -> &'static str {
+    match index.width {
+        Width::Previous => "",
+        Width::Current => "2048:",
+    }
+}
+
 impl Batch {
     pub(in crate::memory) async fn load(
         tx: &Transaction<'_>,
@@ -67,7 +79,14 @@ impl Batch {
         let rows: Vec<Row> = tx
             .query(
                 &DUE.replace("{table}", index.width.table()),
-                &[&index.model, &cut, &ROWS, &CHARS, &indexed_only],
+                &[
+                    &index.model,
+                    &cut,
+                    &ROWS,
+                    &CHARS,
+                    &indexed_only,
+                    &passed_width(&index),
+                ],
             )
             .await?
             .iter()
@@ -172,8 +191,12 @@ impl Refiner for Vectors<'_> {
         batch.save(tx, &stored.vectors).await?;
         for row in &stored.skipped {
             let subject = format!(
-                "{}:{}:{}:{}",
-                row.kind, row.item, batch.index.model, row.digest
+                "{}{}:{}:{}:{}",
+                passed_width(&batch.index),
+                row.kind,
+                row.item,
+                batch.index.model,
+                row.digest
             );
             refine::note(tx, Self::NAME, &subject, TOO_LONG).await?;
         }

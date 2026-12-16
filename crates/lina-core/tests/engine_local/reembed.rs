@@ -869,3 +869,102 @@ async fn the_previous_release_keeps_its_own_model_after_a_switch_to_another_and_
             .all(|r| (r.body["model"] == "next") == (r.body["dimensions"] == 2048)),
     );
 }
+
+/// One model before and after, and a row its 1,024 index passed over as too long: no vector at either width, only the
+/// record. The 2,048 index sends a row in pieces, so the switch leaves it due there; one it refuses too is passed over at
+/// 2,048 once, and the record of the 1,024 index stays as the previous release reads it.
+#[tokio::test]
+async fn a_row_the_previous_index_passed_over_as_too_long_is_embedded_after_the_switch_to_2048() {
+    let db = support::database("passed_over_width");
+    let owner = orchard(&db).await;
+    owner
+        .batch_execute(&format!(
+            "INSERT INTO talk.messages (uid, source, agent_id, role, scope, speaker, content, content_sha256, ts)
+                VALUES ('fruit-5', 'agent', 'alpha', 'user', 'agent', 'owner', 'apple 5 long', 'x', now()),
+                       ('fruit-6', 'agent', 'alpha', 'user', 'agent', 'owner', 'apple 6 never', 'x', now());
+            {}
+            INSERT INTO memory.refine_passed (refiner, subject, reason)
+                SELECT 'embed', 'msg:' || message_id || ':next:' || md5(content), 'too long for the model'
+                FROM talk.messages WHERE uid IN ('fruit-5', 'fruit-6');",
+            index(PREVIOUS, "next", 1, "uid IN ('fruit-1', 'fruit-2', 'fruit-3', 'fruit-4')")
+        ))
+        .await
+        .unwrap();
+    let gateway = Magpie::start(vec![]);
+    gateway.embeddings_each(|text| {
+        if text.contains("never") {
+            return Embed::TooLong;
+        }
+        let mut vector = vec![0.0; 2048];
+        vector[usize::from(text != "orchard" && !text.starts_with("apple"))] = 1.0;
+        Embed::Vector(vector)
+    });
+    let output = reembed(&db, &gateway);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(indexes(&owner).await.1, fruit(&[1, 2, 3, 4]));
+    let engine = StandIn::new("passed_over_width", "after");
+    let core = launch(&db, &gateway, &engine, "next");
+    engine.next(&[answer_frame("answer-1", None, "Saved.")]);
+    say(&core, "Plant a pear tree").await;
+    wait_until("the passed-over row embedded at 2,048", async || {
+        (indexes(&owner).await.1 == fruit(&[1, 2, 3, 4, 5])).then_some(())
+    })
+    .await;
+    let near = "SELECT ref FROM memory.search(ARRAY['nothing'],
+        (SELECT array_agg((n = 1)::int::real ORDER BY n)::vector FROM generate_series(1, 2048) AS n), 'next', 50)
+        WHERE ref LIKE 'msg:fruit-%' ORDER BY ref";
+    owner
+        .batch_execute("SET lina.agent_id = 'alpha'")
+        .await
+        .unwrap();
+    let found: Vec<String> = owner
+        .query(near, &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    owner.batch_execute("RESET lina.agent_id").await.unwrap();
+    assert_eq!(
+        found,
+        [
+            "msg:fruit-1",
+            "msg:fruit-2",
+            "msg:fruit-3",
+            "msg:fruit-4",
+            "msg:fruit-5"
+        ]
+    );
+    let passed = "SELECT count(*) FILTER (WHERE subject LIKE '2048:msg:%:next:%'), count(*) FILTER (WHERE subject LIKE 'msg:%:next:%')
+        FROM memory.refine_passed WHERE refiner = 'embed'";
+    let counts = async || {
+        let row = owner.query_one(passed, &[]).await.unwrap();
+        (row.get::<_, i64>(0), row.get::<_, i64>(1))
+    };
+    wait_until("the row the 2,048 index refuses passed over", async || {
+        (counts().await == (1, 2)).then_some(())
+    })
+    .await;
+    let asked = |g: &Magpie| {
+        g.embedding_requests()
+            .iter()
+            .filter(|r| r.body["input"].to_string().contains("never"))
+            .count()
+    };
+    let before = asked(&gateway);
+    engine.next(&[answer_frame("answer-2", None, "Saved again.")]);
+    say(&core, "Plant a plum tree").await;
+    let plum = "SELECT EXISTS (SELECT FROM talk.messages AS m JOIN memory.embeddings_2048 AS e
+        ON e.kind = 'msg' AND e.item_id = m.message_id WHERE strpos(m.content, 'plum') > 0)";
+    wait_until("the next message embedded", async || {
+        scalar::<bool>(&owner, plum, &[]).await.then_some(())
+    })
+    .await;
+    assert_eq!(asked(&gateway), before);
+    assert_eq!(counts().await, (1, 2));
+    assert_eq!(indexes(&owner).await.0, fruit(&[1, 2, 3, 4]));
+}
