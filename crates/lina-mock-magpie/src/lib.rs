@@ -77,7 +77,7 @@ pub enum Embed {
     Fail,
     Unknown,
 }
-type Embedder = Box<dyn Fn(&str) -> Embed + Send>;
+type Embedder = Box<dyn Fn(&Value, &str) -> Embed + Send>;
 
 #[derive(Clone, Default)]
 struct Shared {
@@ -188,6 +188,10 @@ impl Magpie {
         self.embeddings_each(move |t| embedder(t).map_or(Embed::Fail, Embed::Vector));
     }
     pub fn embeddings_each(&self, embedder: impl Fn(&str) -> Embed + Send + 'static) {
+        self.embeddings_asked(move |_, t| embedder(t));
+    }
+    /// Each text's answer, knowing the request it came in (its model and `dimensions`).
+    pub fn embeddings_asked(&self, embedder: impl Fn(&Value, &str) -> Embed + Send + 'static) {
         *self.shared.embedder.lock().unwrap() = Some(Box::new(embedder));
     }
     pub fn embedding_usage(&self, usage: Value) {
@@ -300,7 +304,7 @@ fn embedded(embedder: &Mutex<Option<Embedder>>, usage: Option<Value>, request: &
         .flatten()
         .enumerate()
     {
-        match embedder(text.as_str().unwrap_or_default()) {
+        match embedder(&request.body, text.as_str().unwrap_or_default()) {
             Embed::Vector(vector) => data.push(json!({"index": index, "embedding": vector})),
             Embed::TooLong => {
                 let b = json!({"error": {"code": "context_length_exceeded", "message": "maximum context length exceeded"}});

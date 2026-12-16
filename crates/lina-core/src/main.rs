@@ -268,8 +268,8 @@ fn magpie() -> Result<Magpie, Error> {
     let url = env::var("MAGPIE_BASE_URL").unwrap_or_else(|_| "http://127.0.0.1:3425/v1".into());
     let m = Magpie::new(&url, &key).map_err(|e| Error::Model(e.into_message()))?;
     Ok(match env::var("LINA_EMBEDDING_MODEL") {
-        Ok(e) => m.with_embedding_model(e),
-        Err(_) => m,
+        Ok(e) if !e.trim().is_empty() => m.with_embedding_model(e.trim().to_owned()),
+        _ => m,
     })
 }
 

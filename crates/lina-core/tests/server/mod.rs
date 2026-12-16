@@ -17,6 +17,8 @@ use crate::support::Database;
 
 pub const TOKEN: &str = "synthetic-app-token";
 pub const KEY: &str = "synthetic-magpie-key";
+/// The embedding model every test core names: no real model's id.
+pub const EMBEDDING: &str = "test-embedding";
 /// The serve arguments of a test that asserts what the goal driver does. Every other test core runs without it, so it
 /// does not queue, wake or judge between a test's steps.
 #[allow(dead_code, reason = "only the binaries that test the driver read it")]
@@ -88,7 +90,8 @@ pub fn command(database: &Database, magpie: &Magpie) -> Command {
         .env("LINA_STORE_OWNER_DSN", database.owner_dsn())
         .env("LINA_APP_TOKEN", TOKEN)
         .env("MAGPIE_API_KEY", KEY)
-        .env("MAGPIE_BASE_URL", magpie.base_url());
+        .env("MAGPIE_BASE_URL", magpie.base_url())
+        .env("LINA_EMBEDDING_MODEL", EMBEDDING);
     // A core does not start without an engine. A target built with the `engine` feature runs every turn of its cores
     // on the real engine. A target built without it builds no real one, so its cores get the stand-in, which is
     // enough for a test that runs no turn. A later `--engine` among a test's own arguments wins.
