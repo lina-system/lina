@@ -874,7 +874,7 @@ pub(super) fn push_quiet(app: &Arc<App>, waiting: &mut Queues, turn: Turn) {
     push(app, waiting, (turn, frames, app.stops.subscribe()));
 }
 
-pub(super) async fn routines(app: Arc<App>) {
+pub(super) async fn routines(app: Arc<App>, now: impl Fn() -> SystemTime) {
     let mut interval = tokio::time::interval(TICK);
     loop {
         interval.tick().await;
@@ -886,7 +886,7 @@ pub(super) async fn routines(app: Arc<App>) {
             }
         }
         let mut waiting = app.waiting.lock().await;
-        let batch = tick::tick(&app.services.store, SystemTime::now().into()).await;
+        let batch = tick::tick(&app.services.store, now().into()).await;
         for turn in batch.turns {
             push_quiet(&app, &mut waiting, turn);
         }
