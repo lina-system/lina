@@ -172,14 +172,16 @@ test("holding a goal or Space previews links until release and restores a previo
   await page.mouse.up();
   await expect(panel).toHaveCount(0);
   if (!phoneViewport(page)) {
-    // Dragging a link in WebKit can end the hold with dragend alone.
+    // A native WebKit link drag can swallow pointerup and the next pointerdown.
     await page.getByLabel("메뉴 펼치기").click();
-    await row.hover();
-    await page.mouse.down();
-    await expect(panel).toBeVisible();
-    await page.mouse.move(page.viewportSize()!.width - 4, 400);
-    await page.mouse.up();
-    await expect(panel).toHaveCount(0);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await row.hover();
+      await page.mouse.down();
+      await expect(panel).toBeVisible();
+      await page.mouse.move(page.viewportSize()!.width - 4, 400);
+      await page.mouse.up();
+      await expect(panel).toHaveCount(0);
+    }
   }
   await expect(page).toHaveURL(before);
   const other = list(page).locator('[data-goal="G2"] button');
