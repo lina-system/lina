@@ -58,7 +58,7 @@ For consultations, conversation changes, handoffs, and worker runs, share only w
 
 ## Resolve the source of disagreement
 
-**Facts.** Check the subject, version, and time. If one agent saw a draft and another saw a signed agreement, check the signed text. Leave a missing fact open.
+**Facts.** Check the subject, version, and time. If one agent saw a draft and another saw a signed agreement, check the signed text. Leave a missing fact open. The same term can mean different things to different people or on different projects. Check whose definition applies and in which context before comparing facts.
 
 **Interpretation.** Check the counterexample that could change the decision. If a signed agreement exempts one version, establish whether the new recording qualifies. Agreement among colleagues cannot erase that exception. When the answer is unclear, say what remains open, why, and which choice it affects.
 
