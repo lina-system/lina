@@ -221,9 +221,11 @@ export function threadLayout(lines: readonly ThreadLine[], store: Store, now: nu
   return { parts, docked, itemOf, approval };
 }
 
-export function Thread({ lines, historyPending, layout, jumpSlot, agent, after, mark, message, inPage = false, onResend, quote }: { lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
+export interface ReadingPosition { reading?: { key: string; gap: number } }
+
+export function Thread({ lines, historyPending, layout, jumpSlot, agent, position, after, mark, message, inPage = false, onResend, quote }: { position?: ReadingPosition; lines: readonly ThreadLine[]; historyPending: boolean; layout: ReturnType<typeof threadLayout>; jumpSlot: RefObject<HTMLDivElement | null>; agent: string | null; after?: { readonly key: string; readonly line: ComponentChildren }; mark?: string; message?: MessageTarget; inPage?: boolean; onResend?: (key: string) => void; quote?: { readonly goal: string | null; readonly toggle: (goal: string) => void } }) {
   const { model, wide, store } = useApp(), list = useRef<HTMLOListElement>(null), atEnd = useRef(true), lastTop = useRef(0);
-  const box = agent && !inPage ? outbox(store.source, agent) : null;
+  const box = position ?? (agent && !inPage ? outbox(store.source, agent) : null);
   const seen = useRef<{ lines: readonly ThreadLine[]; lastMine: string | null }>({ lines: [], lastMine: null });
   const topMessage = useRef<{ element: Element; gap: number } | null>(null), [away, setAway] = useState(false), [unseen, setUnseen] = useState(0);
   const name = agentName(model, agent) || "", { parts, docked, itemOf } = layout;
@@ -568,7 +570,7 @@ export interface Sent {
 }
 interface Refusal { readonly question?: string; readonly line: string; readonly message: string; readonly attached: Attached; readonly quote: Quoted | null; readonly overPrior?: true; readonly goal?: TalkTarget; }
 interface TalkWindow { closed(question: string): void; redraw(): void; failed(line?: string): void; reread(): void; refused(refusal: Refusal): void; }
-interface Outbox { readingPictures: number; reading?: { key: string; gap: number }; draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
+interface Outbox extends ReadingPosition { readingPictures: number; draft: Draft; readonly turns: Sent[]; window: TalkWindow | null; known: number | null; last: string | null; started: number; applied: number; refusal: Refusal | null; lastLine?: string; heldLine?: string; hasHeld: boolean; historyGoing: boolean; revision: number; goalSends: GoalSend[]; }
 const outboxes = new WeakMap<Source, Map<string, Outbox>>(), replyFor = new WeakMap<Sent, Sent>(), liveOwner = new WeakMap<Sent, Sent>(), handedOff = new WeakSet<Sent>();
 let sentKeys = 0;
 

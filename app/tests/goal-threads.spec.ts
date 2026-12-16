@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../src/api/client";
 import { APP, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
+import { longTalk } from "./long-talk";
 
 test.use({ serviceWorkers: "block" });
 
@@ -131,4 +132,28 @@ test("a narrow goal list returns to the previous scroll position and the full De
   const date = page.locator(".desk-entry time").first();
   await expect(date).toBeVisible();
   expect(await date.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
+test("reading a goal preserves the ordinary chat's message position", async ({ page }) => {
+  const talk = longTalk("ag-1", Math.floor(Date.now() / 1000));
+  await serveCore(page, {
+    talk, routes: [...LIST_ROUTES, ["item", "G1"]],
+    onApi: async (route, url) => {
+      if (url.pathname !== talkPath("G1")) return false;
+      await route.fulfill({ json: { ...talk, session_id: "conv-G1", messages: talk.messages.slice(0, 2) } });
+      return true;
+    },
+  });
+  await page.goto("/app/#/talk/ag-1");
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns");
+  const top = () => scroller.evaluate(el => el.scrollTop);
+  await expect.poll(top).toBeGreaterThan(2000);
+  await scroller.evaluate(el => { el.scrollTop = 1600; });
+  await expect(page.locator(".talk-jump").first()).toBeVisible();
+  await openList(page);
+  await goal(page, "G1").click();
+  await expect(page.getByTestId("goal-thread").getByTestId("talk-reply")).toBeVisible();
+  await page.getByRole("link", { name: "Pesk 일반 대화" }).click();
+  await expect(page.getByTestId("agent-talk").getByTestId("talk-reply")).toHaveCount(talk.messages.length / 2);
+  await expect.poll(top).toBeCloseTo(1600, 0);
 });

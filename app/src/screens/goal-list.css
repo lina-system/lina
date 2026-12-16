@@ -1,6 +1,8 @@
 .split[data-rail] { --rail: 180px; --goals: 0px; --sidebar-width: calc(var(--rail) + var(--goals)); grid-template-columns: var(--rail) minmax(0, 1fr); }
 .split[data-rail=compact] { --rail: 72px; }
 .split[data-rail]:has(> .goal-list) { --goals: 220px; grid-template-columns: var(--rail) var(--goals) minmax(0, 1fr); }
+/* At the inspector breakpoint leave room for the 360px chat, its line and a 320px report. */
+.split[data-rail=compact]:has(> .goal-list) { --goals: clamp(176px, 100vw - 754px, 220px); }
 .split[data-rail] > .sidebar { padding: 6px 9px 10px; }
 .split[data-rail] .goal-menu { display: flex; align-items: center; min-height: var(--toolbar); justify-content: center; }
 .split[data-rail] .goal-menu button { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: var(--touch-min); min-height: var(--touch-min); font-size: var(--text-small); gap: 8px; }
@@ -77,4 +79,7 @@
   .split[data-rail=compact] .sidebar-foot > .nav-group { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .split[data-rail=compact] .goal-menu { min-height: 32px; }
   .split[data-rail=compact] .goal-menu button, .split[data-rail=compact] .sidebar-foot a { min-height: 32px; }
+}
+@media (prefers-color-scheme: dark) {
+  .goal-list :is([aria-current],.is-decision,.goal-reset), .goal-solo :is(a,button), .thread-context a, .thread-head a, .stack .goal-menu { color: color-mix(in srgb, var(--accent) 64%, var(--label)); }
 }

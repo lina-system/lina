@@ -1674,6 +1674,11 @@ const drivers = {
       await rows.first().waitFor();
       check((await rows.count()) === 3, "the agents listed: " + (await rows.count()));
       const row = (index) => page.getByTestId("nav-talk-" + index);
+      if (wide) {
+        const menu = page.getByRole("button", { name: "메뉴 펼치기", exact: true });
+        await menu.click();
+        check(await page.getByTestId("goal-list").isVisible(), "expanding the menu hid the goal list");
+      }
       await row(0).getByTestId("talk-preview").waitFor({ timeout: 5_000 });
       const first = await text(row(0).getByTestId("talk-preview"));
       check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);

@@ -7,7 +7,7 @@ import { href, linkClick, type Route } from "../router";
 import { AgentMark, ErrorLine, useApp } from "../ui/parts";
 import { SEP, THREAD_WORD as T, W } from "../words";
 import { goalProgress } from "./goal-list";
-import { failedLine, goalStatus, keptLines, talkError, Thread, threadLayout, withGoalSends, type GoalSend } from "./talk";
+import { failedLine, goalStatus, keptLines, talkError, Thread, threadLayout, withGoalSends, type GoalSend, type ReadingPosition } from "./talk";
 import { hasAttached, NO_ATTACHED, partsOf, type Attached } from "./talk-attach";
 import { TalkField } from "./talk-field";
 
@@ -23,6 +23,7 @@ export function ThreadHead({ route: { id, agent } }: { route: Address }) {
 }
 
 interface Mailbox {
+  readonly position: ReadingPosition;
   text: string; attached: Attached; reading: number; sends: GoalSend[]; error?: string;
   view?: { redraw(): void; refresh(): void };
 }
@@ -33,7 +34,7 @@ function mailbox(store: Store, goal: GoalItem) {
   const key = JSON.stringify([goal.agent, goal.id, goal.conversation_id]);
   const all = boxes.get(store) ?? new Map<string, Mailbox>();
   boxes.set(store, all);
-  const box: Mailbox = all.get(key) ?? { text: "", attached: NO_ATTACHED, reading: 0, sends: [] };
+  const box: Mailbox = all.get(key) ?? { position: {}, text: "", attached: NO_ATTACHED, reading: 0, sends: [] };
   all.set(key, box);
   return box;
 }
@@ -139,7 +140,7 @@ function Conversation({ goal }: { goal: GoalItem }) {
         {model.todos.rows.filter(t => t.goal_id === id).map(todo => <a key={todo.id} href={href({ name: "item", id: todo.id })} onClick={linkClick}>{W.todos}{SEP}{todo.title}</a>)}
         <CardReports id={id} />
       </div>
-      {lines.length > 0 && <Thread lines={lines} historyPending={false} layout={layout} jumpSlot={jumpSlot} agent={agent} onResend={resend} />}
+      {lines.length > 0 && <Thread lines={lines} position={box.position} historyPending={false} layout={layout} jumpSlot={jumpSlot} agent={agent} onResend={resend} />}
     </div>
     {wide ? composer : <div class="talk-controls"><div class="talk-jump-bar" ref={jumpSlot} />{layout.approval}{composer}</div>}
   </section>;
