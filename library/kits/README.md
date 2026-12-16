@@ -92,3 +92,45 @@ The same answer applies to a skill another skill calls.
 ## The check on this folder
 
 `crates/lina-core/tests/kits.rs` reads every kit folder here and fails when one lacks a part: a manifest that parses, a sample config that is a YAML mapping, a skill folder for each name in the four skill lists, and the file of each `rerun` script. It parses the example above too. `kits::bundled()` holds the manifest of every kit folder here, and the same tests fail when a folder is missing from it, so a new kit adds its manifest there.
+
+The same tests follow every reference in `../skills/` and fail on a relative link or a `principle-` name that leads nowhere, and on a link from a skill a kit gives to one none of its runs hold.
+
+## What a change reaches
+
+A skill such as `principle-prove-it-works` is shared, so a change made for one kit changes the others. From the checkout, list what a change reaches:
+
+```sh
+cargo run -p lina-core -- library impact $(git diff --name-only origin/dev -- library)
+```
+
+The answer comes from the manifests and the pages, so there is no list to keep. `skills` holds the changed skills and every skill that leads to one of them, `kits` the kinds of work whose runs are given a changed skill (`other` is a run no kit claims), `pages` the pages outside `skills/` that changed or name one, and `checks` the scripts to run again. A page that builds a path from a placeholder such as `../<name>/SKILL.md` counts as leading to every skill. When the readers of a changed file cannot be told, `everything` says why and the answer holds every skill and kit.
+
+## What a step can open
+
+```sh
+cargo run -p lina-core -- library offer operations operations-health
+```
+
+This lists what a run of a kind of work (`other` is a run no kit claims) chooses among once a step has opened the skills named after it. `open` holds the entry skills and those, `offered` the skills they name with each one's `description`, `held` the rest the run is given, and `withheld` what was named and the run is not given. A `description` says when the skill applies and what to do then. The tests hold the list to what a worker is given, hold each of the 24 principles as a page of its own, and fail when one loses what it asks for.
+
+## Results to run again
+
+A result of a check stands only while what it was run on is the same. Write down each result with the skills and kinds of work it was run on, and the conditions it was run under:
+
+```json
+[{"check": "a restart that fails its health check is rolled back", "passed": true,
+  "skills": ["operations-change"], "kits": ["operations"],
+  "conditions": {"permission to restart": "granted"}}]
+```
+
+`library record <results file>` prints them with a digest of each library file and the core's version. Keep that as the evidence. Before you rely on it, write the conditions as they are now as one JSON object and run `library recheck <evidence file> <conditions file>`. It prints the results that stand and those to run again with the reasons, and fails when there is one to run again.
+
+| What differs | Results to run again |
+| --- | --- |
+| A library file | Those whose skills or kinds of work the change reaches |
+| A condition's value, or it is not given now | Those run under it |
+| A condition no result names, the core's version, or a file whose readers cannot be told | All |
+| The result did not pass, a stopped one included | That one |
+| The result names no skill and no kind of work, and the library changed | That one |
+
+These commands read files and print. They change no run, goal or library file, and the core never reads their answer.
