@@ -265,7 +265,7 @@ fn says(sentence: &str, asked: bool) -> Says {
     let compact = words.concat();
     let outside = self::words(&unquoted(sentence));
     let outside: Vec<&str> = outside.iter().map(String::as_str).collect();
-    if let Some(says) = request(&words).or_else(|| request_ko(&outside, &compact)) {
+    if let Some(says) = request(&words).or_else(|| request_ko(&words, &outside, &compact)) {
         return says;
     }
     if asked || question(&words) || question_ko(&words, &compact) {
@@ -449,7 +449,7 @@ fn verb_in(list: &str, verb: &str) -> bool {
 
 /// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something, or to be shown what the result is or rests
 /// on, asks; asking for anything else wants it.
-fn request_ko(words: &[&str], compact: &str) -> Option<Says> {
+fn request_ko(words: &[&str], outside: &[&str], compact: &str) -> Option<Says> {
     let (rest, can) = asked_for(compact)?;
     let verb = rest
         .strip_suffix("주시")
@@ -468,7 +468,7 @@ fn request_ko(words: &[&str], compact: &str) -> Option<Says> {
             || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
     });
     Some(
-        if tells || about_the_result || (can && asks_ko(words, question_word)) {
+        if tells || about_the_result || (can && asks_ko(outside, question_word)) {
             Says::Asks
         } else {
             Says::Wants
@@ -524,6 +524,9 @@ fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool) -> bool {
     })
 }
 
+/// Words after `얼마` that make it a span of time rather than a question (`얼마 전에 만든 표`).
+const KO_SPAN: &str = "전 전에 후 후에 뒤 뒤에 동안";
+
 /// A word that asks which, who or what, with any particle or verb ending after it. The same word with `-나`, `-든` or
 /// `-라도` straight after it or after a particle, or `몇몇`, means any or some and asks nothing (`누구나 읽기
 /// 쉽게`, `어디서나`, `몇몇 오류를`); after a verb ending `-나` asks (`이거 뭐였나`). With `-도` and a negation in a later
@@ -534,6 +537,9 @@ fn question_word(word: &str, after: &[&str]) -> bool {
             .split_whitespace()
             .any(|some| word.starts_with(some))
     {
+        return false;
+    }
+    if word == "얼마" && after.first().is_some_and(|next| listed(KO_SPAN, next)) {
         return false;
     }
     let Some(wh) = KO_WH
@@ -656,6 +662,8 @@ mod tests {
     #[test]
     fn questions_and_thanks_correct_nothing() {
         for said in [
+            "“누가 승인했는지” 표로 보여 줘",
+            "“어떤 오류를 수정했는지” 목록으로 정리해 주세요",
             "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
             "얼마나 빨리 고쳐 줄 수 있어요?",
             "이거 뭐였나",
@@ -806,6 +814,7 @@ mod tests {
     #[test]
     fn what_is_still_wanted_corrects_even_asked_as_a_question() {
         for said in [
+            "얼마 전에 만든 표를 다시 만들어 줄 수 있어요?",
             "이거 4월로 바꿔 줄 수 있어요?",
             "몇몇 오류를 고쳐 주세요",
             "누구나 읽기 쉽게 바꿔 주세요",
