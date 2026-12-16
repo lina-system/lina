@@ -4,7 +4,15 @@
 
 **Your world. One connected mind.**
 
-Personal agents that carry conversation, experience, and work through to verified outcomes.
+LINA helps people and teams give their full attention to their work.
+
+Work calls for countless decisions. People have to remember details, check facts, and coordinate with others. As work piles up, these demands take time and attention away from what people do best.
+
+LINA learns what people intend and how they work. It remembers how the work has progressed and why people made each decision. It notices gaps between what people and agents do and fills them on its own.
+
+LINA gets needed work under way, clears up misunderstandings, and brings people the context they need when a decision calls for their judgment.
+
+As LINA takes on more work, people should have less to remember and manage. They should be able to accomplish more and give their expertise and creativity more of their attention.
 
 We're building agents that know you and that you can count on: agents to think aloud with, share a ridiculous idea with, and trust to get things done. LINA is the first of them. A conversation is worth having even when it produces no deliverable.
 
@@ -24,7 +32,7 @@ The machinery can have a thousand sessions. You should never have to carry a mes
 
 ## Many agents, one mind
 
-LINA is more than a single agent. Inside it are agents with different names and voices. They share one memory and follow the same rules, so whichever one you tell, you never have to say it again.
+LINA has agents with different names and voices. They all follow the same rules. When they can share the context, you only need to explain it once, whichever agent you tell.
 
 Each agent has its own relationship with you, and it deepens over time. Moods are felt, not acted. An agent can get angry with you, and making up is not a button. The work still gets done.
 
@@ -32,9 +40,11 @@ Each agent has its own relationship with you, and it deepens over time. Moods ar
 
 Start with something you want to solve. One sentence is enough to begin.
 
-Talk it through with LINA. Find the thing worth doing together. That becomes a goal: an outcome in your own words, with a clear sign of when it is reached.
+A conversation with LINA can reveal something worth doing together. A goal specifies the intended outcome and the criteria for verifying that the outcome has been achieved.
 
 The need can surface halfway through a joke, a complaint, or an unrelated conversation. LINA remembers those loose ends, notices what keeps coming up, and brings back useful suggestions. A passing thought should not need a project kickoff ceremony to survive.
+
+You’ve been wanting to try a weekend pottery wheel class. Now two studios are welcoming beginners. The pleasure of learning and trying something new is reason enough for LINA to take the initiative. Even if you haven’t asked, LINA checks the times and costs and tells you while you can still choose. You decide whether to take either class or let this one pass.
 
 ## The legwork belongs to the agents
 
@@ -56,7 +66,7 @@ So switch devices or move to a new computer whenever you need to. Your work cont
 
 ## Bring bold imagination into reality. Prove it with results that work.
 
-Whoever takes on the work owns it to the end. LINA doesn't hand you a checklist of obvious next steps or wait to be nudged. It doesn't call something done until it can show that it works. What LINA delivers is proof, not a progress report.
+Whoever takes on the work owns it to the end. LINA doesn't hand you a checklist of obvious next steps or wait to be nudged. When LINA tells you the work is done, it shows you the evidence that it works. What LINA delivers is proof, not a progress report.
 
 Give your agents memory, and let accumulating experience shape each one's character. Test the eccentric idea, keep a lab notebook, and keep only what works.
 
