@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-work/
+dist-prototype/
 captures/
 verify-runs/
 test-results/
