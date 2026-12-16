@@ -13,6 +13,7 @@ const OFFERED: &[&str] = &[
     "write",
     "clarify",
     "goal_open",
+    "kind",
     "open",
     "remember",
     "search",

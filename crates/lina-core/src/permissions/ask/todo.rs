@@ -212,6 +212,7 @@ impl Todo {
         tx: &Transaction<'_>,
         keeper: &AgentId,
         asked_in: Uuid,
+        label: Option<&str>,
     ) -> Result<(), StoreError> {
         let Key::Question { conversation, .. } = &self.key else {
             return Ok(());
@@ -261,7 +262,7 @@ impl Todo {
             if self.approval.is_none() && !secret && !self.recommend.is_empty() {
                 goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?;
             }
-            point::card_asked_in(tx, *conversation, todo.0, asked_in).await?;
+            point::card_asked_in(tx, *conversation, todo.0, asked_in, label).await?;
         }
         Ok(())
     }
@@ -378,7 +379,7 @@ pub async fn show_next(tx: &Transaction<'_>, once_key: &str) -> Result<(), Store
         )
         .await?;
     }
-    point::card(tx, conversation, todo).await?;
+    point::card(tx, conversation, todo, None).await?;
     Ok(())
 }
 

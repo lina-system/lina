@@ -32,6 +32,7 @@ use crate::permissions::keep::{
 use crate::permissions::policy::{self, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
+use crate::talk::kinds;
 use crate::talk::subagent;
 use crate::tools::Tools;
 use crate::wire::frame::{Ask, Call, Verdict};
@@ -576,7 +577,7 @@ impl Host<'_> {
             if let Some(answer) = todo::answered_before(tx, &same).await? {
                 return Ok(Some(answer));
             }
-            self.card(tx, &call.call, &call.tool, arguments, question)
+            self.card(tx, &call.call, &call.tool, arguments, question, None)
                 .await?;
             Ok(None)
         });
@@ -607,6 +608,8 @@ impl Host<'_> {
         }
     }
 
+    /// A card this opens on the approval floor carries the label of the pair the turn named, when it named one.
+    /// Naming a pair never lets a call through or skips its card.
     async fn stage_or_ask(
         &self,
         call: &str,
@@ -619,8 +622,9 @@ impl Host<'_> {
         let command = (name == "bash")
             .then(|| arguments["command"].as_str())
             .flatten();
+        let on_floor = floor::on_floor(question, command);
         let acts: Vec<(String, String)> = match command {
-            _ if floor::on_floor(question, command) => Vec::new(),
+            _ if on_floor => Vec::new(),
             Some(text) => vec![act_key("bash", text)],
             None => std::iter::once(act_key(name, ""))
                 .chain(targets.iter().map(|t| act_key(name, t)))
@@ -645,7 +649,12 @@ impl Host<'_> {
                     return Ok(Some(row.get(0)));
                 }
             }
-            self.card(tx, call, name, arguments, question).await?;
+            let label = match on_floor {
+                true => kinds::named_label(tx, self.turn).await?,
+                false => None,
+            };
+            self.card(tx, call, name, arguments, question, label.as_deref())
+                .await?;
             Ok(None)
         })
         .await
@@ -659,6 +668,7 @@ impl Host<'_> {
         name: &str,
         arguments: &Value,
         question: &Question,
+        label: Option<&str>,
     ) -> Result<(), StoreError> {
         record_card(
             tx,
@@ -667,6 +677,7 @@ impl Host<'_> {
             name,
             arguments,
             question,
+            label,
         )
         .await
     }
@@ -679,9 +690,10 @@ pub(crate) async fn record_card(
     name: &str,
     arguments: &Value,
     question: &Question,
+    label: Option<&str>,
 ) -> Result<(), StoreError> {
     Todo::new(conversation, name, arguments, question)
-        .open(tx, agent, turn)
+        .open(tx, agent, turn, label)
         .await?;
     let mut asked = json!(question.asked());
     asked["version"] = json!(content_version(name, arguments));
