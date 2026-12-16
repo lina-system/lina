@@ -524,10 +524,10 @@ fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool) -> bool {
     })
 }
 
-/// Words after `얼마` that make it a span of time rather than a question (`얼마 전에 만든 표`).
-const KO_SPAN: &str = "전 전에 후 후에 뒤 뒤에 동안";
+/// Words after `얼마` that make it a past time rather than a question (`얼마 전에 만든 표`; `얼마 동안` asks).
+const KO_SPAN: &str = "전 전에";
 
-/// Endings of a clause that holds whatever the answer is (`누가 봐도`, `어디서 봐도`): the question word there means any.
+/// Endings of a clause that holds whatever the answer is (`누가 봐도`, `어디서 봐도`): the question word right before it means any.
 const KO_EVEN_IF: &str = "아도 어도 해도 봐도 와도 줘도 가도 써도";
 
 /// A word that asks which, who or what, with any particle or verb ending after it. The same word with `-나`, `-든` or
@@ -543,8 +543,8 @@ fn question_word(word: &str, after: &[&str]) -> bool {
         return false;
     }
     if after
-        .iter()
-        .any(|w| KO_EVEN_IF.split_whitespace().any(|end| w.ends_with(end)))
+        .first()
+        .is_some_and(|w| KO_EVEN_IF.split_whitespace().any(|end| w.ends_with(end)))
     {
         return false;
     }
@@ -673,6 +673,8 @@ mod tests {
         for said in [
             "“누가 승인했는지” 표로 보여 줘",
             "“어떤 오류를 수정했는지” 목록으로 정리해 주세요",
+            "어떤 오류가 재시도해도 남는지 표로 보여 줘",
+            "얼마 동안 작동했는지 표로 보여 줘",
             "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
             "얼마나 빨리 고쳐 줄 수 있어요?",
             "이거 뭐였나",
