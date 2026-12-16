@@ -2,7 +2,13 @@
 
 > Architecture: [Core domains](../ARCHITECTURE.md#core-domains)
 
-> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#core-domains) places agent identity, personas, relationships and closeness, mood, tastes, inner reflection, and the internal feed (SNS) in the `world` domain. The core currently manages agent settings, folders, and tastes. Per-agent closeness, mood, inner reflection, and the internal feed remain planned.
+> **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#core-domains) places agent identity, personas, relationships and closeness, mood, tastes, inner reflection, and the World Timeline in the `world` domain. The core currently manages agent settings, folders, and tastes. Per-agent closeness, mood, inner reflection, and the World Timeline remain planned.
+
+## World Timeline and Information Feed
+
+In the [product design](../ARCHITECTURE.md#work-knowledge-and-client-contract), the World Timeline shows fictional events and reactions in time order. Preserve their origin in an agent's memories. A fictional event cannot establish a real deadline, a person's intent, or permission to act.
+
+The [Information Feed](https://github.com/lina-system/lina/issues/807) combines eligible news from agents for each person, ranked by interest. Test each surface with the other disabled. Reading, sharing, or removing an item on one must leave the other surface's reading position and content intact. [Quoting an item](talk.md#message-destinations) prepares a draft. Check current access before resolving the source again.
 
 ## Agents and settings
 

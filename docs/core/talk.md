@@ -41,3 +41,15 @@ Every client sends the owner's input in one shape, and the core turns it into th
 ## Two-axis request routing and kind labels
 
 > **Current implementation vs ARCHITECTURE.** [ARCHITECTURE.md](../ARCHITECTURE.md#core-domains) and [ARCHITECTURE.md](../ARCHITECTURE.md#built-in-library) define two-axis request routing (`what`: work target or type, and `how`: execution method) that composes matching playbook parts onto the turn and emits a `kind_label` on commitments. Today, the OpenAPI schema (`docs/api/talk.yaml`) and `lina-app` display pill ([cards.md](../design/cards.md#kind-label)) are implemented, while the core router, two-axis playbook composition, and `kind_label` emission are tracked in #522, #524, and #537.
+
+[Intake](goals.md#unified-intake) decides where a message goes. Talk selects guidance for the requested outcome. A goal assigns work to a worker separately. Ordinary conversation can finish with an answer. When only the method is clear, leave the target open. Preparing guidance for editing cannot turn a request for review into permission to edit.
+
+**Proposed extension for goals.** The [library](../../library/README.md#how-assets-load-today) has four layers. Base rules take precedence. Talk attaches matching playbook parts to the relevant turn. A goal would consult the same parts for [planning and verification](goals.md#task-handoff-and-proof) without copying the conversation prompt into the worker brief. Work kits provide execution methods. Official scenarios reference those layers and follow the same approval checks. The current [architecture](../ARCHITECTURE.md#built-in-library) limits playbook attachment to conversation turns.
+
+## Message destinations
+
+The [agent chat picker](../../app/src/screens/talk.tsx) targets one message. Successful delivery or explicit cancellation clears that selection. [Checking the effect on the next run](https://github.com/lina-system/lina/issues/793) is a separate step.
+
+**Goal thread design.** Opening a goal thread keeps subsequent messages with that goal. Keep one draft for ordinary chat and one per goal. Changing an agent filter, inspecting related work, or opening a Desk file preserves the draft and its destination. A feed quotation starts as a draft. None of these actions transfers responsibility, sends a message, or grants approval.
+
+If access disappears or the goal closes, keep the draft and prevent delivery elsewhere. When a receipt is lost, reconcile the original request before retrying with the same identity. Check that two messages in one thread stay there, that a one-time selection expires after one successful send, and that a retry delivers the instruction only once. Verify receipt, the next run's use of the instruction, and the final result separately.

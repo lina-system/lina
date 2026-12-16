@@ -4,7 +4,7 @@
 
 [한국어](AGENT-ROLES.ko.md) · [Workflows](WORKFLOWS.md) · [Assignment examples](design/agent-roles-guide.md)
 
-These design principles distinguish an agent's identity, the help it gives, and its responsibility for the result. The [goal record](core/goals.md) already names a responsible agent and tracks the evidence for each task. The examples include [proposed ways to consult another agent and transfer responsibility](#existing-checks-and-proposed-behavior).
+These design principles distinguish an agent's identity, the help it gives, and its responsibility for the result. The [goal record](core/goals.md) already names a responsible agent and tracks the evidence for each task. The final section distinguishes [existing checks from proposed behavior](#existing-checks-and-proposed-behavior) for the consultation and transfer examples.
 
 “I changed the last line of the song. Can we still release this version on Friday?”
 
@@ -62,6 +62,8 @@ For consultations, conversation changes, handoffs, and worker runs, share only w
 
 **Facts.** Check the subject, version, and time. If one agent saw a draft and another saw a signed agreement, check the signed text. Leave a missing fact open. The same term can mean different things to different people or on different projects. Check whose definition applies and in which context before comparing facts.
 
+Several agents may read the same document and reach the same conclusion. That still counts as one source. The responsible agent checks the original and its revision and remains accountable for verifying the result after consulting another agent or obtaining a model judgment.
+
 **Interpretation.** Check the counterexample that could change the decision. If a signed agreement exempts one version, establish whether the new recording qualifies. Agreement among colleagues cannot erase that exception. When the answer is unclear, say what remains open, why, and which choice it affects.
 
 **Taste.** Describe what each option changes. A solo can make a room feel still. An audience singing along can put the words at odds with the scene. The artist chooses the effect.
@@ -84,4 +86,6 @@ Evaluate the relationship separately. Users may have a reason to return to a par
 
 Both agents might submit the file if each assumes responsibility after a consultation. [The design issue](https://github.com/lina-system/lina/issues/1257) separates advice from responsibility. The existing [handoff tests](../crates/lina-core/tests/goals_suite/handoff.rs) check that a delegated part opens one linked goal for its intended agent. The [watcher tests](../crates/lina-core/tests/goal_suite/goal_watch.rs) check that seeing a stalled goal leaves another agent’s conversation private.
 
-[Consultation](https://github.com/lina-system/lina/issues/1258), [change of responsibility](https://github.com/lina-system/lina/issues/1259), and [independent replies](https://github.com/lina-system/lina/issues/673) are proposed extensions. The [examples](design/agent-roles-guide.md) give cases for checking them.
+When a [question between agents](core/goals.md#unified-intake) records its originating conversation and passes to the recipient, the core queues the first committed answer once as a quotation in the original conversation. If the owner specifies the goal and the new agent, responsibility can change on the same goal record when that agent [accepts the current scope](../crates/lina-core/tests/transfer_general.rs).
+
+[Combining advice into one answer](https://github.com/lina-system/lina/issues/1258), [keeping one accountable agent through completion](https://github.com/lina-system/lina/issues/1259), and [independent replies](https://github.com/lina-system/lina/issues/673) still need separate verification. See the [examples](design/agent-roles-guide.md).

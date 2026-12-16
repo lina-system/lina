@@ -46,6 +46,10 @@ A goal session does a short look-up itself with a `task` call, which starts a su
 
 ## Task handoff and proof
 
+**Proposed planning and resumption checks.** On each wake, the goal session compares the target, method, and completion criteria with the latest goal state. Under the [proposed playbook extension](talk.md#two-axis-request-routing-and-kind-labels), it reads only the planning and verification criteria that still apply. The worker chooses how to execute within its kit. The core checks mechanical conditions, and the responsible agent compares the final version with the promised result, even when every task passed.
+
+Before a change or delivery, recheck the target, revision, supporting facts, current permissions, and any matching approval. After a [correction or transfer](ontology.md#carry-a-correction-into-work), rebuild affected checks from evidence the current agent may read. Preserve independent work and existing holds. Keep an uncertain external result open until the service confirms what happened.
+
 A task goes to its run by one handoff contract (lina#167, `crates/lina-core/src/goals/handoff.rs`). `plan` takes it for each task and `goals.tasks` keeps it apart from the free-text `brief`:
 
 | Field | Meaning | Rule in `plan` |
@@ -218,6 +222,10 @@ An `end` row can carry a branch, files, pictures and numbers with their sources.
 
 ## The judge and its switch table
 
+A switch describes how the judge handles a case **if called**. An enabled row alone says nothing about a live caller, a configured model, or a proven benefit. The [core makes a single request](engine.md#the-judges-requests) without tools. Agent runs that use tools or span multiple turns stay on the [same engine](../ARCHITECTURE.md#sessions-and-execution-flow). The five [core domains](../ARCHITECTURE.md#core-domains) retain their decisions.
+
+### Current interface
+
 The core, a goal session and a run make many small decisions while work goes on. `crates/lina-core/src/judge.rs` is the one interface for them (lina#176). A caller names a decision point, gives the facts of the case as data and the answer its own default reached, and gets one ruling back: one of the point's answers, one line of reason, who decided and the time it took.
 
 - **The points are a closed list** (`judge/point.rs`). Each has its answers, its default and its bound. At most points the answers are the same words in every case. At `playbook` and `owner` a case lists the names open to it, and at `routing` it lists which of the kinds of worker are open. The default is the caller's own decision for the case, except at four points where the list fixes it (`may_delay`, `request_done`, `bond_reply`, `quarrel_leak`), so that no caller can start from another one.
@@ -263,6 +271,24 @@ A row moves only in a pull request that carries the evidence: the point's labell
 Each point has a prompt (`crates/lina-core/src/judge/prompts/<point>.md`) and a labelled set (`crates/lina-core/tests/fixtures/judge/<point>.json`): invented cases, each with its facts, the answer the default reaches and the right answer. No real message is in a set. A test runs every set through its point against the mock gateway and fails when a set and its point no longer fit together, such as an answer the point does not have or an answer the prompt does not explain.
 
 `lina-core judge check --model <name> [--reasoning-effort <effort>] <set folder> <output folder>` asks the judge model about every case of every point, whatever the point's switch says, through `MAGPIE_BASE_URL` with `MAGPIE_API_KEY`. Each request leaves its row in the `LINA_STORE_DSN` store's `public.model_calls`, of no agent. It writes `table.md` (for each point: its switch, the cases, how many the judge got right, how many the default got right, how many the judge gave no answer to, and the median and the longest time of a request) and `cases.jsonl` (one line for each case, with the judge's answer or why it gave none, and its time). The default's answer comes from the set and takes no request. The run is by hand; it is not a required check.
+
+### Proposed use of judgment candidates
+
+Use the existing judge and switch table. The domain requesting a judgment defines the question, permitted answers, current reader, evidence references and revisions, deadline, default, and allowed effect. Skip the call when a rule settles the question or the evidence is missing. Apply access, redaction, and [spending checks](spend.md#proposed-metered-judgments) before sending the smallest relevant excerpt or current image.
+
+| Question | What a candidate may change | What the caller must check |
+| --- | --- | --- |
+| Which guidance fits? | Prepare [target and method parts](talk.md#two-axis-request-routing-and-kind-labels). | Preserve the requested scope. A progress question starts no work. |
+| Which run needs attention? | Order [stall checks](#stalled-runs). | Check the last actual progress and reason for waiting. Leave a stopped run stopped. |
+| Is this a correction, exception, or repeated claim? | Order [claims for review](ontology.md#what-the-existing-checks-cover). | Resolve the subject and time against independent sources before changing a fact. |
+| Which proof may be missing? | Flag an old version, wrong occurrence, or missing result. | Match the promised evidence and inspect the final output. A screenshot of another purchase cannot settle an [outward act](#outward-acts-goalsacts). |
+| Which item is relevant? | Rank eligible items for the [Information Feed](world.md#world-timeline-and-information-feed). | Preserve required notices, access boundaries, and the person's chosen destination. |
+
+A choice can name a candidate or abstain. Separate yes/no scores can flag independent conditions. A ranking score orders review. These proposed formats extend the current answer-and-reason interface. Record the point, question version, actual model, evidence references, returned values, elapsed time, and whether the caller used the answer. Keep the caller's reason separate. Never invent a model explanation or copy sensitive source material into the record.
+
+Apply a stop to the affected work without waiting for a model. Discard a late, invalid, tied, or stale choice and use the point's default on **current** inputs. Keep changes that lack evidence or approval on hold. A judgment cannot grant access, accept a transfer, lift a stop, authorize a retry, or close a goal. In particular, `request_done` concerns a turn. Opening the requested goal can satisfy that turn while the goal remains open.
+
+Evaluate guidance selection and stall review first, with the current path still in control. Compare disagreements against independently observed outcomes, including missed stalls, unnecessary checks, and changes of scope. Test choice order and interrupted calls. Follow the evidence rule above before changing a switch. Revert a use that expands scope or repeats an action.
 
 ## A run's branch on the person's Mac
 
