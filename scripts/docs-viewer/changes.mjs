@@ -35,7 +35,7 @@ export function splitBlocks(text) {
   const lines = text.replaceAll('\r\n', '\n').split('\n');
   const result = [];
   const fence = /^ {0,3}(`{3,}|~{3,})/;
-  const boundary = /^ {0,3}(?:#{1,6}(?: |$)|[-*+] |\d+[.)] )/;
+  const boundary = /^(?: {0,3}#{1,6}(?: |$)|[ \t]*(?:[-*+]|\d+[.)])\s)/;
   for (let i = 0; i < lines.length;) {
     const start = i++;
     const first = lines[start];

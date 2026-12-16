@@ -61,22 +61,37 @@ function unique(ids, name) {
   return id;
 }
 
+function itemCount(text) {
+  let count = 0;
+  Bun.markdown.render(text, {
+    listItem() {
+      count++;
+      return '';
+    },
+  });
+  return count;
+}
+
 function containers(text, parts) {
   const lines = text.split(/\r?\n/);
-  const list = /^ {0,3}(?:[-*+]|\d+[.)])\s/;
+  const list = /^[ \t]*(?:[-*+]|\d+[.)])\s/;
   const groups = [];
   for (let i = 0; i < parts.length;) {
     const first = parts[i++];
-    if (!list.test(first.raw)) {
+    if (!list.test(first.raw) || /^(?: {4}|\t)/.test(first.raw)) {
       groups.push(first);
       continue;
     }
-    const items = [first];
-    while (i < parts.length && (list.test(parts[i].raw) || /^\s/.test(parts[i].raw))) {
-      const next = parts[i++];
-      if (list.test(next.raw)) items.push(next);
-    }
+    const items = new Map();
+    const start = i - 1;
+    while (i < parts.length && (list.test(parts[i].raw) || /^\s/.test(parts[i].raw))) i++;
     const raw = lines.slice(first.line - 1, parts[i] ? parts[i].line - 1 : lines.length).join('\n');
+    const candidates = parts.slice(start, i).filter((part) => list.test(part.raw));
+    const complete = itemCount(raw) === candidates.length;
+    for (const [n, part] of candidates.entries()) {
+      const position = complete ? n + 1 : itemCount(lines.slice(first.line - 1, part.line).join('\n'));
+      if (position && !items.has(position)) items.set(position, part);
+    }
     groups.push({ line: first.line, raw, items });
   }
   return groups;
@@ -166,7 +181,7 @@ export function markdown(byPath, files, problems) {
         if (!items) return `${marker(line)}<section class="passage" id="${id}">${html}</section>`;
         let index = 0;
         return html.replace(/<li>/g, () => {
-          const item = items[index++];
+          const item = items.get(++index);
           return item ? `<li class="passage" id="${item.id}">${marker(item.line)}` : '<li>';
         });
       })

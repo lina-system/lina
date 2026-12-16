@@ -134,3 +134,20 @@ test('nested conditions, continuation paragraphs and code stay inside their pare
     expect(page).toMatch(/id="L12"[^]*Finish/);
   });
 });
+
+test('a deeply indented item cannot take the following item’s link', () => {
+  const path = 'docs/list.md';
+  const base = '- Parent\n- Finish';
+  repository({ [path]: base }, (build, write) => {
+    const file = 'doc-docs--list.html';
+    const first = build('first').read(file).split('</template>')[0];
+    const id = first.match(/id="(p-[a-f0-9]+)"><span id="L2"/)[1];
+    write(path, '- Parent\n    - Child\n- Finish');
+    const review = build('next', {}, '--compare', 'worktree')
+      .read(file)
+      .split('data-mode="review"')[1]
+      .split('</template>')[0];
+    expect(review).toContain(`id="${id}"><span id="L3" class="line-target"></span>Finish`);
+    expect(review).toContain('id="L2" class="line-target"></span>Child');
+  });
+});
