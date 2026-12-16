@@ -4,7 +4,31 @@ use super::{
 use crate::memory::readers::{MAX_CALLS_PER_PASS, ReadError};
 use crate::permissions::secrets::Secret;
 use chrono::{DateTime, Utc};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+type Interval = (DateTime<Utc>, DateTime<Utc>);
+
+#[derive(Clone, Default)]
+pub(crate) struct Progress(Arc<Mutex<HashMap<Interval, Cursor>>>);
+
+#[derive(Default)]
+struct Cursor {
+    excluded: HashSet<String>,
+    label: usize,
+    next: Option<String>,
+    pages: HashSet<String>,
+    pending: Vec<String>,
+    seen: HashSet<String>,
+    total: i64,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Count {
+    Pending,
+    Complete(i64),
+}
 
 pub(crate) struct Mailbox<'a> {
     reader: Reader<'a>,
@@ -76,9 +100,24 @@ impl<'a> Mailbox<'a> {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
         excluded: &HashSet<String>,
-    ) -> Option<Result<i64, ReadError>> {
-        let result = self.range(start, end, excluded).await;
+        progress: &Progress,
+    ) -> Option<Result<Count, ReadError>> {
+        let key = (start, end);
+        let mut cursor = progress
+            .0
+            .lock()
+            .await
+            .remove(&key)
+            .filter(|c| c.excluded == *excluded)
+            .unwrap_or_else(|| Cursor {
+                excluded: excluded.clone(),
+                ..Default::default()
+            });
+        let result = self.range(start, end, &mut cursor).await;
         self.confirm().await.ok()?;
+        if matches!(result, Ok(Count::Pending)) {
+            progress.0.lock().await.insert(key, cursor);
+        }
         Some(result)
     }
 
@@ -86,31 +125,43 @@ impl<'a> Mailbox<'a> {
         &mut self,
         start: DateTime<Utc>,
         end: DateTime<Utc>,
-        excluded: &HashSet<String>,
-    ) -> Result<i64, ReadError> {
+        cursor: &mut Cursor,
+    ) -> Result<Count, ReadError> {
         if start >= end {
             return Err(incomplete());
         }
-        let mut seen = HashSet::new();
-        let mut count = 0;
-        for label in LABELS {
-            let mut page_token = None;
-            let mut pages = HashSet::new();
-            loop {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+        while let Some(&label) = LABELS.get(cursor.label) {
+            // Leave the final call for the profile check, including on a partial pass.
+            if self.reader.calls + 1 >= self.reader.max_calls
+                || tokio::time::Instant::now() >= deadline
+            {
+                return Ok(Count::Pending);
+            }
+            if cursor.pending.is_empty() {
                 let page = self
                     .reader
                     .get::<MessageList>(Call::ListMessages {
                         label,
                         after: Some(start.timestamp()),
                         before: end.timestamp(),
-                        page_token,
+                        page_token: cursor.next.take(),
                     })
                     .await?
                     .ok_or_else(incomplete)?;
-                if page.messages.is_none() || page.next_page_token.as_deref() == Some("") {
+                if page.next_page_token.as_deref() == Some("")
+                    || (page.messages.is_none()
+                        && (page.estimate != Some(0) || page.next_page_token.is_some()))
+                {
                     return Err(incomplete());
                 }
                 let (messages, next) = page.page()?;
+                if let Some(token) = &next
+                    && !cursor.pages.insert(token.clone())
+                {
+                    return Err(incomplete());
+                }
+                cursor.next = next;
                 for message in messages {
                     let id = message.id;
                     if id.is_empty()
@@ -120,56 +171,70 @@ impl<'a> Mailbox<'a> {
                     {
                         return Err(incomplete());
                     }
-                    if !seen.insert(id.clone()) {
-                        continue;
+                    if cursor.seen.insert(id.clone()) {
+                        cursor.pending.push(id)
                     }
-                    let MessageFetch::Found(mail) = self.reader.get_message(id.clone()).await?
-                    else {
-                        return Err(incomplete());
-                    };
-                    if mail.id != id {
-                        return Err(incomplete());
-                    }
-                    let when = mail
-                        .internal_date
-                        .as_deref()
-                        .and_then(|v| v.parse().ok())
-                        .and_then(DateTime::from_timestamp_millis)
-                        .ok_or_else(incomplete)?;
-                    if !(start..end).contains(&when)
-                        || excluded.contains(
-                            mail.thread_id
-                                .as_deref()
-                                .filter(|s| !s.is_empty())
-                                .unwrap_or(&id),
-                        )
-                    {
-                        continue;
-                    }
-                    let headers = &mail.payload.as_ref().ok_or_else(incomplete)?.headers;
-                    if !mail.label_ids.iter().any(|v| v == label) {
-                        return Err(incomplete());
-                    }
-                    if is_shared_message(headers, &self.shared)
-                        || mail
-                            .label_ids
-                            .iter()
-                            .any(|v| self.shared.iter().any(|s| v.eq_ignore_ascii_case(s)))
-                    {
-                        continue;
-                    }
-                    count += 1;
                 }
-                let Some(token) = next else {
-                    break;
-                };
-                if !pages.insert(token.clone()) {
-                    return Err(incomplete());
-                }
-                page_token = Some(token);
+                cursor.pending.reverse();
+            } else if let Some(id) = cursor.pending.pop()
+                && self
+                    .included(id, label, start, end, &cursor.excluded)
+                    .await?
+            {
+                cursor.total += 1;
+            }
+            if cursor.pending.is_empty() && cursor.next.is_none() {
+                cursor.label += 1;
+                cursor.pages.clear();
             }
         }
-        Ok(count)
+        Ok(Count::Complete(cursor.total))
+    }
+
+    async fn included(
+        &mut self,
+        id: String,
+        label: &str,
+        start: DateTime<Utc>,
+        end: DateTime<Utc>,
+        excluded: &HashSet<String>,
+    ) -> Result<bool, ReadError> {
+        let MessageFetch::Found(mail) = self.reader.get_message(id.clone()).await? else {
+            return Err(incomplete());
+        };
+        if mail.id != id {
+            return Err(incomplete());
+        }
+        let when = mail
+            .internal_date
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .and_then(DateTime::from_timestamp_millis)
+            .ok_or_else(incomplete)?;
+        if !(start..end).contains(&when)
+            || excluded.contains(
+                mail.thread_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&id),
+            )
+        {
+            return Ok(false);
+        }
+        let headers = &mail.payload.as_ref().ok_or_else(incomplete)?.headers;
+        if !mail.label_ids.iter().any(|v| v == label) {
+            return Err(incomplete());
+        }
+        if is_shared_message(headers, &self.shared)
+            || mail
+                .label_ids
+                .iter()
+                .any(|v| self.shared.iter().any(|s| v.eq_ignore_ascii_case(s)))
+        {
+            return Ok(false);
+        }
+
+        Ok(true)
     }
 }
 

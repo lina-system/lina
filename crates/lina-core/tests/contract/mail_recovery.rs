@@ -27,6 +27,7 @@ struct Source {
     readable: bool,
     lists: usize,
     partial: Option<i64>,
+    bulk: bool,
     range_calls: Vec<String>,
     gate: Option<Arc<tokio::sync::Barrier>>,
 }
@@ -92,6 +93,7 @@ async fn launch(
         readable: period,
         lists: 0,
         partial: None,
+        bulk: false,
         range_calls: Vec::new(),
         gate: None,
     }));
@@ -119,9 +121,10 @@ async fn launch(
                             let query=uri.query().unwrap_or_default();
                             if query.contains("after%3A") && query.contains("INBOX") {
                                 state.range_calls.push(query.to_owned());
+                                if state.bulk {return axum::Json(json!({"messages":(0..47).map(|i|json!({"id":format!("bulk{i}")})).collect::<Vec<_>>()})).into_response();}
                                 if let Some(after)=state.partial && query.contains(&format!("after%3A{after}")) {return axum::Json(json!({"nextPageToken":"missing"})).into_response();}
                             }
-                            if uri.query().unwrap_or_default().contains("SENT") {return axum::Json(json!({"messages":[]})).into_response();}
+                            if query.contains("SENT") {return axum::Json(json!({"resultSizeEstimate":0})).into_response();}
                             return axum::Json(json!({"messages":[{"id":"daily"}]})).into_response();
                         }
                         if state.lists > 1 {
@@ -134,9 +137,10 @@ async fn launch(
                             refused()
                         }
                     }
-                    "/gmail/v1/users/me/messages/daily" => {
+                    path if path=="/gmail/v1/users/me/messages/daily" || path.starts_with("/gmail/v1/users/me/messages/bulk") => {
+                        let id=path.rsplit('/').next().unwrap();
                         let yesterday=DateTime::<chrono::Utc>::from(SystemTime::now()).date_naive().and_hms_opt(0,0,0).unwrap().and_utc()-chrono::Duration::hours(12);
-                        axum::Json(json!({"id":"daily","threadId":"thread","labelIds":["INBOX"],"internalDate":yesterday.timestamp_millis().to_string(),"payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"Sender <sender@example.test>"},{"name":"Subject","value":"Daily"}],"body":{"data":"SGVsbG8"}}})).into_response()
+                        axum::Json(json!({"id":id,"threadId":"thread","labelIds":["INBOX"],"internalDate":yesterday.timestamp_millis().to_string(),"payload":{"mimeType":"text/plain","headers":[{"name":"From","value":"Sender <sender@example.test>"},{"name":"Subject","value":"Daily"}],"body":{"data":"SGVsbG8"}}})).into_response()
                     }
                     _ => StatusCode::NOT_FOUND.into_response(),
                 }

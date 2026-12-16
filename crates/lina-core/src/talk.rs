@@ -15,6 +15,7 @@ pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod input;
 mod notice;
+pub(crate) mod period;
 pub(crate) mod picture;
 pub mod point;
 pub(crate) mod references;

@@ -36,6 +36,68 @@ async fn counts(f: &Fixture) -> [i64; 4] {
     [0, 1, 2, 3].map(|n| row.get(n))
 }
 
+#[tokio::test]
+async fn a_large_period_resumes_without_relisting_the_inbox() {
+    let db = support::database("period_progress");
+    let f = launch(&db, home(), "period@example.test", true).await;
+    let store = Store::connect(&db.app_dsn(), 3).await.unwrap();
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let id = cron::set(
+        &store,
+        &AgentId::new("alpha"),
+        "daily",
+        RoutineChange {
+            cron: Some("0 0 * * *"),
+            zone: Some("UTC"),
+            prompt: Some("Daily count"),
+            ..Default::default()
+        },
+        now - chrono::Duration::days(1),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .0;
+    f.source.lock().unwrap().bulk = true;
+    declare(&f, id).await;
+    let c = f.store.client().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(24), async {
+        while !c
+            .query_one(
+                "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id=$1 AND dispatch='ended')",
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(counts(&f).await, [1, 0, 0, 0]);
+    pass(&f).await;
+    let row = c
+        .query_one("SELECT r.value,r.backfilled,p.starts_at FROM memory.routine_records r JOIN memory.routine_periods p ON p.id=r.period_id", &[])
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i64>(0), 47);
+    assert!(row.get::<_, bool>(1));
+    let after = DateTime::<Utc>::from(row.get::<_, SystemTime>(2)).timestamp() - 1;
+    let source = f.source.lock().unwrap();
+    let listings = source
+        .range_calls
+        .iter()
+        .filter(|q| q.contains(&format!("after%3A{after}")))
+        .count();
+    assert_eq!(listings, 1, "{:?}", source.range_calls);
+    println!(
+        "PERIOD 47 messages, one backfill, inbox queries {:?}",
+        source.range_calls
+    );
+}
+
 #[test]
 fn period_claims_after_restart() {
     let runtime = || {

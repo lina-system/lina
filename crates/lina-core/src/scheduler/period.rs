@@ -1,5 +1,6 @@
 use super::cron::previous_slot;
 use crate::memory::{
+    mail_period::{self, MailCount},
     routine_outputs::{self, Expectation, Gap, Status},
     sources::{self, Held, Kind, Original},
 };
@@ -26,25 +27,27 @@ pub(crate) async fn active(
     routine: Uuid,
 ) -> Result<Option<Schedule>, StoreError> {
     let sql="SELECT r.conversation_id,r.routine_revision,r.cron,r.zone,s.rev FROM public.routines r
-       JOIN talk.conversations c ON c.conversation_id=r.conversation_id AND c.agent_id=r.keeper AND c.kind='app'
        CROSS JOIN (SELECT rev,settings FROM public.settings ORDER BY rev DESC LIMIT 1) s
        WHERE r.keeper=$1 AND r.routine_id=$2 AND r.state='on' AND r.job IS NULL
        AND s.settings #> '{channels,mail}'='true'::jsonb AND s.settings #> '{channel_readers,mail}' IS NOT NULL FOR SHARE OF r";
     if crate::talk::agent(tx, keeper).await?.is_none() {
         return Ok(None);
     }
-    Ok(tx
-        .query_opt(sql, &[&keeper.as_str(), &routine])
-        .await?
-        .map(|r| Schedule {
-            routine,
-            keeper: keeper.clone(),
-            conversation: r.get(0),
-            revision: r.get(1),
-            cron: r.get(2),
-            zone: r.get(3),
-            settings_rev: r.get(4),
-        }))
+    let Some(r) = tx.query_opt(sql, &[&keeper.as_str(), &routine]).await? else {
+        return Ok(None);
+    };
+    if !crate::talk::period::app_matches(tx, keeper, r.get(0)).await? {
+        return Ok(None);
+    }
+    Ok(Some(Schedule {
+        routine,
+        keeper: keeper.clone(),
+        conversation: r.get(0),
+        revision: r.get(1),
+        cron: r.get(2),
+        zone: r.get(3),
+        settings_rev: r.get(4),
+    }))
 }
 
 pub(crate) async fn release(
@@ -56,33 +59,25 @@ pub(crate) async fn release(
     principal: &str,
 ) -> Result<bool, StoreError> {
     super::lock(tx).await?;
-    let query="SELECT d.binding_id,d.released_at IS NOT NULL,r.routine_revision
-        FROM public.routines r JOIN memory.routine_bindings b USING(routine_id)
-        JOIN public.mail_period_declarations d ON d.binding_id=b.id
-        JOIN memory.channel_accounts a ON a.account_id=b.account_id
-        WHERE r.routine_id=$1 AND r.keeper=$2 AND b.agent_id=r.keeper AND b.conversation_id=r.conversation_id
-        AND b.revision=$3 AND b.holder='owner' AND b.output='mail_count'
-        AND a.channel='mail' AND a.key=$4 AND d.principal=sha256(convert_to($5,'UTF8')) FOR UPDATE OF r,d";
-    let Some(row) = tx
-        .query_opt(
-            query,
-            &[&id, &keeper.as_str(), &revision, &account, &principal],
-        )
-        .await?
+    let sql = "SELECT conversation_id,routine_revision FROM public.routines WHERE routine_id=$1 AND keeper=$2 FOR UPDATE";
+    let Some(row) = tx.query_opt(sql, &[&id, &keeper.as_str()]).await? else {
+        return Ok(false);
+    };
+    let current: i64 = row.get(1);
+    let Some(binding) = mail_period::find(tx, id, keeper, row.get(0), revision, account).await?
     else {
         return Ok(false);
     };
-    if row.get::<_, bool>(1) {
-        let current = row.get::<_, i64>(2);
-        let now_bound = "SELECT FROM memory.routine_bindings WHERE routine_id=$1 AND revision=$2 AND output='mail_count'";
-        return Ok(
-            current == revision + 1 && tx.query_opt(now_bound, &[&id, &current]).await?.is_none()
-        );
+    let sql = "SELECT released_at IS NOT NULL FROM public.mail_period_declarations WHERE binding_id=$1 AND principal=sha256(convert_to($2,'UTF8')) FOR UPDATE";
+    let Some(grant) = tx.query_opt(sql, &[&binding, &principal]).await? else {
+        return Ok(false);
+    };
+    if grant.get::<_, bool>(0) {
+        return Ok(current == revision + 1 && !mail_period::bound(tx, id, current).await?);
     }
-    if row.get::<_, i64>(2) != revision {
+    if current != revision {
         return Ok(false);
     }
-    let binding: i64 = row.get(0);
     tx.execute("UPDATE public.mail_period_declarations SET released_at=clock_timestamp() WHERE binding_id=$1",&[&binding]).await?;
     tx.execute(
         "UPDATE public.routines SET routine_revision=routine_revision+1 WHERE routine_id=$1",
@@ -99,11 +94,24 @@ pub(crate) struct Binding {
     pub schedule: Schedule,
     pub account_id: i64,
     pub account: String,
+    pub progress: crate::memory::readers::mail::period::Progress,
     id: i64,
     first: DateTime<Utc>,
 }
 
 impl Schedule {
+    fn mail_count<'a>(&'a self, account: &'a str) -> MailCount<'a> {
+        MailCount {
+            routine: self.routine,
+            revision: self.revision,
+            keeper: &self.keeper,
+            conversation: self.conversation,
+            cron: &self.cron,
+            zone: &self.zone,
+            account,
+        }
+    }
+
     pub(crate) async fn bind(
         &self,
         tx: &Transaction<'_>,
@@ -114,30 +122,26 @@ impl Schedule {
         if active(tx, &self.keeper, self.routine).await?.as_ref() != Some(self) {
             return Ok(None);
         }
-        let sql="INSERT INTO memory.routine_bindings AS b(routine_id,revision,agent_id,conversation_id,cron,zone,account_id,holder,output)
-         SELECT r.routine_id,r.routine_revision,r.keeper,r.conversation_id,r.cron,r.zone,a.account_id,'owner','mail_count'
-         FROM public.routines r CROSS JOIN memory.channel_accounts a WHERE r.routine_id=$1 AND a.channel='mail' AND a.key=$2 AND a.read_since IS NOT NULL
-         ON CONFLICT (routine_id,revision,output) DO UPDATE SET account_id=excluded.account_id
-         WHERE (b.account_id,b.agent_id,b.conversation_id,b.zone,b.cron,b.holder)=(excluded.account_id,excluded.agent_id,excluded.conversation_id,excluded.zone,excluded.cron,excluded.holder)
-         RETURNING id,account_id,(SELECT next_due FROM public.routines WHERE routine_id=$1)";
-        let Some(row) = tx.query_opt(sql, &[&self.routine, &account]).await? else {
+        let Some((id, account_id)) = self.mail_count(&account).bind(tx).await? else {
             return Ok(None);
         };
-        let id: i64 = row.get(0);
-        let first: SystemTime = row.get(2);
         let grant =
             "INSERT INTO public.mail_period_declarations AS d(binding_id,principal,first_due)
-            VALUES($1,sha256(convert_to($2,'UTF8')),$3)
+            SELECT $1,sha256(convert_to($2,'UTF8')),next_due FROM public.routines WHERE routine_id=$3
             ON CONFLICT (binding_id) DO UPDATE SET principal=excluded.principal
             WHERE d.principal=excluded.principal AND d.released_at IS NULL RETURNING first_due";
-        let Some(grant) = tx.query_opt(grant, &[&id, &principal, &first]).await? else {
+        let Some(grant) = tx
+            .query_opt(grant, &[&id, &principal, &self.routine])
+            .await?
+        else {
             return Ok(None);
         };
         Ok(Some(Binding {
             schedule: self.clone(),
             account,
             id,
-            account_id: row.get(1),
+            account_id,
+            progress: Default::default(),
             first: grant.get::<_, SystemTime>(0).into(),
         }))
     }
@@ -149,28 +153,11 @@ impl Binding {
         if active(tx, &s.keeper, s.routine).await?.as_ref() != Some(s) {
             return Ok(false);
         }
-        let sql="SELECT FROM memory.routine_bindings b JOIN memory.channel_accounts a USING(account_id)
-            JOIN public.mail_period_declarations d ON d.binding_id=b.id AND d.released_at IS NULL
-            WHERE b.id=$1 AND b.account_id=$2 AND a.key=$3 AND a.channel='mail' AND a.read_since IS NOT NULL
-            AND b.conversation_id=$4 AND b.cron=$5 AND b.zone=$6 AND b.agent_id=$7 AND b.revision=$8
-            AND b.routine_id=$9 AND b.holder='owner' AND b.output='mail_count' FOR SHARE OF b,a,d";
-        Ok(tx
-            .query_opt(
-                sql,
-                &[
-                    &self.id,
-                    &self.account_id,
-                    &self.account,
-                    &s.conversation,
-                    &s.cron,
-                    &s.zone,
-                    &s.keeper.as_str(),
-                    &s.revision,
-                    &s.routine,
-                ],
-            )
-            .await?
-            .is_some())
+        let sql = "SELECT FROM public.mail_period_declarations WHERE binding_id=$1 AND released_at IS NULL FOR SHARE";
+        Ok(tx.query_opt(sql, &[&self.id]).await?.is_some()
+            && s.mail_count(&self.account)
+                .current(tx, self.id, self.account_id)
+                .await?)
     }
 
     fn expectation(&self, end: DateTime<Utc>) -> Option<Expectation> {
@@ -200,24 +187,16 @@ impl Binding {
         {
             return Ok(None);
         }
-        let sql="SELECT f.slot,f.missed FROM public.fires f JOIN talk.turns t USING(turn_id)
-            WHERE f.turn_id=$1 AND f.routine_id=$2 AND f.routine_revision=$3 AND f.dispatch='queued' AND t.state='queued'
-            AND t.agent_id=$4 AND t.conversation_id=$5 FOR UPDATE OF f,t";
+        let sql = "SELECT slot,missed FROM public.fires WHERE turn_id=$1 AND routine_id=$2 AND routine_revision=$3 AND dispatch='queued' FOR UPDATE";
         let Some(row) = tx
-            .query_opt(
-                sql,
-                &[
-                    &turn.id,
-                    &s.routine,
-                    &s.revision,
-                    &turn.agent.as_str(),
-                    &turn.conversation,
-                ],
-            )
+            .query_opt(sql, &[&turn.id, &s.routine, &s.revision])
             .await?
         else {
             return Ok(None);
         };
+        if !crate::talk::period::lock_queued(tx, turn).await? {
+            return Ok(None);
+        }
         let Some(e) = self.expectation(row.get::<_, SystemTime>(0).into()) else {
             return Ok(None);
         };
@@ -258,21 +237,12 @@ impl Binding {
     ) -> Result<Status, StoreError> {
         let status = routine_outputs::expect(tx, e).await?;
         if status == Status::Missing {
+            let Some(period) = mail_period::period_id(tx, self.id, e).await? else {
+                return Ok(Status::Held);
+            };
             let sql="INSERT INTO public.mail_period_origin(period_id,routine_id,slot,turn_id)
-            SELECT p.id,f.routine_id,f.slot,f.turn_id FROM memory.routine_periods p CROSS JOIN public.fires f
-             WHERE p.binding_id=$1 AND p.starts_at=$2 AND p.ends_at=$3 AND f.turn_id=$4 AND f.routine_id=$5 AND f.dispatch='queued'
-             ON CONFLICT DO NOTHING";
-            tx.execute(
-                sql,
-                &[
-                    &self.id,
-                    &SystemTime::from(e.start),
-                    &SystemTime::from(e.end),
-                    &turn.id,
-                    &e.routine_id,
-                ],
-            )
-            .await?;
+SELECT $1,routine_id,slot,turn_id FROM public.fires WHERE turn_id=$2 AND routine_id=$3 AND dispatch='queued' ON CONFLICT DO NOTHING";
+            tx.execute(sql, &[&period, &turn.id, &e.routine_id]).await?;
         }
         Ok(status)
     }
@@ -293,23 +263,7 @@ impl Binding {
         let Some(source) = sources::keep_with_id(tx, turn, message, &original).await? else {
             return Ok(Status::Held);
         };
-        let sql="INSERT INTO memory.routine_evidence(period_id,agent_id,turn_id,conversation_id,account_id,source_id,holder,value)
-          SELECT p.id,p.agent_id,$1,$2,$3,$4,'owner',$5 FROM memory.routine_periods p
-          WHERE p.binding_id=$6 AND p.starts_at=$7 AND p.ends_at=$8 ON CONFLICT DO NOTHING";
-        tx.execute(
-            sql,
-            &[
-                &turn.id,
-                &turn.conversation,
-                &self.account_id,
-                &source,
-                &value,
-                &self.id,
-                &SystemTime::from(e.start),
-                &SystemTime::from(e.end),
-            ],
-        )
-        .await?;
+        mail_period::evidence(tx, self.id, e, turn.id, turn.conversation, source, value).await?;
         routine_outputs::record(tx, e, turn.id, source, value).await
     }
 }
@@ -319,23 +273,24 @@ impl Binding {
         if !self.current(tx).await? {
             return Ok(Vec::new());
         }
-        let sql = "SELECT starts_at, ends_at FROM memory.routine_periods p
-            JOIN public.mail_period_origin o ON o.period_id=p.id
-            JOIN public.fires f ON (f.routine_id,f.slot,f.turn_id)=(o.routine_id,o.slot,o.turn_id)
-            WHERE binding_id=$1 AND gap IN ('read_failed','missing_value') AND f.dispatch='ended' AND f.routine_id=$2 AND f.routine_revision=$3
-              AND NOT EXISTS (SELECT FROM memory.routine_records r WHERE r.period_id=p.id)
-            ORDER BY ends_at";
-        let mut pending = Vec::new();
-        for row in tx
+        let gaps = mail_period::gaps(tx, self.id).await?;
+        let ids: Vec<_> = gaps.iter().map(|g| g.0).collect();
+        let sql="SELECT o.period_id FROM public.mail_period_origin o JOIN public.fires f ON (f.routine_id,f.slot,f.turn_id)=(o.routine_id,o.slot,o.turn_id)
+WHERE o.period_id=ANY($1) AND f.dispatch='ended' AND f.routine_id=$2 AND f.routine_revision=$3";
+        let ended: std::collections::HashSet<i64> = tx
             .query(
                 sql,
-                &[&self.id, &self.schedule.routine, &self.schedule.revision],
+                &[&ids, &self.schedule.routine, &self.schedule.revision],
             )
             .await?
-        {
-            let end = DateTime::<Utc>::from(row.get::<_, SystemTime>(1));
-            if let Some(e) = self.expectation(end)
-                && e.start == DateTime::<Utc>::from(row.get::<_, SystemTime>(0))
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        let mut pending = Vec::new();
+        for (id, start, end) in gaps {
+            if ended.contains(&id)
+                && let Some(e) = self.expectation(end.into())
+                && e.start == DateTime::<Utc>::from(start)
             {
                 pending.push(e);
             }
@@ -349,18 +304,7 @@ impl Binding {
         e: &Expectation,
     ) -> Result<Option<Turn>, StoreError> {
         use crate::talk::{self, Opener, Said};
-        let sql = "SELECT id FROM memory.routine_periods WHERE binding_id=$1 AND starts_at=$2 AND ends_at=$3 AND gap IN ('read_failed','missing_value') FOR UPDATE SKIP LOCKED";
-        let Some(row) = tx
-            .query_opt(
-                sql,
-                &[
-                    &self.id,
-                    &SystemTime::from(e.start),
-                    &SystemTime::from(e.end),
-                ],
-            )
-            .await?
-        else {
+        let Some(period) = mail_period::claim(tx, self.id, e).await? else {
             return Ok(None);
         };
         if routine_outputs::status(tx, e).await? != Status::Missing || !self.current(tx).await? {
@@ -369,15 +313,9 @@ impl Binding {
         let Some(agent) = talk::agent(tx, &e.keeper).await? else {
             return Ok(None);
         };
-        let free = "SELECT FROM talk.conversations c WHERE c.conversation_id=$1 AND NOT EXISTS (SELECT FROM talk.turns t WHERE t.conversation_id=c.conversation_id AND t.state IN ('running','queued')) FOR UPDATE SKIP LOCKED";
-        if tx
-            .query_opt(free, &[&self.schedule.conversation])
-            .await?
-            .is_none()
-        {
+        if !talk::period::lock_idle(tx, self.schedule.conversation).await? {
             return Ok(None);
         }
-        let period: i64 = row.get(0);
         let note = serde_json::json!({"note":true,"mail_period":period});
         let turn = talk::queue(
             tx,

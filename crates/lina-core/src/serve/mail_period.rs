@@ -1,6 +1,9 @@
 use super::{App, AppState, Refusal, gate::Device, talk::routine_message};
 use crate::memory::{
-    readers::{mail::period::Mailbox, read_secret},
+    readers::{
+        mail::period::{Count, Mailbox},
+        read_secret,
+    },
     routine_outputs::{self, Gap, Status},
 };
 use crate::scheduler::period::{self, Binding, Schedule};
@@ -231,7 +234,10 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
     if mail.account() != binding.account {
         return Ok(Status::Held);
     }
-    let Some(result) = mail.count(expected.start, expected.end, &rooms).await else {
+    let Some(result) = mail
+        .count(expected.start, expected.end, &rooms, &binding.progress)
+        .await
+    else {
         return Ok(Status::Held);
     };
     let mut c = app.owner_store.client().await?;
@@ -254,7 +260,8 @@ pub(super) async fn produce(app: &App, turn: &Turn) -> Result<Status, StoreError
         return Ok(state);
     }
     let status = match result {
-        Ok(value) => binding.save(&tx, &e, turn, &message, value).await?,
+        Ok(Count::Pending) => routine_outputs::mark_missing(&tx, &e, Gap::MissingValue).await?,
+        Ok(Count::Complete(value)) => binding.save(&tx, &e, turn, &message, value).await?,
         Err(_) => routine_outputs::mark_missing(&tx, &e, Gap::ReadFailed).await?,
     };
     if status != Status::Held {
@@ -299,9 +306,9 @@ pub(super) async fn recover(app: &App) -> Result<(), StoreError> {
             if !crate::talk::begin(&tx, &turn).await? {
                 continue;
             }
-            let Ok(Some(Ok(value))) = tokio::time::timeout(
+            let Ok(Some(Ok(Count::Complete(value)))) = tokio::time::timeout(
                 std::time::Duration::from_secs(2),
-                mail.count(e.start, e.end, &rooms),
+                mail.count(e.start, e.end, &rooms, &b.progress),
             )
             .await
             else {
