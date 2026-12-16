@@ -93,19 +93,52 @@ fn ready(language: Language, text: &str, offset: usize) -> bool {
     if language == Language::English {
         return text.starts_with(|c: char| c.is_ascii()) && !narration(text, true);
     }
-    (text[offset..].contains(ENDS) || text[..offset].ends_with('.'))
+    (text[offset..].contains(ENDS) || text[..offset].ends_with(ENDS))
         && addressed(language, text, true)
 }
 
-fn addressed(language: Language, text: &str, partial: bool) -> bool {
-    // A Markdown block quote speaks in the source's language, not the agent's.
-    if text.starts_with('>') {
-        return true;
+// Only the agent's prose decides the language. Keep source material intact in the
+// actual bubble, including punctuation inside link destinations and code.
+fn prose(text: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let mut out = String::new();
+    let mut skip_until = 0;
+    for (event, span) in Parser::new(text).into_offset_iter() {
+        if span.start < skip_until {
+            continue;
+        }
+        match event {
+            Event::Start(
+                Tag::BlockQuote(_) | Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. },
+            ) => {
+                skip_until = span.end;
+                out.push(' ');
+            }
+            Event::Text(value) => out.push_str(&value),
+            Event::Code(_) | Event::SoftBreak | Event::HardBreak => out.push(' '),
+            _ => {}
+        }
     }
+    out
+}
+
+fn addressed(language: Language, text: &str, partial: bool) -> bool {
+    let plain;
+    let text = if text.contains(['>', '`', '~', '[']) {
+        // A partial link or fence can still become a different Markdown node.
+        if partial {
+            return false;
+        }
+        plain = prose(text);
+        plain.trim()
+    } else {
+        text
+    };
     // A version or domain can precede the first word in the person's language.
     let sentence = text.match_indices(ENDS).find_map(|(at, mark)| {
         let (sentence, rest) = text.split_at(at + mark.len());
-        (mark != "." || rest.starts_with(char::is_whitespace)).then_some(sentence)
+        (mark == "。" || rest.starts_with(char::is_whitespace)).then_some(sentence)
     });
     if partial && sentence.is_none() {
         return false;
@@ -471,13 +504,15 @@ mod tests {
 
     #[test]
     fn pre_tool_bubbles_agree_at_every_delta_boundary() {
-        let reply = "한국어 자료는 example.org에서 찾아봐야겠다.[next]결과는 두 개예요.[next]다음 안내예요.";
+        let code = "~~~python\nprint(1)\n~~~";
+        let link = "[API docs](https://example.org/?q=test)에서 확인했어요.";
+        let reply = format!("한국어 자료는 example.org에서 찾아봐야겠다.[next]결과는 두 개예요.[next]다음 안내예요.[next]{code}[next]{link}");
         for (cut, _) in reply.char_indices() {
             let mut s = Splitter::new(Cut::new(true, "자료를 찾아줘."));
             let mut pieces = s.push(&reply[..cut]);
             pieces.extend(s.push(&reply[cut..]));
             pieces.extend(s.finish(true));
-            assert_eq!(collect(pieces), ["결과는 두 개예요.", "다음 안내예요."], "cut at {cut}");
+            assert_eq!(collect(pieces), ["결과는 두 개예요.", "다음 안내예요.", code, link], "cut at {cut}");
         }
         let mut s = Splitter::new(Cut::new(true, "자료를 찾아줘."));
         assert_eq!(collect(s.push("결과는 두 개예요.[next]다음")), ["결과는 두 개예요."]);
