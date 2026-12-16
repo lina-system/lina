@@ -86,6 +86,9 @@ test("the owner finishes MCP sign-in in the built app on a real core", async ({ 
     });
     expect(completed).toBe(true);
   } catch (error) {
+    // The core test reports its panic on standard output, which execFile leaves out of the message.
+    const output = (error as { stdout?: string }).stdout;
+    if (!browserError && output) throw new Error(`${(error as Error).message}\n${output.slice(-4000)}`);
     throw browserError ?? error;
   } finally {
     server.close();
