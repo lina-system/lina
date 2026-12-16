@@ -59,7 +59,7 @@ For each architecture topic, read the **Primary** documents first. The other lin
 
 ## Core domains
 
-- **Primary:** [Conversation](core/talk.md), [goals](core/goals.md), [model choices](core/model-uses.md), [memory](core/pages.md), [learning](core/learn.md), [channels](core/channels.md), [world](core/world.md), [permissions](core/permissions.md), [agent roles](AGENT-ROLES.md) ([한국어](AGENT-ROLES.ko.md)), [assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
+- **Primary:** [Conversation](core/talk.md), [goals](core/goals.md), [model choices](core/model-uses.md), [memory](core/pages.md), [ontology proposal](core/ontology.md), [learning](core/learn.md), [channels](core/channels.md), [world](core/world.md), [permissions](core/permissions.md), [agent roles](AGENT-ROLES.md) ([한국어](AGENT-ROLES.ko.md)), [assignment examples](design/agent-roles-guide.md) ([한국어](design/agent-roles-guide.ko.md))
 - [Architecture](ARCHITECTURE.md#core-domains) · [Database schemas](store.md#schemas) · [Voice evaluation](core/voice.md)
 - API schemas for [talk](api/talk.yaml), [goals](api/goals.yaml), [world](api/world.yaml), and [permissions](api/permissions.yaml)
 
