@@ -173,6 +173,9 @@ const KO_COUNTED: &str = "몇";
 /// Parts of a Korean word that negate it. A question word with `-도` before a negation means no one or nowhere (`누구도
 /// 오해하지 않게`, `어디에도 오류가 없도록`); the separate word `안` negates too.
 const KO_NOT: &str = "않 없 못 모르 몰";
+/// Particles that may follow a clause closed by `-ㄴ지` or `-ㄹ지` (`누가 승인했는지에 따라`). Only a request reads them, so a
+/// plain question keeps the shorter list in `closes`.
+const KO_CLOSED_BY: &str = "에는 에도 에서 으로 에 은 을 이 의 로 만 과 와";
 /// Quote marks and the marks that close them.
 const QUOTES: [(char, char); 6] = [
     ('"', '"'),
@@ -468,7 +471,7 @@ fn request_ko(words: &[&str], outside: &[&str], compact: &str) -> Option<Says> {
             || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
     });
     Some(
-        if tells || about_the_result || (can && asks_ko(outside, question_word)) {
+        if tells || about_the_result || (can && asks_ko(outside, question_word, true)) {
             Says::Asks
         } else {
             Says::Wants
@@ -514,13 +517,13 @@ fn wh_question(wh: &str, rest: &[&str]) -> bool {
 /// Whether a question word stands in the main clause: one that a clause ending in `-ㄴ지` or `-ㄹ지` closes before the
 /// last word belongs to what the sentence names (`누가 승인했는지 열을 추가해`). A request that keeps one asks what can
 /// be done rather than asks for it (`이 코드가 어떤 오류를 잡아 줄 수 있습니까?`).
-fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool) -> bool {
+fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool, particles: bool) -> bool {
     let inner = &words[..words.len().saturating_sub(1)];
     words.iter().enumerate().any(|(at, &w)| {
         wh(w, &words[at + 1..])
             && !inner
                 .get(at..)
-                .is_some_and(|rest| rest.iter().any(|w| closes(w)))
+                .is_some_and(|rest| rest.iter().any(|w| closes(w, particles)))
     })
 }
 
@@ -641,7 +644,7 @@ fn starts_wh(word: &str, _after: &[&str]) -> bool {
 }
 
 fn question_ko(words: &[&str], compact: &str) -> bool {
-    asks_ko(words, starts_wh)
+    asks_ko(words, starts_wh, false)
         || confirms(words)
         || KO_QUESTION_ENDS
             .split_whitespace()
@@ -649,9 +652,11 @@ fn question_ko(words: &[&str], compact: &str) -> bool {
 }
 
 /// A word that ends a clause naming a question: `승인했는지`, `할지`, `무엇인지를`.
-fn closes(word: &str) -> bool {
-    let word = ["를", "가", "도", "는"]
-        .iter()
+fn closes(word: &str, particles: bool) -> bool {
+    let more = if particles { KO_CLOSED_BY } else { "" };
+    let word = more
+        .split_whitespace()
+        .chain(["를", "가", "도", "는"])
         .find_map(|particle| word.strip_suffix(particle))
         .unwrap_or(word);
     let Some(stem) = word.strip_suffix('지') else {
@@ -828,6 +833,7 @@ mod tests {
             "얼마 전에 만든 표를 다시 만들어 줄 수 있어요?",
             "누가 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
             "어디서 봐도 잘 보이게 바꿔 줄 수 있어요?",
+            "누가 승인했는지에 따라 색을 바꿔 줄 수 있어요?",
             "이거 4월로 바꿔 줄 수 있어요?",
             "몇몇 오류를 고쳐 주세요",
             "누구나 읽기 쉽게 바꿔 주세요",
