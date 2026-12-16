@@ -524,3 +524,78 @@ async fn follow_up_woken(m: &Magpie) -> Request {
     .await;
     woken().unwrap()
 }
+
+/// The pair each of the owner's messages in the chat was sorted by, in order.
+async fn sorted(s: &Store) -> Vec<Value> {
+    let sql = "SELECT coalesce(native -> 'kind', 'null') FROM talk.messages
+        WHERE role = 'user' AND speaker = 'owner' ORDER BY message_id";
+    scol1(s, "alpha", sql, &[]).await
+}
+
+#[tokio::test]
+async fn a_progress_question_while_another_goal_ends_keeps_the_review_and_starts_nothing() {
+    let (db, s) = store("outcome_progress").await;
+    let m = keyed(vec![
+        (
+            "app",
+            call("kind", json!({"how": "review", "what": "draft"})),
+        ),
+        ("app", text("Clause 2 names no date.")),
+        ("app", text("The shed is painted.")),
+        ("app", text("The review is done but for clause 2.")),
+        (
+            "app",
+            call("kind", json!({"how": "work-on", "what": "draft"})),
+        ),
+        ("app", text("Clause 2 now names the date.")),
+        ("goal", text("Noted.")),
+        ("goal", text("Noted.")),
+    ]);
+    let core = driver(&db, &m);
+    talk(&core, "Review the lease draft.").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    assert!(
+        shared(&s, async |tx| goals::goal_done(
+            tx,
+            goal,
+            Some(LINE),
+            &[],
+            &[]
+        )
+        .await)
+        .await
+    );
+    until("the end was not told", async || {
+        app_turns(&s).await == ["complete", "complete"]
+    })
+    .await;
+
+    talk(&core, "How is the review going?").await;
+    let review = json!({"how": "review", "what": "draft"});
+    assert_eq!(sorted(&s).await, [review.clone(), Value::Null]);
+    assert_eq!(goal_count(&s).await, 1);
+    assert_eq!(
+        q1::<i64>(&s, "SELECT count(*) FROM goals.runs", &[]).await,
+        0
+    );
+
+    talk(&core, "Edit clause 2 only.").await;
+    let edit = json!({"how": "work-on", "what": "draft"});
+    assert_eq!(sorted(&s).await, [review, Value::Null, edit]);
+    assert_eq!(goal_count(&s).await, 1);
+    let labels = "SELECT count(*) FROM talk.messages WHERE native ? 'kind_label'";
+    assert_eq!(sq1::<i64>(&s, "alpha", labels, &[]).await, 0);
+    let corrected = "SELECT count(*) FROM memory.corrections";
+    assert_eq!(sq1::<i64>(&s, "alpha", corrected, &[]).await, 0);
+    // The edit is read with the review before it and the limit as the person wrote it.
+    let last = joined(asked(&m, "app").last().unwrap());
+    for held in [
+        "Review the lease draft.",
+        "# Method: review",
+        "Clause 2 names no date.",
+        "Edit clause 2 only.",
+        "# Method: work-on",
+    ] {
+        assert_eq!(last.matches(held).count(), 1, "{held}\n{last}");
+    }
+}
