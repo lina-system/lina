@@ -384,7 +384,7 @@ async fn change(
             let dec = decision(Content::Sentence(&bring), Origin::Agent, None, None, None);
             goals::decision_add(tx, linked, dec).await?;
             store::scope(tx, &goal.agent).await?;
-            point::card(tx, *chat, linked.0).await?;
+            point::card(tx, *chat, linked.0, None).await?;
         }
     }
     let mut kept_decided = Vec::new();
@@ -456,7 +456,7 @@ async fn change(
                 .await?
                 .expect("a to-do with a once key of this call always opens");
             if let Some(chat) = session::chat(tx, &goal.agent).await? {
-                point::card(tx, chat, todo.0).await?;
+                point::card(tx, chat, todo.0, None).await?;
             }
             grounds.push(todo);
         }

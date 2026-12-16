@@ -1,6 +1,6 @@
 //! Compiles the store's migration files into the binary, so services/store/migrations stays the one list.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs};
 
@@ -64,9 +64,39 @@ fn build_version() -> String {
     }
 }
 
+/// An array of `(key, file text)` for the parts under `library/workflows/<folder>`, sorted by key (the file name without
+/// `.md`). The files are compiled in, so nothing under the home can change what the agent is told (lina#537).
+fn parts(manifest: &Path, folder: &str) -> String {
+    let directory =
+        fs::canonicalize(manifest.join("../../library/workflows").join(folder)).unwrap();
+    println!("cargo:rerun-if-changed={}", directory.display());
+    let mut files: Vec<(String, PathBuf)> = fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
+        .map(|path| (path.file_stem().unwrap().to_str().unwrap().to_owned(), path))
+        .collect();
+    files.sort();
+    let mut array = String::from("[\n");
+    for (key, path) in &files {
+        println!("cargo:rerun-if-changed={}", path.display());
+        array += &format!("    ({key:?}, include_str!({path:?})),\n");
+    }
+    array += "]\n";
+    array
+}
+
 fn main() {
     println!("cargo:rustc-env=LINA_VERSION={}", build_version());
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    for folder in ["how", "what"] {
+        fs::write(
+            out.join(format!("{folder}_parts.rs")),
+            parts(&manifest, folder),
+        )
+        .unwrap();
+    }
     let directory = fs::canonicalize(manifest.join("../../services/store/migrations")).unwrap();
     println!("cargo:rerun-if-changed={}", directory.display());
 
@@ -94,6 +124,5 @@ fn main() {
     }
     array += "]\n";
 
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("migrations.rs");
-    fs::write(out, array).unwrap();
+    fs::write(out.join("migrations.rs"), array).unwrap();
 }

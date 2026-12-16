@@ -224,7 +224,7 @@ async fn goal_open_names_the_done_goal_it_follows_and_refuses_one_that_is_not_do
             .await)
         .await
     );
-    let follows = |goal: GoalId, title: &str| json!({"title": title, "purpose": PURPOSE, "direction": DIRECTION, "follows": goal.0});
+    let follows = |goal: GoalId, title: &str| json!({"title": title, "purpose": PURPOSE, "direction": DIRECTION, "how": "proceed", "follows": goal.0});
     let m = keyed(vec![
         ("app", call_id("open", "goal_open", follows(running, LATER))),
         ("app", call_id("done", "goal_open", follows(old, LATER))),
@@ -257,8 +257,9 @@ async fn goal_open_names_the_done_goal_it_follows_and_refuses_one_that_is_not_do
 
 #[tokio::test]
 async fn goal_open_refuses_a_goal_with_no_purpose() {
-    let omit = json!({"title": "Buy chairs", "direction": DIRECTION});
-    let blank = json!({"title": "Buy chairs", "purpose": "   ", "direction": DIRECTION});
+    let omit = json!({"title": "Buy chairs", "direction": DIRECTION, "how": "proceed"});
+    let blank =
+        json!({"title": "Buy chairs", "purpose": "   ", "direction": DIRECTION, "how": "proceed"});
     let replies = vec![
         ("app", call_id("call_omit", "goal_open", omit)),
         ("app", call_id("call_blank", "goal_open", blank)),
@@ -285,7 +286,7 @@ async fn goal_open_refuses_a_goal_with_no_purpose() {
 
 #[tokio::test]
 async fn goal_open_flags_a_catch_all_title_and_opens_nothing() {
-    let bucket = json!({"title": "Misc tasks", "purpose": PURPOSE, "direction": DIRECTION});
+    let bucket = json!({"title": "Misc tasks", "purpose": PURPOSE, "direction": DIRECTION, "how": "organize"});
     let replies = vec![
         ("app", call_id("call_bucket", "goal_open", bucket)),
         ("app", text("Nothing was opened.")),
