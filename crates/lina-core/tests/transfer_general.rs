@@ -80,6 +80,7 @@ enum Case {
     Output,
     FileAccepted,
     Schedule,
+    Replaced,
 }
 
 type Active = (goals::RunId, goals::Claim);
@@ -122,6 +123,7 @@ const DRAFTS: [&str; 2] = [
     "Draft three of the delivery notes.",
 ];
 const ROUTINE: &str = "Check the snack order.";
+const REPLACEMENT: &str = "Order the snacks from another shop.";
 const OUTSIDE: [&str; 3] = [
     "Water the garden",
     "Garden schedule notes.",
@@ -273,9 +275,17 @@ fn check_work(shown: &Value, raw: &Value, draft: &str, accepted: bool, cron: &st
         (&json!("Snack order"), &json!(cron))
     );
     let text = raw.to_string();
-    for private in [VERIFIED, DRAFTS[0], DRAFTS[1], ROUTINE, "Garden", "garden"]
-        .into_iter()
-        .chain(OUTSIDE)
+    for private in [
+        VERIFIED,
+        DRAFTS[0],
+        DRAFTS[1],
+        ROUTINE,
+        REPLACEMENT,
+        "Garden",
+        "garden",
+    ]
+    .into_iter()
+    .chain(OUTSIDE)
     {
         assert!(!text.contains(private), "the review exposed {private}");
     }
@@ -625,6 +635,7 @@ async fn exercise(name: &str, mode: Case) {
             | Case::Output
             | Case::FileAccepted
             | Case::Schedule
+            | Case::Replaced
     ) {
         Some(start_work(&s, goal).await)
     } else {
@@ -632,13 +643,16 @@ async fn exercise(name: &str, mode: Case) {
     };
     if matches!(
         mode,
-        Case::Driver | Case::Output | Case::FileAccepted | Case::Schedule
+        Case::Driver | Case::Output | Case::FileAccepted | Case::Schedule | Case::Replaced
     ) {
         drop(core);
         args.extend(["--goal-driver".to_owned(), "on".to_owned()]);
         core = start(&args);
     }
-    let running = if matches!(mode, Case::Output | Case::FileAccepted | Case::Schedule) {
+    let running = if matches!(
+        mode,
+        Case::Output | Case::FileAccepted | Case::Schedule | Case::Replaced
+    ) {
         let running = existing_work(&s, &core.home, goal, active.unwrap()).await;
         common::until("the original keeper is still busy", async || {
             q1::<bool>(&db, "SELECT NOT EXISTS(SELECT FROM talk.turns t JOIN goals.goals g USING(conversation_id) WHERE t.state IN ('queued','running'))", &[]).await
@@ -814,6 +828,30 @@ async fn exercise(name: &str, mode: Case) {
                 })
                 .await
             }
+            // Same name, cron and zone, so the replacement repeats the removed routine's slot and revision.
+            Case::Replaced => {
+                let old = s
+                    .scoped(&a, async |tx| {
+                        Ok(tx.query_one("SELECT routine_id FROM public.routines WHERE name='Snack order' AND state='on'", &[]).await?.get::<_, Uuid>(0))
+                    })
+                    .await
+                    .unwrap();
+                let removed = s
+                    .scoped(&a, async |tx| {
+                        lina_core::scheduler::routine_move(
+                            tx,
+                            &a,
+                            lina_core::scheduler::RoutineId(old),
+                            lina_core::scheduler::Move::Remove,
+                            std::time::SystemTime::now().into(),
+                        )
+                        .await
+                    })
+                    .await
+                    .unwrap();
+                assert!(removed);
+                schedule(&s, goal, "Snack order", cron, REPLACEMENT).await;
+            }
             _ => {
                 cron = "30 10 * * *";
                 schedule(&s, goal, "Snack order", cron, ROUTINE).await;
@@ -845,6 +883,17 @@ async fn exercise(name: &str, mode: Case) {
             .unwrap()
             .unwrap();
         check_work(&fresh, &fresh_raw, draft, mode == Case::FileAccepted, cron);
+        if mode == Case::Replaced {
+            let (before, after) = (
+                &shown["work"]["schedules"][0],
+                &fresh["work"]["schedules"][0],
+            );
+            assert_eq!(
+                (&before["next_due"], &before["revision"]),
+                (&after["next_due"], &after["revision"])
+            );
+            assert_ne!(before["id"], after["id"]);
+        }
         assert_eq!(fresh["items"], shown["items"]);
         assert_eq!(q1::<i64>(&db, lines, &[&ids]).await, 8);
         common::until(
@@ -1262,7 +1311,10 @@ async fn exercise(name: &str, mode: Case) {
             1
         );
     }
-    if matches!(mode, Case::Output | Case::FileAccepted | Case::Schedule) {
+    if matches!(
+        mode,
+        Case::Output | Case::FileAccepted | Case::Schedule | Case::Replaced
+    ) {
         assert!(
             common::shared(&s, async |tx| goals::goal_stop(
                 tx,
@@ -1418,6 +1470,10 @@ async fn file_version_changed_during_review() {
 #[tokio::test]
 async fn acceptance_changed_during_review() {
     exercise("transfer_file_accepted", Case::FileAccepted).await;
+}
+#[tokio::test]
+async fn schedule_replaced_during_review() {
+    exercise("transfer_replaced", Case::Replaced).await;
 }
 #[tokio::test]
 async fn schedule_changed_during_review() {

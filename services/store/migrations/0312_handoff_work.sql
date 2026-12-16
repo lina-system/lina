@@ -1,5 +1,6 @@
 -- The recipient reviews the goal's current outputs and pending schedules, not only the requested conclusions.
 -- The digest binds an acceptance to this state, so a file or schedule that changes during review voids it.
+-- A removed name can be reused with revision 1, so the routine's ID tells a replacement apart.
 CREATE FUNCTION goals.handoff_work(gid uuid) RETURNS jsonb
 LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
     SELECT jsonb_build_object(
@@ -9,7 +10,7 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,pg_temp AS $$
                     'accepted',a.accepted_at IS NOT NULL) ORDER BY a.name),'[]')
                 FROM goals.artifacts a WHERE a.run_id=r.run_id AND a.name<>'RESULT.md')) ORDER BY t.n,r.attempt)
             FROM goals.tasks t JOIN goals.runs r USING(task_id) WHERE t.goal_id=gid),'[]'),
-        'schedules', coalesce((SELECT jsonb_agg(jsonb_build_object('name',s.name,'cron',s.cron,'zone',s.zone,
+        'schedules', coalesce((SELECT jsonb_agg(jsonb_build_object('id',s.routine_id,'name',s.name,'cron',s.cron,'zone',s.zone,
                 'next_due',s.next_due,'revision',s.routine_revision) ORDER BY s.name)
             FROM goals.goals g JOIN public.routines s ON s.keeper=g.agent AND s.conversation_id=g.conversation_id
             WHERE g.goal_id=gid AND s.state='on' AND s.job IS NULL),'[]'))
