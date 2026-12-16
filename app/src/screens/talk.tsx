@@ -842,7 +842,9 @@ export function TalkPanelButton({ agent }: { agent: string }) {
 }
 
 export interface GoalSend {
-  readonly key: string; readonly goal: string; readonly message: string; readonly attached: Attached; request: TalkRequest;
+  readonly key: string; readonly goal: string; readonly message: string; readonly attached: Attached;
+  request: TalkRequest & Required<Pick<TalkRequest, "expected_agent">>;
+  replacedId?: true;
   state: "sending" | "sent" | "unsent"; readonly at: number; readonly overPrior?: true;
   /** The id of the last line of the history read when it was sent: it is drawn right after that line. */
   readonly after: string | null;
@@ -1062,9 +1064,21 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     return () => { live = false; window.clearTimeout(timer); };
   }, [agent, store, message, flight.streaming, pageStreams]);
 
+  const canRetryGoal = async (sent: GoalSend) => {
+    const { expected_agent: owner } = sent.request;
+    if (sent.replacedId || goalStatus(store, owner, sent.goal) !== "open") return false;
+    const goals = await store.source.freshGoals(owner);
+    const goal = goals.find(item => item?.kind === "goal" && item.id === sent.goal && item.agent === owner);
+    return goalStatus(store, owner, sent.goal) === "open" && !!goal &&
+      (goal.state === "not_started" || goal.state === "running" || goal.state === "waiting" || goal.state === "stuck");
+  };
   const deliverToGoal = async (sent: GoalSend) => {
     let result = await store.source.talk(sent.goal, sent.request);
-    if (!result.ok && result.code === "id_in_use") result = await store.source.talk(sent.goal, (sent.request = { ...sent.request, id: newMessageId() }));
+    if (!result.ok && result.status === 409 && result.code === "id_in_use" && await canRetryGoal(sent)) {
+      sent.replacedId = true;
+      sent.request = { ...sent.request, id: newMessageId() };
+      result = await store.source.talk(sent.goal, sent.request);
+    }
     if (!result.ok) {
       if (result.status === 0) { sent.state = "unsent"; redrawGoals(); return; }
       // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent,
@@ -1094,7 +1108,7 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
     if (to.source && (to.source.kind !== "ready" || !message)) return;
     if ((!message && !hasAttached(sentAttached)) || goalBox.goalSends.some((each) => each.state === "sending")) return;
     beginSend();
-    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { parts: partsOf(message, sentAttached), after_this: false, id: newMessageId(), ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last, ...(prior ? { overPrior: true as const } : {}) };
+    const sent: GoalSend = { key: `g${++sentKeys}`, goal: to.id, message, attached: sentAttached, request: { expected_agent: agent, parts: partsOf(message, sentAttached), after_this: false, id: newMessageId(), ...(to.source?.kind === "ready" ? { goal_source: to.source.selection } : {}) }, state: "sending", at: Date.now() / 1000, after: goalBox.last, ...(prior ? { overPrior: true as const } : {}) };
     goalBox.goalSends = [...goalBox.goalSends, sent];
     redraw((c) => c + 1);
     return deliverToGoal(sent);

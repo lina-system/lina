@@ -51,13 +51,15 @@ const TICK: Duration = Duration::from_secs(10);
 /// The goals' rules look at the store at most this often, as the events socket sends its batches.
 const GAP: Duration = Duration::from_millis(300);
 
-const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key
+const PLACE: &str = "SELECT coalesce(g.agent, i.agent), g.conversation_id, w.once_key,
+           CASE WHEN g.goal_id = i.item_id THEN g.state END
     FROM goals.items i LEFT JOIN goals.goals g ON g.conversation_id = i.conversation_id
     LEFT JOIN goals.todos w ON w.todo_id = i.item_id WHERE i.item_id = $1";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TalkRequest {
+    expected_agent: Option<String>,
     source_quote: Option<String>,
     #[serde(default)]
     parts: Vec<Sent>,
@@ -200,6 +202,7 @@ async fn talk(
     let target = Target {
         conversation: None,
         item: None,
+        direct_goal: None,
         clarification: false,
     };
     said(
@@ -266,6 +269,12 @@ async fn item_place(app: &App, id: &str) -> Result<(Uuid, AgentId, Target), Refu
                     Target {
                         conversation: row.get(1),
                         item: Some(item),
+                        direct_goal: row.get::<_, Option<&str>>(3).map(|state| {
+                            goals::session::Destination {
+                                id: item,
+                                outcome: state == "done",
+                            }
+                        }),
                         clarification: row
                             .get::<_, Option<&str>>(2)
                             .is_some_and(crate::permissions::ask::todo::clarification),
@@ -282,7 +291,7 @@ async fn said(
     app: &Arc<App>,
     caller: Caller,
     agent: AgentId,
-    target: Target,
+    mut target: Target,
     client: Client,
     device: Option<Device>,
     body: Result<Bytes, BytesRejection>,
@@ -297,6 +306,19 @@ async fn said(
              screen_capture, file or reference",
         )
     })?;
+    if request.expected_agent.is_some() && target.direct_goal.is_none() {
+        return Err(Refusal::bad_request(
+            "invalid_talk_body",
+            "expected_agent requires a goal",
+        ));
+    }
+    // A reply to an already finished result can start a follow-up. A directed draft must still find an open goal.
+    if let Some(goal) = &mut target.direct_goal {
+        goal.outcome &= request.expected_agent.is_none() && request.goal_source.is_none();
+    }
+    let selected = request.expected_agent.map(AgentId::new);
+    let moved = selected.as_ref().is_some_and(|a| a != &agent);
+    let agent = selected.unwrap_or(agent);
     // A goal's session has no tool for views: a view is named to the agent it belongs to, in its own conversation.
     let names_view = |part: &Sent| matches!(part, Sent::Reference { kind, .. } if *kind == references::Kind::View);
     if target.item.is_some()
@@ -323,15 +345,7 @@ async fn said(
     }
     // Before the input is taken, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
-    let (workdir, window) = talk::workspace(&app.services.store, &agent)
-        .await
-        .map_err(Refusal::store)?
-        .ok_or_else(|| Refusal::unknown_agent(&agent))?;
-    let scope = Scope {
-        home: &app.services.home,
-        workdir,
-        window,
-    };
+
     enum FastPath {
         Duplicate(Uuid),
         Pending(Uuid, Pending),
@@ -340,7 +354,7 @@ async fn said(
     // A message the core already took is answered before its parts are read: a file it names may have grown and a
     // page may be slow since, and neither changes what was taken. A new message is checked again under the lock.
     let taken = match request.id {
-        Some(id) => match repeat(app, &agent, id).await? {
+        Some(id) => match repeat(app, &agent, id, target.goal()).await? {
             Repeat::Owner => FastPath::Duplicate(id),
             Repeat::Pending(pending) => FastPath::Pending(id, pending),
             Repeat::Other => return Err(id_in_use()),
@@ -362,22 +376,34 @@ async fn said(
     };
     let (receiver, envelope) = match taken {
         FastPath::Duplicate(id) => {
-            let conversation = conversation(app, &agent, &target).await?;
-            if request.goal_source.is_some() {
-                super::goal_sources::check_retry(app, &agent, conversation, id).await?;
-            }
+            let conversation =
+                original(app, &agent, &target, id, request.goal_source.is_some()).await?;
             duplicate(&agent, conversation, id)
         }
-        FastPath::Pending(id, pending) if request.goal_source.is_some() => {
+        FastPath::Pending(id, pending)
+            if target.direct_goal.is_some() || request.goal_source.is_some() =>
+        {
             let conversation = pending.conversation;
-            let outcome = settle_pending(pending).await;
-            if matches!(outcome, Outcome::Committed) {
+            let outcome = checked(pending).await?;
+            if request.goal_source.is_some() && matches!(outcome, Outcome::Committed) {
                 super::goal_sources::check_retry(app, &agent, conversation, id).await?;
             }
             pending_frames(&agent, conversation, id, outcome)
         }
         FastPath::Pending(id, pending) => wait_pending(&agent, pending, id),
         FastPath::Fresh => {
+            if moved {
+                return Err(goal_unavailable());
+            }
+            let (workdir, window) = talk::workspace(&app.services.store, &agent)
+                .await
+                .map_err(Refusal::store)?
+                .ok_or_else(|| Refusal::unknown_agent(&agent))?;
+            let scope = Scope {
+                home: &app.services.home,
+                workdir,
+                window,
+            };
             if request.source_quote.is_some()
                 && (target.item.is_some()
                     || !request
@@ -515,20 +541,19 @@ async fn enqueue(
         let id = posting.id.unwrap_or_else(Uuid::new_v4);
         if posting.id.is_some() {
             // Under the lock that orders every take, so two retries that arrive together post once.
-            match repeat(&app, &agent, id).await? {
+            match repeat(&app, &agent, id, target.goal()).await? {
                 Repeat::Fresh => {}
                 Repeat::Owner => {
-                    if input.source.is_some() {
-                        super::goal_sources::check_retry(&app, &agent, conversation, id).await?;
-                    }
+                    let conversation =
+                        original(&app, &agent, &target, id, input.source.is_some()).await?;
                     return Ok(duplicate(&agent, conversation, id));
                 }
                 Repeat::Pending(pending) => {
                     drop(waiting);
-                    if input.source.is_some() {
+                    if target.direct_goal.is_some() || input.source.is_some() {
                         let conversation = pending.conversation;
-                        let outcome = settle_pending(pending).await;
-                        if matches!(outcome, Outcome::Committed) {
+                        let outcome = checked(pending).await?;
+                        if input.source.is_some() && matches!(outcome, Outcome::Committed) {
                             super::goal_sources::check_retry(&app, &agent, conversation, id)
                                 .await?;
                         }
@@ -563,7 +588,12 @@ async fn enqueue(
         {
             let steer = Steer::new(agent, target, id, input, frames, stops);
             let envelope = Envelope::new(session_id, id.to_string());
+            let guard = target.direct_goal.map(|_| steer.pending(conversation));
             app.services.steers.push(conversation, steer);
+            drop(waiting);
+            if let Some(pending) = guard {
+                checked(pending).await?;
+            }
             return Ok((receiver, envelope));
         }
         let admitted = talk::admit(
@@ -590,6 +620,7 @@ async fn enqueue(
                 ));
             }
             Admission::UnknownRetry => return Err(unknown_retry()),
+            Admission::UnavailableGoal if input.source.is_none() => return Err(goal_unavailable()),
             Admission::UnavailableGoal => return Err(super::goal_sources::unavailable()),
         };
         talk::send(
@@ -668,6 +699,13 @@ enum Repeat {
     Pending(Pending),
 }
 
+async fn checked(pending: Pending) -> Result<Outcome, Refusal> {
+    match settle_pending(pending).await {
+        Outcome::GoalUnavailable => Err(goal_unavailable()),
+        outcome => Ok(outcome),
+    }
+}
+
 async fn settle_pending(mut pending: Pending) -> Outcome {
     match pending
         .outcome
@@ -717,6 +755,7 @@ fn send_pending_outcome(
             );
         }
         Outcome::Failed(failure) => talk::end_frames(frames, Frame::Error(failure)),
+        Outcome::GoalUnavailable => unreachable!("goal status checked before streaming"),
         Outcome::Pending => unreachable!("pending outcome only sends once settled"),
     }
 }
@@ -739,9 +778,14 @@ fn wait_pending(
 }
 
 /// Where a client-made id stands for this agent: in memory as a pending steer, then in the store.
-async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Repeat, Refusal> {
+async fn repeat(
+    app: &App,
+    agent: &AgentId,
+    id: Uuid,
+    goal: Option<Uuid>,
+) -> Result<Repeat, Refusal> {
     if let Some(pending) = app.services.steers.pending(id) {
-        return Ok(if pending.agent == *agent {
+        return Ok(if pending.agent == *agent && pending.goal == goal {
             Repeat::Pending(pending)
         } else {
             Repeat::Other
@@ -755,6 +799,39 @@ async fn repeat(app: &App, agent: &AgentId, id: Uuid) -> Result<Repeat, Refusal>
         Seen::Owner => Ok(Repeat::Owner),
         Seen::Other => Ok(Repeat::Other),
     }
+}
+
+fn goal_unavailable() -> Refusal {
+    Refusal::conflict(
+        "goal_unavailable",
+        "the goal is no longer open with the selected agent",
+    )
+}
+
+async fn original(
+    app: &App,
+    agent: &AgentId,
+    target: &Target,
+    id: Uuid,
+    has_source: bool,
+) -> Result<Uuid, Refusal> {
+    let conversation = match target.goal() {
+        Some(goal) => talk::accepted_goal(&app.services.store, agent, id, goal)
+            .await
+            .map_err(Refusal::store)?
+            .ok_or_else(|| {
+                if has_source {
+                    super::goal_sources::unavailable()
+                } else {
+                    id_in_use()
+                }
+            })?,
+        None => conversation(app, agent, target).await?,
+    };
+    if has_source {
+        super::goal_sources::check_retry(app, agent, conversation, id).await?;
+    }
+    Ok(conversation)
 }
 
 fn unknown_retry() -> Refusal {
@@ -1076,8 +1153,7 @@ async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Wai
             | Admission::IdInUse
             | Admission::ClosedQuestion
             | Admission::UnknownAgent
-            | Admission::UnknownRetry
-            | Admission::UnavailableGoal,
+            | Admission::UnknownRetry,
         ) => {
             let text = format!("no agent {}", steer.agent.as_str());
             eprintln!("lina-core: {text}");
@@ -1085,6 +1161,10 @@ async fn open(app: &App, conversation: Uuid, candidate: Candidate) -> Option<Wai
                 cause: Cause::Store,
                 text,
             }
+        }
+        Ok(Admission::UnavailableGoal) => {
+            steer.unavailable();
+            return None;
         }
         Err(error) => Failure::store(error),
     };

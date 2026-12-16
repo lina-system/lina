@@ -52,6 +52,7 @@ export interface Source {
   openPreview(run: string): Promise<WriteResult<PreviewAddress>>;
   addItem(body: NewItem): Promise<WriteResult<Item>>;
   changeAutomation(agent: string, id: string, action: AutomationAction): Promise<WriteResult<Automation>>;
+  freshGoals(agent: string): Promise<Items["items"]>;
   talk(id: string, body: TalkRequest, signal?: AbortSignal): Promise<AgentTalkResult>;
   searchTalk(query: string, signal?: AbortSignal): Promise<ReadResult<TalkSearch>>;
   itemTalkHistory(id: string): Promise<ReadResult<AgentTalkHistory>>;
