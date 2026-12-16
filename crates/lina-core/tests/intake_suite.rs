@@ -2,6 +2,8 @@
 
 #[allow(dead_code)]
 mod support;
+#[path = "support/exchange.rs"]
+mod exchange;
 
 use std::collections::BTreeMap;
 use std::time::Duration;

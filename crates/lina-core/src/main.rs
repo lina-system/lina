@@ -68,7 +68,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core node probe <name>
        lina-core secrets check --secrets <vault>
        lina-core goal receipt <goal-id>
-       lina-core intake file <agent> [--source owner|agent|outside] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
+       lina-core intake file <agent> [--source owner|agent|outside] [--from-conversation <uuid>] [--key <request-key>] [--sender <sender>] [--text <text>] [--file <path>] [--thread <thread-key>] [--reply-to <uuid>] [--channel <channel>] [--when <rfc3339>] [--source-id <id>]
        lina-core turn failure <turn-id>
        lina-core reembed
        lina-core serve --listen <addr> --engine <lina-engine> [--cors-origin <origin>]
@@ -853,6 +853,7 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
     let mut file_path: Option<String> = None;
     let mut thread_key: Option<String> = None;
     let mut reply_to: Option<Uuid> = None;
+    let mut from_conversation = None;
     let mut channel: Option<String> = None;
     let mut when: Option<String> = None;
     let mut source_id: Option<String> = None;
@@ -864,6 +865,10 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
         }
         "--key" => {
             request_key = Some(value.to_owned());
+            Ok(())
+        }
+        "--from-conversation" => {
+            from_conversation = Some(Uuid::parse_str(value).map_err(|_| Error::Usage)?);
             Ok(())
         }
         "--sender" => {
@@ -940,14 +945,17 @@ async fn intake_file(agent: &str, flags: &[&str]) -> Result<(), Error> {
     let config = store
         .shared(async |tx| intake::load_config(tx).await)
         .await?;
-    let model = if config.model_enabled {
-        magpie().ok().map(|m| m.recording(store.clone()))
+    let decision = if let Some(from) = from_conversation {
+        intake::send_from(&store, &request, &config, from).await
     } else {
-        None
-    };
-    let decision = intake::receive_with_model(&store, &request, &config, model.as_ref())
-        .await
-        .map_err(|e| Error::Storage(e.to_string()))?;
+        let model = if config.model_enabled {
+            magpie().ok().map(|m| m.recording(store.clone()))
+        } else {
+            None
+        };
+        intake::receive_with_model(&store, &request, &config, model.as_ref()).await
+    }
+    .map_err(|e| Error::Storage(e.to_string()))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&decision).map_err(|e| Error::Storage(e.to_string()))?
