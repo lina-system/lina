@@ -223,6 +223,7 @@ async fn run(desk: &Desk, args: &Value, call: &str) -> Result<Value, Value> {
         pointer,
         &line,
         Some(call.to_owned()),
+        None,
     );
     Ok(answer)
 }
