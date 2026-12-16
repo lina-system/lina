@@ -86,7 +86,7 @@ test("the owner finishes MCP sign-in in the built app on a real core", async ({ 
     });
     expect(completed).toBe(true);
   } catch (error) {
-    throw browserError ?? error;
+    throw browserError ?? new Error("RUST_OUT " + String((error as { stdout?: unknown }).stdout).slice(-6000));
   } finally {
     server.close();
     server.closeAllConnections();
