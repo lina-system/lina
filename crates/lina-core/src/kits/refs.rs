@@ -11,6 +11,9 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{Listed, Manifest, Name, Proof};
+use crate::goals::guidance::Task;
+use crate::goals::run_skills::Folder;
+use crate::goals::{kit, worker};
 use crate::skills::frontmatter_yaml;
 
 /// The kind of a run no kit claims, and the skills `goals::worker::kit` gives it besides those its task names.
@@ -78,6 +81,7 @@ fn kebab(title: &str) -> String {
 pub struct Library {
     pub(super) digests: BTreeMap<String, String>,
     pages: BTreeMap<String, String>,
+    folder: Option<Folder>,
 }
 
 /// The skills a run of one kind of work chooses among at a step.
@@ -128,7 +132,11 @@ impl Library {
         }
         let mut files = Vec::new();
         walk(root, root, &mut files)?;
-        Ok(Self::of(files))
+        let folder = Folder::read(&root.join("skills")).map_err(io::Error::other)?;
+        Ok(Self {
+            folder: Some(folder),
+            ..Self::of(files)
+        })
     }
 
     pub fn of(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
@@ -143,22 +151,29 @@ impl Library {
         library
     }
 
-    /// What a run of `kind` chooses among once a step has opened `opened`, or `None` when no kit has that kind.
+    /// What a run of `kind` chooses among once a step has opened `opened`, or `None` for an invalid selection.
     pub fn offer(&self, kind: &str, opened: &[String], kits: &[Manifest]) -> Option<Offer> {
         let kit = kits.iter().find(|kit| kit.kind.as_str() == kind);
-        if kit.is_none() && kind != OTHER {
-            return None;
-        }
-        let gives = |name: &str| match kit {
-            Some(kit) => kit.skills.gives(name, opened, kits),
-            None => PLAIN.contains(&name) || opened.iter().any(|o| o == name),
-        };
         let skills = self.skills();
-        let given: BTreeSet<String> = skills
-            .iter()
-            .filter(|name| gives(name))
-            .map(|name| (*name).to_owned())
-            .collect();
+        let given: BTreeSet<String> = if let Some(kit) = kit {
+            skills
+                .iter()
+                .filter(|name| kit.skills.gives(name, opened, kits))
+                .map(|name| (*name).to_owned())
+                .collect()
+        } else {
+            if kind != OTHER || kit::research::asked(opened) || kit::operations::asked(opened) {
+                return None;
+            }
+            // No manifest covers this case. Use the worker's own selection and dependency checks.
+            worker::kit(self.folder.as_ref()?, Task::Other, opened)
+                .ok()?
+                .skills
+                .skills
+                .into_iter()
+                .map(|skill| skill.name)
+                .collect()
+        };
         let entry = kit.into_iter().flat_map(|kit| &kit.skills.entry);
         let (open, refused): (BTreeSet<String>, BTreeSet<String>) = entry
             .map(|name| name.as_str().to_owned())
@@ -408,9 +423,6 @@ fn resolve(page: &str, link: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::goals::guidance::Task;
-    use crate::goals::run_skills::Folder;
-    use crate::goals::worker;
     use crate::kits;
 
     #[test]

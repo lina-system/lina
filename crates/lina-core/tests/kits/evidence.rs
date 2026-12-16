@@ -160,3 +160,12 @@ fn a_stopped_check_or_one_that_does_not_say_what_it_ran_on_never_stands_for_a_ch
     let after = silent.against(&changed, &now(&[]), kits::bundled());
     assert_eq!(again(&after), ["silent", "gone"]);
 }
+
+#[test]
+fn an_unspecified_extra_skill_in_other_requires_a_recheck() {
+    let results = vec![ran("lookup", &[], &["other"], &[])];
+    let evidence = Evidence::of(results, &library(&[]));
+    let changed = library(&[("skills/operations-health/SKILL.md", Some("Check."))]);
+    let standing = evidence.against(&changed, &now(&[]), kits::bundled());
+    assert_eq!(again(&standing), ["lookup"]);
+}

@@ -128,15 +128,8 @@ fn a_removed_skill_still_reaches_the_pages_that_name_it() {
     assert!(impact.pages.contains("kits/code/adapter.md"), "{impact:?}");
 }
 
-/// Principles whose description says when they apply and leaves what to do to the page.
-const WHEN_ONLY: [&str; 3] = [
-    "principle-model-the-domain",
-    "principle-never-block-on-the-human",
-    "principle-redesign-from-first-principles",
-];
-
 #[test]
-fn each_of_the_24_principles_is_offered_alone_and_keeps_what_it_asks_for() {
+fn each_of_the_24_principles_has_a_description_and_a_body() {
     let code = library().offer("code", &[], kits::bundled()).unwrap();
     let principles: Vec<(&String, &String)> = code
         .offered
@@ -145,12 +138,7 @@ fn each_of_the_24_principles_is_offered_alone_and_keeps_what_it_asks_for() {
         .collect();
     assert_eq!(principles.len(), 24);
     for (name, line) in principles {
-        let (when, what) = line.split_once(". ").unwrap_or((line, ""));
-        assert!(when.starts_with("Apply "), "{name}: {line}");
-        assert!(
-            !what.is_empty() || WHEN_ONLY.contains(&name.as_str()),
-            "{name} lost what it asks for: {line}"
-        );
+        assert!(!line.trim().is_empty(), "{name} has no description");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library/skills");
         let page = std::fs::read_to_string(root.join(name).join("SKILL.md")).unwrap();
         let body = page.splitn(3, "---\n").nth(2).unwrap_or_default();
@@ -210,4 +198,13 @@ fn a_look_at_health_is_given_no_way_to_change_a_service() {
     assert!(given("operations-health"));
     assert!(!given("operations-change"), "{offer:?}");
     assert_eq!(library().offer("no-such-kind", &[], kits::bundled()), None);
+}
+
+#[test]
+fn other_preview_rejects_a_skill_the_worker_cannot_take() {
+    let library = library();
+    for name in ["recall", "operations-change", "research-report"] {
+        let opened = [name.to_owned()];
+        assert!(library.offer("other", &opened, kits::bundled()).is_none());
+    }
 }

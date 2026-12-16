@@ -118,6 +118,8 @@ impl Evidence {
             for name in &ran.kits {
                 if impact.kits.contains(name) {
                     why.push(format!("a change reached the kit {name}"));
+                } else if name == OTHER && ran.skills.is_empty() && !impact.skills.is_empty() {
+                    why.push("the extra skills of this run are unknown".to_owned());
                 } else if !kind(name) {
                     why.push(format!("the library holds no kit {name}"));
                 }

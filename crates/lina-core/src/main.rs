@@ -135,7 +135,7 @@ enum Error {
     Storage(String),
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
-    #[error("no kit has the kind {0}")]
+    #[error("cannot offer the requested skills for work kind {0}")]
     NoKit(String),
     #[error("{0} results are to be checked again")]
     Recheck(usize),

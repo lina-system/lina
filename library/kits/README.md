@@ -93,7 +93,7 @@ The same answer applies to a skill another skill calls.
 
 `crates/lina-core/tests/kits.rs` reads every kit folder here and fails when one lacks a part: a manifest that parses, a sample config that is a YAML mapping, a skill folder for each name in the four skill lists, and the file of each `rerun` script. It parses the example above too. `kits::bundled()` holds the manifest of every kit folder here, and the same tests fail when a folder is missing from it, so a new kit adds its manifest there.
 
-The same tests follow every reference in `../skills/` and fail on a relative link or a `principle-` name that leads nowhere, and on a link from a skill a kit gives to one none of its runs hold.
+The kit tests check relative Markdown links starting with `./` or `../` in skill pages and explicit principle names. They also flag links to skills the same kit never provides. References in ordinary prose can be missed.
 
 ## What a change reaches
 
@@ -111,7 +111,7 @@ The answer comes from the manifests and the pages, so there is no list to keep. 
 cargo run -p lina-core -- library offer operations operations-health
 ```
 
-This lists what a run of a kind of work (`other` is a run no kit claims) chooses among once a step has opened the skills named after it. `open` holds the entry skills and those, `offered` the skills they name with each one's `description`, `held` the rest the run is given, and `withheld` what was named and the run is not given. A `description` says when the skill applies and what to do then. The tests hold the list to what a worker is given, hold each of the 24 principles as a page of its own, and fail when one loses what it asks for.
+This lists what a run of a kind of work (`other` is a run no kit claims) chooses among once a step has opened the skills named after it. `open` holds the entry skills and those, `offered` the skills they name with each one's `description`, `held` the rest the run is given, and `withheld` what was named and the run is not given. A `description` says when the skill applies and what to do then. The tests compare representative previews with worker packages and check that each of the 24 principles has a description and a body. For `other`, the preview rejects requests that the worker refuses or routes to the operations or research kit.
 
 ## Results to run again
 
@@ -132,5 +132,8 @@ A result of a check stands only while what it was run on is the same. Write down
 | A condition no result names, the core's version, or a file whose readers cannot be told | All |
 | The result did not pass, a stopped one included | That one |
 | The result names no skill and no kind of work, and the library changed | That one |
+| An `other` result lists no skills, and a skill changed | That one, since extra skills can be requested |
+
+Use the checkout that built the binary. The commands trust the declared inputs. For `other`, list all extra skills used by the check. Keep secrets out of conditions because the output includes their values. A new development commit can change the core version and require all checks to run again.
 
 These commands read files and print. They change no run, goal or library file, and the core never reads their answer.
