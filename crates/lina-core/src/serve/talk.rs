@@ -1136,7 +1136,7 @@ pub(super) async fn routine_message(
 }
 
 /// Runs one turn of the conversation.
-async fn turn(app: &App, (turn, frames, stops): Waiting) -> Ended {
+async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
     let ended = Ended {
         agent: turn.agent.clone(),
         turn: turn.id,
@@ -1149,7 +1149,18 @@ async fn turn(app: &App, (turn, frames, stops): Waiting) -> Ended {
     {
         crate::store::report(&error);
     }
+    let change = talk::words(&turn.content).starts_with(talk::transfer_show::PREFIX);
     talk::run::run(&app.services, &app.engine, turn, frames, stop).await;
+    if change {
+        match talk::transfer_show::dispatch(&app.services.store, &ended.agent, ended.turn).await {
+            Ok(Some(next)) => {
+                let mut waiting = app.waiting.lock().await;
+                push_quiet(app, &mut waiting, next);
+            }
+            Ok(None) => {}
+            Err(error) => crate::store::report(&error),
+        }
+    }
     // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
     app.services.refine.notify_one();
     ended

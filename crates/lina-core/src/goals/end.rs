@@ -49,27 +49,10 @@ const END: &str = concat!(
 );
 const TOLD: &str = "SELECT EXISTS (SELECT FROM talk.turns WHERE turn_id = $1)";
 const REPORTS: &str = "SELECT v.title || ' (report ' || r.report_id || '): ' || v.summary, v.body FROM goals.reports r JOIN goals.report_versions v ON v.report_id = r.report_id AND v.version = r.version WHERE r.goal = $1 ORDER BY r.created_at, r.report_id";
-const FINISH: &str = "WITH turns AS (
-        SELECT turn_id, state, seq, usage FROM talk.turns WHERE conversation_id = $1),
-    calls AS (
-        SELECT m.usage FROM public.model_calls m JOIN turns t USING (turn_id) WHERE $3::uuid IS NOT NULL
-        UNION ALL
-        SELECT m.usage FROM public.model_calls m JOIN goals.runs r USING (run_id)
-            JOIN goals.tasks p USING (task_id) WHERE p.goal_id = $2 AND $3 IS NOT NULL
-        UNION ALL
-        SELECT t.usage FROM turns t WHERE $3 IS NOT NULL AND NOT EXISTS
-            (SELECT FROM public.model_calls m WHERE m.turn_id = t.turn_id)),
-    amounts AS (SELECT
-        CASE WHEN jsonb_typeof(usage->'total_tokens') = 'number' THEN (usage->>'total_tokens')::numeric
-             WHEN jsonb_typeof(usage->'prompt_tokens') = 'number' AND jsonb_typeof(usage->'completion_tokens') = 'number'
-             THEN (usage->>'prompt_tokens')::numeric + (usage->>'completion_tokens')::numeric
-             WHEN jsonb_typeof(usage->'input_tokens') = 'number' AND jsonb_typeof(usage->'output_tokens') = 'number'
-             THEN (usage->>'input_tokens')::numeric + (usage->>'output_tokens')::numeric END AS tokens,
-        CASE WHEN jsonb_typeof(usage->'cost') = 'number' THEN (usage->>'cost')::numeric END AS cost FROM calls)
-    SELECT sum(tokens)::text, sum(cost)::text, count(*) - count(tokens), count(*) - count(cost),
-        ARRAY(SELECT content FROM talk.messages WHERE turn_id = (SELECT turn_id FROM turns
-            WHERE state = 'complete' AND ($3 IS NULL OR turn_id = $3) ORDER BY seq DESC LIMIT 1)
-            AND role = 'assistant' AND content <> '' ORDER BY message_id) FROM amounts";
+const FINISH: &str = "SELECT content FROM talk.messages WHERE turn_id = (
+        SELECT turn_id FROM talk.turns WHERE conversation_id = $1 AND state = 'complete'
+            AND ($2::uuid IS NULL OR turn_id = $2) ORDER BY seq DESC LIMIT 1)
+    AND role = 'assistant' AND content <> '' ORDER BY message_id";
 
 const WHY: &str = "Why you are woken: this goal ended. Tell the person in your own words, at most a few sentences: \
     point to its files and reports above; write no result, comparison or table of your own (lina#1698), and say \
@@ -182,6 +165,7 @@ async fn material(tx: &Transaction<'_>, end: &Row, finish: &Value) -> Result<Str
         state.to_owned()
     };
     let mut lines = vec![format!("{title} (goal {goal}) ended: {ended}")];
+    super::transfer::outstanding(tx, end.get("conversation_id"), &mut lines).await?;
     if !line.is_empty() {
         lines.push(format!("Line: {line}"));
     }
@@ -213,9 +197,20 @@ async fn material(tx: &Transaction<'_>, end: &Row, finish: &Value) -> Result<Str
     section(&mut lines, "Reports:", reports);
     let session: Uuid = end.get("conversation_id");
     let last: Option<Uuid> = end.get("final_turn");
-    let usage = tx.query_one(FINISH, &[&session, &goal, &last]).await?;
-    let finish: Vec<String> = usage.get(4);
+    let finish: Vec<String> = tx
+        .query(FINISH, &[&session, &last])
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect();
     if last.is_some() {
+        let usage = tx
+            .query_one(
+                "SELECT report_tokens, report_cost, unknown_tokens, unknown_cost
+            FROM goals.goal_receipts(ARRAY[$1::uuid])",
+                &[&goal],
+            )
+            .await?;
         if finish.is_empty() {
             lines.push("The final turn left no report. Use the work record above.".into());
         }

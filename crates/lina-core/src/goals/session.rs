@@ -215,7 +215,19 @@ pub(super) async fn open(
     purpose: Option<&str>,
     area: Option<&str>,
 ) -> Result<GoalId, StoreError> {
-    let (system, rules) = system(tx, agent, row).await?;
+    let conv = fresh_conversation(tx, agent, system(tx, agent, row).await?).await?;
+    let goal = goals::goal_open(tx, agent, conv, title, direction, area, purpose).await?;
+    if let Some(task) = task {
+        goals::goal_link(tx, goal, task).await?;
+    }
+    Ok(goal)
+}
+
+pub(super) async fn fresh_conversation(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    (system, rules): (String, Vec<briefing::RuleReceipt>),
+) -> Result<Uuid, StoreError> {
     let rules_json = serde_json::to_value(&rules).expect("rule receipts serialize");
     let conv = Uuid::new_v4();
     tx.execute(
@@ -223,11 +235,7 @@ pub(super) async fn open(
         &[&conv, &agent.as_str(), &system, &rules_json],
     )
     .await?;
-    let goal = goals::goal_open(tx, agent, conv, title, direction, area, purpose).await?;
-    if let Some(task) = task {
-        goals::goal_link(tx, goal, task).await?;
-    }
-    Ok(goal)
+    Ok(conv)
 }
 
 async fn system(
@@ -381,6 +389,7 @@ async fn digest(
     if let Some(expected) = record.get::<_, Option<&str>>("expected") {
         lines.push(format!("Expected: {expected}"));
     }
+    super::transfer::outstanding(tx, goal.conversation, &mut lines).await?;
     lines.push(format!("Stand: {reading}"));
     let col = |i| record.get::<_, Vec<String>>(i);
     lines.extend(bullets(&col(2)));
