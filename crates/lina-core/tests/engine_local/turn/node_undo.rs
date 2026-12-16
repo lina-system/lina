@@ -299,3 +299,122 @@ async fn ssh_retention_rechecks_the_store_and_waits_for_a_committed_removal() {
     process.kill().await.unwrap();
     fs::remove_dir_all(node).unwrap();
 }
+
+#[tokio::test]
+async fn expired_ssh_copy_after_take_timeout_releases_space() {
+    abandoned_copy("late_take", true).await;
+}
+
+#[tokio::test]
+async fn expired_ssh_copy_after_decision_rollback_releases_space() {
+    abandoned_copy("failed_keep", false).await;
+}
+
+async fn abandoned_copy(case: &str, timeout: bool) {
+    use lina_core::permissions::keep::{self, remote::Inventory};
+    let c = TurnCtx::with_server(case, &[], crate::server::owner_args).await;
+    let (node, _store, machine) = joined(&c).await;
+    let folder = node.join(".lina-node");
+    let kept = folder.join(keep::FOLDER);
+    fs::create_dir_all(&kept).unwrap();
+    let lock = fs::File::create(kept.join("lock")).unwrap();
+    if timeout {
+        lock.lock().unwrap();
+    } else {
+        c.owner.batch_execute("CREATE FUNCTION fail_keep() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic failure'; END $$;
+            CREATE CONSTRAINT TRIGGER fail_keep AFTER INSERT ON permissions.decisions DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.kind='kept') EXECUTE FUNCTION fail_keep()").await.unwrap();
+    }
+    let mut process = start_node(&node, 8);
+    wait_until("joined node", async || {
+        c.scalar::<bool>(
+            "SELECT seen_at IS NOT NULL FROM public.nodes WHERE node_id=$1",
+            &[&machine.0],
+        )
+        .await
+        .then_some(())
+    })
+    .await;
+    let ask = async |name: &str, text: &str| {
+        fs::write(node.join(name), text).unwrap();
+        c.stand_in.next(&[
+            command(name, &format!("ssh files.invalid 'rm -rf ~/{name}'")),
+            answer_frame(&format!("answer-{name}"), None, "Done."),
+        ]);
+        c.post(name).await;
+    };
+    let start = Instant::now();
+    ask("abandoned", "original").await;
+    assert_card(&c.stand_in, "abandoned");
+    if timeout {
+        assert!(start.elapsed() >= Duration::from_secs(30));
+        drop(lock);
+    } else {
+        c.owner
+            .batch_execute("DROP TRIGGER fail_keep ON permissions.decisions")
+            .await
+            .unwrap();
+    }
+    let id = wait_until("node completed its copy", async || {
+        Inventory::read(&folder).snapshots.first().copied()
+    })
+    .await;
+    let saved = keep::stored(&kept, id);
+    assert_eq!(
+        c.scalar::<i64>(
+            "SELECT count(*) FROM permissions.decisions WHERE kind='kept'",
+            &[]
+        )
+        .await,
+        0
+    );
+    assert_eq!(keep::store_size(&kept), 8);
+    fs::File::open(&saved)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let inventory = Inventory::read(&folder);
+    assert_eq!(inventory.expired, vec![id]);
+    let report = async |inventory: &Inventory| {
+        exchange(
+            client()
+                .post(format!("{}/node/snapshots/retention", api(&c.core)))
+                .bearer_auth(NODE_TOKEN)
+                .json(inventory),
+        )
+        .await
+    };
+    c.owner.batch_execute("BEGIN").await.unwrap();
+    c.owner
+        .query_one(
+            "SELECT node_id FROM public.nodes WHERE node_id=$1 FOR SHARE",
+            &[&machine.0],
+        )
+        .await
+        .unwrap();
+    let pending = report(&inventory).await;
+    c.owner.batch_execute("ROLLBACK").await.unwrap();
+    let first = report(&inventory).await;
+    let replay = report(&inventory).await;
+    assert!(saved.exists());
+    ask("replacement", "new-data").await;
+    let verdict = c.answer("replacement");
+    assert_eq!(
+        (first, replay, saved.exists(), verdict["verdict"].clone()),
+        (
+            (200, json!({"remove":id})),
+            (200, json!({"remove":id})),
+            false,
+            json!("allow")
+        ),
+        "{case}"
+    );
+    assert_eq!(pending, (200, json!("retry")));
+    assert_eq!(c.scalar::<i64>("SELECT count(*) FROM permissions.decisions WHERE kind='removed' AND evidence->>'snapshot'=$1", &[&id.to_string()]).await,1);
+    assert_eq!(keep::store_size(&kept), 8);
+    assert_eq!(
+        fs::read_to_string(node.join("abandoned")).unwrap(),
+        "original"
+    );
+    process.kill().await.unwrap();
+    fs::remove_dir_all(node).unwrap();
+}

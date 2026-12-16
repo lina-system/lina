@@ -81,6 +81,11 @@ pub(crate) async fn kept_on_node(
     remote: &Remote,
     paths: &[std::path::PathBuf],
 ) -> Result<i64, StoreError> {
+    tx.query_one(
+        "SELECT node_id FROM public.nodes WHERE node_id=$1 FOR SHARE",
+        &[&remote.ssh_node],
+    )
+    .await?;
     let evidence = json!({"rules":rules,"kept":paths,"node":remote.ssh_node});
     Ok(tx
         .query_one(
@@ -320,6 +325,14 @@ pub(crate) async fn retain_on_node(
     use keep::remote::Retention;
     let (age, limit) = keep::retention();
     let limit = limit.min(inventory.limit);
+    let keeper = if inventory.expired.is_empty() {
+        None
+    } else {
+        let Some(row) = tx.query_opt("SELECT keeper FROM public.nodes WHERE node_id=$1 AND removed_at IS NULL FOR UPDATE SKIP LOCKED", &[&node]).await? else {
+            return Ok(Retention::Retry);
+        };
+        Some(row.get::<_, String>(0))
+    };
     let rows = tx
         .query(
             "SELECT k.decision_id, (k.undo->>'snapshot')::uuid, r.kind,
@@ -330,6 +343,22 @@ pub(crate) async fn retain_on_node(
             &[&node.to_string(), &inventory.snapshots],
         )
         .await?;
+    if let Some(keeper) = keeper {
+        let registered: std::collections::HashSet<Uuid> =
+            rows.iter().map(|row| row.get(1)).collect();
+        if let Some(id) = inventory
+            .expired
+            .iter()
+            .copied()
+            .find(|id| inventory.snapshots.contains(id) && !registered.contains(id))
+        {
+            let evidence = json!({"node":node,"snapshot":id,"abandoned":true});
+            tx.execute("INSERT INTO permissions.decisions (agent_id,kind,what,choice,evidence)
+                SELECT $1,'removed','an SSH snapshot without a kept decision','removed it after expiry',$2
+                WHERE NOT EXISTS (SELECT FROM permissions.decisions WHERE kind='removed' AND evidence=$2)", &[&keeper, &evidence]).await?;
+            return Ok(Retention::Remove(id));
+        }
+    }
     let mut unspent = Vec::new();
     let mut oldest = None;
     for row in rows {
