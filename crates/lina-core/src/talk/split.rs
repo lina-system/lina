@@ -70,21 +70,26 @@ impl Pending {
 }
 
 fn narration(text: &str, partial: bool) -> bool {
-    const ASIDES: &[&str] = &[
-        "let me ",
-        "i need to ",
-        "i should ",
-        "i'll try ",
-        "try other ",
-    ];
+    // A modal alone can introduce a correction or a request to the person.
+    // Hold a possible lead-in, but only discard a description of the next search.
+    const LEADS: &[&str] = &["let me ", "i need to ", "i should ", "i'll "];
     let prefix: String = text
         .chars()
-        .take(12)
+        .take(32)
         .map(|c| c.to_ascii_lowercase())
         .collect();
-    ASIDES
-        .iter()
-        .any(|s| prefix.starts_with(s) || (partial && s.starts_with(&prefix)))
+    let action = LEADS.iter().find_map(|lead| prefix.strip_prefix(lead));
+    if partial {
+        return action.is_some() || LEADS.iter().any(|lead| lead.starts_with(&prefix));
+    }
+    let Some(action) = action else {
+        return false;
+    };
+    action.starts_with("look up ")
+        || matches!(
+            action.split([' ', '.', '!']).next(),
+            Some("search" | "check" | "try" | "read" | "fetch")
+        )
 }
 
 const ENDS: [char; 4] = ['.', '!', '?', '。'];
