@@ -18,7 +18,8 @@ pub(crate) struct Schedule {
     pub revision: i64,
     pub cron: String,
     pub zone: String,
-    pub settings_rev: i32,
+    pub reader: crate::settings::ChannelReaderConfig,
+    last_mail_change: Option<i32>,
 }
 
 pub(crate) async fn active(
@@ -26,7 +27,11 @@ pub(crate) async fn active(
     keeper: &AgentId,
     routine: Uuid,
 ) -> Result<Option<Schedule>, StoreError> {
-    let sql="SELECT r.conversation_id,r.routine_revision,r.cron,r.zone,s.rev FROM public.routines r
+    let sql="SELECT r.conversation_id,r.routine_revision,r.cron,r.zone,s.settings #> '{channel_readers,mail}',
+       (SELECT max(prev.rev) FROM public.settings prev WHERE prev.rev<s.rev AND
+         (prev.settings #> '{channels,mail}' IS DISTINCT FROM 'true'::jsonb OR
+          prev.settings #> '{channel_readers,mail}' IS DISTINCT FROM s.settings #> '{channel_readers,mail}'))
+       FROM public.routines r
        CROSS JOIN (SELECT rev,settings FROM public.settings ORDER BY rev DESC LIMIT 1) s
        WHERE r.keeper=$1 AND r.routine_id=$2 AND r.state='on' AND r.job IS NULL
        AND s.settings #> '{channels,mail}'='true'::jsonb AND s.settings #> '{channel_readers,mail}' IS NOT NULL FOR SHARE OF r";
@@ -39,6 +44,9 @@ pub(crate) async fn active(
     if !crate::talk::period::app_matches(tx, keeper, r.get(0)).await? {
         return Ok(None);
     }
+    let Ok(reader) = serde_json::from_value(r.get(4)) else {
+        return Ok(None);
+    };
     Ok(Some(Schedule {
         routine,
         keeper: keeper.clone(),
@@ -46,7 +54,8 @@ pub(crate) async fn active(
         revision: r.get(1),
         cron: r.get(2),
         zone: r.get(3),
-        settings_rev: r.get(4),
+        reader,
+        last_mail_change: r.get(5),
     }))
 }
 
@@ -73,7 +82,9 @@ pub(crate) async fn release(
         return Ok(false);
     };
     if grant.get::<_, bool>(0) {
-        return Ok(current == revision + 1 && !mail_period::bound(tx, id, current).await?);
+        return Ok(
+            current == revision + 1 && mail_period::bound_account(tx, id, current).await?.is_none()
+        );
     }
     if current != revision {
         return Ok(false);
@@ -84,9 +95,71 @@ pub(crate) async fn release(
         &[&id],
     )
     .await?;
-    tx.execute("UPDATE public.fires SET dispatch='cancelled' WHERE routine_id=$1 AND dispatch='checking' AND routine_revision=$2",&[&id,&revision]).await?;
+    // Only the count was released. The pending check still owns its slot and prompt.
+    tx.execute(
+        "UPDATE public.fires SET routine_revision=routine_revision+1
+         WHERE routine_id=$1 AND dispatch='checking' AND routine_revision=$2",
+        &[&id, &revision],
+    )
+    .await?;
     super::event(tx, id).await?;
     Ok(true)
+}
+
+// A declaration made while a check is running starts at the next slot.
+#[derive(Clone)]
+pub(super) struct CheckedMail {
+    due: super::Due,
+    fire: super::Fire,
+    account_id: i64,
+}
+
+impl CheckedMail {
+    pub(super) async fn at_claim(
+        tx: &Transaction<'_>,
+        due: &super::Due,
+        fire: super::Fire,
+    ) -> Result<Option<Self>, StoreError> {
+        Ok(mail_period::bound_account(tx, due.routine.0, due.revision)
+            .await?
+            .map(|account_id| Self {
+                due: due.clone(),
+                fire,
+                account_id,
+            }))
+    }
+
+    pub(super) async fn skipped(
+        &self,
+        tx: &Transaction<'_>,
+        revision: i64,
+    ) -> Result<(), StoreError> {
+        let d = &self.due;
+        if revision != d.revision {
+            return Ok(());
+        }
+        let mut end = self.fire.slot;
+        for _ in 0..=self.fire.missed {
+            let Some(start) = previous_slot(&d.cron, &d.zone, end) else {
+                break;
+            };
+            let e = Expectation {
+                keeper: d.keeper.clone(),
+                routine_id: d.routine.0,
+                revision,
+                account_id: self.account_id,
+                zone: d.zone.clone(),
+                start,
+                end,
+                output: "mail_count".into(),
+            };
+            if routine_outputs::expect(tx, &e).await? == Status::Missing {
+                routine_outputs::mark_missing(tx, &e, Gap::MissingValue).await?;
+            }
+            end = start;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -274,6 +347,9 @@ impl Binding {
             return Ok(Vec::new());
         }
         let gaps = mail_period::gaps(tx, self.id).await?;
+        let Some(first) = gaps.first() else {
+            return Ok(Vec::new());
+        };
         let ids: Vec<_> = gaps.iter().map(|g| g.0).collect();
         let sql="SELECT o.period_id FROM public.mail_period_origin o JOIN public.fires f ON (f.routine_id,f.slot,f.turn_id)=(o.routine_id,o.slot,o.turn_id)
 WHERE o.period_id=ANY($1) AND f.dispatch='ended' AND f.routine_id=$2 AND f.routine_revision=$3";
@@ -286,9 +362,29 @@ WHERE o.period_id=ANY($1) AND f.dispatch='ended' AND f.routine_id=$2 AND f.routi
             .iter()
             .map(|r| r.get(0))
             .collect();
+        // A skipped fire has no turn. Its slot and missed count describe the periods it covered.
+        let mut skipped = std::collections::HashSet::new();
+        let sql = "SELECT slot,missed FROM public.fires WHERE routine_id=$1 AND routine_revision=$2 AND dispatch='skipped' AND outcome='skipped_by_check' AND slot >= $3";
+        for row in tx
+            .query(
+                sql,
+                &[&self.schedule.routine, &self.schedule.revision, &first.2],
+            )
+            .await?
+        {
+            let mut end = row.get::<_, SystemTime>(0);
+            skipped.insert(end);
+            for _ in 0..row.get::<_, i32>(1) {
+                let Some(e) = self.expectation(end.into()) else {
+                    break;
+                };
+                end = e.start.into();
+                skipped.insert(end);
+            }
+        }
         let mut pending = Vec::new();
         for (id, start, end) in gaps {
-            if ended.contains(&id)
+            if (ended.contains(&id) || skipped.contains(&end))
                 && let Some(e) = self.expectation(end.into())
                 && e.start == DateTime::<Utc>::from(start)
             {

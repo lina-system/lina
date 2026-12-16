@@ -29,13 +29,16 @@ AND a.channel='mail' AND a.key=$5";
         .map(|r| r.get(0)))
 }
 
-pub(crate) async fn bound(
+pub(crate) async fn bound_account(
     tx: &Transaction<'_>,
     routine: Uuid,
     revision: i64,
-) -> Result<bool, StoreError> {
-    let sql = "SELECT FROM memory.routine_bindings WHERE routine_id=$1 AND revision=$2 AND output='mail_count'";
-    Ok(tx.query_opt(sql, &[&routine, &revision]).await?.is_some())
+) -> Result<Option<i64>, StoreError> {
+    let sql = "SELECT account_id FROM memory.routine_bindings WHERE routine_id=$1 AND revision=$2 AND output='mail_count'";
+    Ok(tx
+        .query_opt(sql, &[&routine, &revision])
+        .await?
+        .map(|row| row.get(0)))
 }
 
 pub(crate) struct MailCount<'a> {
