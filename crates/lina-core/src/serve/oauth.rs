@@ -133,6 +133,8 @@ pub(super) async fn install(
     app: &App,
     agent: &crate::store::AgentId,
     approval: Uuid,
+    answer: i64,
+    client: crate::talk::input::Client,
     data: Value,
 ) -> Result<Installation, Refusal> {
     let registration: crate::permissions::mcp_oauth::registration::Registration =
@@ -140,7 +142,14 @@ pub(super) async fn install(
             Refusal::conflict("connection_changed", "The connection request changed.")
         })?;
     let outcome = registration
-        .install(runtime(app)?, &app.owner_store, agent, approval)
+        .install(
+            runtime(app)?,
+            &app.owner_store,
+            agent,
+            approval,
+            answer,
+            client,
+        )
         .await
         .map_err(|message| Refusal::conflict("connection_not_saved", message))?;
     app.services.store.notify();

@@ -60,6 +60,8 @@ impl Registration {
         owner: &OwnerStore,
         agent: &AgentId,
         approval: Uuid,
+        answer: i64,
+        client: crate::talk::input::Client,
     ) -> Result<Installation, &'static str> {
         let mut db = owner.client().await.map_err(|_| FAILED)?;
         let tx = lock_agent_settings(&mut db).await?;
@@ -77,6 +79,8 @@ impl Registration {
         {
             return Err(CONFLICT);
         }
+        tx.execute("INSERT INTO permissions.mcp_results (registration_id,answer_id,client) VALUES ($1,$2,$3)",
+            &[&approval,&answer,&client.as_str()]).await.map_err(|_|FAILED)?;
         let Err(error) = tx.commit().await else {
             return Ok(Installation::Saved);
         };
