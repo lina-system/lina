@@ -1380,3 +1380,30 @@ async fn the_attempt_migration_keeps_every_call_and_only_a_failed_run_request_ta
         eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_attempt_check") };
     }
 }
+
+#[tokio::test]
+async fn the_wider_vectors_migration_keeps_every_stored_vector_and_goes_on_serving_it() {
+    let (store, c) = store_below(&number_of("_embeddings_2048.sql")).await;
+    batch! { c, &format!("INSERT INTO talk.messages (uid, source, agent_id, scope, role, content, content_sha256)
+            VALUES ('a:peach', 'agent', 'a', 'agent', 'user', 'a peach', 'x');
+        INSERT INTO memory.embeddings (kind, item_id, agent_id, model, dim, embedding)
+            SELECT 'msg', message_id, 'a', 'm', 1024, {VECTOR} FROM talk.messages;
+        INSERT INTO memory.embedding_model (model) VALUES ('m')") };
+    let rows = "SELECT (SELECT md5(string_agg(m::text, '')) FROM talk.messages AS m) || (SELECT md5(string_agg(e::text, '')) FROM memory.embeddings AS e)";
+    let before: String = q1! { c, rows };
+    store.migrate("lina");
+    let after: String = q1! { c, rows };
+    eq! { after, before };
+    let serving: (String, Option<String>) = {
+        let row = c
+            .query_one("SELECT model, model_2048 FROM memory.embedding_model", &[])
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    eq! { serving, ("m".to_owned(), None) };
+    batch! { c, "SET lina.agent_id = 'a'" };
+    let found: Vec<String> =
+        rows! { c, &format!("SELECT ref FROM memory.search(ARRAY['nothing'], {VECTOR}, 'm', 5)") };
+    eq! { found, ["msg:a:peach"] };
+}

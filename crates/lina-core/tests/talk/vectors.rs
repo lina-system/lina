@@ -7,7 +7,7 @@ use crate::magpie::Embed;
 use super::*;
 
 const FACT: &str = "우리 고양이 이름은 나비야";
-const MODEL: &str = "qwen3-embedding-8b";
+const MODEL: &str = "test-embedding";
 
 fn concept(text: &str) -> Option<Vec<f32>> {
     let axis = if text.contains("고양이") || text.contains("반려동물") {
@@ -17,7 +17,7 @@ fn concept(text: &str) -> Option<Vec<f32>> {
         text.hash(&mut h);
         1 + (h.finish() % 500) as usize
     };
-    let mut v = vec![0.0; 1536];
+    let mut v = vec![0.0; 2048];
     v[axis] = 2.0;
     Some(v)
 }
@@ -27,7 +27,7 @@ fn search(query: &str) -> Reply {
 }
 
 async fn embedded(db: &Database, messages: i64) {
-    let q = "SELECT count(*) FROM talk.messages AS m JOIN memory.embeddings AS e ON e.kind = 'msg' AND e.item_id = m.message_id WHERE m.role IN ('user', 'assistant') AND e.agent_id = 'alpha' AND e.model = $1 AND e.dim = 1024";
+    let q = "SELECT count(*) FROM talk.messages AS m JOIN memory.embeddings_2048 AS e ON e.kind = 'msg' AND e.item_id = m.message_id WHERE m.role IN ('user', 'assistant') AND e.agent_id = 'alpha' AND e.model = $1";
     until("embedded messages", || async {
         (q1::<i64>(db, q, &[&MODEL]).await == messages).then_some(())
     })
@@ -48,7 +48,7 @@ async fn fact_uid(db: &Database) -> String {
 }
 
 async fn page_vector(db: &Database, wanted: impl Fn(f32) -> bool) {
-    let q = "SELECT (embedding::real[])[1] FROM memory.embeddings WHERE kind = 'page' AND item_id = 7 AND model = $1";
+    let q = "SELECT (embedding::real[])[1] FROM memory.embeddings_2048 WHERE kind = 'page' AND item_id = 7 AND model = $1";
     until("page 7 vector", || async {
         let first: Option<f32> = owner(db)
             .await
@@ -185,7 +185,7 @@ async fn vectors_errors_too_long_and_model_checks() {
         });
         let core = Core::start(&db, &m);
         say(&core, "POISON 우리 고양이 이름은 나비야").await;
-        let q = "SELECT m.content, e.item_id IS NOT NULL FROM talk.messages AS m LEFT JOIN memory.embeddings AS e ON e.kind = 'msg' AND e.item_id = m.message_id AND e.model = $1 WHERE m.role IN ('user', 'assistant') ORDER BY m.message_id";
+        let q = "SELECT m.content, e.item_id IS NOT NULL FROM talk.messages AS m LEFT JOIN memory.embeddings_2048 AS e ON e.kind = 'msg' AND e.item_id = m.message_id AND e.model = $1 WHERE m.role IN ('user', 'assistant') ORDER BY m.message_id";
         until("other embedded", || async {
             let rows: Vec<(String, bool)> = qrows(&db, q, &[&MODEL])
                 .await
@@ -235,7 +235,7 @@ async fn vectors_errors_too_long_and_model_checks() {
         // The core prints the startup check's line before it listens; stderr is read on a thread of its own.
         core.logged("does not know the embedding model").await;
         let refused = lines_about(&core, "does not know the embedding model");
-        has! { &refused[0]; "LINA_EMBEDDING_MODEL", "qwen3-embedding-8b", "HTTP 404", "refused" };
+        has! { &refused[0]; "LINA_EMBEDDING_MODEL", MODEL, "HTTP 404", "refused" };
         lacks! { &refused[0]; "magpie knows no model" };
         stays(&calls, 1).await;
         say(&core, FACT).await;
@@ -253,21 +253,23 @@ async fn vectors_errors_too_long_and_model_checks() {
         stays(&calls, 2).await;
         assert!(about(&core.stop_reading(), "does not know the embedding model").len() == 1);
     }
-    {
-        let db = alpha_db("talk_vectors_narrow");
+    for (db_name, answered) in [("talk_vectors_narrow", 1024), ("talk_vectors_wide", 4096)] {
+        let db = alpha_db(db_name);
         let calls = Arc::new(AtomicUsize::new(0));
         let m = Magpie::start(rs! { says("네, 기억해 둘게요.") });
         let seen = Arc::clone(&calls);
         m.embeddings(move |_| {
             seen.fetch_add(1, Ordering::SeqCst);
-            Some(vec![1.0; 8])
+            Some(vec![1.0; answered])
         });
         let mut core = Core::start(&db, &m);
-        core.logged("narrower than").await;
-        assert!(lines_about(&core, "narrower than")[0].contains("LINA_EMBEDDING_MODEL"));
+        let refused = format!("a vector of {answered} values, not the 2048 asked for");
+        core.logged(&refused).await;
+        assert!(lines_about(&core, &refused)[0].contains("LINA_EMBEDDING_MODEL"));
+        assert_eq!(m.embedding_requests()[0].body["dimensions"], 2048);
         say(&core, FACT).await;
         stays(&calls, 1).await;
-        assert!(about(&core.stop_reading(), "narrower than").len() == 1);
+        assert!(about(&core.stop_reading(), &refused).len() == 1);
     }
     {
         let db = alpha_db("talk_vectors_start_fails");
