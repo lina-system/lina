@@ -1,24 +1,27 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::time::Instant;
 
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use axum::{Json, Router};
 use futures_util::{Stream, stream};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{AGENT, TICK};
 use crate::goals::recovery::{Cause, classify};
+use crate::goals::requests::{self, asks_under_claim};
 use crate::goals::worker::Engine;
-use crate::model::Magpie;
+use crate::model::{Magpie, Refused, WorkerCall};
 use crate::serve::{App, AppState, Refusal};
-use crate::store::AgentId;
+use crate::store::{AgentId, Store};
 use crate::wire::frame::{Effort, Subagents, UnknownEffort};
 
 const BODY_LIMIT: usize = 64 * 1024 * 1024;
@@ -54,10 +57,15 @@ const FIELDS: [&str; 27] = [
 const LEAD: usize = 1;
 const SUMMARY: usize = 1;
 
-const HELD: &str = concat!("SELECT EXISTS (SELECT FROM goals.runs r
-    WHERE r.run_id = $1 AND r.claim = $2 AND r.state = 'running' AND r.lease_until > clock_timestamp()
-      AND ", crate::goals::runtime::started!(), " AND r.tool = 'lina-engine' AND (r.resume_revision IS NULL OR
-        (r.restored_claim=r.claim AND EXISTS (SELECT FROM goals.resume_points p WHERE p.run_id=r.run_id AND p.revision=r.resume_revision AND p.state='committed' AND p.pins=r.resume_pins))))");
+const HELD: &str = concat!(
+    "SELECT EXISTS (SELECT FROM goals.runs r WHERE ",
+    asks_under_claim!(),
+    ")"
+);
+/// The engine's id for one HTTP request, and who in the run made it (engine/lina/host.ts). They end here: the gateway
+/// is sent neither. An engine that names no id sends neither.
+const REQUEST: &str = "x-lina-request";
+const REQUEST_BY: &str = "x-lina-request-by";
 const RESUMES: &str = "SELECT resume_revision IS NOT NULL FROM goals.runs WHERE run_id = $1";
 /// The model the run's own first request named. A run that resumes after a usage limit stays on it, though the agent's
 /// model changed while it waited.
@@ -143,6 +151,22 @@ pub(super) struct Held {
     run: Uuid,
     claim: Uuid,
     engine: Engine,
+    request: Option<(Uuid, WorkerCall)>,
+}
+
+fn named_request(headers: &HeaderMap) -> Result<Option<(Uuid, WorkerCall)>, Refusal> {
+    let Some(id) = headers.get(REQUEST) else {
+        return Ok(None);
+    };
+    let id = id.to_str().ok().and_then(|v| v.parse().ok());
+    let by = headers
+        .get(REQUEST_BY)
+        .and_then(|v| v.to_str().ok())
+        .and_then(requests::by);
+    match (id, by) {
+        (Some(id), Some(by)) => Ok(Some((id, by))),
+        _ => Err(invalid("the request's id or who made it is malformed")),
+    }
 }
 
 impl FromRequestParts<Arc<App>> for Held {
@@ -163,7 +187,12 @@ impl FromRequestParts<Arc<App>> for Held {
             return Err(super::stale_claim());
         }
         match engine(app, run).await? {
-            Ok(engine) => Ok(Self { run, claim, engine }),
+            Ok(engine) => Ok(Self {
+                run,
+                claim,
+                engine,
+                request: named_request(&parts.headers)?,
+            }),
             Err(cause) => Err(Refusal::conflict("model_unavailable", cause)),
         }
     }
@@ -201,7 +230,7 @@ fn invalid(message: impl Into<String>) -> Refusal {
     Refusal::unprocessable("invalid_model_request", message)
 }
 
-fn checked(body: &[u8], engine: &Engine) -> Result<Vec<u8>, Refusal> {
+fn checked(body: &[u8], engine: &Engine) -> Result<(Vec<u8>, String), Refusal> {
     let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
         return Err(Refusal::bad_request(
             "invalid_model_request",
@@ -252,13 +281,165 @@ fn checked(body: &[u8], engine: &Engine) -> Result<Vec<u8>, Refusal> {
             )));
         }
     }
+    let model = allowed.id.clone();
     fields.insert("stream_options".to_owned(), json!({"include_usage": true}));
-    serde_json::to_vec(&Value::Object(fields)).map_err(|_| invalid("the request is not JSON"))
+    let body = serde_json::to_vec(&Value::Object(fields))
+        .map_err(|_| invalid("the request is not JSON"))?;
+    Ok((body, model))
+}
+
+/// The requests this core's relay still serves, as (run, request). Settling leaves them alone until the relay has kept
+/// what it saw of them, so a stopped run's row keeps that; a core that restarts holds none.
+static LIVE: LazyLock<Mutex<HashSet<(Uuid, Uuid)>>> = LazyLock::new(Mutex::default);
+
+fn live() -> std::sync::MutexGuard<'static, HashSet<(Uuid, Uuid)>> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One reserved request on its way. Dropping it, however the request ends, leaves what the relay saw of it with the
+/// reservation, or takes the reservation off when the request never went out.
+struct Sent {
+    store: Store,
+    run: Uuid,
+    id: Uuid,
+    began: Instant,
+    out: Arc<AtomicBool>,
+    answer: Answer,
+    status: Option<u16>,
+}
+
+/// Whether the gateway gave an answer and ended it: an event with data, then the event that closes a chat stream. Each
+/// is read as a whole line, so a cut between chunks hides neither, and text of the model that reads like the closing
+/// event is not one, since a line break inside it is escaped. A stream of the closing event alone answered nothing.
+/// Also the model the answer named, as the engine reads it: the first event's `model` that is not empty, kept only when
+/// it is a model id.
+#[derive(Default)]
+struct Answer {
+    /// The line so far: up to [`NAMING_LINE`] bytes until an event named a model, then up to [`LINE`].
+    line: Vec<u8>,
+    said: bool,
+    ended: bool,
+    named: Named,
+}
+
+#[derive(Default, PartialEq)]
+enum Named {
+    #[default]
+    NotYet,
+    Model(String),
+    /// An event named a model that is no model id; the engine leaves it out, and so does the record.
+    Other,
+}
+
+/// Enough to tell the closing event from any other.
+const LINE: usize = 16;
+/// A chat event whole, so its `model` can be read; a longer one is read for its kind alone.
+const NAMING_LINE: usize = 64 * 1024;
+
+impl Answer {
+    fn passed(&mut self, bytes: &[u8]) {
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            let text = part.strip_suffix(b"\n");
+            let more = text.unwrap_or(part);
+            let most = if self.named == Named::NotYet {
+                NAMING_LINE
+            } else {
+                LINE
+            };
+            let room = (most + 1).saturating_sub(self.line.len());
+            self.line.extend_from_slice(&more[..more.len().min(room)]);
+            if text.is_none() {
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            match line.trim_ascii_end() {
+                b"data: [DONE]" => self.ended = self.said,
+                line if line.starts_with(b"data:") => {
+                    self.said = true;
+                    if self.named == Named::NotYet && line.len() <= most {
+                        self.named = named(&line[b"data:".len()..]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The model an event names: not yet when it names none.
+fn named(event: &[u8]) -> Named {
+    let Ok(event) = serde_json::from_slice::<Value>(event) else {
+        return Named::NotYet;
+    };
+    match event["model"].as_str() {
+        Some(model) if super::usage::model_id(model) => Named::Model(model.to_owned()),
+        Some(model) if !model.is_empty() => Named::Other,
+        _ => Named::NotYet,
+    }
+}
+
+impl Sent {
+    /// Called when the request goes out: kept at once, so a core that stops here still knows it.
+    fn going_out(&self) -> impl FnOnce() + Send + 'static {
+        let (store, run, id) = (self.store.clone(), self.run, self.id);
+        let out = Arc::clone(&self.out);
+        move || {
+            out.store(true, Ordering::SeqCst);
+            tokio::spawn(async move { keep(&store, run, id, Some(json!({"sent": true}))).await });
+        }
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        let (store, run, id) = (self.store.clone(), self.run, self.id);
+        let seen = self.out.load(Ordering::SeqCst).then(|| {
+            let named = match &self.answer.named {
+                Named::Model(model) => Some(model.as_str()),
+                _ => None,
+            };
+            requests::seen(self.began.elapsed(), self.answer.ended, named, self.status)
+        });
+        tokio::spawn(async move {
+            keep(&store, run, id, seen).await;
+            live().remove(&(run, id));
+        });
+    }
+}
+
+async fn keep(store: &Store, run: Uuid, id: Uuid, seen: Option<Value>) {
+    let kept = store
+        .shared(async |tx| match &seen {
+            Some(seen) => requests::note(tx, run, id, seen).await,
+            None => requests::take_off(tx, run, id).await,
+        })
+        .await;
+    if let Err(error) = kept {
+        eprintln!("lina-core: a worker request's reservation was not updated: {error}");
+    }
+}
+
+/// Writes the rows of the requests that runs left behind when they ended, at the start and then every [`TICK`].
+pub(in crate::serve) async fn settling(app: Arc<App>) {
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let serving = |run, id| live().contains(&(run, id));
+        if let Err(error) = requests::settle(&app.services.store, serving).await {
+            eprintln!("lina-core: the requests of ended runs were not settled: {error}");
+        }
+    }
 }
 
 async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response, Refusal> {
-    let Held { run, claim, engine } = held;
-    let body = checked(&body, &engine)?;
+    let Held {
+        run,
+        claim,
+        engine,
+        request,
+    } = held;
+    let (body, model) = checked(&body, &engine)?;
     let most = usize::try_from(engine.subagents.at_once)
         .unwrap_or(0)
         .saturating_add(LEAD + SUMMARY);
@@ -269,12 +450,52 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
             "the run has the most model requests it may have open",
         ));
     };
-    if !holds(&app, run, claim).await? {
+    let reserved = match request {
+        Some((id, by)) => {
+            app.shared(async |tx| requests::reserve(tx, run, claim, id, &model, by).await)
+                .await?
+        }
+        None => holds(&app, run, claim).await?,
+    };
+    if !reserved {
+        if request.is_some() && holds(&app, run, claim).await? {
+            return Err(Refusal::conflict(
+                "request_repeated",
+                "a request with this id is on its way",
+            ));
+        }
         return Err(super::stale_claim());
     }
-    let upstream = match app.services.model.relay(body, &run.to_string()).await {
+    let mut sent = request.map(|(id, _)| {
+        live().insert((run, id));
+        Sent {
+            store: app.services.store.clone(),
+            run,
+            id,
+            began: Instant::now(),
+            out: Arc::default(),
+            answer: Answer::default(),
+            status: None,
+        }
+    });
+    let going_out = sent.as_ref().map(Sent::going_out);
+    let relayed = app
+        .services
+        .model
+        .relay(body, &run.to_string(), move || {
+            if let Some(going_out) = going_out {
+                going_out();
+            }
+        })
+        .await;
+    let upstream = match relayed {
         Ok(upstream) => upstream,
-        Err(e) => return Ok(refused(e.status, e.retry_after, e.message)),
+        Err(e) => {
+            if let Some(sent) = &mut sent {
+                sent.status = e.gateway.map(|g| g.status);
+            }
+            return Ok(refused(e));
+        }
     };
     if !holds(&app, run, claim).await? {
         return Err(super::stale_claim());
@@ -292,6 +513,7 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
         claim,
         done: false,
         _slot: slot,
+        sent,
     };
     let mut response = Response::new(Body::from_stream(watched(watch)));
     let headers = response.headers_mut();
@@ -323,11 +545,17 @@ fn refusal_of(status: u16, message: String) -> Refusal {
     Refusal::new(status, code, message)
 }
 
-fn refused(status: u16, retry_after: Option<HeaderValue>, message: String) -> Response {
-    let refusal = refusal_of(status, message);
+/// The answer to a refused request. `error.gateway` says what the gateway itself answered, for the attempt's record
+/// only: the status and the code beside it stay what the engine acts on. An answer the gateway did not give has none.
+fn refused(refused: Refused) -> Response {
+    let refusal = refusal_of(refused.status, refused.message);
     let limited = refusal.status == StatusCode::TOO_MANY_REQUESTS;
-    let mut response = refusal.into_response();
-    if let Some(wait) = retry_after.filter(|_| limited) {
+    let mut error = json!({"code": refusal.code, "message": refusal.message});
+    if let Some(gateway) = refused.gateway {
+        error["gateway"] = json!(gateway);
+    }
+    let mut response = (refusal.status, Json(json!({"error": error}))).into_response();
+    if let Some(wait) = refused.retry_after.filter(|_| limited) {
         response.headers_mut().insert(header::RETRY_AFTER, wait);
     }
     response
@@ -347,6 +575,7 @@ struct Watch {
     claim: Uuid,
     done: bool,
     _slot: Slot,
+    sent: Option<Sent>,
 }
 
 fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
@@ -358,7 +587,12 @@ fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
             tokio::select! {
                 chunk = w.upstream.chunk() => {
                     return match chunk {
-                        Ok(Some(bytes)) => Some((Ok(bytes), w)),
+                        Ok(Some(bytes)) => {
+                            if let Some(sent) = &mut w.sent {
+                                sent.answer.passed(&bytes);
+                            }
+                            Some((Ok(bytes), w))
+                        }
                         Ok(None) => None,
                         Err(_) => {
                             w.done = true;
@@ -380,6 +614,7 @@ fn watched(watch: Watch) -> impl Stream<Item = Result<Bytes, io::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Gateway;
     use crate::wire::frame::Model;
 
     fn engine(ids: &[&str]) -> Engine {
@@ -419,11 +654,14 @@ mod tests {
 
     #[test]
     fn a_request_goes_on_streamed_with_usage_and_its_own_fields() {
-        let sent = checked(request().to_string().as_bytes(), &engine(&["model-a"]))
+        let (sent, model) = checked(request().to_string().as_bytes(), &engine(&["model-a"]))
             .unwrap_or_else(|error| panic!("{}", error.message));
         let sent: Value = serde_json::from_slice(&sent).unwrap();
         assert_eq!(sent["stream_options"], json!({"include_usage": true}));
-        assert_eq!(sent["model"], "model-a");
+        assert_eq!(
+            (sent["model"].as_str(), model.as_str()),
+            (Some("model-a"), "model-a")
+        );
         assert_eq!(sent["messages"][0]["content"], "hi");
     }
 
@@ -463,6 +701,73 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_has_ended_at_its_closing_event_however_it_is_cut_and_not_at_text_that_reads_like_it()
+     {
+        let ended = |parts: &[&str]| {
+            let mut answer = Answer::default();
+            parts.iter().for_each(|p| answer.passed(p.as_bytes()));
+            answer.ended
+        };
+        let whole = "data: {\"choices\":[]}\n\ndata: [DONE]\n\n";
+        for at in 0..whole.len() {
+            assert!(ended(&[&whole[..at], &whole[at..]]), "{at}");
+        }
+        let each: Vec<&str> = whole.split("").collect();
+        assert!(ended(&each));
+        assert!(ended(&[
+            "data: {\"choices\":[]}\r\n\r\ndata: [DONE]\r\n\r\n"
+        ]));
+        for not in [
+            "data: {\"content\":\"\\ndata: [DONE]\"}\n\n",
+            "data: {\"content\":\"data: [DONE]\"}\n\n",
+            "data: {\"choices\":[]}\n\ndata: [DO",
+            "data: {\"choices\":[]}\n\n",
+            "data: [DONE]\n\n",
+            ": waiting\n\ndata: [DONE]\n\n",
+        ] {
+            assert!(!ended(&[not]), "{not}");
+        }
+    }
+
+    #[test]
+    fn an_answer_names_the_model_of_its_first_event_that_names_one_however_it_is_cut() {
+        let named = |parts: &[&str]| {
+            let mut answer = Answer::default();
+            parts.iter().for_each(|p| answer.passed(p.as_bytes()));
+            match answer.named {
+                Named::Model(model) => Some(model),
+                _ => None,
+            }
+        };
+        let whole = "data: {\"choices\":[]}\n\ndata: {\"model\":\"gw-model-1\",\"choices\":[]}\n\ndata: {\"model\":\"gw-model-2\"}\n\n";
+        for at in 0..whole.len() {
+            assert_eq!(
+                named(&[&whole[..at], &whole[at..]]).as_deref(),
+                Some("gw-model-1"),
+                "{at}"
+            );
+        }
+        assert_eq!(named(&[whole.split_at(40).0]), None);
+        for none in [
+            "data: {\"model\":\"\"}\n\ndata: [DONE]\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"model\\\":\\\"x\\\"}\"}}]}\n\n",
+            "data: {\"model\":\"Some Model (free)\"}\n\ndata: {\"model\":\"gw-model-2\"}\n\n",
+            ": {\"model\":\"gw-model-1\"}\n\n",
+        ] {
+            assert_eq!(named(&[none]), None, "{none}");
+        }
+        let long = format!(
+            "data: {{\"model\":\"gw-model-1\",\"pad\":\"{}\"}}\n\n",
+            "x".repeat(NAMING_LINE)
+        );
+        assert_eq!(
+            named(&[&long]),
+            None,
+            "an event too long to read whole names nothing"
+        );
+    }
+
+    #[test]
     fn a_run_has_a_most_of_open_requests_and_a_closed_one_frees_its_place() {
         let run = Uuid::new_v4();
         let first = Slot::take(run, 2).unwrap();
@@ -472,6 +777,39 @@ mod tests {
         let third = Slot::take(run, 2).unwrap();
         drop((second, third));
         assert!(!BUSY.lock().unwrap().contains_key(&run));
+    }
+
+    fn gateway_said(status: u16, wait: Option<HeaderValue>, message: &str) -> Refused {
+        Refused {
+            status,
+            retry_after: wait,
+            message: message.into(),
+            gateway: Some(Gateway { status, code: None }),
+        }
+    }
+
+    async fn error_of(response: Response) -> Value {
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        serde_json::from_slice::<Value>(&body).unwrap()["error"].take()
+    }
+
+    #[tokio::test]
+    async fn an_answer_says_the_gateways_own_status_only_when_the_gateway_gave_one() {
+        for status in [401, 404, 429, 529] {
+            let error = error_of(refused(gateway_said(status, None, "no"))).await;
+            assert_eq!(error["gateway"], json!({"status": status}));
+        }
+        let own = Refused {
+            gateway: None,
+            ..gateway_said(502, None, "model request failed")
+        };
+        let error = error_of(refused(own)).await;
+        assert_eq!(
+            error,
+            json!({"code": "model_unavailable", "message": "model request failed"})
+        );
     }
 
     #[test]
@@ -491,7 +829,11 @@ mod tests {
                 ),
                 "{status} {message}"
             );
-            let answer = refused(status, Some(HeaderValue::from_static("7")), message.into());
+            let answer = refused(gateway_said(
+                status,
+                Some(HeaderValue::from_static("7")),
+                message,
+            ));
             assert!(answer.headers().get(header::RETRY_AFTER).is_none());
         }
         assert_eq!(refusal_of(429, "out of quota".into()).code, "model_limit");
@@ -500,14 +842,14 @@ mod tests {
     #[test]
     fn the_gateways_refusals_reach_the_engine_as_the_cores_own() {
         let wait = HeaderValue::from_static("7");
-        let limited = refused(429, Some(wait.clone()), "out of quota".into());
+        let limited = refused(gateway_said(429, Some(wait.clone()), "out of quota"));
         assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(limited.headers()[header::RETRY_AFTER], wait);
-        let long = refused(400, Some(wait.clone()), "context length".into());
+        let long = refused(gateway_said(400, Some(wait.clone()), "context length"));
         assert_eq!(long.status(), StatusCode::BAD_REQUEST);
         assert!(long.headers().get(header::RETRY_AFTER).is_none());
         for status in [401, 403, 404, 500, 503] {
-            let answer = refused(status, None, "no".into());
+            let answer = refused(gateway_said(status, None, "no"));
             assert_eq!(answer.status(), StatusCode::BAD_GATEWAY, "{status}");
         }
     }

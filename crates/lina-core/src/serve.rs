@@ -406,6 +406,7 @@ pub async fn serve_with_readers(
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
+    tokio::spawn(node::requests_settling(Arc::clone(&app)));
     tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });

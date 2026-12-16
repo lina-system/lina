@@ -172,6 +172,7 @@ impl Session {
             compaction: true,
             worker_activity: true,
             worker_commands: given.supports_command_until,
+            request_ids: true,
             models: config.models,
             model: config.model,
             effort: config.effort,
