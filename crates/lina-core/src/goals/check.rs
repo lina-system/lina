@@ -471,6 +471,7 @@ mod tests {
             passed: true,
             detail: None,
             at: 0,
+            base_tip: None,
         };
         let verdict = |checks: &[RunCheck]| {
             evaluate(

@@ -556,6 +556,7 @@ async fn the_checked_pull_is_visible_before_review_and_survives_a_new_head() {
                     repo,
                     branch: &branch,
                     base: "main",
+                    base_tip: None,
                 };
                 let checks = [Checked {
                     name: "pushed".into(),

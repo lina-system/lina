@@ -59,6 +59,7 @@ fn engine() -> Session {
         write: None,
         subagents: lina_core::talk::subagent::LIMITS,
         agents: vec![],
+        edit: Default::default(),
         compaction: false,
         worker_activity: false,
         worker_commands: false,
