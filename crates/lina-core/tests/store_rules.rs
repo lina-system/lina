@@ -10,6 +10,8 @@ mod channel_search;
 mod confirm;
 #[path = "store_rules/contested_facts.rs"]
 mod contested_facts;
+#[path = "store_rules/corrections.rs"]
+mod corrections;
 #[path = "store_rules/figure_checks.rs"]
 mod figure_checks;
 #[path = "store_rules/grants.rs"]

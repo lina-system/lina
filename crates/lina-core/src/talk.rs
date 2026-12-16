@@ -14,6 +14,7 @@ pub mod figures;
 pub(crate) mod frames;
 pub(crate) mod history;
 pub(crate) mod input;
+pub(crate) mod kinds;
 mod notice;
 pub(crate) mod period;
 pub(crate) mod picture;
@@ -105,7 +106,7 @@ const INTERRUPT: &str = "UPDATE talk.turns SET state = 'interrupted', ended_at =
      WHERE turn_id = $1 AND state IN ('queued', 'running')";
 /// Excludes internal notes and goal digests; goal wakes may have none.
 const LAST: &str = "SELECT uid FROM talk.messages
-     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded', 'pasted']) IS NOT TRUE
+     WHERE turn_id = $1 AND (native ?| array['skills', 'machines', 'hook', 'note', 'forwarded', 'pasted', 'kinds']) IS NOT TRUE
          AND (role = 'user' OR (role = 'assistant' AND content <> ''))
      ORDER BY message_id DESC LIMIT 1";
 const SEEN: &str = "SELECT (SELECT speaker FROM talk.messages WHERE uid = $1),
@@ -248,6 +249,7 @@ pub(crate) fn pointed(
     pointer: Pointer,
     content: &str,
     call_id: Option<String>,
+    label: Option<&str>,
 ) {
     send(
         frames,
@@ -255,6 +257,7 @@ pub(crate) fn pointed(
             id: message.clone(),
             pointer: Some(pointer),
             call_id,
+            label: label.map(str::to_owned),
         },
     );
     send(

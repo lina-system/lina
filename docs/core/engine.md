@@ -121,7 +121,7 @@ The core chooses which host tools need a schema on every request. It only marks 
 
 | Package | Essential host tools | Purpose |
 | --- | --- | --- |
-| Conversation | `clarify`, `goal_open`, `open`, `remember`, `search`, `todo_open` | The tools in the basic conversation set |
+| Conversation | `clarify`, `goal_open`, `kind`, `open`, `remember`, `search`, `todo_open` | The tools in the basic conversation set, and `kind`, whose description the model sorts each message by ([kinds](kinds.md)) |
 | Goal | `goal_set`, `open`, `plan`, `search`, `todo_open`, `verify` | Read evidence, plan the work, ask a question, and check the result |
 | Worker | `lina_recall`, `lina_open` | The two reads in the worker contract (#163). See [current worker execution](nodes.md). |
 
