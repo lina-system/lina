@@ -1,7 +1,166 @@
 //! Splits a streamed reply into messages at `[next]` outside code and, in a turn the person opened, at a blank line
 //! between two blocks. Holds back a reply that may be only a bare marker such as `[read]` before tool calls.
 
+use crate::voice::checks::{self, Language};
+
 pub const MARKER: &str = "[next]";
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cut {
+    blank: bool,
+    language: Option<Language>,
+}
+
+impl Cut {
+    pub(crate) fn new(blank: bool, person: &str) -> Self {
+        Self {
+            blank,
+            language: blank.then(|| checks::tongue(person)).flatten(),
+        }
+    }
+
+    pub(crate) fn stopped(self) -> Self {
+        Self {
+            language: None,
+            ..self
+        }
+    }
+}
+
+// A line tells us whether tools followed only after the last delta. Once a possible
+// aside is held, later bubbles wait behind it so a final answer keeps its order.
+#[derive(Default)]
+struct Pending {
+    bubbles: Vec<String>,
+    streaming: bool,
+}
+
+impl Pending {
+    fn push(&mut self, language: Language, pieces: Vec<Piece>) -> Vec<Piece> {
+        let mut out = Vec::new();
+        for piece in pieces {
+            match piece {
+                Piece::Start => {
+                    // A new bubble also settles a trailing period in the previous one.
+                    if let [previous] = self.bubbles.as_slice()
+                        && addressed(language, previous, false)
+                    {
+                        out.push(Piece::Start);
+                        out.push(Piece::Text(self.bubbles.pop().expect("one pending bubble")));
+                    }
+                    self.streaming = false;
+                    self.bubbles.push(String::new());
+                }
+                Piece::Text(text) if self.streaming => out.push(Piece::Text(text)),
+                Piece::Text(text) => {
+                    let first = self.bubbles.len() == 1;
+                    let bubble = self.bubbles.last_mut().expect("text follows a start");
+                    let offset = bubble.len();
+                    bubble.push_str(&text);
+                    if first && ready(language, bubble, offset) {
+                        self.streaming = true;
+                        out.push(Piece::Start);
+                        out.push(Piece::Text(self.bubbles.pop().expect("one pending bubble")));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn narration(text: &str, partial: bool) -> bool {
+    // A modal alone can introduce a correction or a request to the person.
+    // Hold a possible lead-in, but only discard a description of the next search.
+    const LEADS: &[&str] = &["let me ", "i need to ", "i should ", "i'll "];
+    let prefix: String = text
+        .chars()
+        .take(32)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let action = LEADS.iter().find_map(|lead| prefix.strip_prefix(lead));
+    if partial {
+        return action.is_some() || LEADS.iter().any(|lead| lead.starts_with(&prefix));
+    }
+    let Some(action) = action else {
+        return false;
+    };
+    action.starts_with("look up ")
+        || matches!(
+            action.split([' ', '.', '!']).next(),
+            Some("search" | "check" | "try" | "read" | "fetch")
+        )
+}
+
+const ENDS: [char; 4] = ['.', '!', '?', '。'];
+
+fn ready(language: Language, text: &str, offset: usize) -> bool {
+    if language == Language::English {
+        return text.starts_with(|c: char| c.is_ascii()) && !narration(text, true);
+    }
+    (text[offset..].contains(ENDS) || text[..offset].ends_with(ENDS))
+        && addressed(language, text, true)
+}
+
+// Only the agent's prose decides the language. Keep source material intact in the
+// actual bubble, including punctuation inside link destinations and code.
+fn prose(text: &str) -> String {
+    use pulldown_cmark::{Event, Parser, Tag};
+
+    let mut out = String::new();
+    let mut skip_until = 0;
+    for (event, span) in Parser::new(text).into_offset_iter() {
+        if span.start < skip_until {
+            continue;
+        }
+        match event {
+            Event::Start(
+                Tag::BlockQuote(_) | Tag::CodeBlock(_) | Tag::Link { .. } | Tag::Image { .. },
+            ) => {
+                skip_until = span.end;
+                out.push(' ');
+            }
+            Event::Text(value) => out.push_str(&value),
+            Event::Code(_) | Event::SoftBreak | Event::HardBreak => out.push(' '),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn addressed(language: Language, text: &str, partial: bool) -> bool {
+    let plain;
+    let text = if text.contains(['>', '`', '~', '[']) {
+        // A partial link or fence can still become a different Markdown node.
+        if partial {
+            return false;
+        }
+        plain = prose(text);
+        plain.trim()
+    } else {
+        text
+    };
+    // A version or domain can precede the first word in the person's language.
+    let sentence = text.match_indices(ENDS).find_map(|(at, mark)| {
+        let (sentence, rest) = text.split_at(at + mark.len());
+        (mark == "。" || rest.starts_with(char::is_whitespace)).then_some(sentence)
+    });
+    if partial && sentence.is_none() {
+        return false;
+    }
+    let text = sentence.unwrap_or(text);
+    let Some(found) = checks::tongue(text) else {
+        return true;
+    };
+    if found != language {
+        return false;
+    }
+    match language {
+        Language::Korean => !text.trim_end_matches(['.', '!', '…']).ends_with("야겠다"),
+        Language::English => !narration(text, false),
+        _ => true,
+    }
+}
 
 pub enum Piece {
     Start,
@@ -30,6 +189,8 @@ enum Block {
 
 #[derive(Default)]
 pub struct Splitter {
+    language: Option<Language>,
+    pending: Pending,
     /// Reply so far while it could still be a bare marker line; nothing has been emitted.
     bare: Option<String>,
     /// Whether a blank line between blocks ends the message.
@@ -52,10 +213,11 @@ pub struct Splitter {
 }
 
 impl Splitter {
-    pub fn new(blank: bool) -> Self {
+    pub fn new(cut: Cut) -> Self {
         Self {
             bare: Some(String::new()),
-            blank,
+            blank: cut.blank,
+            language: cut.language,
             ..Default::default()
         }
     }
@@ -73,7 +235,11 @@ impl Splitter {
             }
         }
         self.flush();
-        std::mem::take(&mut self.pieces)
+        let pieces = std::mem::take(&mut self.pieces);
+        match self.language {
+            Some(language) => self.pending.push(language, pieces),
+            None => pieces,
+        }
     }
 
     /// Ends the reply. A reply that ended with tool calls and said only a bare marker says nothing.
@@ -99,7 +265,16 @@ impl Splitter {
         let mark = std::mem::take(&mut self.mark);
         self.pass(&mark);
         self.flush();
-        self.pieces
+        let Some(language) = self.language else {
+            return self.pieces;
+        };
+        let mut out = self.pending.push(language, self.pieces);
+        for text in self.pending.bubbles {
+            if !calls || addressed(language, &text, false) {
+                out.extend([Piece::Start, Piece::Text(text)]);
+            }
+        }
+        out
     }
 
     fn release(&mut self) {
@@ -318,7 +493,7 @@ mod tests {
     use super::*;
 
     fn messages(blank: bool, deltas: &[&str]) -> Vec<String> {
-        let mut s = Splitter::new(blank);
+        let mut s = Splitter::new(Cut::new(blank, ""));
         let mut pieces: Vec<Piece> = deltas.iter().flat_map(|d| s.push(d)).collect();
         pieces.extend(s.finish(false));
         collect(pieces)
@@ -330,6 +505,22 @@ mod tests {
             assert_eq!(messages(blank, &[&reply[..cut], &reply[cut..]]), whole, "cut at {cut} of {reply:?}");
         }
         whole
+    }
+
+    #[test]
+    fn pre_tool_bubbles_agree_at_every_delta_boundary() {
+        let code = "~~~python\nprint(1)\n~~~";
+        let link = "[API docs](https://example.org/?q=test)에서 확인했어요.";
+        let reply = format!("한국어 자료는 example.org에서 찾아봐야겠다.[next]결과는 두 개예요.[next]다음 안내예요.[next]{code}\n[next]{link}");
+        for (cut, _) in reply.char_indices() {
+            let mut s = Splitter::new(Cut::new(true, "자료를 찾아줘."));
+            let mut pieces = s.push(&reply[..cut]);
+            pieces.extend(s.push(&reply[cut..]));
+            pieces.extend(s.finish(true));
+            assert_eq!(collect(pieces), ["결과는 두 개예요.", "다음 안내예요.", code, link], "cut at {cut}");
+        }
+        let mut s = Splitter::new(Cut::new(true, "자료를 찾아줘."));
+        assert_eq!(collect(s.push("결과는 두 개예요.[next]다음")), ["결과는 두 개예요."]);
     }
 
     #[test]

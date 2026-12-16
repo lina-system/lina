@@ -414,6 +414,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/items/{id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person takes back their own done mark on a goal within ten minutes of it (lina#54): the goal is open again and the files the mark accepted are not accepted. 409 undo_expired after ten minutes; 409 not_undoable when the person's mark is not what ended the goal, a goal already follows it, or the mark handed a part back to its parent goal. */
+        post: operations["undoGoalDone"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items/check": {
         parameters: {
             query?: never;
@@ -1067,7 +1084,6 @@ export interface components {
             due: string | null;
             goal: {
                 area: string | null;
-                decided: string[];
                 decisions: {
                     /** @description What a data row records, by kind. Null for a sentence and for an area correction, whose sentence is the area line it applied. */
                     data: (components["schemas"]["DecisionVaultWrite"] | components["schemas"]["DecisionSecretGrounds"] | components["schemas"]["DecisionNodeRecovery"] | null) | null;
@@ -1294,19 +1310,31 @@ export interface components {
             head: components["schemas"]["CommitId"];
             /** Format: uuid */
             id: string;
+            merges: components["schemas"]["PullRequestMerge"][];
             opened_at: number;
             repo: string;
             reviews: components["schemas"]["PullRequestReview"][];
             runs: components["schemas"]["PullRequestRun"][];
         };
-        /** @description One check of one run, as it ran on the head that run pushed; a result is never read for another run or another head. The detail is in the core's own words and is null for a check that passed. */
+        /** @description One check of one run, as it ran on the head that run pushed against the base at base_tip; a result is never read for another run, another head or another base. base_tip is null for a check kept before the core recorded it, and such a check never counts toward a merge. The detail is in the core's own words and is null for a check that passed. */
         PullRequestCheck: {
             at: number;
+            base_tip: string | null;
             detail: string | null;
             head: components["schemas"]["CommitId"];
             /** @enum {string} */
             name: "pushed" | "changes" | "merges";
             passed: boolean;
+            /** Format: uuid */
+            run: string;
+        };
+        /** @description What the core did with an approved head, checked again against the base at base_tip. Exactly one of merged and refused is set: merged is the base's tip that holds the head, refused is the core's reason for leaving the base as it was. A refused head is checked again once the base moves. */
+        PullRequestMerge: {
+            at: number;
+            base_tip: components["schemas"]["CommitId"];
+            head: components["schemas"]["CommitId"];
+            merged: string | null;
+            refused: string | null;
             /** Format: uuid */
             run: string;
         };
@@ -2679,6 +2707,32 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    undoGoalDone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

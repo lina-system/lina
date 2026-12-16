@@ -181,6 +181,8 @@ export const RUN_STATE_WORD: Readonly<Record<string, string>> = {
   queued: READING_WORD.queued, running: STATE_WORD.in_progress, checking: READING_WORD.verifying,
   unverified: READING_WORD.unchecked, proven: "검증 통과", accepted: "검증 통과", rejected: "검증 실패", cancelled: STATE_WORD.stopped,
 };
+// The parts of `goal.finish`: what the core checked by itself reads apart from what the goal's agent judged (lina#109).
+export const FINISH_WORD = { result: "실제 결과", proven: "자동 검증", not_proven: "에이전트 판단" } as const;
 
 export const FILE_WORDS = {
   recent: "최근 파일", download: "파일 받기", columns: { name: "파일", author: "수정자", date: "수정일", size: "크기", type: "종류" },

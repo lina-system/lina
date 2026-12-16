@@ -1,6 +1,7 @@
 //! goal_open: opens a goal with its own session, card, and opened-message link.
 
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::kind::pair;
 use super::{Ctx, Needs, Step, Tools, arg_str, err, refuse};
@@ -52,7 +53,8 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "direction": {"type": "string", "description": "The working direction for the goal's session: every requirement, preference and limit the person gave"},
             "how": {"type": "string", "enum": how, "description": "The method of the request, by its key, as the kind tool lists them"},
             "what": {"type": "string", "enum": what, "description": "The target of the request, by its key. Leave it out when there is none."},
-            "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox."}
+            "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox."},
+            "follows": {"type": "string", "description": "The id of your done goal whose result this goal is to set right; work_list with done_days lists them. Leave it out otherwise."}
         }, "title", "purpose", "direction", "how"),
         Step::Goal,
         Some(BUDGET),
@@ -67,14 +69,29 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             let named = goals::GoalTitle::parse(title).map_err(|bucket| err(bucket.to_string()))?;
             let pair = pair(&args)?;
             let area = args["area"].as_str().map(str::trim).filter(|a| !a.is_empty());
+            let follows = args["follows"].as_str().map(str::trim).filter(|id| !id.is_empty());
             let mut res = ctx.tx(async |tx| {
                 let Some(taker) = handoff::taker(tx, &ctx.agent).await? else { return refuse(session::UNSERVED); };
+                let closed = match follows {
+                    Some(old) => {
+                        let closed = match Uuid::parse_str(old) {
+                            Ok(id) => goals::goal_closed(tx, &ctx.agent, goals::GoalId(id)).await?,
+                            Err(_) => None,
+                        };
+                        let Some(closed) = closed else { return refuse(format!("'{old}' is not a done goal of yours: follows takes the id of one")); };
+                        Some(closed)
+                    }
+                    None => None,
+                };
                 if let Some(area) = area {
                     let known = goals::area_repos(tx).await?;
                     ensure!(known.iter().any(|one| one == area), unknown_area(area, &known));
                 }
                 let item = Handed { title: named, direction, purpose: Some(purpose), area };
                 let id = handoff::hand(tx, &taker, item).await?;
+                if let Some(closed) = closed {
+                    goals::goal_follow(tx, id, closed).await?;
+                }
                 let label = pair.label(kinds::spoken(tx, ctx.turn).await?);
                 tx.execute(OPENED, &[&ctx.turn, &id.0.to_string()]).await?;
                 let card = point::card(tx, ctx.conv, id.0, Some(&label)).await?;

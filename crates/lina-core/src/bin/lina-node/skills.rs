@@ -400,7 +400,7 @@ mod tests {
         Skill { name: name.to_owned(), files: files.iter().map(|(p, c)| sfile(p, c)).collect() }
     }
     fn worker(version: &str, skills: Vec<Skill>, prompt: &str) -> Worker {
-        Worker { kit: Skills { version: version.to_owned(), skills }, system_prompt: prompt.to_owned(), brief: String::new(), tools: Vec::new(), agents: Vec::new() }
+        Worker { kit: Skills { version: version.to_owned(), skills }, system_prompt: prompt.to_owned(), brief: String::new(), tools: Vec::new(), agents: Vec::new(), edit: Default::default() }
     }
     fn names(dir: &Path) -> Vec<String> {
         let mut all: Vec<String> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
