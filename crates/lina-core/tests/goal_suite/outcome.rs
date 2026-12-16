@@ -272,6 +272,10 @@ async fn a_korean_request_with_a_look_alike_question_word_opens_one_linked_goal(
             "언제나처럼 제목을 4월로 바꿔 줄 수 있어요?",
         ),
         (
+            "outcome_ko_anyone_sees",
+            "누가 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
+        ),
+        (
             "outcome_ko_quoted_title",
             "제목을 \"어떻게 시작할까\"로 바꿔 주실 수 있어요?",
         ),

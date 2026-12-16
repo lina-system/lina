@@ -527,6 +527,9 @@ fn asks_ko(words: &[&str], wh: fn(&str, &[&str]) -> bool) -> bool {
 /// Words after `얼마` that make it a span of time rather than a question (`얼마 전에 만든 표`).
 const KO_SPAN: &str = "전 전에 후 후에 뒤 뒤에 동안";
 
+/// Endings of a clause that holds whatever the answer is (`누가 봐도`, `어디서 봐도`): the question word there means any.
+const KO_EVEN_IF: &str = "아도 어도 해도 봐도 와도 줘도 가도 써도";
+
 /// A word that asks which, who or what, with any particle or verb ending after it. The same word with `-나`, `-든` or
 /// `-라도` straight after it or after a particle, or `몇몇`, means any or some and asks nothing (`누구나 읽기
 /// 쉽게`, `어디서나`, `몇몇 오류를`); after a verb ending `-나` asks (`이거 뭐였나`). With `-도` and a negation in a later
@@ -536,6 +539,12 @@ fn question_word(word: &str, after: &[&str]) -> bool {
         || KO_SOME
             .split_whitespace()
             .any(|some| word.starts_with(some))
+    {
+        return false;
+    }
+    if after
+        .iter()
+        .any(|w| KO_EVEN_IF.split_whitespace().any(|end| w.ends_with(end)))
     {
         return false;
     }
@@ -815,6 +824,8 @@ mod tests {
     fn what_is_still_wanted_corrects_even_asked_as_a_question() {
         for said in [
             "얼마 전에 만든 표를 다시 만들어 줄 수 있어요?",
+            "누가 봐도 읽기 쉽게 바꿔 줄 수 있어요?",
+            "어디서 봐도 잘 보이게 바꿔 줄 수 있어요?",
             "이거 4월로 바꿔 줄 수 있어요?",
             "몇몇 오류를 고쳐 주세요",
             "누구나 읽기 쉽게 바꿔 주세요",
