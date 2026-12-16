@@ -4,6 +4,7 @@
 //! Checks of the library read this; no run and no conversation does.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
@@ -114,7 +115,7 @@ pub struct Impact {
 
 impl Library {
     pub fn read(root: &Path) -> io::Result<Self> {
-        fn walk(root: &Path, dir: &Path, files: &mut Vec<(String, Vec<u8>)>) -> io::Result<()> {
+        fn walk(root: &Path, dir: &Path, library: &mut Library) -> io::Result<()> {
             for entry in fs::read_dir(dir)? {
                 let entry = entry?;
                 let (path, name) = (entry.path(), entry.file_name());
@@ -122,33 +123,41 @@ impl Library {
                     continue;
                 }
                 if entry.file_type()?.is_dir() {
-                    walk(root, &path, files)?;
+                    walk(root, &path, library)?;
                 } else {
                     let inside = path.strip_prefix(root).unwrap_or(&path);
-                    files.push((inside.to_string_lossy().into_owned(), fs::read(&path)?));
+                    let executable = fs::metadata(&path)?.permissions().mode() & 0o111 != 0;
+                    let name = inside.to_string_lossy().into_owned();
+                    library.insert(name, fs::read(&path)?, executable);
                 }
             }
             Ok(())
         }
-        let mut files = Vec::new();
-        walk(root, root, &mut files)?;
+        let mut library = Self::default();
+        walk(root, root, &mut library)?;
         let folder = Folder::read(&root.join("skills")).map_err(io::Error::other)?;
-        Ok(Self {
-            folder: Some(folder),
-            ..Self::of(files)
-        })
+        library.folder = Some(folder);
+        Ok(library)
     }
 
     pub fn of(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
         let mut library = Self::default();
         for (path, bytes) in files {
-            let digest = format!("{:x}", Sha256::digest(&bytes));
-            library.digests.insert(path.clone(), digest);
-            if let Ok(text) = String::from_utf8(bytes) {
-                library.pages.insert(path, text);
-            }
+            library.insert(path, bytes, false);
         }
         library
+    }
+
+    fn insert(&mut self, path: String, bytes: Vec<u8>, executable: bool) {
+        // The worker preserves whether a file can run, even when its contents stay the same.
+        let mut hash = Sha256::new();
+        hash.update([u8::from(executable)]);
+        hash.update(&bytes);
+        let digest = format!("{:x}", hash.finalize());
+        self.digests.insert(path.clone(), digest);
+        if let Ok(text) = String::from_utf8(bytes) {
+            self.pages.insert(path, text);
+        }
     }
 
     /// What a run of `kind` chooses among once a step has opened `opened`, or `None` for an invalid selection.

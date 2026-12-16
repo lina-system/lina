@@ -100,7 +100,7 @@ The kit tests check relative Markdown links starting with `./` or `../` in skill
 A skill such as `principle-prove-it-works` is shared, so a change made for one kit changes the others. From the checkout, list what a change reaches:
 
 ```sh
-cargo run -p lina-core -- library impact $(git diff --name-only origin/dev -- library)
+cargo run -p lina-core --bin lina-core -- library impact library/skills/principle-prove-it-works/SKILL.md
 ```
 
 The answer comes from the manifests and the pages, so there is no list to keep. `skills` holds the changed skills and every skill that leads to one of them, `kits` the kinds of work whose runs are given a changed skill (`other` is a run no kit claims), `pages` the pages outside `skills/` that changed or name one, and `checks` the scripts to run again. A page that builds a path from a placeholder such as `../<name>/SKILL.md` counts as leading to every skill. When the readers of a changed file cannot be told, `everything` says why and the answer holds every skill and kit.
@@ -108,7 +108,7 @@ The answer comes from the manifests and the pages, so there is no list to keep. 
 ## What a step can open
 
 ```sh
-cargo run -p lina-core -- library offer operations operations-health
+cargo run -p lina-core --bin lina-core -- library offer operations operations-health
 ```
 
 This lists what a run of a kind of work (`other` is a run no kit claims) chooses among once a step has opened the skills named after it. `open` holds the entry skills and those, `offered` the skills they name with each one's `description`, `held` the rest the run is given, and `withheld` what was named and the run is not given. A `description` says when the skill applies and what to do then. The tests compare representative previews with worker packages and check that each of the 24 principles has a description and a body. For `other`, the preview rejects requests that the worker refuses or routes to the operations or research kit.
@@ -123,7 +123,7 @@ A result of a check stands only while what it was run on is the same. Write down
   "conditions": {"permission to restart": "granted"}}]
 ```
 
-`library record <results file>` prints them with a digest of each library file and the core's version. Keep that as the evidence. Before you rely on it, write the conditions as they are now as one JSON object and run `library recheck <evidence file> <conditions file>`. It prints the results that stand and those to run again with the reasons, and fails when there is one to run again.
+`library record <results file>` prints them with a digest of each library file’s contents and executable status and the core's version. Keep that as the evidence. Before you rely on it, write the conditions as they are now as one JSON object and run `library recheck <evidence file> <conditions file>`. It prints the results that stand and those to run again with the reasons, and fails when there is one to run again.
 
 | What differs | Results to run again |
 | --- | --- |

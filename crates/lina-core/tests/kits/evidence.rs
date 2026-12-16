@@ -169,3 +169,31 @@ fn an_unspecified_extra_skill_in_other_requires_a_recheck() {
     let standing = evidence.against(&changed, &now(&[]), kits::bundled());
     assert_eq!(again(&standing), ["lookup"]);
 }
+
+#[test]
+fn losing_execute_permission_invalidates_only_the_affected_result() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let skill = root.join("skills/sourcechk");
+    fs::create_dir_all(skill.join("scripts")).unwrap();
+    fs::write(skill.join("SKILL.md"), "Check a source.").unwrap();
+    let script = skill.join("scripts/check.sh");
+    fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    let read = |mode| {
+        fs::set_permissions(&script, fs::Permissions::from_mode(mode)).unwrap();
+        Library::read(&root).unwrap()
+    };
+    let results = vec![
+        ran("source", &["sourcechk"], &[], &[]),
+        ran("image", &[], &["image"], &[]),
+    ];
+    let evidence = Evidence::of(results, &read(0o755));
+    let before = evidence.against(&read(0o700), &now(&[]), kits::bundled());
+    let after = evidence.against(&read(0o644), &now(&[]), kits::bundled());
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(before.stands, ["source", "image"]);
+    assert_eq!(again(&after), ["source"]);
+    assert_eq!(after.stands, ["image"]);
+}
