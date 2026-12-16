@@ -64,6 +64,8 @@ Delivery alone does not establish whether the recipient knows about the request,
 
 Suppose the title of one work changes at the last minute. How much needs another check? LINA checks the contents page, the caption, and the final print file. A longer title might wrap onto a second line and push a photograph onto the next page. If the photographs themselves are unchanged, LINA can reuse the color corrections.
 
+Correcting the final delivery date to Wednesday leaves Friday’s demo on the calendar. Check the tasks and reminders based on the old date, along with any tasks that meet the new conditions for the first time. Do not resend a notification that has already gone out.
+
 When the goal is an improvement, LINA first defines what must change and by how much. LINA compares before and after under the same conditions and tests cases where the output could be wrong. Repeated mistakes become checks that catch the same failure in future tasks.
 
 Only one person or agent writes to a given output at a time. Work on separate files can proceed in parallel. One agent opens the merged file, checks it against the exhibition list, and records the version and page where each work appears. Even when every task under the goal finishes, the goal stays open if the guide leaves out one work.
