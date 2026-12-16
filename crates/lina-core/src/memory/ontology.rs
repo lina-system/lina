@@ -84,7 +84,10 @@ pub enum Comparison {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub struct Unavailable;
+pub struct Unavailable {
+    /// A failed final read must not erase an earlier reason to isolate the graph.
+    pub comparison: Comparison,
+}
 
 #[derive(Debug)]
 #[must_use = "inspect the comparison and isolate a suspect graph before reuse"]
@@ -106,9 +109,7 @@ pub fn impact(
             .filter(|uses| uses.read == pg.read)
             .map(|uses| uses.bindings)
     };
-    let current = complete(pg.current).ok_or(Unavailable)?;
-    let prior = complete(pg.prior).ok_or(Unavailable)?;
-    let new_matches = complete(pg.new_matches).ok_or(Unavailable)?;
+    let current = complete(pg.current);
     let comparison = match graph {
         Graph::Offline => Comparison::PostgresOnly,
         Graph::Traversal {
@@ -122,13 +123,19 @@ pub fn impact(
                 && checked.scope == start.scope
                 && checked.generation == start.generation
                 && checked.checkpoint <= start.checkpoint
-                && complete(validated).as_ref() == Some(&current)
+                && current.is_some()
+                && complete(validated) == current
             {
                 Comparison::Matched
             } else {
                 Comparison::Isolate
             }
         }
+    };
+    let (Some(current), Some(prior), Some(new_matches)) =
+        (current, complete(pg.prior), complete(pg.new_matches))
+    else {
+        return Err(Unavailable { comparison });
     };
     let mut consumers = BTreeMap::<_, BTreeSet<_>>::new();
     for binding in current.into_iter().chain(prior).chain(new_matches) {
@@ -138,7 +145,7 @@ pub fn impact(
             .insert(binding.id);
     }
     if revalidate(&consumers) != Some(pg.read) {
-        return Err(Unavailable);
+        return Err(Unavailable { comparison });
     }
     Ok(Impact {
         read: pg.read,

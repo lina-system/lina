@@ -127,17 +127,25 @@ fn only_complete_coverage_can_establish_zero() {
             ..postgres(&[])
         },
     ] {
-        assert!(matches!(
-            impact(pg, graph(&[]), |_| Some(READ)),
-            Err(Unavailable)
-        ));
+        assert!(impact(pg, graph(&[]), |_| Some(READ)).is_err());
     }
     for fresh in [None, Some(OTHER)] {
-        assert!(matches!(
-            impact(postgres(&[FINAL]), graph(&[FINAL]), |_| fresh),
-            Err(Unavailable)
-        ));
+        assert!(impact(postgres(&[FINAL]), graph(&[FINAL]), |_| fresh).is_err());
     }
+}
+
+#[test]
+fn a_graph_fault_survives_missing_captures_and_final_access_changes() {
+    let pg = Postgres {
+        prior: None,
+        ..postgres(&[FINAL, ALERT])
+    };
+    let missing = impact(pg, graph(&[FINAL]), |_| panic!("incomplete coverage")).unwrap_err();
+    assert_eq!(missing.comparison, Comparison::Isolate);
+    let changed = impact(postgres(&[FINAL, ALERT]), graph(&[FINAL]), |_| Some(OTHER)).unwrap_err();
+    assert_eq!(changed.comparison, Comparison::Isolate);
+    let offline = impact(postgres(&[FINAL]), Graph::Offline, |_| None).unwrap_err();
+    assert_eq!(offline.comparison, Comparison::PostgresOnly);
 }
 
 #[test]
