@@ -256,8 +256,17 @@ pub async fn serve(listener: TcpListener, core: Core) -> io::Result<()> {
 
 pub async fn serve_with_readers(
     listener: TcpListener,
+    core: Core,
+    endpoints: crate::memory::readers::Endpoints,
+) -> io::Result<()> {
+    serve_with_routine_clock(listener, core, endpoints, SystemTime::now).await
+}
+
+pub async fn serve_with_routine_clock(
+    listener: TcpListener,
     mut core: Core,
     endpoints: crate::memory::readers::Endpoints,
+    routine_now: impl Fn() -> SystemTime + Send + Sync + 'static,
 ) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
@@ -462,7 +471,7 @@ pub async fn serve_with_readers(
         app.services.store.clone(),
         app.activity.clone(),
     ));
-    tokio::spawn(talk::routines(app));
+    tokio::spawn(talk::routines(app, routine_now));
     // The gate checks the direct peer, so each request carries the address it came from.
     axum::serve(
         listener,

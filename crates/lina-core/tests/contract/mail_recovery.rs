@@ -23,6 +23,8 @@ const POST: &str = "POST /notices/{id}/mail-recovery";
 pub(super) const OPERATIONS: [(&str, &str); 2] = [("talk", GET), ("talk", POST)];
 
 struct Source {
+    routine_now: Option<SystemTime>,
+    list_error: Option<StatusCode>,
     account: &'static str,
     readable: bool,
     lists: usize,
@@ -68,6 +70,16 @@ async fn launch(
     account: &'static str,
     initialize: bool,
 ) -> Fixture {
+    launch_with_model(db, home, account, initialize, None).await
+}
+
+async fn launch_with_model(
+    db: &support::Database,
+    home: std::path::PathBuf,
+    account: &'static str,
+    initialize: bool,
+    model: Option<Magpie>,
+) -> Fixture {
     use lina_core::serve;
     let s = Store::connect(&db.app_dsn(), 8).await.unwrap();
     let owner_store = OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
@@ -80,18 +92,22 @@ async fn launch(
         c.execute("INSERT INTO public.settings (rev,at,by,base,settings) VALUES (1,now(),'{\"kind\":\"cli\"}',0,$1)",&[&settings]).await.unwrap();
         db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
         db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
-        db.lina_core(&[
-            "keep",
-            "channels",
-            "failed",
-            "mail",
-            "other",
-            "2026-01-01T00:00:00Z",
-            "grant_refused",
-        ]);
+        if model.is_none() {
+            db.lina_core(&[
+                "keep",
+                "channels",
+                "failed",
+                "mail",
+                "other",
+                "2026-01-01T00:00:00Z",
+                "grant_refused",
+            ]);
+        }
     }
     let period = account.ends_with("period@example.test");
     let source = Arc::new(Mutex::new(Source {
+        routine_now: None,
+        list_error: None,
         account,
         readable: period,
         lists: 0,
@@ -131,6 +147,7 @@ async fn launch(
                     "/gmail/v1/users/me/messages" => {
                         state.lists += 1;
                         if state.account.ends_with("period@example.test") {
+                            if let Some(error)=state.list_error {return error.into_response();}
                             if !state.readable {return refused();}
                             let query=uri.query().unwrap_or_default();
                             if query.contains("after%3A") && query.contains("INBOX") {
@@ -165,7 +182,97 @@ async fn launch(
     let mail = format!("http://{}", mock.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(mock, app).await.unwrap() });
     let args = server::owner_args(&home);
-    let model = Magpie::start(if account == "report-period@example.test" {
+    let model = model.unwrap_or_else(|| Magpie::start(replies(account, period)));
+    let items = StandIn::default();
+    items
+        .add(
+            "Mail Reader",
+            vec![Field {
+                label: "credential".into(),
+                value: Secret::from(CREDENTIAL.to_owned()),
+                concealed: true,
+            }],
+        )
+        .await
+        .unwrap();
+    let vault = Vault::StandIn {
+        name: "tests".into(),
+        items,
+    };
+    let core = serve::Core {
+        app: None,
+        cors: None,
+        engine: server::engine(),
+        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
+        forge: None,
+        forge_sync: None,
+        goal_driver: false,
+        hold: Duration::from_secs(1800),
+        large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
+        home,
+        lease: Duration::from_secs(90),
+        model: lina_core::model::Magpie::new(&model.base_url(), server::KEY).unwrap(),
+        owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone()).unwrap(),
+        owner_store: owner_store.clone(),
+        secrets: Some(Arc::new(vault)),
+        spool: None,
+        stall: lina_core::goals::STALL,
+        store: s.clone(),
+        preview_life: Duration::from_secs(1800),
+        ticket_life: Duration::from_secs(30),
+        tool_limit: Duration::from_secs(60),
+        token: server::TOKEN.into(),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}/api/lina/notices", listener.local_addr().unwrap());
+    let clock_source = source.clone();
+    tokio::spawn(serve::serve_with_routine_clock(
+        listener,
+        core,
+        Endpoints {
+            mail,
+            ..Default::default()
+        },
+        move || {
+            clock_source
+                .lock()
+                .unwrap()
+                .routine_now
+                .unwrap_or_else(SystemTime::now)
+        },
+    ));
+    let notice = "SELECT notice_id::text FROM talk.notices
+        WHERE kind = 'channel_failing' AND data->>'machine' = 'core'";
+    let id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if period
+                && c.query_one("SELECT EXISTS(SELECT FROM memory.channel_messages JOIN memory.channel_rooms USING(room_id) JOIN memory.channel_accounts a USING(account_id) WHERE a.channel='mail' AND a.key=$1)", &[&account])
+                    .await
+                    .unwrap()
+                    .get::<_, bool>(0)
+            {
+                break String::new();
+            }
+            lina_core::memory::channel_notices(&s, DateTime::from(SystemTime::now())).await;
+            if let Some(row) = c.query_opt(notice, &[]).await.unwrap() {
+                break row.get::<_, String>(0);
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    Fixture {
+        _model: model,
+        source,
+        store: owner_store,
+        root,
+        id,
+    }
+}
+
+fn replies(account: &str, period: bool) -> Vec<crate::Reply> {
+    if account == "report-period@example.test" {
         let mut replies = Vec::new();
         for n in 1..=9 {
             if n == 6 {
@@ -240,84 +347,6 @@ async fn launch(
             .collect()
     } else {
         vec![]
-    });
-    let items = StandIn::default();
-    items
-        .add(
-            "Mail Reader",
-            vec![Field {
-                label: "credential".into(),
-                value: Secret::from(CREDENTIAL.to_owned()),
-                concealed: true,
-            }],
-        )
-        .await
-        .unwrap();
-    let vault = Vault::StandIn {
-        name: "tests".into(),
-        items,
-    };
-    let core = serve::Core {
-        app: None,
-        cors: None,
-        engine: server::engine(),
-        engine_limit: lina_core::serve::DEFAULT_ENGINE_LIMIT,
-        forge: None,
-        forge_sync: None,
-        goal_driver: false,
-        hold: Duration::from_secs(1800),
-        large_files: lina_core::large_files::LargeFiles::built_in(home.join("large-files")),
-        home,
-        lease: Duration::from_secs(90),
-        model: lina_core::model::Magpie::new(&model.base_url(), server::KEY).unwrap(),
-        owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone()).unwrap(),
-        owner_store: owner_store.clone(),
-        secrets: Some(Arc::new(vault)),
-        spool: None,
-        stall: lina_core::goals::STALL,
-        store: s.clone(),
-        preview_life: Duration::from_secs(1800),
-        ticket_life: Duration::from_secs(30),
-        tool_limit: Duration::from_secs(60),
-        token: server::TOKEN.into(),
-    };
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let root = format!("http://{}/api/lina/notices", listener.local_addr().unwrap());
-    tokio::spawn(serve::serve_with_readers(
-        listener,
-        core,
-        Endpoints {
-            mail,
-            ..Default::default()
-        },
-    ));
-    let notice = "SELECT notice_id::text FROM talk.notices
-        WHERE kind = 'channel_failing' AND data->>'machine' = 'core'";
-    let id = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if period
-                && c.query_one("SELECT EXISTS(SELECT FROM memory.channel_messages JOIN memory.channel_rooms USING(room_id) JOIN memory.channel_accounts a USING(account_id) WHERE a.channel='mail' AND a.key=$1)", &[&account])
-                    .await
-                    .unwrap()
-                    .get::<_, bool>(0)
-            {
-                break String::new();
-            }
-            lina_core::memory::channel_notices(&s, DateTime::from(SystemTime::now())).await;
-            if let Some(row) = c.query_opt(notice, &[]).await.unwrap() {
-                break row.get::<_, String>(0);
-            }
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    })
-    .await
-    .unwrap();
-    Fixture {
-        _model: model,
-        source,
-        store: owner_store,
-        root,
-        id,
     }
 }
 
@@ -600,6 +629,8 @@ mod mail_check;
 mod owner_report;
 #[path = "period_restart.rs"]
 mod period_restart;
+#[path = "scheduled_report.rs"]
+mod scheduled_report;
 
 #[tokio::test]
 async fn scheduled_mail_output_requires_live_account_and_turn() {
