@@ -1000,6 +1000,43 @@ async fn corrected(
     (rows[0].detail.clone(), line)
 }
 
+/// A correction sent while the request's turn still runs is steered into that turn: the request it corrects is the
+/// message before it in the same turn.
+#[tokio::test]
+async fn a_correction_steered_into_the_running_turn_names_the_request_it_corrects() {
+    let (h, w) = (keys("how"), keys("what"));
+    let first = "Put my notes into folders by month.";
+    let second = "No, not that. I wanted to know why my sync broke.";
+    let wait = r#"touch "$TMPDIR/running"; until [ -e "$TMPDIR/release" ]; do sleep 0.05; done"#;
+    let r = rs! {
+        Reply::Calls(vec![
+            call("call_one", "kind", args(&h[0], Some(&w[0]))),
+            call("call_wait", "bash", json!({"command": wait})),
+        ]),
+        named_with("call_two", &h[1], Some(&w[1]), json!({"corrects": true})),
+        says("I will look into the sync."),
+    };
+    let (db, _m, core) = start_alpha("talk_kind_steered", r);
+    let mut stream = send(&core, "alpha", first).await;
+    let running = written(&core.home, "running").await;
+    let mut steered = send(&core, "alpha", second).await;
+    let mut body = String::new();
+    read(&mut steered, &mut body, None).await;
+    assert_eq!(frames(&body)[0].data["delivery"], "steered");
+    fs::write(running.with_file_name("release"), "").unwrap();
+    let mut body = String::new();
+    read(&mut stream, &mut body, None).await;
+    done(&frames(&body));
+
+    let rows = corrections(&db).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].message_uid, uid_of(&db, second).await);
+    assert_eq!(
+        rows[0].detail,
+        json!({"from": parts_of(&h[0], Some(&w[0])), "to": parts_of(&h[1], Some(&w[1])), "request": uid_of(&db, first).await})
+    );
+}
+
 #[tokio::test]
 async fn a_correction_that_changes_only_the_method_or_only_the_target_says_so() {
     let (h, w) = (keys("how"), keys("what"));

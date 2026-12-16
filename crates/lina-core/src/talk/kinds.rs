@@ -42,12 +42,13 @@ const LABEL: &str = "UPDATE talk.messages SET native = coalesce(native, '{}')
 const MINE: &str = "SELECT uid, content FROM talk.messages
     WHERE turn_id = $1 AND role = 'user' AND speaker = 'owner' ORDER BY message_id DESC LIMIT 1";
 
-/// The person's message of the newest earlier turn of the conversation, and the pair it was sorted under.
+/// The person's message just before the correction `$1` in the conversation, and the pair it was sorted under. A
+/// correction steered into a running turn shares that turn with the request it corrects.
 const BEFORE: &str = "SELECT m.uid, m.native #>> '{kind,how}', m.native #>> '{kind,what}'
     FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id)
-    WHERE t.conversation_id = $2 AND t.seq < (SELECT seq FROM talk.turns WHERE turn_id = $1)
-        AND m.role = 'user' AND m.speaker = 'owner'
-    ORDER BY t.seq DESC, m.message_id DESC LIMIT 1";
+    WHERE t.conversation_id = $2 AND m.role = 'user' AND m.speaker = 'owner'
+        AND m.message_id < (SELECT message_id FROM talk.messages WHERE uid = $1)
+    ORDER BY m.message_id DESC LIMIT 1";
 
 /// Every message of the turn, any of which may hold its correction: one that steered the turn came after the first.
 const MESSAGES: &str = "SELECT uid FROM talk.messages WHERE turn_id = $1";
@@ -283,7 +284,7 @@ pub async fn correct(
     if said.trim().is_empty() {
         return Ok(());
     }
-    let before = tx.query_opt(BEFORE, &[&turn_id, &conversation]).await?;
+    let before = tx.query_opt(BEFORE, &[&uid, &conversation]).await?;
     let (request, from): (Option<String>, Option<Value>) = match before {
         Some(row) => {
             let (how, what): (Option<String>, Option<String>) = (row.get(1), row.get(2));
