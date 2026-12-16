@@ -192,6 +192,10 @@ pub struct Open {
     pub subagents: Subagents,
     /// The agents `task` offers beside the engine's own.
     pub agents: Vec<Agent>,
+    /// The file edit tool by model pattern, from the worker package's table (`goals::worker::EDIT_TOOLS`); a model no
+    /// pattern matches keeps the engine's default edit tool.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub edit: BTreeMap<String, EditTool>,
     /// The engine compacts the session itself, as a worker run's one long turn needs; a conversation's compaction is
     /// the core's, so its `open` leaves the key out.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -204,6 +208,14 @@ pub struct Open {
     /// Each HTTP request to a model carries an id of its own, which its `usage` frame says ([`Usage::request`]).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub request_ids: bool,
+}
+
+/// A file edit tool other than the engine's default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditTool {
+    /// The patch format some models were trained on (`*** Begin Patch`).
+    ApplyPatch,
 }
 
 /// The engine holds each as a hard stop.

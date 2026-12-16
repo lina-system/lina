@@ -91,6 +91,8 @@ export interface OpenFrame {
 	env: Record<string, string>;
 	subagents: SubagentLimits;
 	agents: AgentSpec[];
+	/** The file edit tool by model pattern (the worker package's table); a model no pattern matches keeps the default. */
+	edit: Record<string, "apply_patch">;
 	round_limit?: number;
 	/** The one absolute path outside its folders the person allowed this run to write (lina#403). */
 	write?: string;
@@ -390,6 +392,8 @@ function imagesField(frame: JsonObject): ImageContent[] | undefined {
 	});
 }
 
+const isEditTools = (v: unknown): v is Record<string, "apply_patch"> =>
+	isObject(v) && Object.values(v).every(tool => tool === "apply_patch");
 const isLoadMode = (v: unknown): v is ToolLoadMode => v === "essential" || v === "discoverable";
 const isToolModes = (v: unknown): v is Record<string, ToolLoadMode> =>
 	isObject(v) && Object.values(v).every(isLoadMode);
@@ -478,6 +482,7 @@ function parseOpen(frame: JsonObject): OpenFrame {
 		env: { ...opt(frame, "env", isStringMap, "an object of strings") },
 		subagents: parseSubagents(frame, models),
 		agents: parseAgents(frame, new Set(models.map(m => m.id))),
+		edit: { ...opt(frame, "edit", isEditTools, 'an object of "apply_patch"') },
 		worker_activity: opt(frame, "worker_activity", isBool, "a boolean") ?? false,
 		worker_commands: opt(frame, "worker_commands", isBool, "a boolean") ?? false,
 		request_ids: opt(frame, "request_ids", isBool, "a boolean") ?? false,
