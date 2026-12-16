@@ -28,7 +28,7 @@ use crate::{
     goals::{
         self, Answer, Answered, AreaSet, Filter, GoalId, GoalTitle, Item, Marked, Moved, Needs,
         NewTask, NewTodo, OpenedBy, Renamed, Reopened, RunId, StandaloneShellRun, TaskId, TaskKind,
-        TaskNeeds, TodoId, TodosChecked, drive,
+        TaskNeeds, TodoId, TodosChecked, Undone, drive,
         handoff::{self, Handed},
         node_tools,
     },
@@ -107,6 +107,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
         .route("/goals/items/{id}/reopen", post(reopen))
+        .route("/goals/items/{id}/undo", post(undo))
         .route("/goals/items/{id}/take-over", post(take_over))
         .route("/goals/items/{id}/hand-back", post(hand_back))
         .route("/runs/{run}/activity", get(activity))
@@ -679,6 +680,33 @@ async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
                 Reopened::Refused => Err(Refusal::conflict(
                     "not_reopenable",
                     "the to-do is open, or an answer or the core ended it",
+                )),
+            })
+        })
+        .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
+}
+
+/// Undoes the person's own done mark on a goal within ten minutes of it (lina#54).
+async fn undo(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes<Item> {
+    let id = parse_uuid(&id, || unknown("goal"))?;
+    let mut item = app
+        .shared(async |tx| {
+            Ok(match goals::goal_undo_done(tx, GoalId(id)).await? {
+                Undone::Open => Ok(load_item(tx, id, app.hold).await?),
+                Undone::Unknown => Err(unknown("goal")),
+                Undone::NotTheirs => Err(Refusal::conflict(
+                    "not_undoable",
+                    "the goal's last end is not the owner's done mark",
+                )),
+                Undone::WentOn => Err(Refusal::conflict(
+                    "not_undoable",
+                    "its result already went on: a goal follows it, or it was handed back to the goal it is a part of",
+                )),
+                Undone::Expired => Err(Refusal::conflict(
+                    "undo_expired",
+                    "more than 10 minutes have passed since it was marked done",
                 )),
             })
         })

@@ -117,6 +117,12 @@ paths:
       operationId: reopenItem
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/undo:
+    post:
+      operationId: undoGoalDone
+      description: 'The person takes back their own done mark on a goal within ten minutes of it (lina#54): the goal is open again and the files the mark accepted are not accepted. 409 undo_expired after ten minutes; 409 not_undoable when the person''s mark is not what ended the goal, a goal already follows it, or the mark handed a part back to its parent goal.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/take-over:
     post:
       operationId: takeOverBranch
