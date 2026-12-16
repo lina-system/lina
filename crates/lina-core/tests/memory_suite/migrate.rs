@@ -1087,8 +1087,8 @@ async fn the_digest_migration_keeps_every_call_and_only_goal_turns_take_an_objec
         FROM unnest(ARRAY['turn', 'goal_turn', 'summary', 'extraction', 'promotion', 'consolidation',
             'person', 'sentence', 'subagent', 'comparison', 'index', 'search', 'probe', 'worker', 'judge']) p"# };
     // Later migrations add columns of their own, null on these rows.
-    let rows = "SELECT jsonb_agg(to_jsonb(c) - 'digest' - 'conversation_id' - 'cache_evidence' ORDER BY call_id)
-        FROM public.model_calls c";
+    let rows = "SELECT jsonb_agg(to_jsonb(c) - 'digest' - 'conversation_id' - 'cache_evidence' - 'response_model'
+        - 'failure' - 'status' ORDER BY call_id) FROM public.model_calls c";
     let before: Value = q1! { c, rows };
     eq! { before.as_array().unwrap().len(), 15 };
     store.migrate("lina");
@@ -1117,7 +1117,10 @@ async fn the_cache_evidence_migration_keeps_every_call_and_only_conversation_row
         SELECT p, CASE WHEN p IN ('turn', 'goal_turn', 'subagent') THEN gen_random_uuid() END, 'test-model',
             '{"total_tokens": 12, "prompt_tokens_details": {"cached_tokens": 3}}', now(), 10, false
         FROM unnest(ARRAY['turn', 'goal_turn', 'subagent', 'summary', 'judge']) p"# };
-    let rows = "SELECT jsonb_agg(to_jsonb(c) ORDER BY call_id) FROM public.model_calls c";
+    // Later migrations add columns of their own, null on these rows.
+    let rows =
+        "SELECT jsonb_agg(to_jsonb(c) - 'response_model' - 'failure' - 'status' ORDER BY call_id)
+        FROM public.model_calls c";
     let before: Value = q1! { c, rows };
 
     store.migrate("lina");
@@ -1314,4 +1317,61 @@ async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_
     let events: Vec<String> =
         rows! { c, "SELECT id FROM public.events WHERE id <> 'before'" => |r| r.get(0) };
     eq! { events, ["00000000-0000-0000-0000-000000000f01"] };
+}
+
+#[tokio::test]
+async fn the_attempt_migration_keeps_every_call_and_only_a_failed_run_request_takes_a_kind() {
+    let (store, c) = store_below(&number_of("_model_call_attempts.sql")).await;
+    batch! { c, r#"INSERT INTO public.model_calls (purpose, turn_id, model, started_at, duration_ms, failed, run_id, request_id)
+        SELECT p, CASE WHEN p = 'turn' THEN gen_random_uuid() END, 'test-model', now(), 10, p = 'worker',
+            CASE WHEN p = 'worker' THEN gen_random_uuid() END, CASE WHEN p = 'worker' THEN gen_random_uuid() END
+        FROM unnest(ARRAY['turn', 'worker', 'summary', 'judge']) p"# };
+    let rows = "SELECT jsonb_agg(to_jsonb(c) ORDER BY call_id) FROM public.model_calls c";
+    let before: Value = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    let kept: Vec<Value> = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut row = row.as_object().unwrap().clone();
+            let added = ["response_model", "failure", "status"].map(|k| row.remove(k));
+            eq! { added, [Some(Value::Null), Some(Value::Null), Some(Value::Null)] };
+            Value::Object(row)
+        })
+        .collect();
+    eq! { Value::Array(kept), before };
+
+    let insert = "INSERT INTO public.model_calls (purpose, model, started_at, duration_ms, failed, run_id, request_id,
+            response_model, failure, status)
+        VALUES ('worker', 'test-model', now(), 10, $1, $2, $3, $4, $5, $6)";
+    let run = Some(Uuid::new_v4());
+    let none: Option<Uuid> = None;
+    let good = [
+        (false, Some("test-model-2026"), None, None),
+        (true, None, Some("transient"), Some(529_i16)),
+        (true, None, Some("unknown"), None),
+    ];
+    for (failed, model, kind, status) in good {
+        let request = Some(Uuid::new_v4());
+        eq! { c.execute(insert, &[&failed, &run, &request, &model, &kind, &status]).await.unwrap(), 1 };
+    }
+    for (failed, run, model, kind, status) in [
+        (false, run, None, Some("transient"), None),
+        (true, run, None, Some("cheaper"), None),
+        (false, run, None, None, Some(529_i16)),
+        (true, run, None, Some("transient"), Some(42)),
+        (false, run, Some(""), None, None),
+        (true, none, None, Some("transient"), None),
+    ] {
+        let request = run.map(|_| Uuid::new_v4());
+        let error = c
+            .execute(insert, &[&failed, &run, &request, &model, &kind, &status])
+            .await
+            .unwrap_err();
+        eq! { error.as_db_error().unwrap().constraint(), Some("model_calls_attempt_check") };
+    }
 }

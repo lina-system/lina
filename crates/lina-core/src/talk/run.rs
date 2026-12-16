@@ -913,6 +913,7 @@ async fn launch(
         compaction: false,
         worker_activity: false,
         worker_commands: false,
+        request_ids: false,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());

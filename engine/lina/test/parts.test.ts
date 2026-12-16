@@ -367,6 +367,83 @@ describe("a failed first request is sorted into one kind, and each kind has one 
 	}, 120_000);
 });
 
+describe("each attempt's usage frame says what its response named and how it failed", () => {
+	/** The core relay's answer to a worker's request: its own status and code, and the gateway's beside them. */
+	const relayed = (status: number, code: string, gateway?: { status: number; code?: string }): ScriptedReply & { status: number } => ({
+		status,
+		body: JSON.stringify({ error: { code, message: "the request failed", ...(gateway && { gateway }) } }),
+	});
+	const attempts = (engine: EngineProcess) =>
+		engine
+			.framesOf("usage")
+			.filter(f => f.subagent === true)
+			.map(f => ({ model: f.model, named: f.response_model, failure: f.failure, status: f.status, failed: f.failed }));
+
+	const overload = relayed(502, "model_unavailable", { status: 529 });
+
+	test("two overloads then an answer naming another id: one frame each, the answer's named model as it named it", async () => {
+		const engine = await opened();
+		play(
+			[() => parts(["code", "A"])],
+			inTurn("code-model", [overload, overload, { text: HIGH, named: "code-model-2026-12" }]),
+		);
+		await turn(engine);
+		const overloaded = { model: "code-model", named: undefined, failure: "transient", status: 529, failed: true };
+		expect(attempts(engine)).toEqual([
+			overloaded,
+			overloaded,
+			{ model: "code-model", named: "code-model-2026-12", failure: undefined, status: undefined, failed: false },
+		]);
+	}, 120_000);
+
+	test("an answer that names no model leaves the frame without one: the asked model is not put in its place", async () => {
+		const engine = await opened();
+		play([() => parts(["research", "B"])], () => ({ text: HIGH }));
+		await turn(engine);
+		expect(attempts(engine)).toEqual([
+			{ model: "research-model", named: undefined, failure: undefined, status: undefined, failed: false },
+		]);
+	}, 120_000);
+
+	test("a name that is no model id is left out, and the rest of the frame stays", async () => {
+		const engine = await opened();
+		play([() => parts(["research", "B"])], () => ({ text: HIGH, named: "Some Model (free)" }));
+		await turn(engine);
+		expect(attempts(engine)).toEqual([
+			{ model: "research-model", named: undefined, failure: undefined, status: undefined, failed: false },
+		]);
+	}, 120_000);
+
+	test.each([
+		["a model the gateway does not serve", relayed(502, "model_unavailable", { status: 404, code: "model_not_found" }), "not_served", 404],
+		["another 404", relayed(502, "model_unavailable", { status: 404 }), "unknown", 404],
+		["a spent account", relayed(429, "model_limit", { status: 429, code: "account_limit" }), "quota", 429],
+		["a limit that names no wait", relayed(429, "model_limit", { status: 429 }), "unknown", 429],
+		["a limit that names its wait", waited(relayed(429, "model_limit", { status: 429 }), 1), "transient", 429],
+		["a refused sign-in", relayed(502, "model_authentication", { status: 401 }), "sign_in", 401],
+		["a sign-in refused as a limit", relayed(502, "model_authentication", { status: 429 }), "sign_in", 429],
+		["blocked content", relayed(400, "model_refused", { status: 400, code: "content_filter" }), "refusal", 400],
+		["a malformed request", relayed(422, "model_refused", { status: 422 }), "malformed", 422],
+		["a request too long", relayed(413, "model_refused", { status: 413 }), "too_long", 413],
+		["a gateway the relay could not reach", relayed(502, "model_unavailable"), "transient", undefined],
+		["a limit of the relay itself", relayed(429, "too_many_requests"), "unknown", undefined],
+	] satisfies [string, ScriptedReply, string, number | undefined][])("%s", async (_, reply, kind, status) => {
+		const engine = await opened();
+		play([() => parts(["research", "B"])], body => (body.model === "research-model" ? reply : { text: HIGH }));
+		await turn(engine);
+		expect(attempts(engine)[0]).toEqual({ model: "research-model", named: undefined, failure: kind, status, failed: true });
+	}, 120_000);
+
+	test("a stream cut after its first token is one failed frame, with no status, and nothing is sent again", async () => {
+		const engine = await opened();
+		play([() => parts(["code", "A"])], body => (body.model === "code-model" ? { cut: true } : { text: HIGH }));
+		await turn(engine);
+		const frames = attempts(engine);
+		expect(frames).toHaveLength(1);
+		expect(frames[0]).toMatchObject({ model: "code-model", failed: true, status: undefined });
+	}, 120_000);
+});
+
 describe("a part is given again once, on the session's own model", () => {
 	const better = (body: ChatBody): ScriptedReply => ({ text: body.model === "code-model" ? LOW : HIGH });
 

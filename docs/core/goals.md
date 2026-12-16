@@ -14,7 +14,7 @@ The receipt sums `public.model_calls` for every run of the goal and every turn i
 - `cost` sums the prices reported in `usage.cost`. A total is `null` when no call reports that measure. An explicit zero stays zero.
 - When `at_least` is true, read the cost as a lower bound. For example, if one run costs 2 and a second has no price, the goal cost is at least 2.
 - `missing_price` lists runs or turns with an unpriced call. `missing_sessions` lists those with no call record. Both lists use run IDs or turn IDs.
-- `failed_calls` counts failed requests. `missing_tokens` lists runs or turns with incomplete token counts on a successful call. If a call names missing counters in `usage.missing_tokens`, the receipt lists its run or turn ID even when it has a partial total. An input count of zero still contributes zero if the output is unknown.
+- `failed_calls` counts failed requests, with those a cancel or a stop broke off before their answer ended: one with no `failure` and no `status` in the ledger says nothing of the gateway. `missing_tokens` lists runs or turns with incomplete token counts on a successful call. If a call names missing counters in `usage.missing_tokens`, the receipt lists its run or turn ID even when it has a partial total. An input count of zero still contributes zero if the output is unknown.
 
 ## Goal sessions and the driver loop
 

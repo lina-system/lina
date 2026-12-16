@@ -542,6 +542,26 @@ export type OpenAIResponseInclude =
 /** Why a replay-safe retry discarded an attempt; see {@link StreamOptions.onDiscardedAttempt}. */
 export type DiscardedAttemptReason = "empty-completion" | "provider-error";
 
+/** A provider whose configured headers hold this one gets a fresh id in it on each HTTP request. */
+export const REQUEST_ID_HEADER = "x-lina-request";
+
+/** One HTTP request of a message that another request replaced: what it was, what it used and how it went. */
+export type PriorRequest = Pick<
+	AssistantMessage,
+	| "sentRequestId"
+	| "model"
+	| "usage"
+	| "stopReason"
+	| "timestamp"
+	| "duration"
+	| "responseModel"
+	| "errorStatus"
+	| "errorCode"
+	| "errorId"
+	| "gatewayStatus"
+	| "gatewayCode"
+>;
+
 export interface StreamOptions {
 	temperature?: number;
 	topP?: number;
@@ -1499,6 +1519,12 @@ export interface AssistantMessage {
 	 */
 	upstreamModel?: string;
 	/**
+	 * The model id the response itself named (OpenAI `ChatCompletionChunk.model`): what the gateway says it answered
+	 * with, which may be the requested id echoed back. Undefined when no chunk named one, as on a refused request; the
+	 * requested `model` is never copied here.
+	 */
+	responseModel?: string;
+	/**
 	 * Service tier the provider reported serving this turn, when the API echoes
 	 * one (`response.service_tier`), falling back to the tier the request carried
 	 * when the response omits the echo. Absent when the provider reports no tier
@@ -1527,6 +1553,19 @@ export interface AssistantMessage {
 	errorStatus?: number;
 	/** The explicit `error.code` from a failed HTTP response. */
 	errorCode?: string;
+	/**
+	 * The provider's own HTTP status and error code, as a relay in front of it reported them beside its own answer.
+	 * For the record of the request only: retries read `errorStatus` and `errorCode`.
+	 */
+	gatewayStatus?: number;
+	gatewayCode?: string;
+	/**
+	 * The id this message's HTTP request was sent under; only when its provider's headers hold {@link REQUEST_ID_HEADER}.
+	 * Not `requestId`, the id the provider answered with.
+	 */
+	sentRequestId?: string;
+	/** Requests sent for this message before that one, whose answer made the provider send again. Oldest first. */
+	priorRequests?: PriorRequest[];
 	/** Structured machine-readable error classifier; see `utils/error-id.ts` for bit layout and helpers. */
 	errorId?: number;
 	/**
