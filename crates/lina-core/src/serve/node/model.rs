@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -288,6 +288,14 @@ fn checked(body: &[u8], engine: &Engine) -> Result<(Vec<u8>, String), Refusal> {
     Ok((body, model))
 }
 
+/// The requests this core's relay still serves, as (run, request). Settling leaves them alone until the relay has kept
+/// what it saw of them, so a stopped run's row keeps that; a core that restarts holds none.
+static LIVE: LazyLock<Mutex<HashSet<(Uuid, Uuid)>>> = LazyLock::new(Mutex::default);
+
+fn live() -> std::sync::MutexGuard<'static, HashSet<(Uuid, Uuid)>> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// One reserved request on its way. Dropping it, however the request ends, leaves what the relay saw of it with the
 /// reservation, or takes the reservation off when the request never went out.
 struct Sent {
@@ -392,7 +400,10 @@ impl Drop for Sent {
             };
             requests::seen(self.began.elapsed(), self.answer.ended, named, self.status)
         });
-        tokio::spawn(async move { keep(&store, run, id, seen).await });
+        tokio::spawn(async move {
+            keep(&store, run, id, seen).await;
+            live().remove(&(run, id));
+        });
     }
 }
 
@@ -414,7 +425,8 @@ pub(in crate::serve) async fn settling(app: Arc<App>) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
-        if let Err(error) = requests::settle(&app.services.store).await {
+        let serving = |run, id| live().contains(&(run, id));
+        if let Err(error) = requests::settle(&app.services.store, serving).await {
             eprintln!("lina-core: the requests of ended runs were not settled: {error}");
         }
     }
@@ -454,14 +466,17 @@ async fn chat(State(app): AppState, held: Held, body: Bytes) -> Result<Response,
         }
         return Err(super::stale_claim());
     }
-    let mut sent = request.map(|(id, _)| Sent {
-        store: app.services.store.clone(),
-        run,
-        id,
-        began: Instant::now(),
-        out: Arc::default(),
-        answer: Answer::default(),
-        status: None,
+    let mut sent = request.map(|(id, _)| {
+        live().insert((run, id));
+        Sent {
+            store: app.services.store.clone(),
+            run,
+            id,
+            began: Instant::now(),
+            out: Arc::default(),
+            answer: Answer::default(),
+            status: None,
+        }
     });
     let going_out = sent.as_ref().map(Sent::going_out);
     let relayed = app

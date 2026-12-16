@@ -106,8 +106,12 @@ pub(crate) async fn model_of(
     Ok(row.and_then(|row| row.get(0)))
 }
 
-/// Writes the row of each request that went out for a run that has since ended without its report.
-pub(crate) async fn settle(store: &Store) -> Result<(), StoreError> {
+/// Writes the row of each request that went out for a run that has since ended without its report, but for those the
+/// relay still `serving`: what it sees of them is kept first, and a later pass writes them.
+pub(crate) async fn settle(
+    store: &Store,
+    serving: impl Fn(Uuid, Uuid) -> bool + Copy,
+) -> Result<(), StoreError> {
     let left = store
         .shared(async |tx| Ok(tx.query(LEFT, &[]).await?))
         .await?;
@@ -115,13 +119,20 @@ pub(crate) async fn settle(store: &Store) -> Result<(), StoreError> {
         let (run, agent): (Uuid, String) = (row.get(0), row.get(1));
         let agent = AgentId::new(agent);
         store
-            .scoped(&agent, async |tx| settle_run(tx, &agent, run).await)
+            .scoped(&agent, async |tx| {
+                settle_run(tx, &agent, run, serving).await
+            })
             .await?;
     }
     Ok(())
 }
 
-async fn settle_run(tx: &Transaction<'_>, agent: &AgentId, run: Uuid) -> Result<(), StoreError> {
+async fn settle_run(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    run: Uuid,
+    serving: impl Fn(Uuid, Uuid) -> bool,
+) -> Result<(), StoreError> {
     let Some(row) = tx.query_opt(ENDED, &[&run]).await? else {
         return Ok(());
     };
@@ -135,7 +146,7 @@ async fn settle_run(tx: &Transaction<'_>, agent: &AgentId, run: Uuid) -> Result<
         ) else {
             continue;
         };
-        if request.get("sent").is_none() {
+        if request.get("sent").is_none() || serving(run, id) {
             continue;
         }
         let started = SystemTime::UNIX_EPOCH + Duration::from_millis(at);

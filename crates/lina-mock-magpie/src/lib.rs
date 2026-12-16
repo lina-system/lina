@@ -22,6 +22,8 @@ pub enum Reply {
     Broken(Vec<String>),
     Cut,
     Hold(Vec<String>),
+    /// [`Reply::Hold`] whose every chunk names `model`.
+    HoldNamed(String, Vec<String>),
     Gated(Vec<String>, Receiver<()>),
     Slow(Vec<String>, Duration),
     Calls(Vec<(String, String, Value)>),
@@ -395,6 +397,13 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
         Reply::Hold(chunks) => {
             socket.write_all(SSE_HDR)?;
             send_parts(&mut socket, &sse_events(&deltas(&chunks), false))?;
+            return Ok(Some(socket));
+        }
+        Reply::HoldNamed(model, chunks) => {
+            socket.write_all(SSE_HDR)?;
+            let mut events = deltas(&chunks);
+            events.iter_mut().for_each(|e| e["model"] = json!(model));
+            send_parts(&mut socket, &sse_events(&events, false))?;
             return Ok(Some(socket));
         }
         Reply::Gone => return Ok(None),

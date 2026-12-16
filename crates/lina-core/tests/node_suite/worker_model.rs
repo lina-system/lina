@@ -27,6 +27,7 @@ async fn harness(name: &str) -> Harness {
                     vec![super::magpie::Part::Text("pears".into())],
                     None,
                 ),
+                Some("named held") => Reply::HoldNamed("model-a-2026-12".into(), vec!["pe".into()]),
                 Some("named half") => Reply::Raw(
                     "data: {\"model\":\"model-a-2026-12\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pe\"}}]}\n\n".into(),
                 ),
@@ -821,4 +822,27 @@ async fn a_request_a_stop_cut_off_keeps_the_model_its_answer_named_and_none_it_d
     want.sort();
     assert_eq!(got, want);
     assert_eq!(report(&t, whole, "model-a").await, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn a_stop_while_the_relay_still_streams_settles_the_request_with_what_the_relay_saw() {
+    let t = taken("requests_named_live").await;
+    let id = Uuid::new_v4();
+    let mut held = ask(&t, id, "named held").await;
+    assert!(held.chunk().await.unwrap().is_some());
+    stop(&t).await;
+    // A settling pass comes before the relay's next claim check, which ends the stream.
+    let got = settled(&t, 1).await;
+    let run: Uuid = t.run.parse().unwrap();
+    let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let sql = "SELECT response_model FROM public.model_calls WHERE run_id = $1";
+    let named: Option<String> = db.query_one(sql, &[&run]).await.unwrap().get(0);
+    assert_eq!(
+        (got, named.as_deref()),
+        (vec![cut_off(id, None)], Some("model-a-2026-12"))
+    );
+    drop(held);
 }
