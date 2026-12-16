@@ -31,7 +31,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         move |(home, agent, role), _, _| {
             let item = |name, description| json!({"name": name, "description": description});
             let skills: Vec<Value> = if goal {
-                skills::worker_index(&home, &role)
+                skills::goal_index(&home, &role)
                     .into_iter()
                     .map(|(n, d)| item(n, d))
                     .collect()
