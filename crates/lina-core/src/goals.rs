@@ -99,13 +99,14 @@ pub use pull_request::{
     Checked, CodeRun, Opened, PullRequest, Review, Reviewer, RunCheck, RunHead, code_checking,
     pull_request, pull_request_link, pull_request_record,
 };
-pub(crate) use read::item_for_board;
 pub use read::{
     Agent, Filter, Item, Person, Reading, Stand, Told, agent_served, agents, item, items, person,
     stand, todo_keeper, todo_told, todo_went, todos_raised,
 };
+pub(crate) use read::{item_for_board, items_with_contacts};
 pub(crate) use run::{
-    Availability, claim_queued, machine_can_take, run_round_limit, runs_recover_revoked,
+    Availability, claim_queued, machine_can_take, recover_with_contacts, run_round_limit,
+    runs_recover_revoked, take_with_contacts,
 };
 pub use run::{
     Check, Claimed, End, NewRun, Noted, RunNote, StartedBy, Verdict, Wait, WithSkills, run_cancel,

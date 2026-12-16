@@ -257,8 +257,9 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         hold: app.hold,
         desk: app.services.forge.is_some(),
     };
+    let contacts = app.reports.lock().await.timestamps();
     let mut items = app
-        .shared(async |tx| goals::items(tx, &filter).await)
+        .shared(async |tx| goals::items_with_contacts(tx, &filter, Some(&contacts)).await)
         .await?;
     for_the_person(&app, &mut items).await?;
     super::receipt::attach(&app.services.store, &mut items)
@@ -270,10 +271,17 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
     let id = parse_uuid(&id, unknown_item)?;
     let id_str = id.to_string();
+    let contacts = app.reports.lock().await.timestamps();
     let mut item = app
         .shared(async |tx| {
-            let found =
-                goals::item_for_board(tx, id, app.hold, app.services.forge.is_some()).await?;
+            let found = goals::item_for_board(
+                tx,
+                id,
+                app.hold,
+                app.services.forge.is_some(),
+                Some(&contacts),
+            )
+            .await?;
             if found.is_some() {
                 crate::outgoing::drop_for_item(tx, "todo", &id_str).await?;
                 crate::outgoing::drop_for_item(tx, "goal", &id_str).await?;

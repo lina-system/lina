@@ -970,10 +970,16 @@ pub(super) async fn goals(app: Arc<App>) {
             super::node::check::recover(&app, &mut after_report).await;
         }
         if ticked && app.started.elapsed() >= app.lease {
-            drive::shared_or(store, async |tx| {
-                goals::runs_recover_quiet(tx, SystemTime::now(), app.hold).await
+            let mut reports = app.reports.lock().await;
+            let contacts = reports.contacts();
+            let revoked = drive::shared_or(store, async |tx| {
+                goals::recover_with_contacts(tx, SystemTime::now(), app.hold, Some(&contacts)).await
             })
             .await;
+            for id in revoked {
+                reports.forget(id);
+            }
+            drop(reports);
             drive::shared_or(store, async |tx| {
                 goals::runs_stall(tx, SystemTime::now(), app.stall).await
             })
