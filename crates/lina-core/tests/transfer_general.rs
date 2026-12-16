@@ -382,6 +382,16 @@ async fn exercise(name: &str, mode: Case) {
         if sys(r).contains("explicit atomic facts") {
             return says(r#"{"conclusions":[]}"#);
         }
+        if mode == Case::PriorCost
+            && r.body["messages"]
+                .to_string()
+                .contains("The goal reached its wakes limit.")
+        {
+            return Reply::Stream(
+                vec!["The snack plan is ready.".into()],
+                Some(json!({"prompt_tokens":12,"completion_tokens":5,"total_tokens":17})),
+            );
+        }
         if mode == Case::Driver {
             let prompt = r.body["messages"].to_string();
             if prompt.contains("this goal ended")
@@ -833,11 +843,50 @@ async fn exercise(name: &str, mode: Case) {
             .unwrap();
         partial["cost"] = json!(16);
         assert_eq!(receipt(goal), partial);
-        let unmeasured = "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort,ended_at)
-            SELECT gen_random_uuid(),agent_id,conversation_id,'complete','test','medium',now()
+        let unmeasured = "INSERT INTO talk.turns(turn_id,agent_id,conversation_id,state,model,reasoning_effort,ended_at,usage)
+            SELECT gen_random_uuid(),agent_id,conversation_id,'complete','test','medium',now(),$2
             FROM talk.turns WHERE turn_id=$1";
-        assert_eq!(admin.execute(unmeasured, &[&turn]).await.unwrap(), 1);
+        assert_eq!(
+            admin
+                .execute(unmeasured, &[&turn, &json!({"total_tokens":13,"cost":8})])
+                .await
+                .unwrap(),
+            1
+        );
         assert_eq!(receipt(goal), partial);
+        drop(core);
+        admin
+            .execute("UPDATE goals.goals SET wakes=60 WHERE goal_id=$1", &[&goal])
+            .await
+            .unwrap();
+        args.extend(["--goal-driver".to_owned(), "on".to_owned()]);
+        core = start(&args);
+        let report="SELECT m.content FROM talk.messages m JOIN talk.turns t USING(turn_id,agent_id)
+            JOIN goals.goals g ON g.goal_id::text=m.native->'ended'->>'goal' AND g.agent=m.agent_id
+            WHERE g.goal_id=$1 AND g.state='stopped' AND g.state_why='wakes' AND g.final_turn IS NOT NULL AND t.state='complete'";
+        common::until("no completed wake-limit report", async || {
+            !admin.query(report, &[&goal]).await.unwrap().is_empty()
+        })
+        .await;
+        let rows = admin.query(report, &[&goal]).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        let text = rows[0].get::<_, String>(0);
+        let amounts = text
+            .lines()
+            .find(|line| line.contains("Include the goal's model use"))
+            .unwrap();
+        println!("handoff-proof wake limit reports={} {amounts}", rows.len());
+        let end_receipt = receipt(goal);
+        assert_eq!(end_receipt["tokens"], 52);
+        assert_eq!(end_receipt["cost"], 16);
+        let final_usage:Value=q1(&db,"SELECT m.usage FROM public.model_calls m JOIN goals.goals g ON m.turn_id=g.final_turn WHERE g.goal_id=$1",&[&goal]).await;
+        println!("handoff-proof final turn usage={final_usage}");
+        assert_eq!(final_usage["total_tokens"], 17);
+        assert!(final_usage["cost"].is_null());
+        assert!(text.contains("The snack plan is ready."));
+        assert!(
+            amounts.contains("Tokens: 65 (1 calls unknown). Cost in USD: 24 (2 calls unknown).")
+        );
     }
     if mode == Case::After {
         for withdrawn in [false, true] {
