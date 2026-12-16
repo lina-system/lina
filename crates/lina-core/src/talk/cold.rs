@@ -92,7 +92,7 @@ struct Long {
     text: String,
 }
 
-fn long(at: usize, line: &str) -> Option<Long> {
+fn long(at: usize, line: &str, limit: usize) -> Option<Long> {
     let entry: Value = serde_json::from_str(line).ok()?;
     let message = &entry["message"];
     if entry["type"] != "message" || message["role"] != "toolResult" {
@@ -107,7 +107,7 @@ fn long(at: usize, line: &str) -> Option<Long> {
         .collect();
     // As `lines::derive` keeps it in the message row.
     let text = text.join("\n").replace('\0', "");
-    (text.chars().count() > LONG).then_some(Long {
+    (text.chars().count() > limit).then_some(Long {
         at,
         entry,
         call,
@@ -135,44 +135,78 @@ pub(super) async fn trim(services: &Services, turn: &Turn, model: &str) -> Resul
             return Ok(());
         }
         let mut stored = lines::read(tx, &session).await?;
-        let found: Vec<Long> = stored
-            .iter()
-            .enumerate()
-            .filter_map(|(at, line)| long(at, line))
-            .collect();
-        if found.is_empty() {
-            return Ok(());
-        }
-        let calls: Vec<&str> = found.iter().map(|l| l.call.as_str()).collect();
-        let texts: Vec<&str> = found.iter().map(|l| l.text.as_str()).collect();
-        let conversation = turn.conversation.to_string();
-        let uids = tx.query(KEPT, &[&conversation, &calls, &texts]).await?;
-        let mut changed = false;
-        for (mut l, row) in found.into_iter().zip(uids) {
-            let Some(uid) = row.get::<_, Option<String>>(0) else {
-                continue;
-            };
-            let short = shorten(&l.text, &uid).expect("a long text shortens");
-            let content = &mut l.entry["message"]["content"];
-            let others: Vec<Value> = content
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|p| p["type"] != "text")
-                .cloned()
-                .collect();
-            *content = std::iter::once(json!({"type": "text", "text": short}))
-                .chain(others)
-                .collect();
-            stored[l.at] = l.entry.to_string();
-            changed = true;
-        }
-        if changed {
+        if reduce(tx, turn, &mut stored, LONG, shorten).await? {
             lines::replace(tx, &session, &stored).await?;
         }
         Ok(())
     })
     .await
+}
+
+/// Keep call/result pairs and the original rows. A goal may need space even after many small pages.
+pub(super) async fn goal(
+    services: &Services,
+    turn: &Turn,
+    stored: &mut [String],
+) -> Result<bool, StoreError> {
+    turn.scoped(&services.store, async |tx| {
+        reduce(tx, turn, stored, 384, |text, uid| {
+            let head: String = text.chars().take(128).collect();
+            let tail = &text[text.char_indices().rev().nth(95)?.0..];
+            Some(format!(
+                "{head}\n[open msg:{uid} for the full result]\n{tail}"
+            ))
+        })
+        .await
+    })
+    .await
+}
+
+async fn reduce(
+    tx: &crate::store::Transaction<'_>,
+    turn: &Turn,
+    stored: &mut [String],
+    limit: usize,
+    cut: impl Fn(&str, &str) -> Option<String>,
+) -> Result<bool, StoreError> {
+    let found: Vec<Long> = stored
+        .iter()
+        .enumerate()
+        .filter_map(|(at, line)| long(at, line, limit))
+        .collect();
+    if found.is_empty() {
+        return Ok(false);
+    }
+    let calls: Vec<&str> = found.iter().map(|l| l.call.as_str()).collect();
+    let texts: Vec<&str> = found.iter().map(|l| l.text.as_str()).collect();
+    let conversation = turn.conversation.to_string();
+    let uids = tx.query(KEPT, &[&conversation, &calls, &texts]).await?;
+    let mut changed = false;
+    for (mut l, row) in found.into_iter().zip(uids) {
+        let Some(uid) = row.get::<_, Option<String>>(0) else {
+            continue;
+        };
+        let Some(short) = cut(&l.text, &uid) else {
+            continue;
+        };
+        let content = &mut l.entry["message"]["content"];
+        let others: Vec<Value> = content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|p| p["type"] != "text")
+            .cloned()
+            .collect();
+        *content = std::iter::once(json!({"type": "text", "text": short}))
+            .chain(others)
+            .collect();
+        let line = l.entry.to_string();
+        if line.len() < stored[l.at].len() {
+            stored[l.at] = line;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
