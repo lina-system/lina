@@ -335,6 +335,7 @@ pub async fn serve_with_readers(
         driving: Mutex::default(),
         waiting: Mutex::default(),
     });
+    items::recover_registrations(&app).await;
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
         .merge(channels::routes())

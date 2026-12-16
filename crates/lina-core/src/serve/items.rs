@@ -855,6 +855,98 @@ async fn cancel(
     Ok(StatusCode::NO_CONTENT)
 }
 
+const SAVED: &str = "The MCP registration was saved. The owner still needs to sign in.";
+const CLOSE_RESULT: &str = "UPDATE permissions.mcp_results SET pending=false WHERE registration_id=$1 AND pending RETURNING answer_id,client";
+
+// A completed or stale delivery must never be reconstructed from missing conversation history.
+async fn deliver_registration(
+    tx: &Transaction<'_>,
+    app: &App,
+    keeper: &AgentId,
+    card: Uuid,
+) -> Result<Option<chat::Turn>, StoreError> {
+    let Some(pending) = tx.query_opt(CLOSE_RESULT, &[&card]).await? else {
+        return Ok(None);
+    };
+    let answer: i64 = pending.get(0);
+    let Some(client) = Client::parse(pending.get(1)) else {
+        return Ok(None);
+    };
+    let sql="SELECT d.conversation_id, d.evidence, w.approval->'data'
+        FROM permissions.decisions d
+        JOIN permissions.mcp_registrations r ON r.registration_id=$1 AND r.agent_id=d.agent_id AND r.revoked_at IS NULL
+        JOIN world.agents a ON a.agent_id=r.agent_id AND a.deleted_at IS NULL AND r.route=ANY(a.mcp_servers)
+        JOIN goals.todos w ON w.todo_id=r.registration_id AND w.keeper=d.agent_id
+        JOIN talk.conversations c ON c.conversation_id=d.conversation_id AND c.agent_id=d.agent_id
+        WHERE d.decision_id=$2 AND d.kind='approval_answer' AND d.choice='approve' AND d.agent_id=$3
+          AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method'='button'
+          AND w.state='done' AND w.ended_by='person' AND w.answer='approve' AND w.approval->>'code'='mcp_connect'
+          AND w.once_key='question:'||d.conversation_id::text||':approval:'||(d.evidence->>'version')
+          AND w.approval#>>'{data,route}'=r.route AND w.approval#>>'{data,account}'=r.account
+          AND w.approval#>>'{data,url}'=r.url AND w.approval#>'{data,oauth}'=r.oauth
+          AND (c.kind='app' OR (c.kind='goal' AND EXISTS (SELECT FROM goals.goals g WHERE g.conversation_id=c.conversation_id AND g.agent=d.agent_id)))
+          AND EXISTS (SELECT FROM talk.messages m WHERE m.session_id=d.conversation_id::text AND m.source='core'
+            AND m.native#>>'{ref,kind}'='item' AND m.native#>>'{ref,id}'=$1::uuid::text AND m.native->'asked_in'=d.evidence->'request_turn')";
+    let Some(origin) = tx
+        .query_opt(sql, &[&card, &answer, &keeper.as_str()])
+        .await?
+    else {
+        return Ok(None);
+    };
+    let evidence: Value = origin.get(1);
+    let data: Value = origin.get(2);
+    let by = &evidence["by"];
+    let (Some(login), Some(device)) = (by["principal"].as_str(), by["device"].as_str()) else {
+        return Ok(None);
+    };
+    if !app.owner.admits(login, device)
+        || evidence["version"]
+            != crate::permissions::ask::todo::content_version("mcp_connection", &data)
+    {
+        return Ok(None);
+    }
+    let Some(row) = chat::agent(tx, keeper).await? else {
+        return Ok(None);
+    };
+    let input = Input::from_words(
+        client,
+        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}"),
+    );
+    let native = json!({"answers":card,"approval_answer_id":answer});
+    queue_answer(tx, keeper, &row, origin.get(0), &input, Some(native))
+        .await
+        .map(Some)
+}
+
+pub(super) async fn recover_registrations(app: &Arc<App>) {
+    let store = &app.services.store;
+    let pending=store.shared(async |tx|Ok(tx.query("SELECT p.registration_id,d.agent_id FROM permissions.mcp_results p
+        JOIN permissions.decisions d ON d.decision_id=p.answer_id AND d.evidence->>'card'=p.registration_id::text
+        WHERE p.pending AND d.kind='approval_answer' AND d.choice='approve' ORDER BY p.answer_id",&[]).await?)).await;
+    let rows = match pending {
+        Ok(rows) => rows,
+        Err(error) => {
+            crate::store::report(&error);
+            return;
+        }
+    };
+    let mut waiting = app.waiting.lock().await;
+    for row in rows {
+        let keeper = AgentId::new(row.get::<_, String>(1));
+        match store
+            .scoped(&keeper, async |tx| {
+                tx.execute(crate::events::LOCK, &[]).await?;
+                deliver_registration(tx, app, &keeper, row.get(0)).await
+            })
+            .await
+        {
+            Ok(Some(turn)) => talk::push_quiet(app, &mut waiting, turn),
+            Ok(None) => {}
+            Err(error) => crate::store::report(&error),
+        }
+    }
+}
+
 async fn queue_answer(
     tx: &Transaction<'_>,
     keeper: &AgentId,
@@ -961,7 +1053,7 @@ async fn answer_todo(
                     })).await?;
                     reply["approval_answer_id"] = json!(id);
                     if let Some(data) = connection {
-                        registration = Some((data, *conversation, Some(reply), told.answer));
+                        registration = Some((data, *conversation, Some(reply), told.answer, id));
                         continue;
                     }
                     if choice == APPROVE {
@@ -1010,14 +1102,12 @@ async fn answer_todo(
             Ok(Ok((items, turns, settings, registration)))
         })
         .await??;
-    let installed = if let Some((data, conversation, native, said)) = registration {
-        let result = super::oauth::install(app, keeper, todo.0, data).await;
+    let installed = if let Some((data, conversation, native, said, answer_id)) = registration {
+        let result = super::oauth::install(app, keeper, todo.0, answer_id, client, data).await;
         use crate::services::mcp::Installation;
+        let saved = matches!(result, Ok(Installation::Saved));
         let (status, result) = match result {
-            Ok(Installation::Saved) => (
-                "The MCP registration was saved. The owner still needs to sign in.",
-                Ok(()),
-            ),
+            Ok(Installation::Saved) => (SAVED, Ok(())),
             Ok(Installation::Unconfirmed) => {
                 let message = "The MCP registration is unconfirmed. Do not repeat the action or ask for another approval. Check the existing connection first.";
                 (
@@ -1034,6 +1124,13 @@ async fn answer_todo(
         let input = Input::from_words(client, &words);
         if let Some(turn) = app
             .scoped(keeper, async |tx| {
+                tx.execute(crate::events::LOCK, &[]).await?;
+                if saved {
+                    return deliver_registration(tx, app, keeper, todo.0).await;
+                }
+                if matches!(&result, Err(error) if error.code == "connection_unconfirmed") {
+                    tx.execute(CLOSE_RESULT, &[&todo.0]).await?;
+                }
                 let Some(row) = chat::agent(tx, keeper).await? else {
                     return Ok(None);
                 };

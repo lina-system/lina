@@ -289,13 +289,18 @@ async fn a_subagent_started_after_a_server_changes_its_list_sees_the_original_ca
 
 #[tokio::test]
 async fn oauth_tools_follow_the_grant_in_one_conversation() {
-    registration_chat("m16_chat", CommitReply::Normal).await;
+    registration_chat("m16_chat", RegistrationCase::Normal).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_registration_reply_checks_the_saved_connection() {
-    registration_chat("mcp_saved", CommitReply::Lost).await;
-    registration_chat("mcp_changed", CommitReply::AccountChanged).await;
+    registration_chat("mcp_saved", RegistrationCase::Lost).await;
+    registration_chat("mcp_changed", RegistrationCase::AccountChanged).await;
+}
+
+#[tokio::test]
+async fn a_saved_registration_recovers_its_failed_chat_write_once() {
+    registration_chat("mcp_followup", RegistrationCase::ChatWriteFailed).await;
 }
 
 // The deferred trigger marks just the registration transaction. Drop its COMMIT reply
@@ -355,13 +360,14 @@ async fn lose_commit(dsn: &str) -> (String, tokio::sync::oneshot::Receiver<()>) 
     )
 }
 
-enum CommitReply {
+enum RegistrationCase {
+    ChatWriteFailed,
     Normal,
     Lost,
     AccountChanged,
 }
 
-async fn registration_chat(name: &str, reply: CommitReply) {
+async fn registration_chat(name: &str, reply: RegistrationCase) {
     use crate::server::{OWNER_ADDRESS, owner_args};
     use axum::{Json, Router, http::HeaderMap, routing::post as route};
     use std::sync::{
@@ -508,7 +514,10 @@ async fn registration_chat(name: &str, reply: CommitReply) {
                 .then(|| says(r#"{"conclusions":[]}"#))
         })
     });
-    let (owner_dsn, mut lost) = if !matches!(reply, CommitReply::Normal) {
+    let (owner_dsn, mut lost) = if matches!(
+        reply,
+        RegistrationCase::Lost | RegistrationCase::AccountChanged
+    ) {
         let (dsn, rx) = lose_commit(&db.owner_dsn()).await;
         (dsn, Some(rx))
     } else {
@@ -708,7 +717,7 @@ async fn registration_chat(name: &str, reply: CommitReply) {
         if turns == 10
             && let Some(mut receipt) = lost.take()
         {
-            let changed = matches!(reply, CommitReply::AccountChanged);
+            let changed = matches!(reply, RegistrationCase::AccountChanged);
             let change = if changed {
                 "UPDATE permissions.mcp_registrations SET account='other' WHERE route='fixture';"
             } else {
@@ -757,6 +766,76 @@ async fn registration_chat(name: &str, reply: CommitReply) {
                 check_result(&approved, true).await;
                 assert!(response.status().is_success());
             }
+            server.abort();
+            return;
+        }
+        if turns == 10 && matches!(reply, RegistrationCase::ChatWriteFailed) {
+            db_batch(&db, "CREATE FUNCTION stop_chat() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'post-registration chat write failed'; END $$;
+                CREATE CONSTRAINT TRIGGER stop_chat AFTER INSERT ON talk.messages DEFERRABLE INITIALLY DEFERRED
+                FOR EACH ROW WHEN (NEW.native ? 'approval_answer_id') EXECUTE FUNCTION stop_chat()").await;
+            let first = answer().await.unwrap();
+            assert!(
+                first.status().is_server_error(),
+                "only the conversation commit fails: {:?}",
+                first.status()
+            );
+            let result_sql = format!("talk.messages WHERE native->>'answers'='{approved}'");
+            let active = format!(
+                "permissions.mcp_registrations WHERE registration_id='{approved}' AND revoked_at IS NULL AND agent_id='alpha' AND route='fixture'"
+            );
+            let linked = format!(
+                "permissions.decisions WHERE kind='approval_answer' AND choice='approve' AND evidence->>'card'='{approved}' AND conversation_id='{conversation}'"
+            );
+            assert_eq!(db_cnt(&db, &active).await, 1);
+            assert_eq!(db_cnt(&db, &linked).await, 1);
+            assert_eq!(db_cnt(&db, &result_sql).await, 0);
+            let id: i64 = db_one(&db, &format!("SELECT decision_id FROM {linked}")).await;
+            let stamp: String =
+                db_one(&db, &format!("SELECT registered_at::text FROM {active}")).await;
+            drop(core);
+            db_batch(&db, "DROP TRIGGER stop_chat ON talk.messages").await;
+            let restored = launch();
+            on_person(&restored).await;
+            assert_eq!(
+                db_cnt(&db, &result_sql).await,
+                1,
+                "result count immediately after restart"
+            );
+            ended_turns(&db, turns).await;
+            check_result(&approved, true).await;
+            let recovered: i64 = db_one(
+                &db,
+                &format!("SELECT (native->>'approval_answer_id')::bigint FROM {result_sql}"),
+            )
+            .await;
+            assert_eq!(recovered, id);
+            let again = || {
+                auth(&restored, &path)
+                    .json(&json!({"option":"approve"}))
+                    .send()
+            };
+            let (a, b) = tokio::join!(again(), again());
+            assert!(!a.unwrap().status().is_success() && !b.unwrap().status().is_success());
+            drop(restored);
+            let restarted = launch();
+            on_person(&restarted).await;
+            assert_eq!(db_cnt(&db, &result_sql).await, 1);
+            assert_eq!(
+                db_cnt(
+                    &db,
+                    "permissions.mcp_registrations WHERE revoked_at IS NULL"
+                )
+                .await,
+                1
+            );
+            assert_eq!(db_cnt(&db, &linked).await, 1);
+            assert_eq!(
+                db_one::<String>(&db, &format!("SELECT registered_at::text FROM {active}")).await,
+                stamp
+            );
+            assert_eq!(registered.load(SeqCst), 0);
+            drop(restarted);
             server.abort();
             return;
         }
