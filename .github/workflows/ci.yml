@@ -520,7 +520,9 @@ jobs:
         run: npm ci
 
       - name: Install Chromium
-        run: npx playwright-core install --with-deps chromium
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          npx playwright-core install --with-deps chromium
 
       - name: Type check
         run: npm run check
@@ -650,7 +652,9 @@ jobs:
 
       # WebKit too: the chat layout checks and the chat spec run in both engines (docs/design/chat.md, lina#753).
       - name: Install Chromium and WebKit
-        run: npx playwright install --with-deps chromium webkit
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          npx playwright install --with-deps chromium webkit
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
         run: npx playwright test
@@ -696,7 +700,10 @@ jobs:
 
       # The maker's simulator draws in WebKitGTK; the test reads its lens with OCR.
       - name: Install WebKitGTK, Xvfb and tesseract
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
+        run: |
+          source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 xvfb tesseract-ocr tesseract-ocr-kor
 
       - name: Build the glasses client
         run: npm run build:glasses
