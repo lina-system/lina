@@ -37,7 +37,21 @@ Skipped checks count as passed so unrelated diffs do not block. The ruleset requ
 | **Automated review** | `codex-review-gate.yml` | No unresolved P0 or P1 automated review findings on the current head. |
 | **Linked issue** | `codex-review-gate.yml` | Pull request body closes an open issue in this repository or carries the `no-issue` label. |
 | **dev green** | `codex-review-gate.yml` | Latest `dev` push CI run passed, or the pull request carries `dev-red-fix` (fixing dev's red without adding new failures) or `dev-red-approved`. |
-| **Manifesto freeze** | `codex-review-gate.yml` | Changing either edition of the manifesto in `docs/` requires `manifesto-approved`. Changing either edition of the architecture requires `architecture-approved`. The same rules cover their former root paths and either side of a rename. Each label needs explicit owner approval. A repository admin must add it last. [PR authors must never add these labels](../../AGENTS.md#rules-that-apply-everywhere). |
+| **Manifesto freeze** | `codex-review-gate.yml` | The administrator [records the owner's decision](#protected-document-review) for each changed document. The queue checks the reviewed editions again. |
+
+## Protected document review
+
+Only the owner approves the text. One explicit reply in conversation can cover several documents when the review identifies each document and its exact revision. The owner needs no key, signature or GitHub action. Protection covers the English and Korean editions of the manifesto and architecture under `docs/` and at their former root paths, including either side of a rename.
+
+1. The designated delegate checks the original decision, its scope and any withdrawal against the exact text in both editions. Keep that evidence private. A prior decision still applies to identical reviewed text within its scope. Stop if the decision is missing or unclear. Changed protected text needs a new decision.
+2. The delegate may use the same administrator account that opened the pull request. Apply `manifesto-approved` or `architecture-approved` for each approved document. Find its latest `labeled` event ID in the pull request's issue events.
+3. From that account, post one new comment per document in this exact format, replacing the placeholders. Use the full pull request head SHA. Keep private details out of the comment.
+
+   `Owner approval recorded for <repository>#<number> at <head> (<label>, event <id>).`
+
+4. To withdraw a decision, remove its label immediately. Record a new decision only after the owner reviews the document again. A new head or a reapplied label needs a new record after checking the text. An edited or deleted comment no longer counts.
+
+GitHub verifies the current administrator, label event, comment author, revision and queued file contents. It cannot verify the private conversation or distinguish people using the same account. The delegate is responsible for recording the owner's actual decision and checking it again before enqueueing.
 
 ## Merge queue and `dev` push split
 

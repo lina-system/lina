@@ -7,6 +7,7 @@ pub mod keep;
 pub mod learn;
 pub(crate) mod mail_period;
 pub(crate) mod notebook;
+pub mod ontology;
 pub mod pages;
 pub mod people;
 pub mod readers;
