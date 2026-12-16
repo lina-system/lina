@@ -750,6 +750,8 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/join", post(join))
         .route("/poll", post(poll))
         .merge(kept::routes())
+        .route("/snapshots/next", post(next_snapshot))
+        .route("/snapshots/retention", post(snapshot_retention))
         .route("/runs/{run}/activity", post(append_activity))
         .merge(check::routes())
         .route("/runs/{run}/read", post(worker_read))
@@ -796,6 +798,36 @@ where
             .ok_or_else(unauthorized)?;
         Ok(Self(machine))
     }
+}
+
+async fn snapshot_retention(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Json(inventory): Json<crate::permissions::keep::remote::Inventory>,
+) -> JsonRes<crate::permissions::keep::remote::Retention> {
+    app.shared(async |tx| {
+        crate::permissions::decision::retain_on_node(tx, machine.0, &inventory).await
+    })
+    .await
+    .map(Json)
+}
+
+async fn next_snapshot(
+    State(app): AppState,
+    Machine(machine): Machine,
+    headers: HeaderMap,
+    Json(reply): Json<Option<nodes::copies::Reply>>,
+) -> JsonRes<Option<nodes::copies::Request>> {
+    let token = bearer(&headers)?;
+    let next = app.services.store.copies.next(machine, reply).await;
+    if next.is_some()
+        && !app
+            .shared(async |tx| nodes::poll_authorized(tx, machine, token).await)
+            .await?
+    {
+        return Err(unauthorized());
+    }
+    Ok(Json(next))
 }
 
 async fn join(State(app): AppState, Json(join): Json<Join>) -> JsonRes<Joined> {

@@ -66,6 +66,45 @@ paths:
       operationId: nodePoll
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PollRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PollAnswer'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /snapshots/retention:
+    post:
+      operationId: nodeSnapshotRetention
+      description: A joined node reports its SSH snapshots and actual stored bytes. Remove only the returned snapshot after its removal has committed, then measure again. Retry leaves the store intact.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [snapshots, expired, bytes, limit]
+              properties:
+                snapshots: {type: array, items: {type: string, format: uuid}}
+                expired: {type: array, items: {type: string, format: uuid}}
+                bytes: {type: integer, minimum: 0}
+                limit: {type: integer, minimum: 1}
+      responses:
+        '200':
+          description: The store fits, a retry is needed or one removal has committed.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {type: string, enum: [fit, retry]}
+                  - type: object
+                    required: [remove]
+                    properties:
+                      remove: {type: string, format: uuid}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
+  /snapshots/next:
+    post:
+      operationId: nodeNextSnapshot
+      description: A joined node reports its previous snapshot result and waits up to 20 seconds for another request. Both sides send null when idle. A ticket belongs to one request on one authenticated node. File contents and executable commands stay off this route.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SnapshotReply'}}}}
+      responses:
+        '200': {description: Next request or null, content: {application/json: {schema: {$ref: '#/components/schemas/SnapshotRequest'}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /runs/{run}/read:
     post:
       operationId: nodeWorkerRead
@@ -271,6 +310,41 @@ components:
     InvalidActivity: {description: 'Code invalid_activity: the rows do not continue the seq numbers without a gap, or the batch has the wrong shape. Nothing was stored.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     StaleClaim: {description: 'Code stale_claim: the claim no longer holds the run.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
+    SnapshotRequest:
+      type: object
+      nullable: true
+      required: [ticket, operation]
+      properties:
+        ticket: {type: string, format: uuid}
+        operation:
+          oneOf:
+            - type: object
+              required: [action, paths, files, bytes]
+              properties:
+                action: {type: string, enum: [take]}
+                user: {type: string, nullable: true}
+                paths: {type: array, items: {type: string}, minItems: 1}
+                files: {type: integer, minimum: 0}
+                bytes: {type: integer, minimum: 0}
+            - type: object
+              required: [action, id]
+              properties:
+                action: {type: string, enum: [finish, undo]}
+                id: {type: string, format: uuid}
+    SnapshotReply:
+      type: object
+      nullable: true
+      required: [ticket, outcome]
+      properties:
+        ticket: {type: string, format: uuid}
+        outcome:
+          type: object
+          required: [status]
+          properties:
+            status: {type: string, enum: [kept, finished, restored, changed, unavailable]}
+            id: {type: string, format: uuid, description: The snapshot for a kept result.}
+            paths: {type: array, items: {type: string}, description: Kept roots or paths changed since the command ended.}
+            after: {type: array, items: {type: string, nullable: true}, description: Digests at command completion.}
     ActivityReport:
       type: object
       additionalProperties: false
