@@ -191,3 +191,20 @@ test('a named scope groups editions, folds paired English and keeps English-only
     },
   );
 });
+
+test('an edit inside a paragraph or code block opens its containing passage on both sides', () => {
+  const path = 'docs/notes.md';
+  const base = '# Notes\n\nFirst\nOld\nLast\n\n```\nOld\n```\n';
+  const hunks = [4, 8].map((line) => ({ oldStart: line, newStart: line, before: 'Old', after: 'New' }));
+  repository({ [path]: base }, (build) => {
+    const reviews = [{ path, sha256: digest(base), text: base.replaceAll('Old', 'New'), hunks }];
+    const html = build('site', { reviews }).read('doc-docs--notes.html');
+    for (const view of ['base', 'review']) {
+      const body = html.split(`data-mode="${view}"`)[1].split('</template>')[0];
+      for (const line of [3, 7]) {
+        expect(body).toContain(`id="L${line}"`);
+        expect(html).toContain(`?view=${view}#L${line}"`);
+      }
+    }
+  });
+});

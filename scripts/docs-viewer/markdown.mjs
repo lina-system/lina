@@ -118,7 +118,10 @@ export function edition(text, version, lang) {
       },
     });
   }
-  return { text, parts, groups, version, lang, heads, ids, hash: digest(text) };
+  const lines = groups.flatMap((block) =>
+    block.items ? Array.from(block.items.values(), (item) => item.line) : [block.line],
+  );
+  return { text, lines, groups, version, lang, heads, ids, hash: digest(text) };
 }
 
 export function sameOutline(a, b) {
@@ -158,7 +161,7 @@ export function markdown(byPath, files, problems) {
     if (!original) return fail();
     const translated = page.lang === 'ko' && target.pages.get(original.translation);
     const dest = translated || original;
-    if (id && !dest.ids.has(id) && !dest.parts.some((part) => 'L' + part.line === id)) return fail();
+    if (id && !dest.ids.has(id) && !dest.lines.some((line) => 'L' + line === id)) return fail();
     const mode = translated ? original.translation : original.mode;
     return `<a href="${esc(target.file)}?view=${mode}${id ? '#' + encodeURIComponent(id) : ''}">${label}</a>`;
   }
@@ -242,7 +245,7 @@ function passage(doc, page, text, line, useKorean) {
   if (a.length !== b.length) return original;
   const start = a.findIndex((p) => p.start === line);
   const end = a.findIndex((p) => p.start + p.raw.split('\n').length === line + text.split('\n').length);
-  if (start < 0 || end < start || !ko.parts.some((p) => p.line === b[start].start)) return original;
+  if (start < 0 || end < start || !ko.lines.includes(b[start].start)) return original;
   return {
     page: ko,
     line: b[start].start,
@@ -258,7 +261,8 @@ export function comparison(doc, render, prefix = '', useKorean = true) {
     review = doc.pages.get('review');
   const title = `<h1>${esc(doc.title)}</h1><p class="count">${doc.hunks.length}곳</p>`;
   const part = (key, label, page, line, body) => {
-    const link = page && body ? `<a href="${doc.file}?view=${page.mode}#L${line}">${line}행 · 본문 보기</a>` : '';
+    const target = page?.lines.findLast((start) => start <= line) ?? page?.lines[0];
+    const link = target && body ? `<a href="${doc.file}?view=${page.mode}#L${target}">${line}행 · 본문 보기</a>` : '';
     return `<section class="${key}"><div class="change-label"><strong>${label}</strong>${link}</div>${body || '<p class="muted">해당 문구 없음</p>'}</section>`;
   };
   return (
