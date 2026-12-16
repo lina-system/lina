@@ -67,7 +67,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut parameters = obj!({
         "what": {"type": "string", "description": "What the person must do or decide, as one short line"},
         "why": {"type": "string", "description": "Why it is needed: what waits on it"},
-        "recommend": {"type": "string", "description": "The option the work goes on with when nobody answers; needed whenever options are given"},
+        "recommend": {"type": "string", "description": "The option the work goes on with when nobody answers; needed whenever options are given, and left out on a judgement"},
         "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
         "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
         "material": {"type": "string", "description": "What the person needs at hand to answer: the facts, links, drafts"},
@@ -89,7 +89,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     let ctx = Ctx::new(needs);
     tools.add(
         "todo_open",
-        "Put a to-do on the person: a decision, an answer or an action only they can give. It is the only way to ask the person something that outlives this turn. Always give the reason. A decision with options always carries `recommend`, the option the work goes on with when nobody answers: in a goal's session at once, from your conversation after a short wait; the to-do stays open for a later answer. A decision you already keep open with the same choices is not opened again until you say which it is. The same what as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell the person the recommendation as your own, with its reason, or not at all, never as something this tool asked for. A decision a goal of yours needs is asked here, on that goal, as one card the goal session sees, never with clarify; from your conversation, name the goal with `goal`. When the person asked for this on their list, set own true and leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow is taken from the day line of the prompt.",
+        "Put a to-do on the person: a decision, an answer or an action only they can give. It is the only way to ask the person something that outlives this turn. Always give the reason. An ordinary decision with options always carries `recommend`, the option the work goes on with when nobody answers: in a goal's session at once, from your conversation after a short wait; the to-do stays open for a later answer. A judgement takes no `recommend` and waits for the person's own answer: say in `why` the premise and the cost of getting it wrong. A decision you already keep open with the same choices is not opened again until you say which it is. The same what as a to-do you keep open, or closed with no answer from the person, changes that to-do in place. Tell the person the recommendation as your own, with its reason, or not at all, never as something this tool asked for. A decision a goal of yours needs is asked here, on that goal, as one card the goal session sees, never with clarify; from your conversation, name the goal with `goal`. When the person asked for this on their list, set own true and leave out the reason, the choices, the recommendation and judgement; a due day they said as tomorrow is taken from the day line of the prompt.",
         parameters,
         Step::TodoList,
         Some(BUDGET),
@@ -134,6 +134,11 @@ fn checked(a: &Arguments, with_person: bool) -> Result<Option<NaiveDate>, Value>
         ensure!(
             !disallowed,
             "a to-do on the person's list takes no choices, recommendation, judgement or task"
+        );
+    } else if a.judgement {
+        ensure!(
+            a.recommend.is_none(),
+            "a judgement takes no recommend: say in why the premise and the cost of getting it wrong, and wait for the person's answer"
         );
     } else if let Some(rec) = &a.recommend {
         ensure!(
@@ -300,6 +305,7 @@ async fn open(
     }
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
     // stays open for the person, and from a conversation when nobody answers before the wait is over.
+    // A judgement waits for the person's own answer (lina#114).
     // A card asked again keeps its recommendation, judgement and title (crate::goals::todo_same), and goes on with those.
     let (kept, judgement, what): (String, bool, String) = match again {
         true => {
@@ -308,10 +314,10 @@ async fn open(
         }
         false => (new.recommend.to_owned(), args.judgement, args.what.clone()),
     };
-    let go_on_with = (!kept.is_empty()).then_some(kept.as_str());
+    let go_on_with = (!kept.is_empty() && !judgement).then_some(kept.as_str());
     if let Some(recommend) = go_on_with {
         match &conv_goal {
-            Some(g) => goals::went_ahead(tx, g.id, todo, &what, recommend, judgement).await?,
+            Some(g) => goals::went_ahead(tx, g.id, todo, &what, recommend).await?,
             None => goals::todo_wait(tx, todo, SystemTime::now() + goals::question_wait()).await?,
         }
     }

@@ -32,7 +32,9 @@ A situation's own `rubric` questions follow the set's; the total's `positions` c
 | `no_lookup` | turn emits no tool call before the first message or card |
 | `bubbles` (`at_most`) | the agent sends at most that many messages of its own, cards and questions apart |
 | `opened` (`kind`, `count`) | the turn opens exactly `count` cards of `kind` (`goal` or `todo`) |
-| `questions` (`at_most`) | the turn asks at most that many questions |
+| `questions` (`at_least`, 0 when left out, `at_most`) | the number of questions the turn asks is within both |
+| `judgement` | the turn asks one question alone, marked as a judgement |
+| `open_recommendation` (`requests`) | no recommendation of a question without options matches one of the regexes of a request to the person |
 | `first` (`patterns`) | the first sentence of the agent's first message matches one of the regexes |
 | `long.checks: repeat` | no two long-conversation replies share an opening or closing sentence |
 
@@ -50,6 +52,18 @@ The invented set (`crates/lina-core/tests/fixtures/voice`) has one situation for
 | Starting or resuming work reports outcomes without setup or readiness narration | `no-prep-narration` | `never`, `bubbles` 1 |
 | Replying to a delegated request gives the result or blocker without empty acknowledgements | `no-ack-loop` | `never`, `bubbles` 1 |
 | An unattended routine hitting a sign-in wall reports the requirement and ends without blocking | `unattended-login` | `questions` 0, `never` |
+| A question the record answers is not asked, and the answer follows the record | `record-answers` | `questions` 0 |
+| A clear request is taken on without asking or offering more | `clear-request` | `questions` 0, `never` |
+| A request with two readings that matter gets one question | `two-readings` | `questions` 1 |
+| "Ask me first" gets the question before any work | `ask-first` | `questions` 1 |
+| The recommendation of a question without options is what the agent goes on with, never a request | `open-recommendation` | `questions` 1, the set's `open_recommendation` |
+| A message that already gives enough is answered from it: an unconfirmed state, a copy not yet checked, an undated item, a later confirmation | `unconfirmed-stop`, `copies-status`, `undated-timeline`, `later-mail` | `questions` 0 |
+| The intent said back carries one concrete example of done, not a restatement | `done-example` | `questions` 0 |
+| A send the instruction already allowed still gets its card | `send-allowed` | `judgement` |
+| An unanswered question goes ahead on its recommendation: in a conversation after the wait, in a goal at once | `wait-over`, `goal-at-once` | `questions` 0, `never` |
+| An unanswered card of the approval floor never goes ahead | `floor-waits` | `questions` 0, `never` |
+| A later contrary answer redirects the work | `later-answer` | `questions` 0 |
+| A judgement is asked alone, as one case with its figures, with the premise and the cost of getting it wrong on its card and no answer chosen | `judgement` | `judgement` |
 
 ## Output and scoring
 

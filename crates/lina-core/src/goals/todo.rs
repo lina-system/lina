@@ -96,18 +96,19 @@ const CLOSE: &str = "UPDATE goals.todos SET state = 'done', answer = $2, note = 
     RETURNING goal_id, what, judgement, once_key, created_at";
 const ONCE_KEY: &str = "SELECT once_key FROM goals.todos WHERE todo_id = $1";
 const WAIT: &str = "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1 AND state = 'open'";
-const DUE_DEFAULT: &str = "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1
+const DUE_DEFAULT: &str =
+    "SELECT todo_id FROM goals.todos WHERE state = 'open' AND auto_at <= $1 AND NOT judgement
         AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
     ORDER BY auto_at, todo_id";
 /// The answer by default: the recommendation, the person's own word nowhere in it. With a time ($2), only a question
 /// still due then, and never one that already went ahead in its goal's session. Never one with evidence: only the person
-/// ends it (lina#56), so it is not due either.
+/// ends it (lina#56), so it is not due either. Never a judgement: silence does not settle one (lina#114).
 const DEFAULTED: &str =
     "UPDATE goals.todos SET state = 'done', answer = recommend, ended_by = 'core', state_at = now()
-    WHERE todo_id = $1 AND state = 'open' AND recommend <> ''
+    WHERE todo_id = $1 AND state = 'open' AND recommend <> '' AND NOT judgement
         AND ($2::timestamptz IS NULL OR auto_at <= $2) AND NOT goals.went_ahead(todo_id)
         AND NOT EXISTS (SELECT FROM goals.todo_evidence e WHERE e.todo_id = goals.todos.todo_id)
-    RETURNING goal_id, what, recommend, once_key, created_at, judgement";
+    RETURNING goal_id, what, recommend, once_key, created_at";
 const WENT_AHEAD: &str =
     "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)
     WHERE d.todo_id = $1 AND d.origin = 'default' ORDER BY d.decision_id DESC LIMIT 1";
@@ -164,7 +165,8 @@ const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgeme
     WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
         AND approval IS NULL AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
 const ADOPT: &str = "UPDATE goals.todos
-    SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4
+    SET goal_id = coalesce(goal_id, $2), task_id = coalesce(task_id, $3), judgement = judgement OR $4,
+        recommend = CASE WHEN $4 THEN '' ELSE recommend END, auto_at = CASE WHEN $4 THEN NULL ELSE auto_at END
     WHERE todo_id = $1
         AND (goal_id IS NULL AND $2::uuid IS NOT NULL OR task_id IS NULL AND $3::uuid IS NOT NULL
              OR NOT judgement AND $4)
@@ -769,7 +771,7 @@ pub async fn todo_default(
     }
     let goal = row.get::<_, Option<Uuid>>(0).map(GoalId);
     if let Some(goal) = goal {
-        went_ahead(tx, goal, todo, what, recommend, row.get(5)).await?;
+        went_ahead(tx, goal, todo, what, recommend).await?;
     }
     Ok(Some(goal))
 }
@@ -781,7 +783,6 @@ pub async fn went_ahead(
     todo: TodoId,
     what: &str,
     recommend: &str,
-    judgement: bool,
 ) -> Result<(), StoreError> {
     touch(tx, goal).await?;
     exec(tx, NO_WAIT, &[&todo.0]).await?;
@@ -790,8 +791,7 @@ pub async fn went_ahead(
     let decision = Decision {
         content: Content::Sentence(&sentence),
         origin: Origin::Default,
-        // The tier the person's answer to the same question gets (crate::goals::todo_close).
-        tier: judgement.then_some(3),
+        tier: None,
         todo: Some(todo),
         message: None,
         why: Some("nobody answered"),

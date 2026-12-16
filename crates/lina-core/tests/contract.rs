@@ -864,7 +864,8 @@ async fn a_to_do_shows_its_options_and_each_answer_is_one_of_them_or_the_rest_as
 
 #[tokio::test]
 async fn a_to_do_the_agent_opens_as_a_judgement_reads_as_one_and_the_person_s_own_does_not() {
-    let args = json!({"what": "Pay the deposit?", "why": "The hall waits on it.", "recommend": "Pay it.", "judgement": true});
+    let args =
+        json!({"what": "Pay the deposit?", "why": "The hall waits on it.", "judgement": true});
     let replies = vec![
         call_reply("call_todo", "todo_open", args),
         stream_reply("Asked."),
