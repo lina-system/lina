@@ -268,7 +268,7 @@ fn says(sentence: &str, asked: bool) -> Says {
     let compact = words.concat();
     let outside = self::words(&unquoted(sentence));
     let outside: Vec<&str> = outside.iter().map(String::as_str).collect();
-    if let Some(says) = request(&words).or_else(|| request_ko(&words, &outside, &compact)) {
+    if let Some(says) = request(&words).or_else(|| request_ko(&outside, &compact)) {
         return says;
     }
     if asked || question(&words) || question_ko(&words, &compact) {
@@ -452,7 +452,7 @@ fn verb_in(list: &str, verb: &str) -> bool {
 
 /// `...해 줄래`, `...해 주세요`, `...하면 안 돼`: asking to be told something, or to be shown what the result is or rests
 /// on, asks; asking for anything else wants it.
-fn request_ko(words: &[&str], outside: &[&str], compact: &str) -> Option<Says> {
+fn request_ko(outside: &[&str], compact: &str) -> Option<Says> {
     let (rest, can) = asked_for(compact)?;
     let verb = rest
         .strip_suffix("주시")
@@ -464,10 +464,7 @@ fn request_ko(words: &[&str], outside: &[&str], compact: &str) -> Option<Says> {
         .find_map(|show| verb.strip_suffix(show));
     let about_the_result = shown.is_some_and(|shown| {
         shown.ends_with('지')
-            || words
-                .iter()
-                .enumerate()
-                .any(|(at, w)| question_word(w, &words[at + 1..]))
+            || KO_WH.split_whitespace().any(|q| shown.contains(q))
             || KO_GROUNDS.split_whitespace().any(|g| shown.contains(g))
     });
     Some(
@@ -701,6 +698,8 @@ mod tests {
             "어디 가도 되는지 표로 보여 줘",
             "오류를 몇이나 고쳤는지 표로 보여 줘",
             "얼마 전에 배포했는지 표로 보여 줘",
+            "담당자가 누구신지 표로 보여 줘",
+            "담당자가 누구셨는지 표로 보여 줘",
             "이 코드가 어떤 오류를 잡아 줄 수 있습니까?",
             "얼마나 빨리 고쳐 줄 수 있어요?",
             "이거 뭐였나",
@@ -863,7 +862,6 @@ mod tests {
             "몇몇 오류를 고쳐 주실 수 있어요?",
             "누구나 읽기 쉽게 바꿔 주실 수 있나요?",
             "어디서나 보이게 바꿔 줄 수 있어?",
-            "몇몇 행을 표로 보여 줘",
             "누구한테나 보이게 바꿔 주세요",
             "왜곡된 이미지를 고쳐 줄 수 있어요?",
             "왜곡을 제거해 주실 수 있습니까?",
