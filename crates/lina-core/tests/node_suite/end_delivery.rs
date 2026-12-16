@@ -422,3 +422,169 @@ async fn only_an_approved_claim_can_register_and_replay_an_end() {
         Ok(())
     }).await;
 }
+
+#[tokio::test]
+async fn a_live_node_recovers_a_check_after_the_claim_and_two_replies_are_lost() {
+    use axum::{
+        Router,
+        body::Bytes,
+        http::{HeaderMap, Uri},
+        response::IntoResponse,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tokio::sync::Notify;
+    for (name, checks, cancel) in [
+        ("after_release", true, false),
+        ("taken_check", true, true),
+        ("no_check", false, false),
+    ] {
+        let h = Harness::with_args(name, &["--lease", LEASE]).await;
+        let (_, token) = h.join("worker").await;
+        let kind = if cancel {
+            TaskKind::Code {
+                repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+                base: None,
+            }
+        } else {
+            TaskKind::Other { doer: None }
+        };
+        let brief = "echo once >> work-count; printf 'test:\\n\\t@echo checked >> check-count\\n\\t@echo ok\\n' > Makefile; printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md";
+        let code = format!("{brief}; git add .; git commit -qm done");
+        let condition = r#"{"command":{"argv":["make","test"],"timeout_secs":20,"stdout":"ok"}}"#;
+        let (_, task, run) = h
+            .queue_one(
+                "work",
+                TaskOpts {
+                    kind,
+                    brief: if cancel { &code } else { brief },
+                    done_when: if checks { condition } else { "done" },
+                    ..Default::default()
+                },
+            )
+            .await;
+        let base = lina_node::base(&h.core).to_owned();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let released = Arc::new(Notify::new());
+        let failed = Arc::new(Notify::new());
+        let resume = Arc::new(Notify::new());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let client = reqwest::Client::new();
+        let router = Router::new().fallback({
+            let (failed, resume, attempts) = (failed.clone(), resume.clone(), attempts.clone());
+            let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            move |uri: Uri, headers: HeaderMap, body: Bytes| {
+                let (failed, resume, attempts, released, stopped) = (
+                    failed.clone(),
+                    resume.clone(),
+                    attempts.clone(),
+                    released.clone(),
+                    stopped.clone(),
+                );
+                let (client, base) = (client.clone(), base.clone());
+                async move {
+                    let path = uri.path();
+                    let retired = path.ends_with("/poll")
+                        && stopped.load(Ordering::SeqCst)
+                        && serde_json::from_slice::<Value>(&body).unwrap()["claims"] == json!([]);
+                    if path.ends_with("/end-report") && attempts.fetch_add(1, Ordering::SeqCst) == 1
+                    {
+                        failed.notify_one();
+                        resume.notified().await;
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    let mut response = client
+                        .post(format!("{base}{path}"))
+                        .headers(headers)
+                        .body(body)
+                        .send()
+                        .await
+                        .unwrap();
+                    let status = response.status();
+                    let headers = std::mem::take(response.headers_mut());
+                    let bytes = response.bytes().await.unwrap();
+                    if path.ends_with("/poll")
+                        && status.is_success()
+                        && serde_json::from_slice::<Value>(&bytes).unwrap()["stop"]
+                            == json!([run.0])
+                    {
+                        stopped.store(true, Ordering::SeqCst);
+                    }
+                    if retired && status.is_success() {
+                        released.notify_one();
+                    }
+                    if path.ends_with("/end") {
+                        assert!(status.is_success());
+                        released.notified().await;
+                        return StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    (status, headers, bytes).into_response()
+                }
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = h.dir("worker");
+        let _runner = lina_node::Runner::start_at(&root, &url, &token, 1, &h.bin, &[]);
+        tokio::time::timeout(Duration::from_secs(30), failed.notified())
+            .await
+            .expect("no retry after release");
+        let check = async || {
+            h.shared(async |tx| Ok(tx.query_opt("SELECT check_id,deadline,observation IS NOT NULL FROM goals.run_checks WHERE run_id=$1",&[&run.0]).await?.map(|r|(r.get::<_,Uuid>(0),r.get::<_,std::time::SystemTime>(1),r.get::<_,bool>(2))))).await
+        };
+        let initial = check().await;
+        assert_eq!(initial.map(|x| x.2), checks.then_some(false));
+        if cancel {
+            assert_eq!(
+                h.shared(async |tx| goals::branch_take_over(tx, task).await)
+                    .await,
+                goals::Moved::Moved
+            );
+            h.reaches(run, "cancelled").await;
+        }
+        resume.notify_one();
+        tokio::time::timeout(Duration::from_secs(18), async {
+            while attempts.load(Ordering::SeqCst) < 3
+                || fs::read_dir(root.join("end-reports"))
+                    .unwrap()
+                    .any(|e| !e.unwrap().file_name().as_encoded_bytes().starts_with(b"."))
+            {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await
+        .expect("the live node abandoned the recorded end");
+        let work = h.task_dir("worker", task).join("work");
+        assert_eq!(
+            fs::read_to_string(work.join("work-count")).unwrap(),
+            "once\n"
+        );
+        assert_eq!(
+            check().await,
+            initial.map(|(id, deadline, _)| (id, deadline, !cancel))
+        );
+        if checks && !cancel {
+            assert_eq!(
+                fs::read_to_string(work.join("check-count")).unwrap(),
+                "checked\n"
+            );
+        } else {
+            assert!(!work.join("check-count").exists());
+        }
+        let runs: i64 = h
+            .shared(async |tx| {
+                Ok(tx
+                    .query_one(
+                        "SELECT count(*) FROM goals.runs WHERE task_id=$1",
+                        &[&task.0],
+                    )
+                    .await?
+                    .get(0))
+            })
+            .await;
+        assert_eq!(runs, 1);
+        server.abort();
+    }
+}
